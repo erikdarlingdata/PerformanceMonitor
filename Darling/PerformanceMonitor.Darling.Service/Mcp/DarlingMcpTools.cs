@@ -100,8 +100,8 @@ public sealed class DarlingMcpTools
                an anchored run returns a complete, correct set of findings that simply does not exist in
                analysis_findings, and an agent that assumed otherwise would tell someone to "check the
                persisted findings" for a run that never wrote any. */
-            /* #9879: a current pass that left anything out for time (a family, an anomaly detector or a finding's
-               drill-down) stored no findings either, so the stored latest batch is still the last whole pass. The reply
+            /* #9879: a current pass that left anything out for time (a family, an anomaly detector, a compare, a finding's
+               drill-down or a read no stage owns) stored no findings either, so the stored latest batch is still the last whole pass. The reply
                says so in persisted and persistence_note, and once more after the sentences that name what was left out. */
             var leftOutForTime = analysisService.LastPassLeftOutForTime;
             var storedFindings = anchor is null && !leftOutForTime;
@@ -119,11 +119,29 @@ public sealed class DarlingMcpTools
             /* #9879: the same for an anomaly detector or a finding's drill-down the pass's time budget stopped. A detector
                left out is a missing finding and is said like a family. A drill-down left out leaves its finding in the
                answer without its detail, and a configuration change's compare left out leaves the CONFIG_CHANGED finding
-               with the change and no verdict. Each list is its own field after families_left_out, absent when empty. */
+               with the change and no verdict. A read no stage owns that the pass's last instant stopped is named in
+               reads_left_out. Each list is its own field after families_left_out, absent when empty. */
             var stageCuts = analysisService.LastStageCuts;
             var timeBudgetCaveat = CollectionCaveats.Compose(
                 CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
                 leftOutForTime ? StageTimeBudget.NotStored : null);
+
+            if (stageCuts.EndedWithoutAnAnswer)
+            {
+                /* #9879: the pass could not finish a read it cannot answer without (its opening reads, or the mute rules)
+                   by its last instant, so it returned no finding. That is neither an all-clear nor an unobserved window:
+                   the reply says which read ended it and carries no other claim. */
+                return McpHelpers.Status(
+                    "unavailable",
+                    timeBudgetCaveat + (secondaryReplicaNote is null ? string.Empty : " " + secondaryReplicaNote),
+                    StageTimeBudget.Attach(FamilyTimeBudget.Attach(new
+                    {
+                        analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
+                        persisted = storedFindings,
+                        persistence_note = persistenceNote,
+                        secondary_replica_note = secondaryReplicaNote
+                    }, familiesLeftOut, familyBudget, McpHelpers.JsonOptions), stageCuts, McpHelpers.JsonOptions));
+            }
 
             if (analysisService.WindowEmptyMessage != null)
             {

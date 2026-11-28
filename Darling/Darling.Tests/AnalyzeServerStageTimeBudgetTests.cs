@@ -533,7 +533,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
             {
                 OnDemandFamilyBudget = null,
                 OnDemandDetectorBudget = TimeSpan.Zero,
-                OnDemandDrillDownBudget = TimeSpan.Zero
+                OnDemandDrillDownBudget = TimeSpan.Zero,
+                OnDemandPassEndBudget = null
             };
 
             var cut = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName);

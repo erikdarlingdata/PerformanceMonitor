@@ -40,10 +40,11 @@ public sealed partial class PgFactCollector
     /// serial loop would have, and starts no family it has not started yet.</para>
     ///
     /// <para>#9879: when the context carries a <see cref="AnalysisContext.FamilyDeadline"/>, a family
-    /// <paramref name="underDeadline"/> names (by default <see cref="RunsUnderTheFamilyDeadline"/>) reads through a token
-    /// that also ends at the deadline. One the deadline stops, or one not yet started when it fires, adds no fact and no
-    /// failure and is named in <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order. Every other family
-    /// runs to its end. A stop from the pass's own token is still rethrown.</para>
+    /// <paramref name="underDeadline"/> names (by default every family) reads through a token that also ends at the
+    /// deadline, so the stage ends at its instant however many of its reads the store is slow to answer. One the deadline
+    /// stops, or one not yet started when it fires, adds no fact and no failure and is named in
+    /// <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order. A family the predicate does not name runs to
+    /// its end. A stop from the pass's own token is still rethrown.</para>
     ///
     /// <para>#9879: when the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/>, the families
     /// overlap and the coverage stamp found observed time in the window, the anomaly read runs beside the families. It
@@ -68,7 +69,7 @@ public sealed partial class PgFactCollector
         ArgumentNullException.ThrowIfNull(families);
 
         var deadline = context.FamilyDeadline;
-        underDeadline ??= RunsUnderTheFamilyDeadline;
+        underDeadline ??= static _ => true;
         var leftOut = new bool[families.Count];
 
         var parallelism = Math.Clamp(context.FamilyParallelism, 1, MaxFamilyParallelism);
@@ -191,17 +192,6 @@ public sealed partial class PgFactCollector
            is RunUnderDeadline, for a family not yet started when the deadline fires and for one the deadline stops. */
         void RecordBudgetCut(int index) => leftOut[index] = true;
     }
-
-    /// <summary>
-    /// The families an on-demand pass runs under its time budget (#9879): the four that read every query-history or
-    /// procedure-history row of the window, which is what a long window on a busy server makes slow. Every other family
-    /// reads a bounded set of rows and always runs.
-    /// </summary>
-    internal static bool RunsUnderTheFamilyDeadline(Func<AnalysisContext, List<Fact>, Task> family) =>
-        family.Method.Name is nameof(CollectParameterSensitivityFactsAsync)
-            or nameof(CollectPlanAdvisoryFactsAsync)
-            or nameof(CollectBadActorFactsAsync)
-            or nameof(CollectProcedureStatsFactsAsync);
 
     /// <summary>The family label a reply names a family by: the same one a collection failure of it carries.</summary>
     private static string FamilyName(Func<AnalysisContext, List<Fact>, Task> family) =>

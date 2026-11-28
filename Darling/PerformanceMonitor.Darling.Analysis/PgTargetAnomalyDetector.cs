@@ -402,7 +402,18 @@ LIMIT 6";
         ArgumentNullException.ThrowIfNull(context);
         var anomalies = new List<Fact>();
 
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
+        /* #9879: on an on-demand pass the gate reads under the detector deadline, as the detectors do. A gate the deadline
+           stopped, or one not started because it had fired, ran no detector, so each is named as left out. */
+        var hasBaseline = await StageDeadline.RunDetectorGateAsync(
+            context, token => HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, token));
+        if (hasBaseline is null)
+        {
+            foreach (var detector in Detectors())
+                context.DetectorsLeftOutForTime.Add(PgAnomalyDetector.DetectorName(detector));
+            return anomalies;
+        }
+
+        if (hasBaseline is false)
             return anomalies;
 
         /* Under a deadline the baseline computes this flow's detectors start belong to the provider, not to the detector

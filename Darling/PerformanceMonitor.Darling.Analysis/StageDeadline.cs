@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// (<see cref="AnalysisContext.ConfigCompareDeadline"/>) and the drill-down stage
 /// (<see cref="AnalysisContext.DrillDownDeadline"/>) each give every read they run under a deadline to this, for
 /// both engines: the PostgreSQL-target collector gives it its heavy families too (#9966). The compare is a SQL Server
-/// target's only.
+/// target's only. A read no stage owns runs under the pass's last instant (<see cref="RunUnownedAsync"/>).
 /// </summary>
 internal static class StageDeadline
 {
@@ -96,6 +96,53 @@ internal static class StageDeadline
         {
             context.UseTokenForThisFlow(null);
         }
+    }
+
+    /// <summary>
+    /// Runs a read of the pass that no stage owns (<paramref name="name"/>, one of the names
+    /// <see cref="StageTimeBudget"/> gives them) under the pass's last instant
+    /// (<see cref="AnalysisContext.PassEndDeadline"/>). True when the read ran to its end. False when the instant had
+    /// fired before it started, in which case it is not started, or stopped it: the read is then named once in
+    /// <see cref="AnalysisContext.ReadsLeftOutForTime"/> and the caller goes on without what it reads. With no instant
+    /// (the scheduled pass) the read runs to its end on the pass's token.
+    /// </summary>
+    internal static async Task<bool> RunUnownedAsync(AnalysisContext context, string name, Func<Task> read)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(read);
+
+        var deadline = context.PassEndDeadline;
+        if (!deadline.CanBeCanceled)
+        {
+            await read();
+            return true;
+        }
+
+        if (await RunAsync(context, read, deadline))
+            return true;
+
+        if (!context.ReadsLeftOutForTime.Contains(name))
+            context.ReadsLeftOutForTime.Add(name);
+        return false;
+    }
+
+    /// <summary>
+    /// Runs the one read an anomaly detector makes ahead of its detectors (whether the server has any baseline history)
+    /// under the pass's <see cref="AnalysisContext.DetectorDeadline"/>. The read's answer when it ran to its end, and
+    /// null when the deadline had fired before it started or stopped it: the caller then names every detector as left
+    /// out, because none ran. With no deadline (the scheduled pass) the read runs to its end on the pass's token.
+    /// </summary>
+    internal static async Task<bool?> RunDetectorGateAsync(AnalysisContext context, Func<CancellationToken, Task<bool>> gate)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(gate);
+
+        var deadline = context.DetectorDeadline;
+        if (!deadline.CanBeCanceled)
+            return await gate(context.CancellationToken);
+
+        bool? answer = null;
+        return await RunAsync(context, async () => answer = await gate(context.CancellationToken), deadline) ? answer : null;
     }
 
     /// <summary>

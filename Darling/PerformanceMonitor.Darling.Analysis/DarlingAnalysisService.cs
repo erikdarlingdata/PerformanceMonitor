@@ -249,19 +249,19 @@ public sealed class DarlingAnalysisService
     /// family order. Empty for a pass with no budget (the scheduled pass) and for one whose reads all finished.</summary>
     public IReadOnlyList<string> LastFamiliesLeftOutForTime { get; private set; } = [];
 
-    /// <summary>The budget the last pass gave its heavy family reads (#9879), null when it had none.</summary>
+    /// <summary>The budget the last pass gave its family reads (#9879), null when it had none.</summary>
     public TimeSpan? LastFamilyBudget { get; private set; }
 
     /// <summary>
-    /// The time an on-demand pass gives its heavy family reads (#9879), from the start of the pass. Null runs them
+    /// The time an on-demand pass gives its family reads (#9879), from the start of the pass. Null runs them
     /// without one. The scheduled pass never has one, whatever this holds.
     /// </summary>
     public TimeSpan? OnDemandFamilyBudget { get; set; } = FamilyTimeBudget.OnDemand;
 
     /// <summary>
-    /// What the last pass left out because its anomaly detector budget, its configuration change compare budget or its
-    /// drill-down budget ended (#9879). Every list is empty for a pass with no budget (the scheduled pass) and for one
-    /// whose detectors, compare and drill-downs all finished.
+    /// What the last pass left out because its anomaly detector budget, its configuration change compare budget, its
+    /// drill-down budget or its last instant ended (#9879). Every list is empty for a pass with no budget (the scheduled
+    /// pass) and for one whose detectors, compare, drill-downs and unowned reads all finished.
     /// </summary>
     public StageTimeCuts LastStageCuts { get; private set; } = StageTimeCuts.None;
 
@@ -289,6 +289,13 @@ public sealed class DarlingAnalysisService
     /// change (#9879). Null runs the compare to its end. The scheduled pass never has one, whatever this holds.
     /// </summary>
     public TimeSpan? OnDemandConfigCompareBudget { get; set; } = StageTimeBudget.OnDemandConfigCompare;
+
+    /// <summary>
+    /// The time an on-demand pass has, from its start, for the reads no stage owns (#9879): its opening reads, the
+    /// configuration snapshots, the prior weeks' findings and the mute rules. It is the last instant of the pass, after
+    /// every stage's. Null runs each of them to its end. The scheduled pass never has one, whatever this holds.
+    /// </summary>
+    public TimeSpan? OnDemandPassEndBudget { get; set; } = StageTimeBudget.OnDemandPassEnd;
 
     /// <summary>
     /// How the last pass ended EARLY, or null when it ran through (#2430). Set inside the pass's own
@@ -442,7 +449,7 @@ public sealed class DarlingAnalysisService
         var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
-        /* #9879: an on-demand pass gives its heavy family reads a stated time, counted from here so the reads ahead of the
+        /* #9879: an on-demand pass gives its family reads a stated time, counted from here so the reads ahead of the
            family stage come out of it too. The scheduled pass (the one caller that persists caveats) has no budget, so it
            always stores a whole batch, and a pass that leaves a family out stores none: the stored findings a reply points
            to are the last whole pass's. A budget of zero or less has ended before
@@ -475,6 +482,13 @@ public sealed class DarlingAnalysisService
         using var configCompareDeadline = new CancellationTokenSource();
         ArmStageDeadline(configCompareDeadline, configCompareBudget);
 
+        /* #9879: the reads no stage owns (the opening reads, the configuration snapshots, the prior weeks' findings, the
+           mute rules) stop at the pass's last instant, on the same clock and after every stage's. So nothing an on-demand
+           pass waits for on the store runs past it. The scheduled pass has none. */
+        var passEndBudget = persistCollectionCaveats ? null : OnDemandPassEndBudget;
+        using var passEndDeadline = new CancellationTokenSource();
+        ArmStageDeadline(passEndDeadline, passEndBudget);
+
         var context = new AnalysisContext
         {
             ServerId = serverId,
@@ -492,6 +506,8 @@ public sealed class DarlingAnalysisService
             DrillDownBudget = drillDownBudget,
             ConfigCompareDeadline = configCompareBudget is null ? CancellationToken.None : configCompareDeadline.Token,
             ConfigCompareBudget = configCompareBudget,
+            PassEndDeadline = passEndBudget is null ? CancellationToken.None : passEndDeadline.Token,
+            PassEndBudget = passEndBudget,
             /* #5812: an on-demand current pass may reuse PLAN_REGRESSION candidates younger than the reuse window; the
                scheduled pass (the one caller that persists caveats, #5633) always reads and refills them; a past as_of reads
                live. */
@@ -553,12 +569,15 @@ public sealed class DarlingAnalysisService
         LastSecondaryReplicaNote = AgReplicaScope.SkippedNote(context.SecondaryReplicaDatabases); /* #5558 */
         LastFamiliesLeftOutForTime = context.FamiliesLeftOutForTime; /* #9879: the pass's own list, filled by the family stage */
         LastFamilyBudget = context.FamilyBudget;
-        /* #9879: the pass's own lists, filled by the detector dispatch, the configuration change compare and the drill-down stage. */
+        /* #9879: the pass's own lists, filled by the detector dispatch, the configuration change compare, the drill-down
+           stage and the reads no stage owns. */
         LastStageCuts = new StageTimeCuts(
             context.DetectorsLeftOutForTime, context.DetectorBudget, context.DrillDownsLeftOutForTime, context.DrillDownBudget)
         {
             Compares = context.ComparesLeftOutForTime,
-            CompareBudget = context.ConfigCompareBudget
+            CompareBudget = context.ConfigCompareBudget,
+            Reads = context.ReadsLeftOutForTime,
+            ReadBudget = context.PassEndBudget
         };
         LastPassLeftOutForTime = false;
 
@@ -568,16 +587,33 @@ public sealed class DarlingAnalysisService
                and this call. Ahead of the data-span gate because the gate itself is engine-specific: a
                PostgreSQL target has no wait_stats rows and would otherwise sit at "0 hours of history" forever,
                which is the exact lie the deleted worker-side tombstone existed to paper over. */
-            var (engine, engineKind) = await ResolveEngineAsync(context.ServerId, context.CancellationToken);
+            /* #9879: these are opening reads of the pass. On an on-demand pass they stop at its last instant, and a pass
+               that could not finish them has no answer: it says so and reads nothing else. */
+            AnalysisEngineSet engine = null!;
+            string? engineKind = null;
+            var dataSpanHours = 0.0;
+            RetentionBoundary? replayBoundary = null;
+            if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
+                {
+                    (engine, engineKind) = await ResolveEngineAsync(context.ServerId, context.CancellationToken);
 
-            // 0. Check minimum data span — total history, not the analysis window.
-            // A server with 100h of total history can be analyzed over a 4h window.
-            var dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
-            if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
-                && await WindowEndsBeforeTheOldestRowAsync(engineKind, context))
+                    // 0. Check minimum data span — total history, not the analysis window.
+                    // A server with 100h of total history can be analyzed over a 4h window.
+                    dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
+                    if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours)
+                        && await WindowEndsBeforeTheOldestRowAsync(engineKind, context))
+                    {
+                        /* No upper bound: every row the store holds. */
+                        dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, DateTime.MaxValue, context.CancellationToken);
+                    }
+
+                    /* #9218: the oldest row the store keeps, for a replay with enough history (read below). */
+                    if (context.AsOfUtc is not null && AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
+                        replayBoundary = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
+                }))
             {
-                /* No upper bound: every row the store holds. */
-                dataSpanHours = await GetTotalDataSpanHoursAsync(engine, context.ServerId, DateTime.MaxValue, context.CancellationToken);
+                LastAnalysisTime = DateTime.UtcNow;
+                return [];
             }
 
             if (!AnalysisHistoryGate.HasEnoughHistory(dataSpanHours, MinimumDataHours))
@@ -611,9 +647,7 @@ public sealed class DarlingAnalysisService
                witness reads that same table, so every fact statement below would find nothing in it and the pass would land on the
                unobserved-window answer; one MIN (index-ordered on server_id, collection_time) says so first, and the facts are not
                read. A window that straddles the oldest row keeps the full pass. Only a replay can end that early. */
-            if (context.AsOfUtc is not null
-                && await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken) is { } removedBoundary
-                && removedBoundary.RemovedWindow(context.TimeRangeEnd))
+            if (replayBoundary is { } removedBoundary && removedBoundary.RemovedWindow(context.TimeRangeEnd))
             {
                 WindowEmptyMessage = WindowEmptyText.ComposeRemovedBeforeRead(context, removedBoundary);
                 WindowEmptyRemovedByRetention = true;
@@ -644,6 +678,15 @@ public sealed class DarlingAnalysisService
             LastWindowCoverage = context.Coverage;
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
+
+            /* #9879: the collector could not finish its opening reads (the coverage stamp, the latest-value bounds) by the
+               pass's last instant, so it read no family. That is not an unobserved window and not a clean pass: the pass
+               ends here, named, ahead of the ledger and the window-empty answer. */
+            if (context.ReadsLeftOutForTime.Contains(StageTimeBudget.OpeningReads))
+            {
+                LastAnalysisTime = DateTime.UtcNow;
+                return [];
+            }
 
             /* #3691 lane 45: the same two facts into the PROCESS-WIDE ledger, because the two properties
                above are on THIS INSTANCE and the worker builds a fresh analysis service for every scheduled
@@ -713,7 +756,15 @@ public sealed class DarlingAnalysisService
                    that unwinds through the catch below, never through this test. */
                 /* #8910: a window that ends before the oldest row the store keeps was removed by retention, and the
                    message says so instead of blaming collection. The read costs one MIN, and only on this branch. */
-                var retention = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken);
+                /* #9879: one more opening read. A pass that could not finish it cannot say why the window is empty. */
+                RetentionBoundary? retention = null;
+                if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
+                        retention = await ReadRetentionBoundaryAsync(CoverageTableFor(engineKind), context.ServerId, context.CancellationToken)))
+                {
+                    LastAnalysisTime = DateTime.UtcNow;
+                    return [];
+                }
+
                 WindowEmptyMessage = WindowEmptyText.Compose(context, dataSpanHours, facts.Count, retention);
                 WindowEmptyRemovedByRetention = retention?.RemovedWindow(context.TimeRangeEnd) == true;
 
@@ -851,14 +902,27 @@ public sealed class DarlingAnalysisService
             // reference instant is the window's end: "now" for a scheduled pass, the anchor for an as-of one,
             // so an exploratory pass is labelled relative to the instant it explores. A read the store could
             // not make labels nothing and costs the pass nothing (PgFindingStore.GetPriorOccurrencesAsync).
-            var priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);
-            RecurrenceLabeler.Label(stories, facts, priorOccurrences);
+            // #9879: on an on-demand pass the read stops at the pass's last instant. A pass that could not finish it labels
+            // nothing and names the labels as left out.
+            var priorOccurrences = PriorOccurrenceRead.Empty;
+            if (await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
+                    priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd)))
+            {
+                RecurrenceLabeler.Label(stories, facts, priorOccurrences);
+            }
 
             // 4. Mute-filter the stories into the surviving findings (the Dashboard twin's D2/P2
             //    reorder) — WITHOUT inserting yet, so enrichment + action-build happen on the
             //    survivors first and the BUILT RemediationAction is persisted on each row. Muted/
             //    absolution findings are dropped here and never enriched.
-            var findings = await _findingStore.FilterMutedFindingsAsync(stories, context);
+            //    #9879: on an on-demand pass the read of the mute rules stops at the pass's last instant. A pass that
+            //    could not finish it cannot tell which findings are muted, so it shows none and names the read.
+            List<AnalysisFinding> findings = [];
+            if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
+                    findings = await _findingStore.FilterMutedFindingsAsync(stories, context)))
+            {
+                findings = [];
+            }
 
             /* #9879: a compare left out for time is the pass's concern only while its finding is in the answer. A card
                the mute filter dropped is neither shown nor stored, so its missing verdict leaves nothing out of the pass. */
@@ -893,7 +957,7 @@ public sealed class DarlingAnalysisService
             //    reused read up to PlanRegressionCandidateCache.RefreshAfter old: the same band as
             //    the scheduled pass's own findings when the next call reads them (see PgFactCollector.PlanRegressionCache).
             //    #9879: a current pass that left anything out for time (a family, an anomaly detector, a configuration
-            //    change's compare or a finding's drill-down) writes nothing either. Its batch would be the newest, so get_analysis_findings and the
+            //    change's compare, a finding's drill-down or a read no stage owns) writes nothing either. Its batch would be the newest, so get_analysis_findings and the
             //    viewer's latest batch would serve findings that are missing, or that have no drill-down and no
             //    remediation, until the next scheduled pass. The stored latest batch stays the last whole pass.
             //    AnalysisContext.StoresFindings is both rules, read here once every stage that can leave something out
@@ -1713,7 +1777,9 @@ ORDER BY event_time_local";
     /// the compare, and each of its commands carries the 60 s per-command deadline. An on-demand pass also gives
     /// the compare a stated time (#9879, <see cref="AnalysisContext.ConfigCompareDeadline"/>): a compare that has
     /// not finished by then is stopped, the card keeps the change without a verdict, and the reply names the
-    /// compare as left out. The scheduled pass has no such time and keeps the whole compare.</para>
+    /// compare as left out. The snapshot reads and the trace read stop at the on-demand pass's last instant
+    /// (<see cref="AnalysisContext.PassEndDeadline"/>): a pass that could not finish them has no card and names the
+    /// configuration change check as left out. The scheduled pass has no such time and keeps the whole compare.</para>
     ///
     /// <para><b>Its own catch.</b> Like every collector read: a store fault here degrades to "no card" with
     /// one Warning naming why, and shutdown residue propagates to the pass's single classified line (#2299).
@@ -1728,30 +1794,42 @@ ORDER BY event_time_local";
 
         try
         {
+            /* #9879: the snapshot reads find the change, so the card cannot be stated without them. On an on-demand pass
+               they stop at the pass's last instant: a pass that could not finish them has no card and names the
+               configuration change check as left out. The scheduled pass reads them to their end. */
             var snapshots = new List<ConfigChangeDiff.ServerConfigSnapshot>();
-            await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken))
-            {
-                using var cmd = new NpgsqlCommand(ServerConfigSnapshotsForAttributionSql, connection) { CommandTimeout = AnalysisCommandTimeoutSeconds };
-                cmd.Parameters.AddWithValue(context.ServerId);
-                cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeStart, DateTimeKind.Unspecified));
-                cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
-
-                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-                while (await reader.ReadAsync(context.CancellationToken))
+            List<ConfigChangeDiff.DatabaseConfigSnapshot> databaseSnapshots = [];
+            List<ConfigChangeDiff.TraceFlagSnapshot> traceFlagSnapshots = [];
+            List<DateTime> emptyTraceFlagRuns = [];
+            if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.ConfigChangeCheck, async () =>
                 {
-                    snapshots.Add(new ConfigChangeDiff.ServerConfigSnapshot(
-                        reader.GetDateTime(0),
-                        reader.IsDBNull(1) ? "" : reader.GetString(1),
-                        reader.IsDBNull(2) ? null : reader.GetInt64(2),
-                        reader.IsDBNull(3) ? null : reader.GetInt64(3),
-                        reader.IsDBNull(4) ? null : reader.GetBoolean(4),
-                        reader.IsDBNull(5) ? null : reader.GetBoolean(5)));
-                }
-            }
+                    await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken))
+                    {
+                        using var cmd = new NpgsqlCommand(ServerConfigSnapshotsForAttributionSql, connection) { CommandTimeout = AnalysisCommandTimeoutSeconds };
+                        cmd.Parameters.AddWithValue(context.ServerId);
+                        cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeStart, DateTimeKind.Unspecified));
+                        cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));
 
-            var databaseSnapshots = await ReadDatabaseConfigSnapshotsAsync(context);
-            var traceFlagSnapshots = await ReadTraceFlagSnapshotsAsync(context);
-            var emptyTraceFlagRuns = await ReadEmptyTraceFlagRunsAsync(context);
+                        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                        while (await reader.ReadAsync(context.CancellationToken))
+                        {
+                            snapshots.Add(new ConfigChangeDiff.ServerConfigSnapshot(
+                                reader.GetDateTime(0),
+                                reader.IsDBNull(1) ? "" : reader.GetString(1),
+                                reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                                reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                                reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                                reader.IsDBNull(5) ? null : reader.GetBoolean(5)));
+                        }
+                    }
+
+                    databaseSnapshots = await ReadDatabaseConfigSnapshotsAsync(context);
+                    traceFlagSnapshots = await ReadTraceFlagSnapshotsAsync(context);
+                    emptyTraceFlagRuns = await ReadEmptyTraceFlagRunsAsync(context);
+                }))
+            {
+                return;
+            }
 
             var serverEvents = ConfigChangeAttribution.GroupIntoEvents(
                 ConfigChangeDiff.DiffServerConfigChanges(snapshots, context.TimeRangeStart, context.TimeRangeEnd)
@@ -1772,17 +1850,23 @@ ORDER BY event_time_local";
                 return;
 
             var latest = events[0];
-            var anchor = (latest.Families & ConfigChangeAttribution.ChangeFamily.ServerConfig) != 0
-                ? await ResolveTraceAnchorAsync(context, latest)
-                : null;
+            /* The trace read sets the instant the compare's windows meet at, so it is part of the same check. */
+            ConfigChangeAttribution.TraceAnchor? anchor = null;
+            if ((latest.Families & ConfigChangeAttribution.ChangeFamily.ServerConfig) != 0
+                && !await StageDeadline.RunUnownedAsync(context, StageTimeBudget.ConfigChangeCheck, async () =>
+                    anchor = await ResolveTraceAnchorAsync(context, latest)))
+            {
+                return;
+            }
             var anchorTime = ConfigChangeAttribution.AnchorTime(latest, anchor);
             var windows = ConfigChangeAttribution.WindowsFor(anchorTime, context.TimeRangeEnd);
 
             context.CancellationToken.ThrowIfCancellationRequested();
 
             /* #9879: the compare reads under the pass's token, so an abandoned pass stops it, and on an on-demand pass
-               under the compare's deadline too. The snapshot reads and the trace read above are short and run to their
-               end on every pass, because the card needs them to state the change. A compare the deadline stops, or one
+               under the compare's deadline too. The snapshot reads and the trace read above are short and are not the
+               compare's: an ended compare budget does not stop them, because the card needs them to state the change. A
+               compare the deadline stops, or one
                not started because the deadline had fired, leaves the card with the change and no verdict, and the pass
                names it as left out for time. The scheduled pass has no deadline and waits for the whole compare. */
             List<Fact> before = [], after = [];

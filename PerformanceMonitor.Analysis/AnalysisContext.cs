@@ -95,7 +95,7 @@ public class AnalysisContext
     public void UseTokenForThisFlow(CancellationToken? token) => _flowToken.Value = token;
 
     /// <summary>
-    /// When the time the pass gives its heavy family reads is over (#9879). Default
+    /// When the time the pass gives its family reads is over (#9879). Default
     /// <see cref="CancellationToken.None"/>: no budget, which is the scheduled pass and every read that does not set
     /// one. An on-demand <c>analyze_server</c> pass arms it for <see cref="FamilyBudget"/>. A family read under the
     /// deadline that has not finished when it fires is stopped and named in <see cref="FamiliesLeftOutForTime"/>.
@@ -166,17 +166,36 @@ public class AnalysisContext
     public List<string> ComparesLeftOutForTime { get; } = [];
 
     /// <summary>
+    /// The last instant of the pass (#9879): when every read no stage owns stops. Default
+    /// <see cref="CancellationToken.None"/>: none, which is the scheduled pass. An on-demand <c>analyze_server</c> pass
+    /// sets it after every stage's instant. Such a read (the pass's opening reads, the configuration snapshots, the prior
+    /// weeks' findings, the mute rules) that has not finished when it fires is stopped and named in
+    /// <see cref="ReadsLeftOutForTime"/>.
+    /// </summary>
+    public CancellationToken PassEndDeadline { get; set; }
+
+    /// <summary>The length of the time behind <see cref="PassEndDeadline"/>, for the reply's note (#9879). Null with none.</summary>
+    public TimeSpan? PassEndBudget { get; set; }
+
+    /// <summary>
+    /// The reads no stage owns that the pass left out because <see cref="PassEndDeadline"/> fired before they finished
+    /// (#9879), by the names <see cref="StageTimeBudget"/> gives them, each once, in the order the pass runs them.
+    /// </summary>
+    public List<string> ReadsLeftOutForTime { get; } = [];
+
+    /// <summary>
     /// Whether the pass left anything out because a time budget ended (#9879): a family
     /// (<see cref="FamiliesLeftOutForTime"/>), an anomaly detector (<see cref="DetectorsLeftOutForTime"/>), a
-    /// configuration change's compare (<see cref="ComparesLeftOutForTime"/>) or a finding's
-    /// drill-down (<see cref="DrillDownsLeftOutForTime"/>). Such a pass stores no findings
+    /// configuration change's compare (<see cref="ComparesLeftOutForTime"/>), a finding's
+    /// drill-down (<see cref="DrillDownsLeftOutForTime"/>) or a read no stage owns
+    /// (<see cref="ReadsLeftOutForTime"/>). Such a pass stores no findings
     /// (<see cref="StoresFindings"/>): its batch would be the newest one, and the reads that serve the newest batch as the
     /// server's current state would show findings missing or without their drill-down and remediation. Read it once the
-    /// stages have run, since they fill the three lists. Always false with no budget, which is the scheduled pass.
+    /// stages have run, since they fill the lists. Always false with no budget, which is the scheduled pass.
     /// </summary>
     public bool LeftOutForTime =>
         FamiliesLeftOutForTime.Count > 0 || DetectorsLeftOutForTime.Count > 0 || ComparesLeftOutForTime.Count > 0
-        || DrillDownsLeftOutForTime.Count > 0;
+        || DrillDownsLeftOutForTime.Count > 0 || ReadsLeftOutForTime.Count > 0;
 
     /// <summary>
     /// The host's stopping token, and ONLY that (#2430). Default <see cref="CancellationToken.None"/>,

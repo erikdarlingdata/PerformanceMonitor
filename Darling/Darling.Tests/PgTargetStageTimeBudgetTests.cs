@@ -567,7 +567,8 @@ VALUES ($1, $2, $3, $4, 'appdb', $5, NULL, FALSE, TRUE)", connection);
         {
             OnDemandFamilyBudget = TimeSpan.Zero,
             OnDemandDetectorBudget = null,
-            OnDemandDrillDownBudget = null
+            OnDemandDrillDownBudget = null,
+            OnDemandPassEndBudget = null
         };
         var cutFindings = await cut.AnalyzeAsync(ServerId, ServerName, 4, ct).WaitAsync(Limit, ct);
         Assert.Equal(new[] { "queries", "io" }, cut.LastFamiliesLeftOutForTime);
@@ -580,7 +581,8 @@ VALUES ($1, $2, $3, $4, 'appdb', $5, NULL, FALSE, TRUE)", connection);
         {
             OnDemandFamilyBudget = null,
             OnDemandDetectorBudget = null,
-            OnDemandDrillDownBudget = null
+            OnDemandDrillDownBudget = null,
+            OnDemandPassEndBudget = null
         };
         var wholeFindings = await whole.AnalyzeAsync(ServerId, ServerName, 4, ct).WaitAsync(Limit, ct);
         Assert.Empty(whole.LastFamiliesLeftOutForTime);
