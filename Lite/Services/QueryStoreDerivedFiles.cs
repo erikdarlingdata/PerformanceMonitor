@@ -290,54 +290,16 @@ internal static class QueryStoreDerivedFiles
 
     /// <summary>
     /// The COPY that writes one source's derived rows to <paramref name="outputPath"/>: per interval key (the seven columns the
-    /// cost read groups by, <c>server_id</c> included because a file holds every server), the newest Regular row and the key's bounds.
+    /// cost read groups by, <c>server_id</c> included because a file holds every server), the newest Regular row and the key's bounds,
+    /// from <see cref="QueryStoreIntervalNewestSql.AggregateSql"/> so the hot table and the files agree on which row wins.
     /// </summary>
     internal static string BuildCopySql(string sourcePath, string outputPath, ISet<string> sourceColumns)
     {
         var projection = string.Join(", ", s_sourceColumns.Select(c =>
             sourceColumns.Contains(c.Name) ? c.Name : $"CAST(NULL AS {c.Type}) AS {c.Name}"));
 
-        return $@"COPY (
-    SELECT
-        server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
-        'Regular' AS execution_type_desc,
-        w.collection_time AS collection_time,
-        w.execution_count AS execution_count,
-        w.collection_id AS collection_id,
-        w.query_plan_hash AS query_plan_hash,
-        w.avg_cpu_time_us AS avg_cpu_time_us,
-        w.avg_duration_us AS avg_duration_us,
-        w.avg_rowcount AS avg_rowcount,
-        w.last_execution_time AS last_execution_time,
-        w.is_forced_plan AS is_forced_plan,
-        w.force_failure_count AS force_failure_count,
-        first_ct, min_let, max_let
-    FROM
-    (
-        SELECT
-            server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time,
-            max(
-            {{
-                'collection_time': collection_time,
-                'execution_rank': COALESCE(execution_count, -1),
-                'collection_id': collection_id,
-                'query_plan_hash': query_plan_hash,
-                'execution_count': execution_count,
-                'avg_cpu_time_us': avg_cpu_time_us,
-                'avg_duration_us': avg_duration_us,
-                'avg_rowcount': avg_rowcount,
-                'last_execution_time': last_execution_time,
-                'is_forced_plan': is_forced_plan,
-                'force_failure_count': force_failure_count
-            }}) AS w,
-            min(collection_time) AS first_ct,
-            CASE WHEN count(last_execution_time) < count(*) THEN NULL ELSE min(last_execution_time) END AS min_let,
-            max(last_execution_time) AS max_let
-        FROM (SELECT {projection} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(sourcePath.Replace("\\", "/"))}'))
-        WHERE execution_type_desc = 'Regular'
-        GROUP BY server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
-    )
-    ORDER BY server_id, database_name, collection_time
-) TO '{DuckDbInitializer.EscapeSqlPath(outputPath.Replace("\\", "/"))}' ({ParquetCompaction.ArchiveCopyOptions})";
+        var source = $"(SELECT {projection} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(sourcePath.Replace("\\", "/"))}'))";
+        return $"COPY ({QueryStoreIntervalNewestSql.AggregateSql(source)}\nORDER BY server_id, database_name, collection_time) " +
+               $"TO '{DuckDbInitializer.EscapeSqlPath(outputPath.Replace("\\", "/"))}' ({ParquetCompaction.ArchiveCopyOptions})";
     }
 }
