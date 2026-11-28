@@ -421,8 +421,27 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
     }
 
     /// <summary>The shape of a store whose digest column could not be added: no view over the table's text, and no digest column.</summary>
-    private static void MakeQueryStoreStatsPlain(DuckDbInitializer store) => Execute(
-        store, $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}", $"ALTER TABLE {Table} DROP COLUMN {LiteTextDimensions.QueryTextDigestColumn}");
+    private static void MakeQueryStoreStatsPlain(DuckDbInitializer store) => DropQueryStoreStatsColumn(store, LiteTextDimensions.QueryTextDigestColumn);
+
+    /// <summary>Drops a column of query_store_stats and the view over its text. DuckDB refuses DROP COLUMN on an indexed table, so the indexes go and come back.</summary>
+    private static void DropQueryStoreStatsColumn(DuckDbInitializer store, string column)
+    {
+        var indexes = new List<string>();
+        using (var connection = OpenConnection(store))
+        {
+            using var names = connection.CreateCommand();
+            names.CommandText = $"SELECT index_name FROM duckdb_indexes() WHERE table_name = '{Table}'";
+            using var reader = names.ExecuteReader();
+            while (reader.Read())
+            {
+                indexes.Add(reader.GetString(0));
+            }
+        }
+
+        Execute(store, indexes.Select(i => $"DROP INDEX IF EXISTS {i}")
+            .Concat([$"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}", $"ALTER TABLE {Table} DROP COLUMN {column}"])
+            .Concat(Schema.GetAllIndexStatements()).ToArray());
+    }
 
     /// <summary>
     /// A write that takes the positional path (the table has no digest column) never reaches the publish, so its rows never reach the
@@ -529,7 +548,7 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "SELECT data_type FROM information_schema.columns WHERE table_name = 'query_store_stats' AND column_name = 'avg_rowcount'";
             columnType = (string)cmd.ExecuteScalar()!;
-            Execute(fresh, $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}", $"ALTER TABLE {Table} DROP COLUMN avg_rowcount");
+            DropQueryStoreStatsColumn(fresh, "avg_rowcount");
         }
 
         DowngradeToV88(path);
