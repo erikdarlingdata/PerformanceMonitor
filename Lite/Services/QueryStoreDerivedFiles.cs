@@ -66,10 +66,6 @@ internal static class QueryStoreDerivedFiles
        in-flight temp as an orphan. */
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> s_folderGates = new(StringComparer.OrdinalIgnoreCase);
 
-    /* Tests only: called with the temp path after a build wrote it and before it moves to its final name. A throw of
-       ArchiveService.SimulatedKillException leaves the temp where a crash would. */
-    internal static Action<string>? BeforeMoveForTests { get; set; }
-
     /// <summary>What one <see cref="ReconcileAsync"/> pass did.</summary>
     internal readonly record struct ReconcileResult(int Built, int Swept, int Failed);
 
@@ -115,10 +111,13 @@ internal static class QueryStoreDerivedFiles
     /// deletes every file in the folder that no source names (a rewritten or retention-deleted source's file, a temp a crash left).
     /// One pass covers export, compaction, recut, import, slice repair, retention, a crash and a store migration, which is why
     /// every one of them calls it and none keeps its own bookkeeping. A failed build is logged and counted, never thrown: the
-    /// source is read whole until the next pass builds it.
+    /// source is read whole until the next pass builds it. <paramref name="beforeMoveForTests"/> (tests only, passed per call so no
+    /// other caller sees it) is called with the temp path after a build wrote it and before it moves to its final name: a throw of
+    /// <see cref="ArchiveService.SimulatedKillException"/> leaves the temp where a crash would, and a block holds the build there.
     /// </summary>
     internal static async Task<ReconcileResult> ReconcileAsync(
-        string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)
+        string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null,
+        Action<string>? beforeMoveForTests = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(archivePath);
 
@@ -173,7 +172,7 @@ internal static class QueryStoreDerivedFiles
                 try
                 {
                     using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken).ConfigureAwait(false);
-                    await Task.Run(() => Build(source, finalPath), cancellationToken).ConfigureAwait(false);
+                    await Task.Run(() => Build(source, finalPath, beforeMoveForTests), cancellationToken).ConfigureAwait(false);
                     built++;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException and not ArchiveService.SimulatedKillException)
@@ -198,7 +197,7 @@ internal static class QueryStoreDerivedFiles
 
     /* Writes the source's derived rows to "<final>.tmp", then moves the temp to the final name. A reader lists the final
        names only, so it never sees a half-written file, and a crash leaves a temp the next pass deletes. */
-    private static void Build(string sourcePath, string finalPath)
+    private static void Build(string sourcePath, string finalPath, Action<string>? beforeMoveForTests)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
         var tempPath = finalPath + TempSuffix;
@@ -227,7 +226,7 @@ internal static class QueryStoreDerivedFiles
 
         try
         {
-            BeforeMoveForTests?.Invoke(tempPath);
+            beforeMoveForTests?.Invoke(tempPath);
             File.Move(tempPath, finalPath, overwrite: false);
         }
         catch (Exception ex) when (ex is not ArchiveService.SimulatedKillException)
