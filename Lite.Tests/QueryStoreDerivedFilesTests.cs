@@ -393,6 +393,49 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(sources.Select(s => QueryStoreDerivedFiles.DerivedNameFor(s)!).Order(StringComparer.Ordinal).ToList(), FolderFiles());
     }
 
+    /// <summary>
+    /// The hourly archive pass calls reconcile after compaction: rows older than the hot window leave the store for an archive file, and
+    /// that file has its derived file when the pass returns.
+    /// </summary>
+    [Fact]
+    public async Task TheArchivePass_LeavesADerivedFileForTheFileItExported()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var old = DateTime.UtcNow.AddDays(-30).ToString("yyyy-MM-dd HH:mm:ss");
+        using (var connection = new DuckDBConnection($"Data Source={Path.Combine(_tempDir, "test.duckdb")}"))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            using var seed = connection.CreateCommand();
+            seed.CommandText =
+                "INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, " +
+                "execution_count, last_execution_time, runtime_stats_interval_id) " +
+                $"VALUES (1, TIMESTAMP '{old}', 1, 'x', 'db1', 1, 1, 'Regular', 4, TIMESTAMP '{old}', 7)";
+            await seed.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        await new ArchiveService(_duckDb, _archive).ArchiveOldDataAsync(hotDataDays: 7);
+
+        var source = Assert.Single(QueryStoreDerivedFiles.SourceFiles(_archive));
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(source)!], FolderFiles());
+    }
+
+    /// <summary>An import copies the old install's archive files in, and the imported query_store_stats files have their derived files when it returns.</summary>
+    [Fact]
+    public async Task AnImport_LeavesADerivedFileForTheFilesItCopied()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var oldInstall = Path.Combine(_tempDir, "old");
+        Directory.CreateDirectory(Path.Combine(oldInstall, "archive"));
+        Exec($"CREATE TABLE s ({Columns}); INSERT INTO s VALUES {R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00")}; " +
+             $"COPY s TO '{Path.Combine(oldInstall, "archive", "202610_query_store_stats.parquet").Replace("\\", "/")}' (FORMAT PARQUET)");
+
+        var result = await new DataImportService(_duckDb, _archive).RunImportAsync(oldInstall, _ => Task.FromResult(false));
+
+        Assert.Equal(1, result.FilesImported);
+        var source = Assert.Single(QueryStoreDerivedFiles.SourceFiles(_archive));
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(source)!], FolderFiles());
+    }
+
     private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>
         (info.FilesRead, info.FilesTotal, info.LeftoverTmp, info.LeftoverSwap, info.LeftoverReplaced, info.Tables.Count);
 
