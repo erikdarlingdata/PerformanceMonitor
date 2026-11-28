@@ -18,7 +18,33 @@ namespace PerformanceMonitorLite.Analysis;
 /// </summary>
 public partial class DuckDbFactCollector
 {
-    internal static readonly string PlanRegressionCostSql = @"
+    internal static readonly string PlanRegressionCostSql = BuildPlanRegressionCostSql(pair: false);
+
+    /// <summary>
+    /// The cost statement for two windows in one scan (#9994): the same steps as <see cref="PlanRegressionCostSql"/> with the window a row
+    /// belongs to (<c>win</c>, 0 or 1) in every grouping, partition and join key, so each window's rows are the rows its own statement
+    /// returns. $2 and $3 bound the scan to the two windows together (the earlier <c>last_execution_time</c> start, the later
+    /// <c>collection_time</c> end), $4 and $5 are window 0's start and end, $6 and $7 window 1's. Each interval keeps one newest row per
+    /// window from the same pass over the rows, and each window keeps its own first <see cref="PlanRegressionCandidateLimit"/> rows.
+    /// The last column is <c>win</c>.
+    /// </summary>
+    internal static readonly string PlanRegressionCostPairSql = BuildPlanRegressionCostSql(pair: true);
+
+    /// <summary>A row's test for window 0 of <see cref="PlanRegressionCostPairSql"/>.</summary>
+    private const string PairFirstWindowSql = "last_execution_time >= $4 AND collection_time <= $5";
+
+    /// <summary>A row's test for window 1 of <see cref="PlanRegressionCostPairSql"/>.</summary>
+    private const string PairSecondWindowSql = "last_execution_time >= $6 AND collection_time <= $7";
+
+    /// <summary>
+    /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
+    /// needs and nothing else, so the two cannot drift apart: the per-window tests in the first two steps and <c>win</c> in every key after.
+    /// </summary>
+    private static string BuildPlanRegressionCostSql(bool pair)
+    {
+        string Pair(string text) => pair ? text : "";
+        const string order = PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + ", c.database_name, c.query_id, c.replica_role";
+        return @"
 -- #9681: a query yields a regression row only when its rows hold two distinct non-NULL plan hashes, because `compared` needs
 -- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
 -- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
@@ -34,7 +60,11 @@ WITH multi_plan AS
     /*SEC*/
     /*DB*/
     GROUP BY database_name, query_id, replica_role
-    HAVING min(query_plan_hash) <> max(query_plan_hash)
+    HAVING " + (pair
+            /* A query with two plans in either window keeps its rows. In the window where it has one, it yields no row, as in that window's own statement. */
+            ? "min(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairFirstWindowSql + @")
+        OR min(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ")"
+            : "min(query_plan_hash) <> max(query_plan_hash)") + @"
 ),
 deduped AS
 (
@@ -61,7 +91,8 @@ deduped AS
         database_name,
         query_id,
         plan_id,
-        replica_role,
+        replica_role," + Pair(@"
+        win,") + @"
         w.query_plan_hash AS query_plan_hash,
         w.execution_count AS execution_count,
         w.avg_cpu_time_us AS avg_cpu_time_us,
@@ -74,13 +105,20 @@ deduped AS
         -- #9195: the row's key, carried so the candidates' text is read by it after the gates (`texts` below).
         w.collection_id AS collection_id
     FROM
-    (
+    (" + Pair(@"
+        -- #9994: one row per interval and window that holds a row of it. The aggregate below reads the rows once and keeps each window's newest.
+        SELECT g.database_name, g.query_id, g.plan_id, g.replica_role, v.win AS win, CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END AS w
+        FROM
+        (") + @"
         SELECT
             database_name,
             query_id,
             plan_id,
             replica_role,
-            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + @") AS w
+            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ")" + (pair
+            ? " FILTER (WHERE " + PairFirstWindowSql + @") AS w,
+            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ") FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
+            : " AS w") + @"
         FROM v_query_store_stats AS q
         SEMI JOIN multi_plan AS m
             ON  m.database_name = q.database_name
@@ -95,7 +133,10 @@ deduped AS
         /*SEC*/
         -- #9353: one database at a time when the pass reads its databases in turn. The marker is gone from the statement otherwise.
         /*DB*/
-        GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
+        GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time" + Pair(@"
+        ) AS g
+        CROSS JOIN (VALUES (0), (1)) AS v(win)
+        WHERE CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END IS NOT NULL") + @"
     )
 ),
 plan_agg AS
@@ -108,7 +149,8 @@ plan_agg AS
         database_name,
         query_id,
         plan_id,
-        replica_role,
+        replica_role," + Pair(@"
+        win,") + @"
         any_value(query_plan_hash) AS query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
@@ -124,7 +166,7 @@ plan_agg AS
              ELSE SUM(avg_rowcount * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0)
         END AS rows_per_exec
     FROM deduped
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role
 ),
 plan_dedup AS
 (
@@ -133,7 +175,8 @@ plan_dedup AS
     SELECT
         database_name,
         query_id,
-        replica_role,
+        replica_role," + Pair(@"
+        win,") + @"
         query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
@@ -155,7 +198,7 @@ plan_dedup AS
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
     FROM plan_agg
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    GROUP BY " + Pair("win, ") + @"database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS
@@ -164,8 +207,8 @@ ranked AS
     -- this replica has run, never a cross-replica comparison of two different workloads.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -176,7 +219,8 @@ compared AS
     -- match nothing and silently disable plan-regression detection for the overwhelming majority of
     -- installs. The NULL-safe operator groups those rows the same way the PARTITION BYs above do.
     SELECT
-        l.query_id,
+        l.query_id," + Pair(@"
+        l.win AS win,") + @"
         -- #9195: the latest plan's group, so the statement text is read from that group's rows, as it was when it rode through the steps above.
         l.replica_role AS replica_role,
         l.query_plan_hash AS latest_plan_hash,
@@ -222,7 +266,8 @@ compared AS
     JOIN ranked AS b
       ON  b.database_name = l.database_name
       AND b.query_id = l.query_id
-      AND b.replica_role IS NOT DISTINCT FROM l.replica_role
+      AND b.replica_role IS NOT DISTINCT FROM l.replica_role" + Pair(@"
+      AND b.win = l.win") + @"
       AND b.cheapness = 1
     WHERE l.recency = 1
     AND   l.query_plan_hash <> b.query_plan_hash
@@ -280,7 +325,9 @@ SELECT
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
     c.lost_cpu_us,
     -- #9353: appended, the last part of that order's unique key (below).
-    c.replica_role
+    c.replica_role" + Pair(@",
+    -- #9994: appended, the window the row belongs to.
+    c.win") + @"
 FROM candidates AS c
 LEFT JOIN texts AS t
   ON  t.collection_id = c.text_collection_id
@@ -290,11 +337,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 -- #7417: by the CPU the regression lost, the factor second. The first row leads the card and its force statement.
 -- #9353: then the row's own key, so two rows that tie on both come out in the same order every time, and a read that took the
 -- databases one at a time (PlanRegressionRankKey) can put its rows in exactly this order. One row per (database, query, replica).
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", c.database_name, c.query_id, c.replica_role
--- #5630: more rows than the fact keeps. The C# side drops the rows the shared input rule rules out and keeps
+-- #5630: more rows than the fact keeps (the limit). The C# side drops the rows the shared input rule rules out and keeps
 -- the first MaxPlanRegressionOffenders (20) of what is left, so a dropped row does not leave the fact one
 -- offender short.
-LIMIT 100";
+" + (pair
+            /* The limit counts inside a window, so each window keeps the rows its own statement keeps. */
+            ? "QUALIFY ROW_NUMBER() OVER (PARTITION BY c.win ORDER BY " + order + ") <= 100\nORDER BY c.win, " + order
+            : "ORDER BY " + order + "\nLIMIT 100");
+    }
 
 
     /// <summary>
@@ -328,25 +378,64 @@ LIMIT 100";
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
-            var candidate = new PlanRegressionCandidate(
-                QueryId: reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0)),
-                LatestCpu: reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
-                LatestIsForced: (!reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3))) ? 1 : 0,
-                ForceFailureCount: reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4)),
-                BestCpu: reader.IsDBNull(5) ? 0.0 : Convert.ToDouble(reader.GetValue(5)),
-                RegressionFactor: reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
-                DatabaseName: reader.GetString(8),
-                BestLastExec: reader.IsDBNull(9) ? null : Convert.ToDateTime(reader.GetValue(9)),
-                QueryText: reader.IsDBNull(10) ? null : reader.GetString(10),
-                LatestPlanId: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
-                BestPlanId: reader.IsDBNull(12) ? null : ToInt64(reader.GetValue(12)),
-                LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
-                BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)));
-            /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
-            var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
-            candidates.Add(new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null));
+            candidates.Add(ReadRankedRow(reader));
         }
         return candidates;
+    }
+
+    /// <summary>One row of the cost statement, in the column order both the one-window and the two-window statement return.</summary>
+    private static RankedPlanRegression ReadRankedRow(System.Data.Common.DbDataReader reader)
+    {
+        var candidate = new PlanRegressionCandidate(
+            QueryId: reader.IsDBNull(0) ? 0L : ToInt64(reader.GetValue(0)),
+            LatestCpu: reader.IsDBNull(1) ? 0.0 : Convert.ToDouble(reader.GetValue(1)),
+            LatestIsForced: (!reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3))) ? 1 : 0,
+            ForceFailureCount: reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4)),
+            BestCpu: reader.IsDBNull(5) ? 0.0 : Convert.ToDouble(reader.GetValue(5)),
+            RegressionFactor: reader.IsDBNull(7) ? 0.0 : Convert.ToDouble(reader.GetValue(7)),
+            DatabaseName: reader.GetString(8),
+            BestLastExec: reader.IsDBNull(9) ? null : Convert.ToDateTime(reader.GetValue(9)),
+            QueryText: reader.IsDBNull(10) ? null : reader.GetString(10),
+            LatestPlanId: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
+            BestPlanId: reader.IsDBNull(12) ? null : ToInt64(reader.GetValue(12)),
+            LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
+            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)));
+        /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
+        var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
+        return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);
+    }
+
+    /// <summary>A row of the two-window statement: the window it belongs to (0 the first, 1 the second) and the row.</summary>
+    internal readonly record struct WindowedPlanRegression(int Window, RankedPlanRegression Row);
+
+    /// <summary>
+    /// Runs <see cref="PlanRegressionCostPairSql"/> on the caller's open connection (#9994): one scan of <paramref name="both"/>, the two
+    /// windows together, that returns the rows of <paramref name="first"/> and of <paramref name="second"/>, each marked with its window.
+    /// The two windows share <paramref name="context"/>'s server and secondary-replica scope.
+    /// </summary>
+    internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
+        PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second)
+    {
+        var rows = new List<WindowedPlanRegression>();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = PlanRegressionCostPairSql;
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
+        cmd.Parameters.Add(new DuckDBParameter { Value = first.ScanStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = first.ScanEnd });
+        cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanStart });
+        cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
+        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
+        using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
+        var windowColumn = reader.FieldCount - 1;
+        while (await reader.ReadAsync(context.CancellationToken))
+        {
+            rows.Add(new WindowedPlanRegression(Convert.ToInt32(reader.GetValue(windowColumn)), ReadRankedRow(reader)));
+        }
+        return rows;
     }
 
     /// <summary>A cost statement row with the two things its order needs besides the candidate's own fields.</summary>
@@ -560,8 +649,7 @@ LIMIT 100";
     {
         var cap = PlanRegressionCostCapForTests ?? PlanRegressionCostCap;
         var scan = window ?? await ResolvePlanRegressionCostWindowAsync(context);
-        var secondaries = context.SecondaryReplicaDatabases is { Count: > 0 } set ? string.Join('\u001f', set.OrderBy(d => d, StringComparer.Ordinal)) : "";
-        var key = new PlanRegressionCostKeep.Key(context.ServerId, scan.ScanStart, scan.ScanEnd, secondaries);
+        var key = CostKeepKey(context, scan);
         var keep = CostKeep;
         var ranked = keep.TryGet(key);
 
@@ -583,6 +671,70 @@ LIMIT 100";
         var ordered = InRankOrder(ranked, r => r.Key).ToList();
         time.LeftOut = Math.Max(0, ordered.Count - cap);
         return (ordered.Take(cap).Select(r => r.Candidate).ToList(), time);
+    }
+
+    /// <summary>What keys the keep for a cost read of <paramref name="context"/> over <paramref name="scan"/>.</summary>
+    private static PlanRegressionCostKeep.Key CostKeepKey(AnalysisContext context, PlanRegressionCostWindow scan)
+    {
+        var secondaries = context.SecondaryReplicaDatabases is { Count: > 0 } set ? string.Join('\u001f', set.OrderBy(d => d, StringComparer.Ordinal)) : "";
+        return new PlanRegressionCostKeep.Key(context.ServerId, scan.ScanStart, scan.ScanEnd, secondaries);
+    }
+
+    /// <summary>
+    /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so
+    /// the two fact passes that follow (a compare's baseline and comparison) are answered from the keep and the archive is read once, not
+    /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>).
+    /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
+    /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
+    /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
+    /// </summary>
+    internal async Task<bool> ReadPlanRegressionCostForBothAsync(AnalysisContext first, AnalysisContext second)
+    {
+        try
+        {
+            var readStarted = Stopwatch.GetTimestamp();
+            var firstScan = await ResolvePlanRegressionCostWindowAsync(first);
+            var secondScan = await ResolvePlanRegressionCostWindowAsync(second);
+            var firstKey = CostKeepKey(first, firstScan);
+            var secondKey = CostKeepKey(second, secondScan);
+            if (first.ServerId != second.ServerId || firstKey.Secondaries != secondKey.Secondaries || firstKey == secondKey) return false;
+
+            var keep = CostKeep;
+            if (keep.Holds(firstKey) || keep.Holds(secondKey)) return false;
+
+            var both = new PlanRegressionCostWindow(
+                firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
+                firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+
+            Interlocked.Increment(ref _planRegressionCostStatementRuns);
+            var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+                _duckDb, first, plan,
+                (connection, databases) => ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan),
+                AfterPlanRegressionDatabaseReadForTests, holdTarget: PlanRegressionHoldTargetForTests, window: both);
+            var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
+            var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
+            keep.Store(firstKey, firstRows, secondKey, secondRows);
+
+            var total = Stopwatch.GetElapsedTime(readStarted);
+            if (total > ReadLockWaitTally.SlowReadThreshold)
+            {
+                static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+                AppLogger.Info("DuckDbFactCollector",
+                    string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan, " +
+                        $"statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
+                        $"longest single read lock hold {Ms(time.Held)} ms"));
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
+        {
+            /* record: false logs the failure without marking the family unread: each window's own read still runs. */
+            ReportCollectionFailure(ex, first, record: false);
+            return false;
+        }
     }
 
     /// <summary>

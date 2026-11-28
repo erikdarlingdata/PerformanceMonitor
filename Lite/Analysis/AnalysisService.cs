@@ -181,6 +181,15 @@ public class AnalysisService
     private DateTime UtcNow => UtcNowForTests?.Invoke() ?? DateTime.UtcNow;
 
     /// <summary>
+    /// A test seam: false makes <see cref="ComparePeriodsAsync"/> read each window's plan regression cost rows with that window's own
+    /// statement, the reference a test compares the one-scan read against (#9994). True in production.
+    /// </summary>
+    internal bool PairsCompareCostReads { get; init; } = true;
+
+    /// <summary>A test seam: how many times this service's collector ran the plan regression cost statement (#9994).</summary>
+    internal int PlanRegressionCostStatementRunsForTests => _collector.PlanRegressionCostStatementRunsForTests;
+
+    /// <summary>
     /// Runs the full analysis pipeline for a server.
     /// Default time range is the last 4 hours.
     /// </summary>
@@ -824,6 +833,9 @@ public class AnalysisService
             /* The windows are read one after the other. Starting both before awaiting either would buy nothing here:
                DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), and a store
                read that never yields cannot overlap another. */
+            /* #9994: the plan regression cost statement scans the archive for 14 days before each window, and the two windows' scans
+               are nearly the same rows. One scan reads both windows' rows into the keep, and each fact pass below takes its own from it. */
+            if (PairsCompareCostReads) await _collector.ReadPlanRegressionCostForBothAsync(baselineContext, comparisonContext);
             var baselineFacts = await _collector.CollectFactsAsync(baselineContext);
             var comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
             if (interactive) ReportSlowComparisonRead(serverName, serverId, System.Diagnostics.Stopwatch.GetElapsedTime(readStarted), lockWaits, allowance);
