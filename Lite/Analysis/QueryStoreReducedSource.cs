@@ -31,8 +31,7 @@ namespace PerformanceMonitorLite.Analysis;
 /// files' of the archive), plus the raw rows of the straddling intervals. All of them are real rows, so the statement's own filter and its
 /// newest-row aggregate give the answer the full read gives, and a row held twice is harmless (the aggregate is a max).</para>
 ///
-/// <para>A store that is not ready, or whose <c>query_store_stats</c> write path bypasses the pending table (no digest columns, see
-/// <see cref="TextDimensionWriter.WritePlan.Plain"/>), reads its hot part raw. An archive file with no derived file that matches its
+/// <para>A store that is not ready reads its hot part raw. An archive file with no derived file that matches its
 /// current length and write time is read raw. Both cost time, never rows.</para>
 /// </summary>
 internal sealed class QueryStoreReducedSource
@@ -197,21 +196,12 @@ internal sealed class QueryStoreReducedSource
         return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling);
     }
 
-    /// <summary>
-    /// True when the newest table plus the pending rows hold the newest row of every hot interval: the state row says ready, and the
-    /// collector's write path for the table goes through the pending append (<see cref="TextDimensionWriter.WritePlan.Plain"/> bypasses
-    /// it, so a store whose digest columns failed to add leaves the table behind and reads the raw rows).
-    /// </summary>
+    /// <summary>True when the state row says the newest table plus the pending rows hold the newest row of every hot interval.</summary>
     private static async Task<bool> IsReadyAsync(DuckDBConnection connection, CancellationToken cancellationToken)
     {
-        using (var cmd = connection.CreateCommand())
-        {
-            cmd.CommandText = $"SELECT coalesce(bool_or(ready), false) FROM {QueryStoreIntervalNewestSql.StateTable}";
-            var state = await cmd.ExecuteScalarAsync(cancellationToken);
-            if (state is not bool ready || !ready) return false;
-        }
-
-        return TextDimensionWriter.PlanFor(connection, "query_store_stats") != TextDimensionWriter.WritePlan.Plain;
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT coalesce(bool_or(ready), false) FROM {QueryStoreIntervalNewestSql.StateTable}";
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static string Slashed(string path) => path.Replace('\\', '/');

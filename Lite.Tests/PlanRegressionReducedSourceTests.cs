@@ -477,46 +477,6 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
     }
 
     [Fact]
-    public async Task AStoreWithoutItsDigestColumns_WritesPastThePendingTable_AndIsReadRaw()
-    {
-        var store = await NewStoreAsync();
-        var rows = new List<Row>();
-        SeedBase(rows);
-        Publish(store, rows);
-        await RefreshAsync(store);
-
-        /* The digest columns failed to add at start: the table has none, and the collector's plain write never reaches the pending
-           table. A snapshot written after the newest table was built is in no newest table. */
-        var digests = LiteTextDimensions.For(Table).Select(d => d.DigestColumn).Distinct().ToList();
-        var drops = new List<string>();
-        using (var connection = store.CreateConnection())
-        {
-            connection.Open();
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = $"SELECT 'DROP VIEW IF EXISTS ' || view_name FROM duckdb_views() WHERE NOT internal AND sql LIKE '%{Table}%' " +
-                              $"UNION ALL SELECT 'DROP INDEX IF EXISTS ' || index_name FROM duckdb_indexes() WHERE table_name = '{Table}'";
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read()) drops.Add(reader.GetString(0));
-        }
-
-        drops.AddRange(digests.Select(c => $"ALTER TABLE {Table} DROP COLUMN {c}"));
-        Execute(store, drops.ToArray());
-        var late = Snapshot(2, 12, Recent.AddMinutes(40), Recent.AddMinutes(10), 900_000);
-        Execute(store,
-            $@"INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
-     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash,
-     is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, replica_role, avg_rowcount)
-VALUES ({late.Id}, {Ts(late.CollectionTime)}, {ServerId}, 'SRV', 'Db1', 2, {late.PlanId}, 'Regular', {Ts(Now.AddDays(-20))}, {Ts(late.LastExecution)},
-     'SELECT 1', '0xH', 60, {late.Cpu}, {late.Cpu + 20_000}, '{late.Hash}', false, 0, {late.Interval}, {Ts(late.LastExecution)}, NULL, 10)");
-        await store.CreateArchiveViewsAsync();
-
-        /* The hot-only plan would read the vh_ view this store no longer has, so both reads take the v_ view (the table alone here). */
-        var viewPlan = new ArchiveReadPlan(store, store.ArchiveViewGeneration, []);
-        var (full, reduced) = await ReadSingleAsync(store, batched: false, viewPlan);
-        AssertSame(full, reduced, 4);
-    }
-
-    [Fact]
     public async Task AReadPlannedBeforeAReset_ReadsTheArchiveTheResetCreated()
     {
         var store = await NewStoreAsync();
