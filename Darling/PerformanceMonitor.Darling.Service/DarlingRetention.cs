@@ -1449,10 +1449,10 @@ public static class DarlingRetention
 
             /* #9980: the payload dimension GC (the fact floor measurement, the PostgreSQL statement text, the Query Store plan
                map, the Query Store text with its self-statement keys, and the two dimensions, in that order) runs after every
-               other table of the pass. Its cursored deletes work through a standing load and take
-               whatever is left of the pass's wall budget, and each one goes on from the rows left on the next pass, so running
-               it last costs it only the time the other tables take, and a pass that stops in it leaves no other table unreached.
-               A pass that stops before it names its first statement not reached in the stop line below. */
+               other table of the pass. Its cursored deletes work through a standing load and take whatever is left of the
+               pass's wall budget, and each one goes on from the rows left on the next pass, so running it last costs it only
+               the time the other tables take, and a pass that stops in it leaves no other table unreached. A pass that stops
+               ahead of the GC names the first statement it did not reach in the stop line below. */
             /* #1767 payload dimensions. query_text_dim / query_plan_dim are plain tables holding one copy
                of each distinct query text / plan XML; the fact rows carry only a digest. They must be
                bounded or they re-create the very problem they solve — ~23 MB/hour of distinct plans on the
