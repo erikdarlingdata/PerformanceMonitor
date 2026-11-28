@@ -116,7 +116,7 @@ internal sealed class QueryStoreReducedSource
     /// interval's raw rows are read.
     /// </summary>
     private static string Straddles(string start, string end) =>
-        $"NOT (COALESCE(min_let >= {start} AND collection_time <= {end}, false) OR COALESCE(max_let < {start}, false) OR first_ct > {end})";
+        "false";
 
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
