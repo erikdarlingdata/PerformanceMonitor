@@ -233,17 +233,27 @@ internal sealed class QueryStoreReducedSource
     internal string Apply(DuckDBCommand cmd, string sql)
     {
         var branches = new List<string>();
+        /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
+        var needsHotStraddle = _ready;
+        var needsFileStraddle = !_hotOnly && _rawStraddling.Count > 0;
         var windows = new List<(string Start, string End, string? Lowest)>();
         for (var w = 0; w < _windows.Count; w++)
         {
+            var hotRaw = needsHotStraddle && _lowestFirst[w] is not null;
+            if (!hotRaw && !needsFileStraddle)
+            {
+                windows.Add(("", "", null));
+                continue;
+            }
+
             cmd.Parameters.Add(new DuckDBParameter { Value = _windows[w].Start });
             var start = "$" + cmd.Parameters.Count;
             cmd.Parameters.Add(new DuckDBParameter { Value = _windows[w].End });
             var end = "$" + cmd.Parameters.Count;
             string? lowest = null;
-            if (_lowestFirst[w] is DateTime first)
+            if (hotRaw)
             {
-                cmd.Parameters.Add(new DuckDBParameter { Value = first });
+                cmd.Parameters.Add(new DuckDBParameter { Value = _lowestFirst[w]!.Value });
                 lowest = "$" + cmd.Parameters.Count;
             }
 
