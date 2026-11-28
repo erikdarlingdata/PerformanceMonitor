@@ -156,8 +156,9 @@ public sealed class ViewerQueryTrendsSqlTests
 /// <summary>
 /// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that both
 /// dialect swaps landed for EVERY metric: <c>time_bucket</c> is gone (replaced by <c>date_bin</c> with an
-/// explicit epoch origin) and <c>ARG_MAX</c> is gone (replaced by a <c>ROW_NUMBER … rn = 1</c> top-1
-/// window; the per-cell distinct count is proved by behaviour in the live test).
+/// explicit epoch origin) and <c>ARG_MAX</c> is gone (replaced by a <c>MAX</c> over a byte array led by the
+/// execution count, #9993; the cells, the per-cell distinct count and the top row are proved by behaviour in
+/// the live tests, <see cref="ViewerQueryHeatmapOracleLiveTests"/> against the row-number form).
 /// </summary>
 public sealed class ViewerQueryHeatmapSqlTests
 {
@@ -179,15 +180,19 @@ public sealed class ViewerQueryHeatmapSqlTests
     }
 
     [Fact]
-    public void HeatmapSql_RewritesArgMaxToTop1Window_ForEveryMetric()
+    public void HeatmapSql_RewritesArgMaxToAMaxOverTheRowsBytes_WithNoWindow_ForEveryMetric()
     {
         foreach (var metric in AllMetrics)
         {
             var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
             Assert.DoesNotContain("ARG_MAX", sql, StringComparison.Ordinal); /* DuckDB-only */
-            /* Hottest query per cell = the max-delta_execution_count row, taken by a top-1 window. */
-            Assert.Contains("ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC) AS rn", sql, StringComparison.Ordinal);
-            Assert.Contains("WHERE rn = 1", sql, StringComparison.Ordinal);
+            /* Hottest query per cell = the max-delta_execution_count row: the count's bytes lead the array the MAX compares. */
+            Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), ", sql, StringComparison.Ordinal);
+            Assert.Contains("GROUP BY time_bin, bucket_index, query_hash", sql, StringComparison.Ordinal);
+            Assert.Contains("COUNT(*) AS query_count", sql, StringComparison.Ordinal);
+            /* #9993: no window function, so nothing in the statement asks for the window's rows in order. */
+            Assert.DoesNotContain(" OVER ", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
         }
     }
 
@@ -197,7 +202,7 @@ public sealed class ViewerQueryHeatmapSqlTests
         var sql = ViewerDataService.BuildQueryHeatmapSql(HeatmapMetric.Duration);
         /* #4233: base reads the fact table directly, not v_query_stats (#1767) - no row in the window
            pays for the query_text_dim join or a preview truncation it will never be shown. The preview
-           is resolved only for the rn = 1 row of each cell: inline query_text when the row predates
+           is resolved only for the top row of each cell: inline query_text when the row predates
            #1767, the query_text_dim lookup when it does not (post-#1767 rows leave the inline column
            NULL), truncated last - the same resolution v_query_stats performs, just not for every row. */
         Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
