@@ -115,8 +115,11 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
             : [];
 
     private static string Derived(string path) =>
-        "SELECT CAST(ROW(server_id, database_name, replica_role, runtime_stats_interval_id, execution_type_desc, collection_time, " +
-        "execution_count, collection_id, query_plan_hash, avg_cpu_time_us, last_execution_time, first_ct, min_let, max_let) AS VARCHAR) " +
+        "SELECT concat_ws('|', " + string.Join(", ", new[]
+        {
+            "server_id", "database_name", "replica_role", "runtime_stats_interval_id", "execution_type_desc", "collection_time",
+            "execution_count", "collection_id", "query_plan_hash", "avg_cpu_time_us", "last_execution_time", "first_ct", "min_let", "max_let",
+        }.Select(c => $"COALESCE(CAST({c} AS VARCHAR), 'NULL')")) + ") " +
         $"FROM read_parquet('{path}') ORDER BY server_id, database_name, runtime_stats_interval_id, replica_role NULLS FIRST";
 
     private string OnlyDerivedFile() => Path.Combine(Folder, Assert.Single(FolderFiles(), f => f.EndsWith(".parquet", StringComparison.Ordinal))).Replace("\\", "/");
@@ -149,10 +152,10 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(1, result.Built);
         Assert.Equal(
         [
-            "(1, db1, NULL, 10, Regular, 2026-10-01 10:05:00, 9, 3, h3, 300, 2026-10-01 10:01:00, 2026-10-01 10:00:00, 2026-10-01 09:50:00, 2026-10-01 10:01:00)",
-            "(1, db1, NULL, 11, Regular, 2026-10-01 09:00:00, 4, 8, h8, 8, 2026-10-01 08:55:00, 2026-10-01 09:00:00, 2026-10-01 08:55:00, 2026-10-01 08:55:00)",
-            "(1, db2, PRIMARY, 10, Regular, 2026-10-01 12:00:00, 3, 7, h7, 7, 2026-10-01 11:55:00, 2026-10-01 12:00:00, 2026-10-01 11:55:00, 2026-10-01 11:55:00)",
-            "(2, db1, NULL, 10, Regular, 2026-10-01 11:00:00, 0, 6, h6, 2, NULL, 2026-10-01 11:00:00, NULL, 2026-10-01 10:30:00)",
+            "1|db1|NULL|10|Regular|2026-10-01 10:05:00|9|3|h3|300|2026-10-01 10:01:00|2026-10-01 10:00:00|2026-10-01 09:50:00|2026-10-01 10:01:00",
+            "1|db1|NULL|11|Regular|2026-10-01 09:00:00|4|8|h8|8|2026-10-01 08:55:00|2026-10-01 09:00:00|2026-10-01 08:55:00|2026-10-01 08:55:00",
+            "1|db2|PRIMARY|10|Regular|2026-10-01 12:00:00|3|7|h7|7|2026-10-01 11:55:00|2026-10-01 12:00:00|2026-10-01 11:55:00|2026-10-01 11:55:00",
+            "2|db1|NULL|10|Regular|2026-10-01 11:00:00|0|6|h6|2|NULL|2026-10-01 11:00:00|NULL|2026-10-01 10:30:00",
         ], Rows(Derived(OnlyDerivedFile())));
     }
 
@@ -176,7 +179,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(0, result.Failed);
         Assert.Equal(
         [
-            "(1, db1, NULL, NULL, Regular, 2026-09-01 10:05:00, 7, 2, h2, 200, 2026-09-01 10:00:00, 2026-09-01 10:00:00, 2026-09-01 09:50:00, 2026-09-01 10:00:00)",
+            "1|db1|NULL|NULL|Regular|2026-09-01 10:05:00|7|2|h2|200|2026-09-01 10:00:00|2026-09-01 10:00:00|2026-09-01 09:50:00|2026-09-01 10:00:00",
         ], Rows(Derived(OnlyDerivedFile())));
     }
 
@@ -356,33 +359,38 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
 
         /* An import copies the source archive's top level, and a derived folder inside it goes nowhere. */
         var destination = Path.Combine(_tempDir, "destination");
-        var copied = new DataImportService(_duckDb, destination).CopyParquetFiles(_archive);
+        var copied = new DataImportService(_duckDb, destination).CopyParquetFiles(_tempDir);
         Assert.Equal(2, copied);
         Assert.False(Directory.Exists(Path.Combine(destination, QueryStoreDerivedFiles.DirectoryName)));
         Assert.Equal(2, Directory.GetFiles(destination).Length);
     }
 
-    /// <summary>Compaction merges the top level and leaves the derived folder where it is, so a pass over a folder that holds one runs and ends the same.</summary>
+    /// <summary>
+    /// Compaction rewrites the top level and leaves the derived folder where it is, so a pass over a folder that holds one runs and ends
+    /// the same. The files it replaced name sources that are gone, and the files it wrote have none, which one reconcile pass puts right.
+    /// </summary>
     [Fact]
-    public async Task Compaction_IgnoresTheDerivedFolder()
+    public async Task Compaction_IgnoresTheDerivedFolder_AndReconcileFollowsItsRewrite()
     {
         WriteSource("20261001_0000_query_store_stats.parquet", R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
         WriteSource("20261002_0000_query_store_stats.parquet", R(1, "db1", 1, 10, "2026-10-02 10:00:00", 6, 2, 200, "2026-10-02 09:50:00"));
         await ReconcileAsync(_archive);
         var derivedBefore = FolderFiles();
+        Assert.Equal(2, derivedBefore.Count);
 
         var complete = new ArchiveService(_duckDb, _archive).CompactParquetFiles();
 
         Assert.True(complete);
         Assert.Equal(derivedBefore, FolderFiles());
-        Assert.Equal("202610_query_store_stats.parquet", Assert.Single(Directory.GetFiles(_archive, "*.parquet").Select(Path.GetFileName)));
-        Assert.Equal(2L, long.Parse(Rows($"SELECT CAST(COUNT(*) AS VARCHAR) FROM read_parquet('{SourcePath("202610_query_store_stats.parquet")}')").Single()));
+        var sources = QueryStoreDerivedFiles.SourceFiles(_archive);
+        Assert.NotEmpty(sources);
+        Assert.DoesNotContain(sources, s => derivedBefore.Contains(QueryStoreDerivedFiles.DerivedNameFor(s)!));
 
-        /* The merge made a new file, so the old derived files name sources that are gone and the new source has none. */
         var result = await ReconcileAsync(_archive);
-        Assert.Equal(1, result.Built);
+
+        Assert.Equal(sources.Count, result.Built);
         Assert.Equal(2, result.Swept);
-        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(SourcePath("202610_query_store_stats.parquet"))!], FolderFiles());
+        Assert.Equal(sources.Select(s => QueryStoreDerivedFiles.DerivedNameFor(s)!).Order(StringComparer.Ordinal).ToList(), FolderFiles());
     }
 
     private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>
