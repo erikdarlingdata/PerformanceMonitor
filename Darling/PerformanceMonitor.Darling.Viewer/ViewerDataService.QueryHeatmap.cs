@@ -83,24 +83,39 @@ public sealed partial class ViewerDataService
     ///       date_bin needs an explicit origin; the Unix epoch aligns 5-minute bins to :00/:05/:10…,
     ///       matching time_bucket's default epoch alignment (both stride evenly into the hour).
     ///   (2) DuckDB <c>ARG_MAX(query_hash, delta_execution_count)</c> (the hottest query per cell) has
-    ///       no Postgres equivalent, so it becomes a window: <c>ROW_NUMBER() OVER (PARTITION BY the
-    ///       cell ORDER BY delta_execution_count DESC)</c> filtered to rn = 1, with the cell's
-    ///       <c>COUNT(*) OVER</c> the same partition carried alongside so one pass yields both the
-    ///       count and the top row. Ties resolve arbitrarily, exactly as ARG_MAX did.
+    ///       no Postgres equivalent, so the most-executed row of a group is a <c>MAX</c> over a byte
+    ///       array the row builds: <c>int8send(delta_execution_count)</c> first (big-endian, and the
+    ///       <c>delta_execution_count &gt; 0</c> filter keeps it positive, so the bytes order as the
+    ///       count does), then the row's hash, inline text and text digest, which ride along and
+    ///       come back out of the largest array. Among rows tied on the count, the later bytes decide,
+    ///       and PostgreSQL sorts a NULL element above any value, so a NULL-hash row that ties a named
+    ///       hash wins the cell. The answer is one of the tied rows, which is all ARG_MAX promised.
     /// The magnitude CASE, the <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters,
     /// and the $1/$2/$3 placeholders are Lite's verbatim.
     ///
-    /// <para>#4233: the 120-character preview is resolved for the <c>rn = 1</c> row of each cell only,
-    /// not every row in the window. <c>base</c> reads <c>query_stats</c> directly rather than
+    /// <para>#9993: the read has two aggregates and no window function. The chart draws the whole
+    /// window with no cap, so a long range on a busy server is millions of rows, and a row number
+    /// per cell walks all of them three times after sorting them by cell, hash and execution count.
+    /// <c>per_hash</c> groups the rows by cell and <c>query_hash</c> (a NULL hash is one group, #7881)
+    /// and keeps each group's most-executed row. <c>cells</c> groups those by cell: the group count
+    /// is the cell's distinct queries, and the largest array is the cell's most-executed row. A group
+    /// needs its rows together and in no order within it, so the planner is free to hash it or to
+    /// sort each chunk on the group key alone. <c>max(anyarray)</c> is in every supported PostgreSQL
+    /// version (see <see cref="ByteaMaxSql"/>), keeps one value per group and has a combine step, so
+    /// each chunk is aggregated on its own and the chunks' results are merged. The hash is grouped
+    /// under the <c>C</c> collation, so a sort of it compares bytes whatever locale the database
+    /// has. Two hashes are equal only when their bytes are, in either collation, so the groups are
+    /// the same. The MCP reader's copy (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>)
+    /// answers the same cells with a row number per cell, which suits a read that is capped to its
+    /// newest bins.</para>
+    ///
+    /// <para>#4233: the 120-character preview is resolved for the top row of each cell only, not
+    /// every row in the window. <c>base</c> reads <c>query_stats</c> directly rather than
     /// <c>v_query_stats</c> (#1767's payload-resolving view), so no row pays for the
-    /// <c>query_text_dim</c> join or a truncation it will never be shown — the raw inline
-    /// <c>query_text</c> (populated only on pre-#1767 rows) and the digest ride the window sorts in
-    /// its place, which is narrower on almost every row since a post-#1767 row's inline column is
-    /// NULL. The outer <c>WHERE rn = 1</c> filters before the SELECT list runs, so
-    /// <c>LEFT(COALESCE(query_text, (SELECT … FROM query_text_dim …)), 120)</c> — the same resolution
-    /// <c>v_query_stats</c> would have performed — executes only for the one row per cell the caller
-    /// sees. Measured on a seeded 24-hour, ~180k-row window: see the PR for before/after
-    /// EXPLAIN (ANALYZE, BUFFERS).</para>
+    /// <c>query_text_dim</c> join. The inline <c>query_text</c> (populated only on pre-#1767 rows,
+    /// NULL on the rest) is cut to the preview width as it enters the array, and the digest rides
+    /// beside it, so <c>LEFT(COALESCE(query_text, (SELECT … FROM query_text_dim …)), 120)</c>, the
+    /// same resolution <c>v_query_stats</c> performs, runs once per cell.</para>
     /// </summary>
     public static string BuildQueryHeatmapSql(HeatmapMetric metric)
     {
@@ -140,31 +155,38 @@ public sealed partial class ViewerDataService
                     delta_execution_count
                 FROM base
             ),
-            hashed AS (
+            per_hash AS (
+                /* One row per query_hash in a cell, a NULL hash one group (#7881), with that hash's most-executed row: the count's bytes
+                   lead the array, so the largest array is the row with the most executions, and its hash, inline text (cut to the preview
+                   width) and text digest come out of it. The hash groups under the C collation: the same groups as under the database's
+                   own, and a sort of the group key compares bytes. */
                 SELECT
                     time_bin,
                     bucket_index,
-                    query_hash,
-                    query_text,
-                    query_text_digest,
-                    delta_execution_count,
-                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index, query_hash ORDER BY delta_execution_count DESC) AS hash_rn
+                    MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]) AS top_row
                 FROM binned
+                GROUP BY time_bin, bucket_index, query_hash COLLATE "C"
+            ),
+            cells AS (
+                /* #7881: query_count is DISTINCT query_hash in the cell, not the sample rows (one per collection x plan x handle, so a
+                   steady query counted once per collection): per_hash holds one row per hash, and a cell with rows always has one. */
+                SELECT
+                    time_bin,
+                    bucket_index,
+                    COUNT(*) AS query_count,
+                    MAX(top_row) AS top_row
+                FROM per_hash
+                GROUP BY time_bin, bucket_index
             ),
             ranked AS (
-                /* #7881: query_count is DISTINCT query_hash in the cell, as the tool says, not the sample rows (one per collection x
-                   plan x handle, so a steady query counted once per collection). PostgreSQL has no COUNT(DISTINCT) window, so the first
-                   row of each hash in the cell counts 1. A NULL hash is one group, so a cell never reads as 0 queries. One scan of the
-                   same base read, so it uses the same query_stats index as before. */
                 SELECT
                     time_bin,
                     bucket_index,
-                    query_hash,
-                    query_text,
-                    query_text_digest,
-                    SUM(CASE WHEN hash_rn = 1 THEN 1 ELSE 0 END) OVER (PARTITION BY time_bin, bucket_index) AS query_count,
-                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC) AS rn
-                FROM hashed
+                    query_count,
+                    convert_from(top_row[2], 'UTF8') AS query_hash,
+                    convert_from(top_row[3], 'UTF8') AS query_text,
+                    top_row[4] AS query_text_digest
+                FROM cells
             )
             SELECT
                 time_bin,
@@ -173,7 +195,6 @@ public sealed partial class ViewerDataService
                 query_hash AS top_query_hash,
                 LEFT(COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)), 120) AS top_query_text
             FROM ranked
-            WHERE rn = 1
             ORDER BY time_bin, bucket_index
             """;
     }

@@ -37,9 +37,12 @@ public enum HeatmapMetric
 /// the most RECENT bins rather than the oldest ones, and the preview width is
 /// a caller-side cut rather than a literal 120 (#4198: at 500 cells the FIXED per-cell fields alone —
 /// before one byte of query text — already ran well past the shared response budget, so the cell cap had to
-/// fall regardless of the text width chosen). Every other clause — the magnitude CASE, the
-/// <c>delta_execution_count &gt; 0</c> and <c>metric IS NOT NULL</c> filters, the top-1 window that replaced
-/// DuckDB's <c>ARG_MAX</c> — is the viewer's.
+/// fall regardless of the text width chosen). A cell's distinct count and most-executed row come from a
+/// row number per cell here (the top-1 window that replaced DuckDB's <c>ARG_MAX</c>), where the viewer,
+/// which draws the whole window with no cap, aggregates by hash (#9993). The two answer the same cells,
+/// which <c>ViewerQueryHeatmapOracleLiveTests</c> holds them to over one seed. Every other clause — the
+/// magnitude CASE, the <c>delta_execution_count &gt; 0</c> and <c>metric IS NOT NULL</c> filters, the
+/// final select list — is the viewer's.
 ///
 /// <para><b>The bucketing is the viewer's, deliberately.</b> The whole point of the web/MCP surface is that
 /// it answers the same question the desktop does, so a browser and a desktop pointed at the same server over
