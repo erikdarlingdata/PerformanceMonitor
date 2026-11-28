@@ -510,7 +510,9 @@ VALUES ({late.Id}, {Ts(late.CollectionTime)}, {ServerId}, 'SRV', 'Db1', 2, {late
      'SELECT 1', '0xH', 60, {late.Cpu}, {late.Cpu + 20_000}, '{late.Hash}', false, 0, {late.Interval}, {Ts(late.LastExecution)}, NULL, 10)");
         await store.CreateArchiveViewsAsync();
 
-        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        /* The hot-only plan would read the vh_ view this store no longer has, so both reads take the v_ view (the table alone here). */
+        var viewPlan = new ArchiveReadPlan(store, store.ArchiveViewGeneration, []);
+        var (full, reduced) = await ReadSingleAsync(store, batched: false, viewPlan);
         AssertSame(full, reduced, 4);
     }
 
