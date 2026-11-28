@@ -470,6 +470,9 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
 
             Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Deferred, await RefreshAsync(first));
             Assert.Equal(0L, Scalar(first, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+
+            /* No rebuild ran (it holds the write lock for as long as the table is long): the newest table is as the first refresh left it. */
+            Assert.Equal([1L], Ids(first, "SELECT query_id FROM qs_interval_newest"));
         }
 
         /* The next start adds the digest column and the view back. */
