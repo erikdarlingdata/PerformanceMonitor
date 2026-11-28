@@ -91,16 +91,21 @@ public sealed partial class ViewerDataService
     /// The magnitude CASE, the <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters,
     /// and the $1/$2/$3 placeholders are Lite's verbatim.
     ///
-    /// <para>#9993: the window is aggregated by hash and never sorted. The chart draws the whole
-    /// window with no cap, so a long range on a busy server is millions of rows, and a sort of them
-    /// (which a <c>ROW_NUMBER</c> per cell needs) costs more than reading them. <c>per_hash</c> groups
-    /// the rows by cell and <c>query_hash</c> (a NULL hash is one group, #7881) and keeps each group's
-    /// most-executed row. <c>cells</c> groups those by cell: the group count is the cell's distinct
-    /// queries, and the largest array is the cell's most-executed row. <c>max(anyarray)</c> is in
-    /// every supported PostgreSQL version (see <see cref="ByteaMaxSql"/>), keeps one value per group
-    /// and has a combine step, so both levels can be hash aggregates and can run in parallel workers.
-    /// The MCP reader's copy (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>) answers the same
-    /// cells with a row number per cell, which suits a read that is capped to its newest bins.</para>
+    /// <para>#9993: the read has two aggregates and no window function. The chart draws the whole
+    /// window with no cap, so a long range on a busy server is millions of rows, and a row number
+    /// per cell walks all of them three times after sorting them by cell, hash and execution count.
+    /// <c>per_hash</c> groups the rows by cell and <c>query_hash</c> (a NULL hash is one group, #7881)
+    /// and keeps each group's most-executed row. <c>cells</c> groups those by cell: the group count
+    /// is the cell's distinct queries, and the largest array is the cell's most-executed row. A group
+    /// needs its rows together and in no order within it, so the planner is free to hash it or to
+    /// sort each chunk on the group key alone. <c>max(anyarray)</c> is in every supported PostgreSQL
+    /// version (see <see cref="ByteaMaxSql"/>), keeps one value per group and has a combine step, so
+    /// each chunk is aggregated on its own and the chunks' results are merged. The hash is grouped
+    /// under the <c>C</c> collation, so a sort of it compares bytes whatever locale the database
+    /// has. Two hashes are equal only when their bytes are, in either collation, so the groups are
+    /// the same. The MCP reader's copy (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>)
+    /// answers the same cells with a row number per cell, which suits a read that is capped to its
+    /// newest bins.</para>
     ///
     /// <para>#4233: the 120-character preview is resolved for the top row of each cell only, not
     /// every row in the window. <c>base</c> reads <c>query_stats</c> directly rather than
@@ -151,13 +156,14 @@ public sealed partial class ViewerDataService
             per_hash AS (
                 /* One row per query_hash in a cell, a NULL hash one group (#7881), with that hash's most-executed row: the count's bytes
                    lead the array, so the largest array is the row with the most executions, and its hash, inline text (cut to the preview
-                   width) and text digest come out of it. Grouping needs no sort of the window, which a row number per cell does. */
+                   width) and text digest come out of it. The hash groups under the C collation: the same groups as under the database's
+                   own, and a sort of the group key compares bytes. */
                 SELECT
                     time_bin,
                     bucket_index,
                     MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]) AS top_row
                 FROM binned
-                GROUP BY time_bin, bucket_index, query_hash
+                GROUP BY time_bin, bucket_index, query_hash COLLATE "C"
             ),
             cells AS (
                 /* #7881: query_count is DISTINCT query_hash in the cell, not the sample rows (one per collection x plan x handle, so a

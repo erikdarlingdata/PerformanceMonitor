@@ -188,7 +188,7 @@ public sealed class ViewerQueryHeatmapSqlTests
             Assert.DoesNotContain("ARG_MAX", sql, StringComparison.Ordinal); /* DuckDB-only */
             /* Hottest query per cell = the max-delta_execution_count row: the count's bytes lead the array the MAX compares. */
             Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), ", sql, StringComparison.Ordinal);
-            Assert.Contains("GROUP BY time_bin, bucket_index, query_hash", sql, StringComparison.Ordinal);
+            Assert.Contains("GROUP BY time_bin, bucket_index, query_hash COLLATE \"C\"", sql, StringComparison.Ordinal);
             Assert.Contains("COUNT(*) AS query_count", sql, StringComparison.Ordinal);
             /* #9993: no window function, so nothing in the statement asks for the window's rows in order. */
             Assert.DoesNotContain(" OVER ", sql, StringComparison.Ordinal);

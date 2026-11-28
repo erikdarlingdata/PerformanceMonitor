@@ -30,7 +30,7 @@ namespace Darling.Tests;
 /// Two parts differ on purpose and are not compared as text:
 /// <list type="bullet">
 /// <item>how a cell's distinct count and most-executed row are found, between <c>binned</c> and the final select (#9993). The
-/// viewer draws the whole window with no cap, so it aggregates by hash and sorts nothing; the reader is capped to its newest bins
+/// viewer draws the whole window with no cap, so it groups the rows by hash and has no window function; the reader is capped to its newest bins
 /// and numbers the rows of a cell. That the two give the same cells is a live fact, pinned by
 /// <c>ViewerQueryHeatmapOracleLiveTests</c>, which runs both statements over one seed;</item>
 /// <item>the tail after <c>FROM ranked</c>: the reader filters to the first row, caps and orders newest-first; the viewer has no
