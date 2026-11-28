@@ -76,6 +76,25 @@ internal sealed class PlanRegressionCostKeep
         }
     }
 
+    /// <summary>Whether the keep holds rows for <paramref name="key"/> that are not older than <see cref="KeepFor"/>. Not counted as a hit.</summary>
+    internal bool Holds(Key key)
+    {
+        var now = _time.GetTimestamp();
+        lock (_gate)
+            return _entries.TryGetValue(key, out var kept) && _time.GetElapsedTime(kept.At, now) <= KeepFor;
+    }
+
+    /// <summary>Keeps the rows one statement returned for two windows (#9994), each under its own key. One statement is counted.</summary>
+    internal void Store(Key firstKey, List<DuckDbFactCollector.RankedPlanRegression> firstRows, Key secondKey, List<DuckDbFactCollector.RankedPlanRegression> secondRows)
+    {
+        lock (_gate)
+        {
+            Store(firstKey, firstRows);
+            Store(secondKey, secondRows);
+            _statementRuns--;
+        }
+    }
+
     /// <summary>
     /// Keeps the rows a statement returned. Returns how many reads were answered from the keep since the previous statement was stored, for the
     /// slow pass line, and starts that count again.
