@@ -2831,6 +2831,7 @@ COPY (
         /* #9250: true once the store file was really deleted and reinitialized, so the caller can tell a reset from a
            deferral or a failure that also return normally. */
         var storeWasReset = false;
+        var reconcileDerivedFiles = false;
         string? preId = null;
         long exportedRows = 0;
 
