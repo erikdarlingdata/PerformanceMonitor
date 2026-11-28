@@ -115,7 +115,7 @@ SELECT count(*) FROM (
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the V323 live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, plainPostgres: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -137,7 +137,7 @@ SELECT count(*) FROM (
             {
                 await using var probe = new NpgsqlCommand(ComposePanelRunner.SampleCountViewProbeSql, connection);
                 probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(source) });
-                Assert.Equal(false, await probe.ExecuteScalarAsync(ct));
+                Assert.False((bool)(await probe.ExecuteScalarAsync(ct))!);
             }
 
             bodySucceeded = true;
