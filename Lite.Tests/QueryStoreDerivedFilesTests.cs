@@ -42,7 +42,6 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
 
     public void Dispose()
     {
-        QueryStoreDerivedFiles.BeforeMoveForTests = null;
         _duckDb.Dispose();
         try
         {
@@ -106,8 +105,9 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         return path;
     }
 
-    private static Task<QueryStoreDerivedFiles.ReconcileResult> ReconcileAsync(string archive, ArchiveReadLimiter? limiter = null) =>
-        QueryStoreDerivedFiles.ReconcileAsync(archive, logger: null, CancellationToken.None, limiter);
+    private static Task<QueryStoreDerivedFiles.ReconcileResult> ReconcileAsync(
+        string archive, ArchiveReadLimiter? limiter = null, Action<string>? beforeMove = null) =>
+        QueryStoreDerivedFiles.ReconcileAsync(archive, logger: null, CancellationToken.None, limiter, beforeMove);
 
     private List<string> FolderFiles() =>
         Directory.Exists(Folder)
@@ -224,9 +224,8 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
             R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
         var name = QueryStoreDerivedFiles.DerivedNameFor(source)!;
 
-        QueryStoreDerivedFiles.BeforeMoveForTests = _ => throw new ArchiveService.SimulatedKillException();
-        await Assert.ThrowsAsync<ArchiveService.SimulatedKillException>(() => ReconcileAsync(_archive));
-        QueryStoreDerivedFiles.BeforeMoveForTests = null;
+        await Assert.ThrowsAsync<ArchiveService.SimulatedKillException>(
+            () => ReconcileAsync(_archive, beforeMove: _ => throw new ArchiveService.SimulatedKillException()));
 
         Assert.Equal([name + QueryStoreDerivedFiles.TempSuffix], FolderFiles());
 
@@ -275,25 +274,76 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal(before, FolderFiles().Select(f => (f, new FileInfo(Path.Combine(Folder, f)).LastWriteTimeUtc)).ToList());
     }
 
-    /// <summary>A build reads a source, so it waits for a slot of the shared archive read limiter and builds once one is free.</summary>
+    /// <summary>
+    /// A build reads a source, so it runs inside a slot of the archive read limiter and gives the slot back when it ends. The build
+    /// is held at its pre-move hook, so the slot count is read while the build is running.
+    /// </summary>
     [Fact]
-    public async Task ABuild_WaitsForAnArchiveReadSlot()
+    public async Task ABuild_HoldsAnArchiveReadSlotWhileItRuns()
     {
         WriteSource("202610_query_store_stats.parquet",
             R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
         var limiter = new ArchiveReadLimiter(1);
-        var held = await limiter.EnterAsync(CancellationToken.None);
+        using var release = new ManualResetEventSlim();
+        var inBuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var pass = ReconcileAsync(_archive, limiter);
-        await Task.Delay(300);
-        Assert.False(pass.IsCompleted);
-        Assert.Empty(FolderFiles());
+        var pass = ReconcileAsync(_archive, limiter, _ =>
+        {
+            inBuild.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(30));
+        });
+        int availableDuringBuild;
+        try
+        {
+            await inBuild.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            availableDuringBuild = limiter.Available;
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        held.Dispose();
         var result = await pass.WaitAsync(TimeSpan.FromSeconds(30));
 
+        Assert.Equal(0, availableDuringBuild);
         Assert.Equal(1, result.Built);
         Assert.Equal(1, limiter.Available);
+    }
+
+    /// <summary>
+    /// A source that a compaction or a recut swaps while its build is running: the build named its file for the source it listed,
+    /// so the file lands under a name no current source has. The next pass deletes it and builds the new source's file, and the
+    /// file under the current source's name holds the current rows, never the old ones.
+    /// </summary>
+    [Fact]
+    public async Task ASourceSwappedMidBuild_LeavesAnOrphanName_AndTheNextPassBuildsTheCurrentRows()
+    {
+        var source = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        var oldName = QueryStoreDerivedFiles.DerivedNameFor(source)!;
+
+        var swapped = false;
+        await ReconcileAsync(_archive, beforeMove: _ =>
+        {
+            File.Delete(source);
+            WriteSource("202610_query_store_stats.parquet",
+                R(1, "db1", 2, 10, "2026-10-01 10:00:00", 5, 2, 100, "2026-10-01 09:50:00"),
+                R(1, "db1", 3, 10, "2026-10-01 10:00:00", 5, 3, 100, "2026-10-01 09:50:00"));
+            swapped = true;
+        });
+        var newName = QueryStoreDerivedFiles.DerivedNameFor(source)!;
+
+        Assert.True(swapped);
+        Assert.NotEqual(oldName, newName);
+        Assert.Equal([oldName], FolderFiles());
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(1, result.Swept);
+        Assert.Equal([newName], FolderFiles());
+        Assert.Equal(["2", "3"],
+            Rows($"SELECT CAST(query_id AS VARCHAR) FROM read_parquet('{Path.Combine(Folder, newName).Replace("\\", "/")}') ORDER BY query_id"));
     }
 
     /// <summary>
