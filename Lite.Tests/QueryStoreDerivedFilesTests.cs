@@ -198,7 +198,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
             R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"),
             R(1, "db1", 1, 10, "2026-10-02 10:00:00", 6, 2, 200, "2026-10-02 09:50:00"));
 
-        var newName = QueryStoreDerivedFiles.DerivedNameFor(source);
+        var newName = QueryStoreDerivedFiles.DerivedNameFor(source)!;
         Assert.NotEqual(oldName, newName);
         Assert.Contains(oldName, FolderFiles());
         Assert.DoesNotContain(newName, FolderFiles());
@@ -250,7 +250,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
 
         Assert.Equal(0, result.Built);
         Assert.Equal(1, result.Swept);
-        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(kept)], FolderFiles());
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(kept)!], FolderFiles());
     }
 
     /// <summary>A pass with nothing to do builds and deletes nothing, and a second pass over an up-to-date folder does not rebuild.</summary>
@@ -308,7 +308,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
 
         Assert.Equal(1, result.Built);
         Assert.Equal(1, result.Failed);
-        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(good)], FolderFiles());
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(good)!], FolderFiles());
     }
 
     /// <summary>
@@ -382,7 +382,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         var result = await ReconcileAsync(_archive);
         Assert.Equal(1, result.Built);
         Assert.Equal(2, result.Swept);
-        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(SourcePath("202610_query_store_stats.parquet"))], FolderFiles());
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(SourcePath("202610_query_store_stats.parquet"))!], FolderFiles());
     }
 
     private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>
