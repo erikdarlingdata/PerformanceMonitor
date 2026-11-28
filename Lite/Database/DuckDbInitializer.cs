@@ -1706,6 +1706,7 @@ public partial class DuckDbInitializer : IDisposable
                expecting CREATE TABLE to follow, which is destructive on a blank DB.
                Just create tables with the current schema and stamp the version. */
             _versionHeldBackAt = null;
+            _newestTablesReadyAfterCreate = false;
             _startupSchemaBefore ??= existingVersion;
             if (existingVersion > 0 && existingVersion < CurrentSchemaVersion)
             {
@@ -1722,7 +1723,7 @@ public partial class DuckDbInitializer : IDisposable
 
             /* #9994 part 2: a fresh or reset store has no query_store_stats rows, so the newest-row tables are exact from the start.
                An existing file is marked by the v89 migration's rebuild instead. */
-            if (existingVersion == 0)
+            if (existingVersion == 0 || _newestTablesReadyAfterCreate)
             {
                 QueryStoreIntervalNewest.MarkFreshStoreReady(connection);
             }
@@ -3636,6 +3637,14 @@ public partial class DuckDbInitializer : IDisposable
             _logger?.LogInformation("Running migration to v89: building the Query Store newest-row-per-interval tables");
             try
             {
+                /* A file with no query_store_stats has nothing to build from: the table statements after the migrations create all four tables
+                   empty, and the start marks them ready then (the same as a fresh file). */
+                if (!await TableExistsAsync(connection, "query_store_stats"))
+                {
+                    _newestTablesReadyAfterCreate = true;
+                    return;
+                }
+
                 foreach (var statement in Schema.QueryStoreIntervalNewestTableStatements())
                 {
                     await ExecuteNonQueryAsync(connection, statement);
@@ -3660,6 +3669,17 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>True while the v71 sightings migration is held back: the table still has the old six-part key.</summary>
     internal bool QueryTagSchemaHeldBack => _versionHeldBackAt is not null;
+
+    /* #9994 part 2: set by the v89 step when the file holds no query_store_stats, so the start marks the new tables ready once it has created them. */
+    private bool _newestTablesReadyAfterCreate;
+
+    private static async Task<bool> TableExistsAsync(DuckDBConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name = $1";
+        command.Parameters.Add(new DuckDBParameter { Value = table });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
 
     /* Test seam (#9994 part 2): runs inside the v89 step before its rebuild; a test throws from it to fail the step. */
     internal Action? BeforeV89RebuildForTests { get; set; }
