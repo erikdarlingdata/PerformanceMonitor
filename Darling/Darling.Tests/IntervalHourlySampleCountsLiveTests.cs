@@ -84,7 +84,7 @@ public sealed class IntervalHourlySampleCountsLiveTests
 
             Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
 
-            /* The ensure sweep gives each child its refresh policy on its own minute. The scheduler is stopped, so the first start is the minute the policy names. */
+            /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.Equal((long)IntervalHourlySampleCounts.QueryStatsRefreshMinute, await PolicyMinuteAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
             Assert.Equal((long)IntervalHourlySampleCounts.ProcedureStatsRefreshMinute, await PolicyMinuteAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
@@ -432,10 +432,11 @@ WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{TimescaleSupport.Q
     private static async Task<long> PolicyMinuteAsync(NpgsqlConnection connection, string view, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(@"
-SELECT extract(minute FROM j.next_start AT TIME ZONE 'UTC')::bigint
+SELECT extract(minute FROM j.initial_start AT TIME ZONE 'UTC')::bigint
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS a
-  ON j.hypertable_schema = a.materialization_hypertable_schema AND j.hypertable_name = a.materialization_hypertable_name
+  ON (a.view_schema = j.hypertable_schema AND a.view_name = j.hypertable_name)
+  OR (a.materialization_hypertable_schema = j.hypertable_schema AND a.materialization_hypertable_name = j.hypertable_name)
 WHERE a.view_schema = 'collect' AND a.view_name = $1 AND j.proc_name = 'policy_refresh_continuous_aggregate'", connection);
         command.Parameters.AddWithValue(view);
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
