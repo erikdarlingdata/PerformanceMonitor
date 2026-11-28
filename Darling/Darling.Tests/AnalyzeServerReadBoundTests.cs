@@ -642,7 +642,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
     }
 
     [Fact]
-    public async Task AnEndedPassEnd_AnswersUnavailable_NamesTheOpeningReads_AndTheScheduledPassHasNoPassEnd()
+    public async Task AnEndedPassEnd_AnswersTimedOut_NamesTheOpeningReads_AndTheScheduledPassHasNoPassEnd()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -670,7 +670,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         var cut = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 1, asOf);
         using (var doc = JsonDocument.Parse(cut))
         {
-            Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("timed_out", doc.RootElement.GetProperty("status").GetString());
             var entry = Assert.Single(LeftOut(doc.RootElement, "reads_left_out"));
             Assert.Equal(StageTimeBudget.OpeningReads, entry.GetProperty("read").GetString());
             Assert.Equal(StageTimeBudget.Reason, entry.GetProperty("reason").GetString());
@@ -704,7 +704,7 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         var whole = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 1, asOf);
         using (var doc = JsonDocument.Parse(whole))
         {
-            Assert.NotEqual("unavailable", doc.RootElement.GetProperty("status").GetString());
+            Assert.NotEqual("timed_out", doc.RootElement.GetProperty("status").GetString());
             Assert.Empty(LeftOut(doc.RootElement, "reads_left_out"));
             Assert.True(AnyStringContains(doc.RootElement, WaitFinding), whole);
         }
