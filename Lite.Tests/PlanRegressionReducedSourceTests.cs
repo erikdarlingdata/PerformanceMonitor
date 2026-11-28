@@ -488,7 +488,17 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
         /* The digest columns failed to add at start: the table has none, and the collector's plain write never reaches the pending
            table. A snapshot written after the newest table was built is in no newest table. */
         var digests = LiteTextDimensions.For(Table).Select(d => d.DigestColumn).Distinct().ToList();
-        var drops = new List<string> { $"DROP VIEW IF EXISTS v_{Table}", $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}" };
+        var drops = new List<string>();
+        using (var connection = store.CreateConnection())
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT 'DROP VIEW IF EXISTS ' || view_name FROM duckdb_views() WHERE NOT internal AND sql LIKE '%{Table}%' " +
+                              $"UNION ALL SELECT 'DROP INDEX IF EXISTS ' || index_name FROM duckdb_indexes() WHERE table_name = '{Table}'";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) drops.Add(reader.GetString(0));
+        }
+
         drops.AddRange(digests.Select(c => $"ALTER TABLE {Table} DROP COLUMN {c}"));
         Execute(store, drops.ToArray());
         var late = Snapshot(2, 12, Recent.AddMinutes(40), Recent.AddMinutes(10), 900_000);
