@@ -25,7 +25,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #9879, end to end on a real store: an on-demand <c>analyze_server</c> call whose family budget has already ended
-/// names the four heavy query-history families in <c>families_left_out</c>, the scheduled pass of the same service reads
+/// names every family in <c>families_left_out</c>, the scheduled pass of the same service reads
 /// every family, and a call with no budget returns a reply that does not carry the field. The budget is zero, which the
 /// service fires before the pass starts, so no assert here waits on a clock.
 /// </summary>
@@ -35,11 +35,11 @@ public sealed class AnalyzeServerFamilyBudgetLiveTests
     private const string ServerName = "darling-analyze-family-budget-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
-    /* The four families the pass runs under its budget, in the order the pass reads them. */
+    /* The four query-history families, in the order the pass reads them. Every family runs under the budget. */
     private static readonly string[] HeavyFamilies = ["parameter_sensitivity", "bad_actor", "procedure_stats", "plan_advisory"];
 
     [Fact]
-    public async Task AnEndedBudget_NamesTheFourHeavyFamiliesInTheReply_AndTheScheduledPassLeavesNoneOut()
+    public async Task AnEndedBudget_NamesEveryFamilyInTheReply_AndTheScheduledPassLeavesNoneOut()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live family-budget test.");
@@ -66,20 +66,26 @@ public sealed class AnalyzeServerFamilyBudgetLiveTests
 
             var service = new DarlingAnalysisService(postgres) { OnDemandFamilyBudget = TimeSpan.Zero };
 
-            /* The on-demand call: the budget ended before the family stage, so none of the four was read. */
+            /* The on-demand call: the budget ended before the family stage, so no family was read and each is named
+               once, in family order. */
             var cut = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName);
             using (var doc = JsonDocument.Parse(cut))
             {
                 var entries = FamiliesLeftOut(doc.RootElement);
-                Assert.Equal(HeavyFamilies, entries.Select(e => e.GetProperty("family").GetString()!));
+                var named = entries.Select(e => e.GetProperty("family").GetString()!).ToArray();
+                Assert.True(named.Length > HeavyFamilies.Length);
+                Assert.Contains(CollectionFailure.FamilyOf("CollectCpuUtilizationFactsAsync"), named);
+                Assert.Equal(named.Length, named.Distinct(StringComparer.Ordinal).Count());
+                Assert.Equal(HeavyFamilies, named.Where(name => HeavyFamilies.Contains(name)));
+                Assert.Equal(named, service.LastFamiliesLeftOutForTime);
                 Assert.All(entries, e => Assert.Equal(FamilyTimeBudget.Reason, e.GetProperty("reason").GetString()));
                 Assert.All(entries, e => Assert.Equal(0.0, e.GetProperty("budget_seconds").GetDouble()));
 
                 /* A family the budget stopped is not a failed read, and the reply's prose carries the same sentence the
                    structured entries stand for. */
-                Assert.DoesNotContain(service.LastCollectionFailures, failure => HeavyFamilies.Contains(failure.Family));
+                Assert.Empty(service.LastCollectionFailures);
                 Assert.Contains(
-                    FamilyTimeBudget.Describe(HeavyFamilies, TimeSpan.Zero)!,
+                    FamilyTimeBudget.Describe(named, TimeSpan.Zero)!,
                     doc.RootElement.GetProperty("message").GetString()!,
                     StringComparison.Ordinal);
 
@@ -87,7 +93,6 @@ public sealed class AnalyzeServerFamilyBudgetLiveTests
                 Assert.Contains(StageTimeBudget.NotStored, doc.RootElement.GetProperty("message").GetString()!, StringComparison.Ordinal);
                 Assert.All(entries, e => Assert.Contains(StageTimeBudget.LastWholePass, e.GetProperty("read_it_with").GetString()!, StringComparison.Ordinal));
             }
-            Assert.Equal(HeavyFamilies, service.LastFamiliesLeftOutForTime);
             Assert.Equal(TimeSpan.Zero, service.LastFamilyBudget);
 
             /* The scheduled pass of the same service has no budget, whatever the on-demand one is set to. */

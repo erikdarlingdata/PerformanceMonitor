@@ -230,11 +230,18 @@ public sealed partial class PgFactCollector : IFactCollector
         /* #3538 A2: the coverage stamp comes FIRST, because every rate and fraction fact below divides by
            it. Nothing else may run ahead of it — a wait fact emitted before the stamp would have no
            denominator, and the only "safe" fallback (the nominal window) is the defect being fixed. */
-        await CollectObservedCoverageAsync(context, facts);
-
         /* #3896: every latest-value read below binds its collector's lower bound, resolved once from the
-           cadence that collector actually runs at. Emits no fact, so it cannot disturb the stamp above. */
-        await PgLatestValueBounds.EnsureAsync(_postgres, context, _logger);
+           cadence that collector actually runs at. Emits no fact, so it cannot disturb the stamp above.
+           #9879: the two are opening reads of the pass, so on an on-demand pass they stop at its last instant. A pass
+           that could not finish them reads no family: without the stamp no rate has a denominator. */
+        if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.OpeningReads, async () =>
+            {
+                await CollectObservedCoverageAsync(context, facts);
+                await PgLatestValueBounds.EnsureAsync(_postgres, context, _logger);
+            }))
+        {
+            return facts;
+        }
 
         /* #9149: the family reads run through one helper so an on-demand pass (context.FamilyParallelism above 1) can overlap them.
            The order of this list is the order the facts land in. The wait family groups its own facts (the general-lock and

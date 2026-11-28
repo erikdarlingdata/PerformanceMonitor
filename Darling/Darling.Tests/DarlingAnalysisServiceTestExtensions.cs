@@ -17,7 +17,7 @@ internal static class DarlingAnalysisServiceTestExtensions
 {
     /// <summary>
     /// Runs the service's on-demand passes with no family, detector, configuration change compare or drill-down time
-    /// budget. A test that is not about the stage budgets uses this so a pass that reads the clock (the default budgets
+    /// budget, and with no last instant for the reads no stage owns. A test that is not about the stage budgets uses this so a pass that reads the clock (the default budgets
     /// count from the start of the pass) finishes every stage whatever the runner's speed: a stage a budget stops drops
     /// its facts, anomalies or drill-downs, adds a left-out caveat and stores no findings, a baseline a stopped detector
     /// was computing ends after the pass, and a compare a budget stops leaves the CONFIG_CHANGED card without its verdict.
@@ -29,6 +29,7 @@ internal static class DarlingAnalysisServiceTestExtensions
         service.OnDemandDetectorBudget = null;
         service.OnDemandConfigCompareBudget = null;
         service.OnDemandDrillDownBudget = null;
+        service.OnDemandPassEndBudget = null;
         return service;
     }
 }

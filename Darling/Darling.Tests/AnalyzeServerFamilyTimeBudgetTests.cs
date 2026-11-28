@@ -20,7 +20,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #9879: an on-demand <c>analyze_server</c> pass gives its heavy family reads a stated time. A read the deadline stops is
+/// #9879: an on-demand <c>analyze_server</c> pass gives the family reads under its deadline a stated time. A read the deadline stops is
 /// named and adds nothing, every other family finishes, and a pass with no deadline is the pass it was. The deadline here
 /// is a token the test fires by hand while the read is held, or one already fired: no test waits on a clock.
 /// </summary>
