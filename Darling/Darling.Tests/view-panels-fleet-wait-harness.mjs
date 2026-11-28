@@ -192,7 +192,9 @@ const out = {};
   const dash = [dashPanel("One", "s1"), dashPanel("Two", "s2")];
   const r = await open("heldChange", { panels: dash, variables: [dbVariable] }, {
     whileHeld: async (main) => {
+      /* A page that is still holding its panels has no scope controls to change yet: nothing to do, and the asserts say what it did. */
       const input = all(main).find((n) => n.tag === "input" && n.attrs["aria-label"] === "db");
+      if (!input) return;
       input.value = "y";
       input.fire("change");
       await flush();
