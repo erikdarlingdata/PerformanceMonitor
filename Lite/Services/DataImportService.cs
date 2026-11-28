@@ -9,6 +9,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -287,6 +288,21 @@ SELECT
 
             /* Step 3: Refresh archive views */
             await RefreshViewsAsync();
+
+            /* Step 4 (#9994): derived newest-row files for the imported query_store_stats files. Best effort: a source
+               without its file is read whole, so a failure here costs the compare read time and nothing else. */
+            try
+            {
+                var derived = await QueryStoreDerivedFiles.ReconcileAsync(_currentArchivePath, logger: null, CancellationToken.None);
+                if (derived.Built > 0 || derived.Swept > 0 || derived.Failed > 0)
+                {
+                    AppLogger.Info("DataImport", $"Query Store derived files: built {derived.Built}, removed {derived.Swept}, failed {derived.Failed}");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("DataImport", $"Query Store derived files could not be built after the import: {ex.Message}");
+            }
 
             if (failure != DataImportOpenFailure.None)
             {
