@@ -835,8 +835,10 @@ public partial class App : Application
         _mainWindow = new MainWindow();
         if (_startupPlan.ShowsMainWindow)
         {
+            /* #9995: Loaded runs inside Show() and the store open can finish there, which writes the start-up line before Show()
+               returns. The show is named by the Loaded handler's first mark, so the only mark here is the one before the call. */
+            Helpers.StartupTimeline.MarkPhase(Helpers.StartupTimeline.BeforeWindowShowPhase);
             _mainWindow.Show();
-            Helpers.StartupTimeline.MarkPhase("main window Show");
         }
         else
         {

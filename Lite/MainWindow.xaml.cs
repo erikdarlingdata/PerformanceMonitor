@@ -462,7 +462,7 @@ public partial class MainWindow : Window
         try
         {
             StatusText.Text = "Initializing database...";
-            Helpers.StartupTimeline.MarkPhase("Loaded event after window Show");
+            Helpers.StartupTimeline.MarkPhase(Helpers.StartupTimeline.LoadedPhase(App.IsHeadless));
 
             // Initialize the DuckDB database
             await NotificationRouteCache.InitializeStoreThenConfigureAsync(() => InitializeStoreAsync(), _routeLoader);
