@@ -22,7 +22,7 @@ using Xunit;
 namespace PerformanceMonitor.Darling.Tests;
 
 /* #1776 own-store: each test mints a scratch database, because it materializes a continuous aggregate and drops it,
-   which no other class sharing the store may see. */
+   which no other class sharing the store may see. The hourly drop CASCADEs: the hour sample-count child (#9960) is built on it. */
 /// <summary>
 /// #9147, live: a raw-tier top-procedures window whose whole hours the interval-honest hourly rollup has settled ranks those
 /// hours from the rollup and reads raw only for the edges. The oracle is the same reader with the rollup dropped (raw alone):
@@ -57,7 +57,7 @@ public sealed class TopProceduresHourlyMidLiveTests
             }
 
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
-            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
             foreach (var ranking in new[] { TopRanking.Cpu, TopRanking.Duration, TopRanking.Executions })
             {
                 var raw = await ReadAsync(scratch, ranking, start, end, ct);
@@ -88,7 +88,7 @@ public sealed class TopProceduresHourlyMidLiveTests
             }
 
             await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
-            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
             foreach (var ranking in new[] { TopRanking.Cpu, TopRanking.Duration })
             {
                 var raw = await ReadAsync(scratch, ranking, start, end, ct);
@@ -284,7 +284,7 @@ public sealed class TopProceduresHourlyMidLiveTests
         Assert.False(routed.ServedByHourlyMid, "the mid statement served a page the raw statement must serve");
 
         await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
-        await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}");
+        await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
         var raw = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
 
         Assert.Equal(raw.Json, routed.Json);

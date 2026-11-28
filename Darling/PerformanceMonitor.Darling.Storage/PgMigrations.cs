@@ -4156,6 +4156,12 @@ END $$;";
            rung runs, and a build in flight makes the rung wait. No rows move. The service drops the index again on each start, after the ladder, when a store at V322 or
            later holds it again (HostHourlyHashIndexDrop.ReassertAsync). An older build never names the index. */
         new Migration(HostHourlyHashIndexDrop.Version, "host-hourly-hash-index-drop", HostHourlyHashIndexDrop.DropSql),
+        /* V323 (#9960): the hourly sample-count hierarchical continuous aggregates over query_stats_interval_hourly and procedure_stats_interval_hourly,
+           collect.query_stats_interval_hour_counts and collect.procedure_stats_interval_hour_counts, one row per server and hour, read by the hour ledger
+           guard. Each is created WITH NO DATA, catalog-only, and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh
+           store whose parents the service creates after the ladder, gets nothing here, and the ensure sweep creates them after their parents. No rows move.
+           The refresh policy fills them. An older build never reads them, and its ensure sweep leaves them with the policy and retention this build gave them. */
+        new Migration(IntervalHourlySampleCounts.Version, "interval-hourly-sample-counts", IntervalHourlySampleCounts.MigrationSql),
     };
 
     /// <summary>

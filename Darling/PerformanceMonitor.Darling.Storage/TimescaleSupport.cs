@@ -7416,9 +7416,10 @@ WITH NO DATA";
            and the retention list cannot drift apart. HourlyRefreshPhaseOrder appends them from the same list,
            so every view here has a slot on the phase grid. */
         .Concat(BaselineAggregates.Select(a => Staged(a.CreateSql, a.View, () => AddHourlyRefreshPolicySql(a.View))))
-        /* #3893: the off-grid aggregates, LAST - raw-sourced, so no ordering requirement - each with its own
-           policy builder rather than a tier flag, because they take neither tier's policy (no grid minute, no
-           daily window). See OffGridAggregates. */
+        /* #3893: the off-grid aggregates, LAST, each with its own policy builder rather than a tier flag, because
+           they take neither tier's policy (no derived grid minute, no daily window). Most are raw-sourced; the two
+           hourly sample-count children (#9960) are hierarchical from interval hourlies created above, which LAST
+           satisfies. See OffGridAggregates. */
         .Concat(OffGridAggregates.Select(a => Staged(a.CreateSql, a.View, a.PolicySql)))
         /* #3653 LC: the six FROZEN legacy rollups, LAST like the off-grid ones — raw- or hourly-sourced, so no
            ordering requirement against anything above. A NULL policy rather than a builder: the loop below
@@ -9381,6 +9382,11 @@ AND   j.hypertable_name = '{relation}'";
                a fresh rollup must not hold the raw purge). */
             (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
             (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
+
+            /* #9960: the hourly sample-count children are LEAVES (#1757's rule): their one reader is the hour ledger guard, so Coverage names
+               the aggregate itself, and each keeps its parent's horizon. */
+            (Relation: IntervalHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.QueryStatsView }),
+            (Relation: IntervalHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.ProcedureStatsView }),
 
             /* The corrected Query Store tier (#1849, extended by #1869).
 
@@ -15014,7 +15020,8 @@ WITH NO DATA";
     /// <summary>
     /// Continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates that are on NONE of the
     /// three registry lists — no grid minute, no compression target — each paired with its own policy builder
-    /// (#3893). The sweep appends them LAST (raw-sourced, no ordering requirement). Grants: none of their own,
+    /// (#3893). The sweep appends them LAST, after every hourly aggregate, so a member built from one (the #9960 sample-count children)
+    /// finds its parent. Grants: none of their own,
     /// exactly like every other aggregate in <c>collect</c> — the roles reach them through
     /// <c>DarlingManagedRoles</c>' <c>GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp</c> (re-run every
     /// start) and its <c>ALTER DEFAULT PRIVILEGES ... IN SCHEMA collect</c> grant to admin/viewer.
@@ -15029,6 +15036,11 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
+        /* #9960: the hourly sample-count children of the two interval hourlies, read by the hour ledger guard. Hierarchical, so they follow
+           their parents, which HourlyAggregates creates first. Off the grid's derived layout: each policy names its own minute after its
+           parent's slot (IntervalHourlySampleCounts), so adding them moves no grid, compression or tail minute. */
+        (IntervalHourlySampleCounts.CreateQueryStatsSql, IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.AddQueryStatsRefreshPolicySql),
+        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
     };
 
     /// <summary>
