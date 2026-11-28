@@ -157,7 +157,7 @@ internal sealed class QueryStoreReducedSource
             foreach (var source in QueryStoreDerivedFiles.SourceFiles(duckDb.ArchivePath))
             {
                 var name = QueryStoreDerivedFiles.DerivedNameFor(source);
-                var derivedPath = Directory.Exists(folder) ? Directory.GetFiles(folder, Path.GetFileNameWithoutExtension(source) + ".*").FirstOrDefault() : null;
+                var derivedPath = name is null ? null : Path.Combine(folder, name);
                 if (derivedPath is not null && File.Exists(derivedPath))
                 {
                     derived.Add(Slashed(derivedPath));
@@ -201,7 +201,7 @@ internal sealed class QueryStoreReducedSource
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"SELECT coalesce(bool_or(ready), false) FROM {QueryStoreIntervalNewestSql.StateTable}";
-        await cmd.ExecuteScalarAsync(cancellationToken); return true;
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static string Slashed(string path) => path.Replace('\\', '/');
