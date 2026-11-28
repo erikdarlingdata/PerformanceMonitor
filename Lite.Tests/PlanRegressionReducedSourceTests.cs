@@ -1,0 +1,535 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>
+/// #9994 part 2: the cost statement reads the reduced source (the newest row of every Query Store interval, plus the raw rows of the
+/// intervals a window cuts through) and returns the rows the full read of every raw row returns. Every test seeds a store through the
+/// collector's own publish, moves some rows to an archive file, and compares the two reads on the same store: single and pair, in one
+/// statement or in batches of databases, with the 100-row cut. Each case is one way the newest rows, the pending rows or the derived
+/// files can lag the raw rows, or one way an interval can sit across a window edge.
+/// </summary>
+public sealed class PlanRegressionReducedSourceTests : IDisposable
+{
+    private const int ServerId = 9994;
+    private const string Table = "query_store_stats";
+    private static readonly DateTime Now = Whole(DateTime.UtcNow);
+    private static readonly DateTime Old = Now.AddDays(-5);
+    private static readonly DateTime Recent = Now.AddHours(-1);
+
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "QsReduced_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly List<DuckDbInitializer> _stores = [];
+    private long _nextId = 1;
+
+    public PlanRegressionReducedSourceTests()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
+    }
+
+    public void Dispose()
+    {
+        foreach (var store in _stores) store.Dispose();
+        try { Directory.Delete(_tempDir, recursive: true); }
+        catch (IOException) { /* best-effort cleanup */ }
+        catch (UnauthorizedAccessException) { /* best-effort cleanup */ }
+    }
+
+    private static DateTime Whole(DateTime t) =>
+        DateTime.SpecifyKind(new DateTime(t.Ticks - (t.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
+
+    private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
+
+    private sealed record Row(
+        long Id, DateTime CollectionTime, long? Executions, long QueryId, long PlanId, string Hash, long Cpu, long Interval, DateTime LastExecution,
+        string Database = "Db1", string? Role = null);
+
+    private async Task<DuckDbInitializer> NewStoreAsync()
+    {
+        var store = new DuckDbInitializer(Path.Combine(_tempDir, "store.duckdb"));
+        _stores.Add(store);
+        await store.InitializeAsync();
+        return store;
+    }
+
+    /// <summary>One query: a cheap plan in two old intervals and a costly plan in two recent ones, two snapshots of each interval.</summary>
+    private List<Row> Query(long q, string database = "Db1", long costly = 200_000, DateTime? latest = null, string? role = null)
+    {
+        var newest = latest ?? Recent;
+        var rows = new List<Row>();
+        for (var interval = 0; interval < 2; interval++)
+        {
+            var coldLast = Old.AddHours(interval);
+            rows.Add(new Row(_nextId++, coldLast.AddMinutes(1), 30, q, q * 10 + 1, "0xCHEAP" + q, 20_000, 1 + interval, coldLast, database, role));
+            rows.Add(new Row(_nextId++, coldLast.AddMinutes(2), 60, q, q * 10 + 1, "0xCHEAP" + q, 20_000, 1 + interval, coldLast, database, role));
+            var hotLast = newest.AddMinutes(interval * 10);
+            rows.Add(new Row(_nextId++, hotLast.AddMinutes(1), 30, q, q * 10 + 2, "0xCOSTLY" + q, costly, 11 + interval, hotLast, database, role));
+            rows.Add(new Row(_nextId++, hotLast.AddMinutes(2), 60, q, q * 10 + 2, "0xCOSTLY" + q, costly, 11 + interval, hotLast, database, role));
+        }
+
+        return rows;
+    }
+
+    private Row Snapshot(long q, long interval, DateTime collected, DateTime lastExec, long cpu, long? execs = 60, string database = "Db1") =>
+        new(_nextId++, collected, execs, q, q * 10 + 2, "0xCOSTLY" + q, cpu, interval, lastExec, database);
+
+    /// <summary>The collector's publish: stage the rows, then <c>Publish</c>, so the pending append runs as it does in production.</summary>
+    private static void Publish(DuckDbInitializer store, IEnumerable<Row> rows)
+    {
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
+        connection.Open();
+        var plan = TextDimensionWriter.PlanFor(connection, Table);
+        TextDimensionWriter.CreateStage(connection, Table);
+        try
+        {
+            foreach (var row in rows)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $@"
+INSERT INTO {TextDimensionWriter.StageName(Table)}
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
+     max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, replica_role, avg_rowcount)
+VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0xH', $8, $9, 1, 20, $10, $11, false, 0, $12, $13, 10)";
+                foreach (var value in new object?[]
+                         {
+                             row.Id, row.CollectionTime, row.Database, row.QueryId, row.PlanId, Now.AddDays(-20), row.LastExecution, row.Executions,
+                             row.Cpu + 20_000, row.Cpu, row.Hash, row.Interval, row.Role,
+                         })
+                {
+                    cmd.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });
+                }
+
+                cmd.ExecuteNonQuery();
+            }
+
+            TextDimensionWriter.Publish(connection, Table, plan);
+        }
+        finally
+        {
+            TextDimensionWriter.DropStage(connection, Table);
+        }
+    }
+
+    private static void Execute(DuckDbInitializer store, params string[] statements)
+    {
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
+        connection.Open();
+        foreach (var sql in statements)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static Task<QueryStoreIntervalNewest.RefreshOutcome> RefreshAsync(DuckDbInitializer store) =>
+        QueryStoreIntervalNewest.RefreshAsync(store, TimeSpan.FromSeconds(10), null, TestContext.Current.CancellationToken);
+
+    /// <summary>What the archive does: the rows before <paramref name="boundary"/> go to a Parquet file, and leave the hot table and the newest tables.</summary>
+    private async Task ArchiveBeforeAsync(DuckDbInitializer store, DateTime boundary, string name)
+    {
+        var path = Path.Combine(store.ArchivePath, name).Replace("\\", "/");
+        Execute(store,
+            $"COPY (SELECT * FROM {Table} WHERE collection_time < {Ts(boundary)}) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT PARQUET)",
+            $"DELETE FROM {Table} WHERE collection_time < {Ts(boundary)}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE collection_time < {Ts(boundary)}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE collection_time < {Ts(boundary)}");
+        await store.CreateArchiveViewsAsync();
+    }
+
+    private static Task ReconcileAsync(DuckDbInitializer store) =>
+        QueryStoreDerivedFiles.ReconcileAsync(store.ArchivePath, null, TestContext.Current.CancellationToken);
+
+    private static AnalysisContext Context(DateTime end) => new()
+    {
+        ServerId = ServerId,
+        ServerName = "SRV",
+        TimeRangeStart = end.AddHours(-4),
+        TimeRangeEnd = end,
+    };
+
+    private static DuckDbFactCollector.PlanRegressionCostWindow Scan(DateTime end) => DuckDbFactCollector.PlanRegressionCostWindow.Exact(Context(end));
+
+    private static async Task<(DuckDbFactCollector.RankedPlanRegression[] Full, DuckDbFactCollector.RankedPlanRegression[] Reduced)> ReadSingleAsync(
+        DuckDbInitializer store, bool batched, ArchiveReadPlan? plan = null)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var context = Context(Now);
+        var scan = Scan(Now);
+        plan ??= await store.PlanArchiveReadAsync(Table, "last_execution_time", scan.ScanStart, token);
+
+        List<DuckDbFactCollector.RankedPlanRegression> full;
+        using (var readLock = store.AcquireReadLock(token))
+        using (var connection = store.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            full = await DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, DuckDbFactCollector.PlanRegressionCostSql, null, scan);
+        }
+
+        var (reduced, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
+            store, context, plan,
+            (connection, databases, source) => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(
+                connection, context, plan, DuckDbFactCollector.PlanRegressionCostSql, databases, scan, source),
+            null, null, batched ? TimeSpan.FromTicks(1) : null, scan, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)]);
+
+        static DuckDbFactCollector.RankedPlanRegression[] Cut(IEnumerable<DuckDbFactCollector.RankedPlanRegression> rows) =>
+            DuckDbFactCollector.InRankOrder(rows, r => r.Key).Take(DuckDbFactCollector.PlanRegressionCandidateLimit).ToArray();
+
+        return (Cut(full), Cut(reduced));
+    }
+
+    private static async Task<(List<DuckDbFactCollector.WindowedPlanRegression> Full, List<DuckDbFactCollector.WindowedPlanRegression> Reduced)> ReadPairAsync(
+        DuckDbInitializer store, bool batched)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var firstEnd = Now.AddHours(-2);
+        var context = Context(Now);
+        var first = Scan(firstEnd);
+        var second = Scan(Now);
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", both.ScanStart, token);
+
+        List<DuckDbFactCollector.WindowedPlanRegression> full;
+        using (var readLock = store.AcquireReadLock(token))
+        using (var connection = store.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            full = await DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, null, both, first, second);
+        }
+
+        var (reduced, _) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
+            store, context, plan,
+            (connection, databases, source) => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, databases, both, first, second, source),
+            null, null, batched ? TimeSpan.FromTicks(1) : null, both,
+            [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)]);
+
+        static List<DuckDbFactCollector.WindowedPlanRegression> Cut(IEnumerable<DuckDbFactCollector.WindowedPlanRegression> rows) =>
+            rows.GroupBy(r => r.Window).OrderBy(g => g.Key)
+                .SelectMany(g => DuckDbFactCollector.InRankOrder(g, r => r.Row.Key).Take(DuckDbFactCollector.PlanRegressionCandidateLimit))
+                .ToList();
+
+        return (Cut(full), Cut(reduced));
+    }
+
+    /// <summary>The queries every test starts from: regressed, in two databases, one with a replica role.</summary>
+    private void SeedBase(List<Row> hot)
+    {
+        hot.AddRange(Query(1));
+        hot.AddRange(Query(2, costly: 300_000));
+        hot.AddRange(Query(3, "Db2", 250_000));
+        hot.AddRange(Query(4, "Db2", role: "PRIMARY"));
+    }
+
+    private static void AssertSame(
+        DuckDbFactCollector.RankedPlanRegression[] full, DuckDbFactCollector.RankedPlanRegression[] reduced, int atLeast)
+    {
+        /* Not vacuous: the full read finds the regressed queries, so equality means the reduced read found them too. */
+        Assert.True(full.Length >= atLeast, $"the full read returned {full.Length} rows");
+        Assert.Equal(full, reduced);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HotRows_AllMergedIntoTheNewestTable_ReadTheSame(bool batched)
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+
+        var (full, reduced) = await ReadSingleAsync(store, batched);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Fact]
+    public async Task RowsStillPending_AreReadBesideTheNewestTable()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows.Where(r => r.QueryId != 4));
+        await RefreshAsync(store);
+        /* Query 4 and a newer snapshot of query 1 arrive after the refresh: only the pending table holds them. */
+        Publish(store, rows.Where(r => r.QueryId == 4).Concat([Snapshot(1, 12, Recent.AddMinutes(30), Recent.AddMinutes(10), 700_000)]));
+        await store.CreateArchiveViewsAsync();
+
+        Assert.True(Scalar(store, $"SELECT count(*) FROM {QueryStoreIntervalNewestSql.PendingTable}") > 0);
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheLimit_AndTheOrder_AreTheFullReads(bool batched)
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        for (var q = 1; q <= 105; q++)
+        {
+            rows.AddRange(Query(q, "Db" + (q % 3), 150_000 + q * 1_000));
+        }
+
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+
+        var (full, reduced) = await ReadSingleAsync(store, batched);
+        Assert.Equal(DuckDbFactCollector.PlanRegressionCandidateLimit, full.Length);
+        Assert.Equal(full, reduced);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArchivedOldRows_WithDerivedFiles_ReadTheSame_AndANewCollectionAfterTheBuildIsRead(bool batched)
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        Assert.NotEmpty(Directory.GetFiles(Path.Combine(store.ArchivePath, QueryStoreDerivedFiles.DirectoryName), "*.parquet"));
+
+        /* A collection after the derived files were built: a newer, much costlier snapshot of query 2's second interval, then a new query. */
+        Publish(store, [Snapshot(2, 12, Recent.AddMinutes(40), Recent.AddMinutes(10), 900_000), .. Query(5, "Db2", 400_000)]);
+        await store.CreateArchiveViewsAsync();
+
+        var (full, reduced) = await ReadSingleAsync(store, batched);
+        AssertSame(full, reduced, 5);
+    }
+
+    [Fact]
+    public async Task AnArchiveFileAdded_BeforeItsDerivedFileIsBuilt_IsReadWhole_AndTheSameAfter()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        /* A second file arrives with its own rows (query 6's cheap plan, archived; its costly plan is hot) and no derived file yet. */
+        Publish(store, Query(6, "Db1", 500_000));
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260102_000000_query_store_stats.parquet");
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 5);
+
+        await ReconcileAsync(store);
+        (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 5);
+    }
+
+    [Fact]
+    public async Task AFileRewritten_AfterItsDerivedFileWasBuilt_IsNotReadThroughTheStaleDerivedFile()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        var name = "20260101_000000_query_store_stats.parquet";
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), name);
+        await ReconcileAsync(store);
+
+        /* Compaction rewrites the file: here it gains a costlier archived snapshot of query 1's costly interval (and is longer, so
+           it is a different file to the derived name). The stale derived file still holds the older newest row. */
+        var path = Path.Combine(store.ArchivePath, name).Replace("\\", "/");
+        var extra = Path.Combine(store.ArchivePath, "extra.parquet").Replace("\\", "/");
+        var late = Snapshot(1, 11, Old.AddHours(2), Old.AddHours(2), 1_500_000, 90);
+        Publish(store, [late]);
+        Execute(store,
+            $"COPY (SELECT * FROM {Table} WHERE collection_id = {late.Id}) TO '{DuckDbInitializer.EscapeSqlPath(extra)}' (FORMAT PARQUET)",
+            $"DELETE FROM {Table} WHERE collection_id = {late.Id}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE collection_id = {late.Id}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE collection_id = {late.Id}",
+            $"COPY (SELECT * FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}', union_by_name=true) UNION ALL BY NAME SELECT * FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(extra)}', union_by_name=true)) TO '{DuckDbInitializer.EscapeSqlPath(path + ".new")}' (FORMAT PARQUET)");
+        File.Delete(extra);
+        File.Delete(path);
+        File.Move(path + ".new", path);
+        await store.CreateArchiveViewsAsync();
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Fact]
+    public async Task ACrashMidBuild_LeavesATempAndNoDerivedFile_AndTheSourceIsReadWhole()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+
+        var folder = Path.Combine(store.ArchivePath, QueryStoreDerivedFiles.DirectoryName);
+        Directory.CreateDirectory(folder);
+        var source = Path.Combine(store.ArchivePath, "20260101_000000_query_store_stats.parquet");
+        File.WriteAllBytes(Path.Combine(folder, QueryStoreDerivedFiles.DerivedNameFor(source) + QueryStoreDerivedFiles.TempSuffix), [1, 2, 3]);
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Fact]
+    public async Task AnIntervalWithRowsAfterTheEarlierWindowsEnd_ReadsTheSame_InThePairAndTheSingle()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        /* The costly plan runs at Now-3h, before the earlier window's end (Now-2h). Later snapshots of its intervals, collected after
+           that end, change which row is the newest: the earlier window must still see the row from before its end. */
+        rows.AddRange(Query(1, latest: Now.AddHours(-3)));
+        rows.AddRange(Query(2, "Db2", latest: Now.AddHours(-3)));
+        rows.Add(Snapshot(1, 11, Now.AddMinutes(-30), Now.AddHours(-3), 20_000, 90));
+        rows.Add(Snapshot(2, 12, Now.AddMinutes(-20), Now.AddHours(-3).AddMinutes(10), 800_000, 90, "Db2"));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        var (full, reduced) = await ReadPairAsync(store, batched: false);
+        Assert.Contains(full, r => r.Window == 0);
+        Assert.Equal(full, reduced);
+        (full, reduced) = await ReadPairAsync(store, batched: true);
+        Assert.Equal(full, reduced);
+
+        var (singleFull, singleReduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(singleFull, singleReduced, 2);
+    }
+
+    [Fact]
+    public async Task AnIntervalAcrossTheWindowStart_ReadsTheSame()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        /* An interval whose first snapshot's last_execution_time is before the 14-day window start and whose later snapshot is inside it. */
+        var windowStart = Scan(Now).ScanStart;
+        rows.Add(Snapshot(1, 21, Old.AddMinutes(30), windowStart.AddHours(-1), 600_000, 40));
+        rows.Add(Snapshot(1, 21, Old.AddMinutes(40), windowStart.AddHours(1), 650_000, 50));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+        var (pairFull, pairReduced) = await ReadPairAsync(store, batched: true);
+        Assert.Equal(pairFull, pairReduced);
+    }
+
+    [Fact]
+    public async Task AKeyAcrossTheArchiveBoundary_ReadsTheSame()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        /* One interval of query 1's costly plan with an older snapshot that the archive takes and a newer one that stays hot. */
+        rows.Add(Snapshot(1, 11, Now.AddDays(-2), Recent, 600_000, 20));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+        var (pairFull, pairReduced) = await ReadPairAsync(store, batched: false);
+        Assert.Equal(pairFull, pairReduced);
+    }
+
+    [Fact]
+    public async Task ANewestTableThatIsNotReady_IsNotRead_TheHotRowsAre()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        /* A repair has started: the newest table is stale and marked so. */
+        Execute(store,
+            $"DELETE FROM {QueryStoreIntervalNewestSql.NewestTable}",
+            $"DELETE FROM {QueryStoreIntervalNewestSql.PendingTable}",
+            $"UPDATE {QueryStoreIntervalNewestSql.StateTable} SET ready = false");
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Fact]
+    public async Task AStoreWithoutItsDigestColumns_WritesPastThePendingTable_AndIsReadRaw()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+
+        /* The digest columns failed to add at start: the table has none, and the collector's plain write never reaches the pending
+           table. A snapshot written after the newest table was built is in no newest table. */
+        var digests = LiteTextDimensions.For(Table).Select(d => d.DigestColumn).Distinct().ToList();
+        var drops = new List<string> { $"DROP VIEW IF EXISTS v_{Table}", $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}" };
+        drops.AddRange(digests.Select(c => $"ALTER TABLE {Table} DROP COLUMN {c}"));
+        Execute(store, drops.ToArray());
+        var late = Snapshot(2, 12, Recent.AddMinutes(40), Recent.AddMinutes(10), 900_000);
+        Execute(store,
+            $@"INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash,
+     is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, replica_role, avg_rowcount)
+VALUES ({late.Id}, {Ts(late.CollectionTime)}, {ServerId}, 'SRV', 'Db1', 2, {late.PlanId}, 'Regular', {Ts(Now.AddDays(-20))}, {Ts(late.LastExecution)},
+     'SELECT 1', '0xH', 60, {late.Cpu}, {late.Cpu + 20_000}, '{late.Hash}', false, 0, {late.Interval}, {Ts(late.LastExecution)}, NULL, 10)");
+        await store.CreateArchiveViewsAsync();
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false);
+        AssertSame(full, reduced, 4);
+    }
+
+    [Fact]
+    public async Task AReadPlannedBeforeAReset_ReadsTheArchiveTheResetCreated()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        var scan = Scan(Now);
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", scan.ScanStart, TestContext.Current.CancellationToken);
+        Assert.True(plan.IsHot(Table));
+
+        /* The reset moves every hot row to an archive file and empties the newest tables: the plan was taken against the hot table alone. */
+        await ArchiveBeforeAsync(store, Now.AddDays(1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        var (full, reduced) = await ReadSingleAsync(store, batched: false, plan);
+        AssertSame(full, reduced, 4);
+    }
+
+    private static long Scalar(DuckDbInitializer store, string sql)
+    {
+        using var connection = store.CreateConnection();
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+}
