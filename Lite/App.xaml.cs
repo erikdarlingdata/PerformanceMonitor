@@ -2014,8 +2014,9 @@ public partial class App : Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         /* Silently swallow Hardcodet TrayToolTip race condition (issue #422).
-           The crash occurs in Popup.CreateWindow when showing the custom visual tooltip
-           and is harmless — the tooltip simply doesn't show that one time. */
+           The crash occurs in Popup.CreateWindow when the library shows a custom visual popup
+           and is harmless, because the popup simply does not show that one time. SystemTrayService
+           sets no TrayToolTip (#9992), so the guard stays as a net for any other popup the library shows. */
         if (IsTrayToolTipCrash(e.Exception))
         {
             AppLogger.Warn("Dispatcher", "Suppressed Hardcodet TrayToolTip crash (issue #422)");
