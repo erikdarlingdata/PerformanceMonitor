@@ -423,10 +423,15 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
         var store = await NewStoreAsync();
         var rows = new List<Row>();
         SeedBase(rows);
-        /* An interval whose first snapshot's last_execution_time is before the 14-day window start and whose later snapshot is inside it. */
+        /* Intervals whose older snapshot is inside the 14-day window and whose newest one is not (a last_execution_time before the
+           window start): the statement keeps the older row, so a read of the newest rows alone loses the interval. One is archived, one hot. */
         var windowStart = Scan(Now).ScanStart;
-        rows.Add(Snapshot(1, 21, Old.AddMinutes(30), windowStart.AddHours(-1), 600_000, 40));
-        rows.Add(Snapshot(1, 21, Old.AddMinutes(40), windowStart.AddHours(1), 650_000, 50));
+        rows.AddRange(Query(7));
+        rows.AddRange(Query(8, "Db2"));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(30), windowStart.AddHours(1), 600_000, 40));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(40), windowStart.AddHours(-1), 20_000, 50));
+        rows.Add(Snapshot(8, 21, Now.AddMinutes(-50), windowStart.AddHours(1), 600_000, 40, "Db2"));
+        rows.Add(Snapshot(8, 21, Now.AddMinutes(-40), windowStart.AddHours(-1), 20_000, 50, "Db2"));
         Publish(store, rows);
         await RefreshAsync(store);
         await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
