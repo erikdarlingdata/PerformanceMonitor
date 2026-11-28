@@ -80,20 +80,7 @@ deduped AS
             query_id,
             plan_id,
             replica_role,
-            max(
-            {
-                'collection_time': collection_time,
-                'execution_rank': COALESCE(execution_count, -1),
-                'collection_id': collection_id,
-                'query_plan_hash': query_plan_hash,
-                'execution_count': execution_count,
-                'avg_cpu_time_us': avg_cpu_time_us,
-                'avg_duration_us': avg_duration_us,
-                'avg_rowcount': avg_rowcount,
-                'last_execution_time': last_execution_time,
-                'is_forced_plan': is_forced_plan,
-                'force_failure_count': force_failure_count
-            }) AS w
+            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + @") AS w
         FROM v_query_store_stats AS q
         SEMI JOIN multi_plan AS m
             ON  m.database_name = q.database_name
