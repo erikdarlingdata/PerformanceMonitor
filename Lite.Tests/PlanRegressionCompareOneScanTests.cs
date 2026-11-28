@@ -160,11 +160,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
 
     private AnalysisContext Comparison(bool clock = false) => Window(ComparisonStart, Anchor, clock);
 
-    private Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries)> CompareAsync(
-        AnalysisService service, bool clock = false) =>
-        service.ComparePeriodsAsync(
+    /// <summary>The two windows' facts of one compare, read as <c>compare_analysis</c> reads them.</summary>
+    private async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts)> CompareAsync(AnalysisService service)
+    {
+        var compared = await service.ComparePeriodsAsync(
             _serverId, ServerName, BaselineStart, BaselineEnd, ComparisonStart, Anchor,
-            TestContext.Current.CancellationToken, interactive: true, windowsEndAtClock: clock);
+            TestContext.Current.CancellationToken, interactive: true);
+        return (compared.BaselineFacts, compared.ComparisonFacts);
+    }
 
     /// <summary>Every figure of every fact, so two fact lists that print alike are the same facts.</summary>
     private static List<string> Describe(IEnumerable<Fact> facts) => facts
@@ -183,7 +186,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var keep = PlanRegressionCostKeep.For(_duckDb);
 
         var first = new AnalysisService(_duckDb);
-        var (baselineFacts, comparisonFacts, _, _, _, _, _) = await CompareAsync(first);
+        var (baselineFacts, comparisonFacts) = await CompareAsync(first);
 
         Assert.Equal(1, first.PlanRegressionCostStatementRunsForTests);
         Assert.Equal(1, keep.StatementRuns);
