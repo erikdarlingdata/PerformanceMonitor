@@ -42,8 +42,7 @@ public enum HeatmapMetric
 /// which draws the whole window with no cap, aggregates by hash (#9993). The two answer the same cells,
 /// which <c>ViewerQueryHeatmapOracleLiveTests</c> holds them to over one seed. Every other clause — the
 /// magnitude CASE, the <c>delta_execution_count &gt; 0</c> and <c>metric IS NOT NULL</c> filters, the
-/// final select list — is the viewer's, and <c>QueryHeatmapSqlTwinParityTests</c> pins the text the two
-/// share through <c>binned</c>.
+/// final select list — is the viewer's.
 ///
 /// <para><b>The bucketing is the viewer's, deliberately.</b> The whole point of the web/MCP surface is that
 /// it answers the same question the desktop does, so a browser and a desktop pointed at the same server over

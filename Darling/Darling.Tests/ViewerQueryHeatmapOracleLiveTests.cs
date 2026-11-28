@@ -28,8 +28,7 @@ namespace Darling.Tests;
 /// #9993: the Viewer's heat map read groups the window by hash and has no window function. The statement that numbers the rows of
 /// each cell (<see cref="RowNumberSql"/>, kept here whole) is the oracle: over one seed the two must return the same cells, for every
 /// metric and with and without a database filter. The MCP reader's copy numbers rows too, so it runs over the same seed as a
-/// second witness, which is what holds the two hand-copied statements to one answer where their text differs
-/// (<see cref="QueryHeatmapSqlTwinParityTests"/> holds the text they share).
+/// second witness, which is what holds the two hand-copied statements to one answer.
 /// </summary>
 public sealed class ViewerQueryHeatmapOracleLiveTests
 {
