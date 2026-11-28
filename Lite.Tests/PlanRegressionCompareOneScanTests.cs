@@ -1,0 +1,385 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #9994: a compare reads the plan regression cost rows of its two windows in one scan. The statement is counted through the collector's
+/// and the keep's counters, never timed, and each window's rows, facts and reply are held against the same compare with a statement per window.
+/// </summary>
+public sealed class PlanRegressionCompareOneScanTests : IDisposable
+{
+    private const string ServerName = "TestServer";
+    private const int HoursBack = 4;
+    private const int BaselineHoursBack = 28;
+
+    /// <summary>The end of the comparison window: an hour ago, so every window is anchored and nothing is stored after it.</summary>
+    private static readonly DateTime Anchor = DateTime.SpecifyKind(
+        new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerSecond)).AddHours(-1), DateTimeKind.Unspecified);
+
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_9994_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly DuckDbInitializer _duckDb;
+    private readonly ServerManager _serverManager;
+    private readonly int _serverId;
+    private long _nextId = 1;
+
+    public PlanRegressionCompareOneScanTests()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
+        var configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(configDir);
+        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
+
+        /* Windows auth, so AddServer never touches the credential store. The id is the one the MCP tool resolves the name to. */
+        _serverManager = new ServerManager(configDir);
+        var server = new ServerConnection { ServerName = ServerName, DisplayName = ServerName };
+        _serverManager.AddServer(server);
+        _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+    }
+
+    public void Dispose()
+    {
+        _duckDb.Dispose();
+        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
+    }
+
+    private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
+
+    private string Row(string database, long query, long plan, string hash, long interval, DateTime collected, DateTime lastExec, long execs, double cpu) =>
+        $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount)
+VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}', {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
+     'SELECT {query} FROM dbo.t{query}', '0xQ{query}', {execs}, {cpu}, {cpu + 20000}, '{hash}', false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, 10)";
+
+    /// <summary>Two intervals of one plan, each collected twice (the newer snapshot holds more executions), starting at <paramref name="from"/>.</summary>
+    private IEnumerable<string> Plan(string database, long query, long plan, string hash, long firstInterval, DateTime from, double cpu)
+    {
+        for (var interval = 0; interval < 2; interval++)
+        {
+            var lastExec = from.AddMinutes(interval * 10);
+            yield return Row(database, query, plan, hash, firstInterval + interval, lastExec.AddMinutes(1), lastExec, 30, cpu);
+            yield return Row(database, query, plan, hash, firstInterval + interval, lastExec.AddMinutes(2), lastExec, 60, cpu);
+        }
+    }
+
+    /// <summary>What a seeded query's newest plan does in each window.</summary>
+    public enum Regresses
+    {
+        /// <summary>The costly plan starts before the baseline window ends and is still the newest in the comparison window.</summary>
+        InBoth,
+
+        /// <summary>The costly plan starts after the baseline window ends.</summary>
+        InComparisonOnly,
+
+        /// <summary>The costly plan is the newest as the baseline window ends, and the cheap plan runs again before the comparison window ends.</summary>
+        InBaselineOnly,
+
+        /// <summary>A second plan that costs what the first does.</summary>
+        InNeither,
+
+        /// <summary>The four kinds above in turn.</summary>
+        Mixed,
+    }
+
+    /// <summary>Seeds <paramref name="queries"/> queries over three databases, each with a cheap plan five days back and a second plan placed by <paramref name="kind"/>.</summary>
+    private void Seed(Regresses kind, int queries, int databases = 3)
+    {
+        var statements = new List<string>();
+        for (var q = 1; q <= queries; q++)
+        {
+            var database = "Db" + (q % databases + 1);
+            var cheap = q * 10 + 1;
+            var second = q * 10 + 2;
+            var costly = 200_000 + q * 1_000;
+            var own = kind == Regresses.Mixed ? (Regresses)(q % 4) : kind;
+            statements.AddRange(Plan(database, q, cheap, "0xCHEAP" + cheap, 1, Anchor.AddDays(-5), 20_000));
+            switch (own)
+            {
+                case Regresses.InBoth:
+                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly));
+                    break;
+                case Regresses.InComparisonOnly:
+                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-2), costly));
+                    break;
+                case Regresses.InBaselineOnly:
+                    statements.AddRange(Plan(database, q, second, "0xCOSTLY" + second, 11, Anchor.AddHours(-30), costly));
+                    statements.AddRange(Plan(database, q, cheap, "0xCHEAP" + cheap, 21, Anchor.AddHours(-2), 20_000));
+                    break;
+                default:
+                    statements.AddRange(Plan(database, q, second, "0xSAME" + second, 11, Anchor.AddHours(-30), 20_000));
+                    break;
+            }
+        }
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        foreach (var sql in statements)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static DateTime ComparisonStart => Anchor.AddHours(-HoursBack);
+    private static DateTime BaselineStart => Anchor.AddHours(-BaselineHoursBack);
+    private static DateTime BaselineEnd => Anchor.AddHours(-BaselineHoursBack + HoursBack);
+
+    private AnalysisContext Window(DateTime start, DateTime end, bool clock = false) => new()
+    {
+        ServerId = _serverId,
+        ServerName = ServerName,
+        TimeRangeStart = start,
+        TimeRangeEnd = end,
+        WindowEndsAtClock = clock,
+    };
+
+    private AnalysisContext Baseline(bool clock = false) => Window(BaselineStart, BaselineEnd, clock);
+
+    private AnalysisContext Comparison(bool clock = false) => Window(ComparisonStart, Anchor, clock);
+
+    /// <summary>The two windows' facts of one compare, read as <c>compare_analysis</c> reads them.</summary>
+    private async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts)> CompareAsync(AnalysisService service)
+    {
+        var compared = await service.ComparePeriodsAsync(
+            _serverId, ServerName, BaselineStart, BaselineEnd, ComparisonStart, Anchor,
+            TestContext.Current.CancellationToken, interactive: true);
+        return (compared.BaselineFacts, compared.ComparisonFacts);
+    }
+
+    /// <summary>Every figure of every fact, so two fact lists that print alike are the same facts.</summary>
+    private static List<string> Describe(IEnumerable<Fact> facts) => facts
+        .Select(f => string.Create(CultureInfo.InvariantCulture,
+            $"{f.Source}/{f.Key} = {f.Value:R}, severity {f.Severity:R}, object {f.ObjectName}, [{string.Join(", ", f.Metadata.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => string.Create(CultureInfo.InvariantCulture, $"{m.Key}={m.Value:R}")))}]"))
+        .OrderBy(s => s, StringComparer.Ordinal)
+        .ToList();
+
+    private static int? Offenders(IEnumerable<Fact> facts) =>
+        (int?)facts.FirstOrDefault(f => f.Key == "PLAN_REGRESSION")?.Metadata["offender_count"];
+
+    [Fact]
+    public async Task AFirstCompare_RunsTheCostStatementOnce_AndARepeatRunsNone()
+    {
+        Seed(Regresses.InBoth, queries: 6);
+        var keep = PlanRegressionCostKeep.For(_duckDb);
+
+        var first = new AnalysisService(_duckDb);
+        var (baselineFacts, comparisonFacts) = await CompareAsync(first);
+
+        Assert.Equal(1, first.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(1, keep.StatementRuns);
+        /* Each window's fact pass took its rows from the keep. */
+        Assert.Equal(2, keep.Hits);
+        Assert.Equal(6, Offenders(baselineFacts));
+        Assert.Equal(6, Offenders(comparisonFacts));
+
+        /* A second service, as a second MCP call builds one. */
+        var repeat = new AnalysisService(_duckDb);
+        await CompareAsync(repeat);
+        Assert.Equal(0, repeat.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(1, keep.StatementRuns);
+    }
+
+    [Fact]
+    public async Task ACompareWithAStatementPerWindow_RunsTwo_SoTheCountSeesTheDifference()
+    {
+        Seed(Regresses.InBoth, queries: 6);
+        var keep = PlanRegressionCostKeep.For(_duckDb);
+
+        var separate = new AnalysisService(_duckDb) { PairsCompareCostReads = false };
+        await CompareAsync(separate);
+
+        Assert.Equal(2, separate.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(2, keep.StatementRuns);
+    }
+
+    [Fact]
+    public async Task AFirstCompareTool_RunsTheCostStatementOnce()
+    {
+        Seed(Regresses.Mixed, queries: 8);
+        var keep = PlanRegressionCostKeep.For(_duckDb);
+        var service = new AnalysisService(_duckDb);
+
+        var reply = await McpAnalysisTools.CompareAnalysis(
+            service, _serverManager, null, HoursBack, BaselineHoursBack, DateTime.SpecifyKind(Anchor, DateTimeKind.Utc).ToString("o"), TestContext.Current.CancellationToken);
+
+        Assert.Contains("PLAN_REGRESSION", reply, StringComparison.Ordinal);
+        Assert.Equal(1, service.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(1, keep.StatementRuns);
+    }
+
+    [Theory]
+    [InlineData(Regresses.InBoth, 6, 6)]
+    [InlineData(Regresses.InComparisonOnly, null, 6)]
+    [InlineData(Regresses.InBaselineOnly, 6, null)]
+    [InlineData(Regresses.InNeither, null, null)]
+    [InlineData(Regresses.Mixed, 4, 4)]
+    public async Task TheFactsAndTheReplyOfBothWindows_AreThoseOfACompareWithAStatementPerWindow(Regresses kind, int? baselineOffenders, int? comparisonOffenders)
+    {
+        Seed(kind, queries: kind == Regresses.Mixed ? 8 : 6);
+        var keep = PlanRegressionCostKeep.For(_duckDb);
+        var asOf = DateTime.SpecifyKind(Anchor, DateTimeKind.Utc).ToString("o");
+        var token = TestContext.Current.CancellationToken;
+
+        var oneScan = await CompareAsync(new AnalysisService(_duckDb));
+        keep.Clear();
+        var oneScanReply = await McpAnalysisTools.CompareAnalysis(new AnalysisService(_duckDb), _serverManager, null, HoursBack, BaselineHoursBack, asOf, token);
+        Assert.Equal(2, keep.StatementRuns);
+
+        /* The reference: nothing kept, and each window runs its own statement. */
+        keep.Clear();
+        var perWindow = await CompareAsync(new AnalysisService(_duckDb) { PairsCompareCostReads = false });
+        keep.Clear();
+        var perWindowReply = await McpAnalysisTools.CompareAnalysis(
+            new AnalysisService(_duckDb) { PairsCompareCostReads = false }, _serverManager, null, HoursBack, BaselineHoursBack, asOf, token);
+        Assert.Equal(6, keep.StatementRuns);
+
+        Assert.Equal(Describe(perWindow.BaselineFacts), Describe(oneScan.BaselineFacts));
+        Assert.Equal(Describe(perWindow.ComparisonFacts), Describe(oneScan.ComparisonFacts));
+        Assert.Equal(perWindowReply, oneScanReply);
+
+        /* The seed puts the regressions where the case says, so the equalities above compare the windows the case names. */
+        Assert.Equal(baselineOffenders, Offenders(oneScan.BaselineFacts));
+        Assert.Equal(comparisonOffenders, Offenders(oneScan.ComparisonFacts));
+    }
+
+    [Theory]
+    [InlineData(Regresses.InBoth, false)]
+    [InlineData(Regresses.InComparisonOnly, false)]
+    [InlineData(Regresses.InBaselineOnly, false)]
+    [InlineData(Regresses.InNeither, false)]
+    [InlineData(Regresses.Mixed, false)]
+    [InlineData(Regresses.Mixed, true)]
+    public async Task EachWindowsRows_AreTheRowsItsOwnStatementReturns_WithTheDatabasesReadTogetherOrInTurn(Regresses kind, bool clock)
+    {
+        Seed(kind, queries: 12);
+        var token = TestContext.Current.CancellationToken;
+
+        foreach (var holdTarget in new TimeSpan?[] { null, TimeSpan.Zero })
+        {
+            var paired = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHoldTargetForTests = holdTarget };
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(clock), Comparison(clock)));
+
+            foreach (var context in new[] { Baseline(clock), Comparison(clock) })
+            {
+                var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+                var (fromOneScan, oneScanTime) = await paired.ReadPlanRegressionCostAsync(context, plan);
+                var (own, ownTime) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+
+                Assert.True(oneScanTime.FromKeep);
+                Assert.False(ownTime.FromKeep);
+                Assert.Equal(own, fromOneScan);
+                Assert.Equal(ownTime.LeftOut, oneScanTime.LeftOut);
+            }
+
+            Assert.Equal(1, paired.PlanRegressionCostStatementRunsForTests);
+        }
+    }
+
+    [Fact]
+    public async Task EachWindow_KeepsItsOwnFirstRowsUpToTheStatementsLimit()
+    {
+        /* More candidates than the statement's limit in each window, in one database, so the limit is what cuts them. */
+        Seed(Regresses.InBoth, queries: DuckDbFactCollector.PlanRegressionCandidateLimit + 20, databases: 1);
+        var token = TestContext.Current.CancellationToken;
+        var paired = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+
+        foreach (var context in new[] { Baseline(), Comparison() })
+        {
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (fromOneScan, oneScanTime) = await paired.ReadPlanRegressionCostAsync(context, plan);
+            var (own, ownTime) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+
+            Assert.Equal(DuckDbFactCollector.PlanRegressionCostCap, own.Count);
+            Assert.Equal(DuckDbFactCollector.PlanRegressionCandidateLimit - DuckDbFactCollector.PlanRegressionCostCap, ownTime.LeftOut);
+            Assert.Equal(own, fromOneScan);
+            Assert.Equal(ownTime.LeftOut, oneScanTime.LeftOut);
+        }
+    }
+
+    [Fact]
+    public async Task AWindowTheKeepAlreadyHolds_IsNotReadAgain_AndTheOtherRunsItsOwnStatement()
+    {
+        Seed(Regresses.InBoth, queries: 6);
+        var token = TestContext.Current.CancellationToken;
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        var comparison = Comparison();
+        var comparisonPlan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", comparison.TimeRangeStart.AddDays(-15), token);
+        await collector.ReadPlanRegressionCostAsync(comparison, comparisonPlan);
+        Assert.Equal(1, collector.PlanRegressionCostStatementRunsForTests);
+
+        Assert.False(await collector.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        Assert.Equal(1, collector.PlanRegressionCostStatementRunsForTests);
+
+        var (_, again) = await collector.ReadPlanRegressionCostAsync(Comparison(), comparisonPlan);
+        Assert.True(again.FromKeep);
+        var baseline = Baseline();
+        var baselinePlan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", baseline.TimeRangeStart.AddDays(-15), token);
+        var (_, other) = await collector.ReadPlanRegressionCostAsync(baseline, baselinePlan);
+        Assert.False(other.FromKeep);
+        Assert.Equal(2, collector.PlanRegressionCostStatementRunsForTests);
+    }
+
+    [Fact]
+    public async Task WindowsWithDifferentSecondaryReplicaScopes_AreNotReadTogether()
+    {
+        Seed(Regresses.InBoth, queries: 6);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        var baseline = Baseline();
+        baseline.SecondaryReplicaDatabases = new HashSet<string> { "Db2" };
+
+        Assert.False(await collector.ReadPlanRegressionCostForBothAsync(baseline, Comparison()));
+        Assert.Equal(0, collector.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(0, collector.CostKeep.Count);
+    }
+
+    [Fact]
+    public async Task WindowsThatShareASecondaryReplicaScope_AreReadTogether_WithoutThoseDatabases()
+    {
+        Seed(Regresses.InBoth, queries: 6);
+        var token = TestContext.Current.CancellationToken;
+        AnalysisContext Scoped(AnalysisContext context)
+        {
+            context.SecondaryReplicaDatabases = new HashSet<string> { "Db2" };
+            return context;
+        }
+
+        var paired = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Scoped(Baseline()), Scoped(Comparison())));
+
+        foreach (var context in new[] { Scoped(Baseline()), Scoped(Comparison()) })
+        {
+            var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (fromOneScan, oneScanTime) = await paired.ReadPlanRegressionCostAsync(context, plan);
+            var (own, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+
+            Assert.True(oneScanTime.FromKeep);
+            Assert.Equal(4, own.Count);
+            Assert.DoesNotContain(own, c => c.DatabaseName == "Db2");
+            Assert.Equal(own, fromOneScan);
+        }
+    }
+}

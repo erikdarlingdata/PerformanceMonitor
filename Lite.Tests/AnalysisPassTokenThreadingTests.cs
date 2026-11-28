@@ -224,8 +224,10 @@ public sealed class AnalysisPassTokenThreadingTests
            33 since #8883: the TEMPDB_FILE_SETUP read of the newest tempdb file list is one more; it lets the
            abandonment through and reports any other fault as a collection failure.
            34 since #9957: the plan regression cost window read is one more; it lets the abandonment through and
-           reports any other fault without marking the family unread, since the read keeps its exact window. */
-        Assert.Equal(34, AnalysisSources()
+           reports any other fault without marking the family unread, since the read keeps its exact window.
+           35 since #9994: a compare's two-window cost read is one more; it lets the abandonment through and reports any
+           other fault without marking the family unread, so each window's own read still runs. */
+        Assert.Equal(35, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));
