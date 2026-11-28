@@ -87,5 +87,6 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/StaTestThread.cs'
   - 'Darling/Darling.Tests/StaThreadProbe.cs'
   - 'Darling/Darling.Tests/TimingTestScanner.cs'
+  - 'Darling/Darling.Tests/TrayIconTipProbe.cs'
   - 'Darling/Darling.Tests/TestTimeHelpers.cs'
   - 'Darling/Darling.Tests/WpfExitSwitchTests.cs'
