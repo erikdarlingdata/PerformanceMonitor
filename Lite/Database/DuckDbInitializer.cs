@@ -1716,16 +1716,15 @@ public partial class DuckDbInitializer : IDisposable
                 _startupMigrationMs += migrationClock.ElapsedMilliseconds;
             }
 
+            /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
+               types of query_store_stats, so a file stamped without a column the later passes add would fail the whole start on them. */
+            var newestTableStatements = Schema.QueryStoreIntervalNewestTableStatements().ToHashSet(StringComparer.Ordinal);
             foreach (var tableStatement in Schema.GetAllTableStatements())
             {
-                await ExecuteNonQueryAsync(connection, tableStatement);
-            }
-
-            /* #9994 part 2: a fresh or reset store has no query_store_stats rows, so the newest-row tables are exact from the start.
-               An existing file is marked by the v89 migration's rebuild instead. */
-            if (existingVersion == 0 || _newestTablesReadyAfterCreate)
-            {
-                QueryStoreIntervalNewest.MarkFreshStoreReady(connection);
+                if (!newestTableStatements.Contains(tableStatement))
+                {
+                    await ExecuteNonQueryAsync(connection, tableStatement);
+                }
             }
 
             /* On an existing file, an index that cannot be created logs an Error and the start continues: the
@@ -1751,6 +1750,41 @@ public partial class DuckDbInitializer : IDisposable
                them, and they sit outside AddedColumns (the payload order shared with Darling). A fresh file and an upgraded one end
                with the same columns in the same order, the digest last. */
             await AddMissingColumnsAsync(connection, LiteTextDimensions.DigestColumns(85));
+
+            /* #9994 part 2: now that query_store_stats has its columns. A failure here is non-fatal on a store the v89 step has not stamped:
+               the stamp stays at v88, the tables stay absent or not ready, and the next start retries (a store at v89 or later, or a fresh
+               one, has no such state, so a failure there still stops the start). */
+            var newestTablesCreated = false;
+            try
+            {
+                foreach (var statement in newestTableStatements)
+                {
+                    await ExecuteNonQueryAsync(connection, statement);
+                }
+
+                newestTablesCreated = true;
+            }
+            catch (DuckDBException ex) when (existingVersion > 0 && existingVersion < 89)
+            {
+                _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 88, 88);
+                _logger?.LogWarning("Creating the Query Store newest-row tables failed (non-fatal; the version stays at v88 and the next start retries): {Error}", ex.Message);
+            }
+
+            /* A fresh or reset store has no query_store_stats rows, so the tables are exact from the start. A start that cannot say it
+               holds none, because the version read failed (it reads 0 on any failure) or a rebuild's IMPORT loaded only part of the old
+               file, marks the tables not ready, and the housekeeping refresh rebuilds them. An existing file is marked by the v89
+               migration's rebuild instead. */
+            if (newestTablesCreated)
+            {
+                if (RebuildOutcome is null && (existingVersion == 0 || _newestTablesReadyAfterCreate) && !await TableHasRowsAsync(connection, "query_store_stats"))
+                {
+                    QueryStoreIntervalNewest.MarkFreshStoreReady(connection);
+                }
+                else if (RebuildOutcome is not null || existingVersion == 0 || _newestTablesReadyAfterCreate)
+                {
+                    QueryStoreIntervalNewest.MarkNotReady(connection);
+                }
+            }
 
             if (existingVersion < CurrentSchemaVersion)
             {
@@ -3642,18 +3676,19 @@ public partial class DuckDbInitializer : IDisposable
                 if (!await TableExistsAsync(connection, "query_store_stats"))
                 {
                     _newestTablesReadyAfterCreate = true;
-                    return;
                 }
-
-                foreach (var statement in Schema.QueryStoreIntervalNewestTableStatements())
+                else
                 {
-                    await ExecuteNonQueryAsync(connection, statement);
-                }
+                    foreach (var statement in Schema.QueryStoreIntervalNewestTableStatements())
+                    {
+                        await ExecuteNonQueryAsync(connection, statement);
+                    }
 
-                BeforeV89RebuildForTests?.Invoke();
-                var rebuildClock = System.Diagnostics.Stopwatch.StartNew();
-                var keys = QueryStoreIntervalNewest.Rebuild(connection);
-                _logger?.LogInformation("Migration to v89 built {Keys} newest rows in {Ms} ms", keys, rebuildClock.ElapsedMilliseconds);
+                    BeforeV89RebuildForTests?.Invoke();
+                    var rebuildClock = System.Diagnostics.Stopwatch.StartNew();
+                    var keys = QueryStoreIntervalNewest.Rebuild(connection);
+                    _logger?.LogInformation("Migration to v89 built {Keys} newest rows in {Ms} ms", keys, rebuildClock.ElapsedMilliseconds);
+                }
             }
             catch (Exception ex)
             {
@@ -3672,6 +3707,13 @@ public partial class DuckDbInitializer : IDisposable
 
     /* #9994 part 2: set by the v89 step when the file holds no query_store_stats, so the start marks the new tables ready once it has created them. */
     private bool _newestTablesReadyAfterCreate;
+
+    private static async Task<bool> TableHasRowsAsync(DuckDBConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT EXISTS (SELECT 1 FROM {table})";
+        return Convert.ToBoolean(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+    }
 
     private static async Task<bool> TableExistsAsync(DuckDBConnection connection, string table)
     {

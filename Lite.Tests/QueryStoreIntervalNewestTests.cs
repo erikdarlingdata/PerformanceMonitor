@@ -10,9 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -24,6 +25,7 @@ namespace Lite.Tests;
 /// <c>TextDimensionWriter.Publish</c>), so the pending append is exercised, and every read asserts against the stored rows: after a
 /// refresh the newest table must be what one aggregate over the hot rows gives, bounds included.
 /// </summary>
+[Collection("CollectionResetGate")] /* the archive test runs a real pass, and a pass holds one process-wide lock */
 public sealed class QueryStoreIntervalNewestTests : IDisposable
 {
     private static readonly DateTime T = new(2026, 11, 21, 10, 0, 0, DateTimeKind.Unspecified);
@@ -235,19 +237,18 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
     public async Task Archiving_RemovesAnArchivedKey_AndKeepsAKeyAcrossTheCutoff()
     {
         var store = await NewStoreAsync();
-        var cutoff = T;
+        var now = DateTime.UtcNow;
         Publish(store,
-            new Row(1, cutoff.AddDays(-3), 5, QueryId: 1),
-            new Row(2, cutoff.AddDays(-3), 5, QueryId: 2), new Row(3, cutoff.AddHours(1), 8, QueryId: 2));
+            new Row(1, now.AddDays(-10), 5, QueryId: 1),
+            new Row(2, now.AddDays(-10), 5, QueryId: 2), new Row(3, now.AddHours(-1), 8, QueryId: 2));
         await RefreshAsync(store);
         /* A row that is still pending when the archive runs goes with its hot row. */
-        Publish(store, new Row(4, cutoff.AddDays(-2), 5, QueryId: 3));
+        Publish(store, new Row(4, now.AddDays(-9), 5, QueryId: 3));
 
         var archive = new ArchiveService(store, Path.Combine(_tempDir, "archive"));
-        var delete = typeof(ArchiveService).GetMethod("DeleteArchivedRowsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var deleted = await (Task<int>)delete.Invoke(archive, [Table, "collection_time", cutoff, false])!;
+        Assert.True(await archive.ArchiveOldDataAsync(hotDataDays: 7, cancellationToken: TestContext.Current.CancellationToken));
 
-        Assert.Equal(3, deleted);
+        Assert.Equal([3L], Ids(store, "SELECT collection_id FROM query_store_stats"));
         Assert.Equal([2L], Ids(store, "SELECT query_id FROM qs_interval_newest"));
         Assert.Equal([3L], Ids(store, "SELECT collection_id FROM qs_interval_newest"));
         Assert.Equal(0L, Scalar(store, "SELECT count(*) FROM qs_interval_pending"));
@@ -374,6 +375,212 @@ SELECT (SELECT count(*) FROM (SELECT {s_columns} FROM qs_interval_newest EXCEPT 
         Assert.Equal(1L, Scalar(retry, "SELECT count(*) FROM qs_interval_state WHERE ready"));
         Assert.Equal(2L, NewestId(retry, 1));
         Assert.Equal(0L, Scalar(retry, "SELECT count(*) FROM qs_interval_pending"));
+    }
+
+    private static QueryStoreCollector.Row CollectorRow(long queryId) => new()
+    {
+        DatabaseName = "AppDb",
+        QueryId = queryId,
+        PlanId = 70,
+        ExecutionTypeDesc = "Regular",
+        FirstExecutionTime = T.AddHours(-2),
+        LastExecutionTime = T.AddMinutes(-2),
+        QueryText = "SELECT 1",
+        QueryHash = "0xAB" + queryId,
+        ExecutionCount = 25,
+        AvgDurationUs = 4000,
+        MinDurationUs = 100,
+        MaxDurationUs = 9000,
+        AvgCpuTimeUs = 3000,
+        MaxCpuTimeUs = 7000,
+        AvgLogicalIoReads = 500,
+        QueryPlanHash = "0xCD70",
+        IntervalStartTimeUtc = T.AddMinutes(-30),
+    };
+
+    /// <summary>The collector's real batch write (<c>WriteBatch</c>) on its own connection under the read lock, as a collector holds it.</summary>
+    private static void WriteThroughCollector(DuckDbInitializer store, params long[] queryIds)
+    {
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
+        connection.Open();
+        var context = new CollectorContext { ServerId = 1, ServerName = "SRV", CollectionTime = T, Deltas = new DeltaCalculator() };
+        RemoteCollectorService.WriteBatch(
+            connection, QueryStoreCollector.Instance, queryIds.Select(CollectorRow).ToList(), 1, "SRV", T, context);
+    }
+
+    private static void Execute(DuckDbInitializer store, params string[] statements)
+    {
+        using var connection = OpenConnection(store);
+        foreach (var sql in statements)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>The shape of a store whose digest column could not be added: no view over the table's text, and no digest column.</summary>
+    private static void MakeQueryStoreStatsPlain(DuckDbInitializer store) => Execute(
+        store, $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}", $"ALTER TABLE {Table} DROP COLUMN {LiteTextDimensions.QueryTextDigestColumn}");
+
+    /// <summary>
+    /// A write that takes the positional path (the table has no digest column) never reaches the publish, so its rows never reach the
+    /// pending table. It marks the store not ready, so nothing reads the newest table as if it held them.
+    /// </summary>
+    [Fact]
+    public async Task APlainWrite_MarksTheStoreNotReady()
+    {
+        var store = await NewStoreAsync();
+        WriteThroughCollector(store, 1);
+        await RefreshAsync(store);
+        Assert.Equal(1L, Scalar(store, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        MakeQueryStoreStatsPlain(store);
+        Assert.Equal(TextDimensionWriter.WritePlan.Plain, PlanOf(store));
+
+        WriteThroughCollector(store, 2);
+
+        Assert.Equal(2L, Scalar(store, "SELECT count(*) FROM query_store_stats"));
+        Assert.Equal(0L, Scalar(store, "SELECT count(*) FROM qs_interval_pending"));
+        Assert.Equal(0L, Scalar(store, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+    }
+
+    private static TextDimensionWriter.WritePlan PlanOf(DuckDbInitializer store)
+    {
+        using var connection = OpenConnection(store);
+        return TextDimensionWriter.PlanFor(connection, Table);
+    }
+
+    /// <summary>
+    /// While the table takes the positional write, a refresh of a store that is not ready does not rebuild: a rebuild would mark it ready over
+    /// a table the next positional batch makes stale. Once the digest column is back, the refresh rebuilds, and the rows the positional
+    /// writes stored are in the newest table.
+    /// </summary>
+    [Fact]
+    public async Task ARefresh_WaitsForTheDigestColumns_ThenRebuildsWithThePlainWrittenRows()
+    {
+        var path = Path.Combine(_tempDir, "plain.duckdb");
+        using (var first = new DuckDbInitializer(path))
+        {
+            await first.InitializeAsync();
+            WriteThroughCollector(first, 1);
+            await RefreshAsync(first);
+            MakeQueryStoreStatsPlain(first);
+            WriteThroughCollector(first, 2);
+
+            Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Deferred, await RefreshAsync(first));
+            Assert.Equal(0L, Scalar(first, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        }
+
+        /* The next start adds the digest column and the view back. */
+        using var restarted = new DuckDbInitializer(path);
+        await restarted.InitializeAsync();
+        Assert.NotEqual(TextDimensionWriter.WritePlan.Plain, PlanOf(restarted));
+        Assert.Equal(0L, Scalar(restarted, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+
+        Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Rebuilt, await RefreshAsync(restarted));
+        Assert.Equal(1L, Scalar(restarted, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        Assert.Equal([1L, 2L], Ids(restarted, "SELECT query_id FROM qs_interval_newest ORDER BY query_id"));
+        Assert.Equal(0L, Differences(restarted));
+    }
+
+    /// <summary>
+    /// A start that reads schema version 0 treats the file as empty, but the read answers 0 on any failure, so a file that holds rows starts
+    /// not ready. The refresh then rebuilds it from the rows, which are there whether or not the newest table held them.
+    /// </summary>
+    [Fact]
+    public async Task AStartWithNoSchemaVersion_AndRows_StartsNotReady_UntilARefreshRebuilds()
+    {
+        var path = Path.Combine(_tempDir, "noversion.duckdb");
+        using (var first = new DuckDbInitializer(path))
+        {
+            await first.InitializeAsync();
+            Publish(first, new Row(1, T, 5, QueryId: 1), new Row(2, T, 5, QueryId: 2));
+            Execute(first, "DELETE FROM schema_version");
+        }
+
+        using var restarted = new DuckDbInitializer(path);
+        await restarted.InitializeAsync();
+
+        Assert.Equal(0L, Scalar(restarted, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Rebuilt, await RefreshAsync(restarted));
+        Assert.Equal(1L, Scalar(restarted, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        Assert.Equal([1L, 2L], Ids(restarted, "SELECT query_id FROM qs_interval_newest ORDER BY query_id"));
+        Assert.Equal(0L, Differences(restarted));
+    }
+
+    /// <summary>
+    /// A v88 file whose query_store_stats lacks a column the new tables copy cannot build them. The start still succeeds, with the tables not
+    /// ready and the stamp held at v88. The next start, with the column back, builds them and climbs.
+    /// </summary>
+    [Fact]
+    public async Task AV88Store_MissingAColumn_StartsWithTheTablesNotReady_AndTheNextStartRetries()
+    {
+        var path = Path.Combine(_tempDir, "missingcolumn.duckdb");
+        string columnType;
+        using (var fresh = new DuckDbInitializer(path))
+        {
+            await fresh.InitializeAsync();
+            Publish(fresh, new Row(1, T, 5, QueryId: 1));
+            using var connection = OpenConnection(fresh);
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT data_type FROM information_schema.columns WHERE table_name = 'query_store_stats' AND column_name = 'avg_rowcount'";
+            columnType = (string)cmd.ExecuteScalar()!;
+            Execute(fresh, $"DROP VIEW IF EXISTS {LiteTextDimensions.ViewName(Table)}", $"ALTER TABLE {Table} DROP COLUMN avg_rowcount");
+        }
+
+        DowngradeToV88(path);
+
+        using (var held = new DuckDbInitializer(path))
+        {
+            await held.InitializeAsync();
+            Assert.Equal(88L, Scalar(held, "SELECT max(version) FROM schema_version"));
+            Assert.Equal(1L, Scalar(held, "SELECT count(*) FROM query_store_stats"));
+        }
+
+        using (var column = new DuckDBConnection($"Data Source={path}"))
+        {
+            column.Open();
+            using var cmd = column.CreateCommand();
+            cmd.CommandText = $"ALTER TABLE {Table} ADD COLUMN avg_rowcount {columnType}";
+            cmd.ExecuteNonQuery();
+        }
+
+        using var retry = new DuckDbInitializer(path);
+        await retry.InitializeAsync();
+        Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, Scalar(retry, "SELECT max(version) FROM schema_version"));
+        Assert.Equal(1L, Scalar(retry, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+        Assert.Equal(0L, Differences(retry));
+    }
+
+    /// <summary>
+    /// A backfill copy removal can delete a same-stamp row an earlier pass already merged into the newest table. No pending row goes with it,
+    /// so the newest table would keep a collection_id the store no longer holds: the store is not ready, and the rebuild leaves it out.
+    /// </summary>
+    [Fact]
+    public async Task ACopyRemoval_OfAMergedRow_LeavesTheStoreNotReady_AndTheRebuildDropsIt()
+    {
+        var store = await NewStoreAsync();
+        var stamp = T.AddHours(2);
+        Publish(store, new Row(1, T, 25, QueryId: 1));
+        Publish(store, new Row(10, stamp, 25, QueryId: 1, LastExecution: T, Cpu: 10));
+        await RefreshAsync(store);
+        Assert.Equal(10L, NewestId(store, 1));
+
+        int removed;
+        using (store.AcquireReadLock())
+        {
+            using var connection = store.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            removed = RemoteCollectorService.RemoveStoredBackfillCopies(connection, 1, "DB", stamp);
+        }
+
+        Assert.Equal(1, removed);
+        Assert.Equal(0L, Scalar(store, "SELECT count(*) FROM qs_interval_state WHERE ready"));
+
+        Assert.Equal(QueryStoreIntervalNewest.RefreshOutcome.Rebuilt, await RefreshAsync(store));
+        Assert.Equal(1L, NewestId(store, 1));
+        Assert.Equal(0L, Differences(store));
     }
 
     private static DuckDBConnection OpenConnection(DuckDbInitializer store)

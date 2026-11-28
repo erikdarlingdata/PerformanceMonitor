@@ -50,6 +50,13 @@ internal static class QueryStoreIntervalNewest
 
         /// <summary>The store was not ready, so the tables were rebuilt from the hot rows instead.</summary>
         Rebuilt,
+
+        /// <summary>
+        /// The store is not ready and <c>query_store_stats</c> still takes the positional write (its digest columns are missing), whose rows
+        /// never reach the pending table. A rebuild now would mark the store ready over a table the next batch makes stale, so it waits for
+        /// the columns. The reader keeps reading the raw rows.
+        /// </summary>
+        Deferred,
     }
 
     private static readonly string s_rowColumns = string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns
@@ -94,6 +101,30 @@ internal static class QueryStoreIntervalNewest
         command.Transaction = transaction;
         command.CommandText = $"UPDATE {QueryStoreIntervalNewestSql.StateTable} SET ready = false";
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Marks the store not ready when it is ready, before a write that skips the pending append (the positional write of a
+    /// <c>query_store_stats</c> that has no digest columns, #9994 part 2). Marked before the write, not after: a crash between the two
+    /// leaves a store that rebuilds for nothing, where the other order leaves rows no refresh ever merges. Two such writers (two servers'
+    /// collectors) can both find it ready and update the one state row at once, and the second fails with a write conflict: that failure
+    /// is fine when the row now says not ready.
+    /// </summary>
+    internal static void MarkNotReadyIfReady(DuckDBConnection connection)
+    {
+        if (!IsReady(connection))
+        {
+            return;
+        }
+
+        try
+        {
+            MarkNotReady(connection);
+        }
+        catch (DuckDBException) when (!IsReady(connection))
+        {
+            /* the other writer's update landed first */
+        }
     }
 
     /// <summary>True when the state row says the newest table plus the pending tail hold the newest row of every hot key.</summary>
@@ -188,6 +219,13 @@ internal static class QueryStoreIntervalNewest
 
             if (!IsReady(connection))
             {
+                if (PerformanceMonitorLite.Services.TextDimensionWriter.PlanFor(connection, "query_store_stats") ==
+                    PerformanceMonitorLite.Services.TextDimensionWriter.WritePlan.Plain)
+                {
+                    logger?.LogInformation("Query Store newest-row rebuild deferred: query_store_stats has no digest columns yet, so its writes skip the pending table.");
+                    return RefreshOutcome.Deferred;
+                }
+
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var keys = Rebuild(connection);
                 logger?.LogInformation("Query Store newest-row tables rebuilt: {Keys} keys in {Ms} ms", keys, clock.ElapsedMilliseconds);
