@@ -744,6 +744,9 @@ internal static class ComposePanelRunner
     /// sharing the grid's; it starts at the grid's own measured 12h pending a composer-specific measurement.</summary>
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
 
+    /// <summary>#9960: whether the relation named by <c>$1</c> exists, for the hour ledger guard's sample-count form.</summary>
+    internal const string SampleCountViewProbeSql = "SELECT to_regclass($1) IS NOT NULL";
+
     /// <summary>#4617: named so the MCP read census (<see cref="Darling.Tests.McpReadCommandTimeoutTests"/>)
     /// recognises the <c>NpgsqlCommand(string, connection)</c> construction below as a store read rather
     /// than an unrecognised receiver.</summary>
@@ -1308,12 +1311,23 @@ internal static class ComposePanelRunner
                 return null;
             }
 
+            /* #9960: from V323 the guard reads the rollup's hourly sample-count child for the hours it holds current. The child exists only where
+               the rollup is a continuous aggregate and the ensure sweep has created it, so its presence is read in the same snapshot, and a store
+               without it compiles the plain form. */
+            var withSampleCounts = false;
+            if (schemaVersion >= IntervalHourlySampleCounts.Version)
+            {
+                await using var countProbe = new NpgsqlCommand(SampleCountViewProbeSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable) });
+                withSampleCounts = await countProbe.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             await ExecuteSnapshotStatementAsync(connection, HourlyEdgesGuardTimeoutSql(guardSeconds), StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
 
             long mismatches;
             /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape McpReadCommandTimeoutTests'
                store-receiver census recognises; a method call as the first argument is an unclassifiable receiver there (#5525). */
-            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 });
+            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts);
             await using (var guard = new NpgsqlCommand(guardSql, connection) { CommandTimeout = guardSeconds + HourlyEdgesGuardClientHeadroomSeconds })
             {
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(candidate.HourStartUtc, DateTimeKind.Unspecified) });

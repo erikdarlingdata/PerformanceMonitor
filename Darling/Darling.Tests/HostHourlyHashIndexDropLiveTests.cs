@@ -91,7 +91,8 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(1, applied);
+            /* V322 and every rung above it run again. */
+            Assert.Equal(StorageVersion.SchemaVersion - HostHourlyHashIndexDrop.Version + 1, applied);
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct));
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
             Assert.Equal(before, await ScalarAsync(connection, RollupFingerprintSql, ct));

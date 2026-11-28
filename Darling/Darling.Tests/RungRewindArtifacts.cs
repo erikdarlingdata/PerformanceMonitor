@@ -1057,6 +1057,9 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
         new(321, "hasSlowReadConnectionOpens", "ALTER TABLE collect.slow_reads DROP COLUMN IF EXISTS connection_opens, DROP COLUMN IF EXISTS connection_open_ms;"),
         // V322 (#9863): the hash index of the hourly host rollup is gone. It is the probe's newest sentinel, and the sentinel is the index's absence. The rewind makes the index again, empty, so a re-run of V322 drops it. Safe on a store that never had the rollup: the statement does nothing.
         new(322, "hasHostHourlyHashIndexDropped", "DO $$ BEGIN IF to_regclass('collect.query_stats_host_hourly') IS NOT NULL THEN CREATE INDEX IF NOT EXISTS idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket); END IF; END $$;"),
+        // V323 (#9960): the hourly sample-count children of the two interval hourlies. The sentinel is each child present or its parent absent, so the rewind drops the
+        // children, and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and its V322 rewind removes the mark the arm also needs.
+        new(323, "hasIntervalHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_interval_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_interval_hour_counts;"),
     ];
 
     /// <summary>
