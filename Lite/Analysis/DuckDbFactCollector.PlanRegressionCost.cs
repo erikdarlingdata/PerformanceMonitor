@@ -25,8 +25,7 @@ public partial class DuckDbFactCollector
     /// belongs to (<c>win</c>, 0 or 1) in every grouping, partition and join key, so each window's rows are the rows its own statement
     /// returns. $2 and $3 bound the scan to the two windows together (the earlier <c>last_execution_time</c> start, the later
     /// <c>collection_time</c> end), $4 and $5 are window 0's start and end, $6 and $7 window 1's. Each interval keeps one newest row per
-    /// window from the same pass over the rows, in which a row both windows hold is weighed once, and each window keeps its own first
-    /// <see cref="PlanRegressionCandidateLimit"/> rows.
+    /// window from the same pass over the rows, and each window keeps its own first <see cref="PlanRegressionCandidateLimit"/> rows.
     /// The last column is <c>win</c>.
     /// </summary>
     internal static readonly string PlanRegressionCostPairSql = BuildPlanRegressionCostSql(pair: true);
@@ -52,14 +51,6 @@ public partial class DuckDbFactCollector
                 'is_forced_plan': is_forced_plan,
                 'force_failure_count': force_failure_count
             })";
-
-    /// <summary>
-    /// The newer of two newest-row structs of one interval, either of which can be NULL: the order <see cref="NewestIntervalRowSql"/> takes
-    /// its maximum by, which the first three fields decide because <c>collection_id</c> is unique to a row.
-    /// </summary>
-    private static string NewerIntervalRowSql(string a, string b) =>
-        $"CASE WHEN {a} IS NULL THEN {b} WHEN {b} IS NULL THEN {a} " +
-        $"WHEN ({b}.collection_time, {b}.execution_rank, {b}.collection_id) > ({a}.collection_time, {a}.execution_rank, {a}.collection_id) THEN {b} ELSE {a} END";
 
     /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
@@ -131,13 +122,8 @@ deduped AS
         w.collection_id AS collection_id
     FROM
     (" + Pair(@"
-        -- #9994: one row per interval and window that holds a row of it. The aggregate below reads the rows once. A row belongs to both
-        -- windows, to window 0 alone or to window 1 alone, and it goes to one of three newest-row aggregates by that, so a row is weighed
-        -- once however many windows hold it. A window's newest row is then the newer of the shared one and its own.
+        -- #9994: one row per interval and window that holds a row of it. The aggregate below reads the rows once and keeps each window's newest.
         SELECT g.database_name, g.query_id, g.plan_id, g.replica_role, v.win AS win, CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END AS w
-        FROM
-        (
-        SELECT database_name, query_id, plan_id, replica_role, " + NewerIntervalRowSql("wb", "w0") + " AS w, " + NewerIntervalRowSql("wb", "w1") + @" AS w2
         FROM
         (") + @"
         SELECT
@@ -146,9 +132,8 @@ deduped AS
             plan_id,
             replica_role,
             " + NewestIntervalRowSql + (pair
-            ? " FILTER (WHERE " + PairFirstWindowSql + " AND " + PairSecondWindowSql + @") AS wb,
-            " + NewestIntervalRowSql + " FILTER (WHERE " + PairFirstWindowSql + " AND NOT (" + PairSecondWindowSql + @")) AS w0,
-            " + NewestIntervalRowSql + " FILTER (WHERE " + PairSecondWindowSql + " AND NOT (" + PairFirstWindowSql + ")) AS w1"
+            ? " FILTER (WHERE " + PairFirstWindowSql + @") AS w,
+            " + NewestIntervalRowSql + " FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
             : " AS w") + @"
         FROM v_query_store_stats AS q
         SEMI JOIN multi_plan AS m
@@ -165,7 +150,6 @@ deduped AS
         -- #9353: one database at a time when the pass reads its databases in turn. The marker is gone from the statement otherwise.
         /*DB*/
         GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time" + Pair(@"
-        )
         ) AS g
         CROSS JOIN (VALUES (0), (1)) AS v(win)
         WHERE CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END IS NOT NULL") + @"
