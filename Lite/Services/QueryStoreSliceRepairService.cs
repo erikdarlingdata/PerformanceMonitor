@@ -780,7 +780,22 @@ HAVING SUM(pm_copies) > 1";
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            /* #9994 part 2: the collapse deleted slices and rewrote measurements, so a stored newest row can be a deleted slice. Not ready,
+               in the same transaction, until the rebuild below lands; a reader uses the raw rows meanwhile. */
+            QueryStoreIntervalNewest.MarkNotReady(connection, transaction);
+
             transaction.Commit();
+
+            /* The rebuild is its own transaction. A failure leaves the store not ready: the housekeeping refresh rebuilds it on its next tick,
+               and the repair itself does not fail on it. */
+            try
+            {
+                QueryStoreIntervalNewest.Rebuild(connection);
+            }
+            catch (DuckDBException ex)
+            {
+                _logger?.LogWarning("Query Store newest-row rebuild after the slice repair failed; the next refresh retries: {Error}", ex.Message);
+            }
 
             /* #9241: the collapse removed hot rows, so a query text no hot row references any more can leave the dimension. Under
                the write lock this block holds, and a failure never fails the repair. */

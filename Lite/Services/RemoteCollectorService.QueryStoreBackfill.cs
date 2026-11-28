@@ -614,7 +614,39 @@ public partial class RemoteCollectorService
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = databaseName });
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = stamp });
-        return delete.ExecuteNonQuery();
+
+        /* #9994 part 2: the copies' pending rows go in the same transaction as the copies, so no refresh merges a row the store no longer holds.
+           The caller's read lock keeps the refresh out until then. */
+        using (var begin = connection.CreateCommand())
+        {
+            begin.CommandText = "BEGIN TRANSACTION";
+            begin.ExecuteNonQuery();
+        }
+
+        try
+        {
+            var removed = delete.ExecuteNonQuery();
+            PerformanceMonitorLite.Database.QueryStoreIntervalNewest.RemovePendingCopies(connection, serverId, databaseName, stamp);
+            using var commit = connection.CreateCommand();
+            commit.CommandText = "COMMIT";
+            commit.ExecuteNonQuery();
+            return removed;
+        }
+        catch
+        {
+            try
+            {
+                using var rollback = connection.CreateCommand();
+                rollback.CommandText = "ROLLBACK";
+                rollback.ExecuteNonQuery();
+            }
+            catch (DuckDB.NET.Data.DuckDBException)
+            {
+                /* no transaction left to roll back */
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Binds a CollectorQuery's parameters onto a SqlCommand — Lite's slice commands share

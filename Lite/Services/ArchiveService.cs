@@ -635,6 +635,21 @@ public class ArchiveService
         deleteCmd.Parameters.Add(new DuckDBParameter { Value = cutoff });
         var deleted = await deleteCmd.ExecuteNonQueryAsync();
 
+        /* #9994 part 2: a key whose newest row is older than the cutoff has all its hot rows archived, so it leaves the newest-row table.
+           A key with a row at or after the cutoff keeps its row. A leftover row is harmless until retention ages the archive out, so a
+           failure is logged and the next archive pass runs the same DELETE again. */
+        if (string.Equals(table, "query_store_stats", StringComparison.Ordinal))
+        {
+            try
+            {
+                QueryStoreIntervalNewest.DeleteBefore(writeConnection, cutoff);
+            }
+            catch (DuckDBException ex)
+            {
+                _logger?.LogWarning("Query Store newest-row cleanup after archiving failed; the next archive pass retries: {Error}", ex.Message);
+            }
+        }
+
         /* A live table just lost rows, so cached archive answers are invalid until re-read. Only when rows went:
            a no-op DELETE changes nothing a cached answer depends on. Still inside the caller's write lock. */
         if (deleted > 0)
