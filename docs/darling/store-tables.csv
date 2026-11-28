@@ -118,6 +118,7 @@ procedure_stats_hour_ledger,internal,no,hours already folded into the rollup
 procedure_stats_hour_ledger_state,internal,no,ledger progress
 procedure_stats_hourly,derived,derived,rollup view
 procedure_stats_interval_daily,derived,derived,rollup view
+procedure_stats_interval_hour_counts,derived,derived,sample count per server and hour of the interval hourly rollup
 procedure_stats_interval_hourly,derived,derived,rollup view
 procedure_stats_io_hourly,derived,derived,rollup view
 procedure_stats_totals,derived,derived,per-collection totals of procedure_stats
@@ -140,6 +141,7 @@ query_stats_hour_ledger,internal,no,hours already folded into the rollup
 query_stats_hour_ledger_state,internal,no,ledger progress
 query_stats_hourly,derived,derived,rollup view
 query_stats_interval_daily,derived,derived,rollup view
+query_stats_interval_hour_counts,derived,derived,sample count per server and hour of the interval hourly rollup
 query_stats_interval_hourly,derived,derived,rollup view
 query_stats_io_hourly,derived,derived,rollup view
 query_store_closed_day_built,internal,no,which days of the Query Store closed-day rollups are built
