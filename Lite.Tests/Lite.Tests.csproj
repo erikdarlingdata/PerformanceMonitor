@@ -85,6 +85,8 @@
     <!-- #8266: samples a rendered chart for its gridline-against-plot contrast, shared so both apps are held to the one rule. -->
     <Compile Include="..\Darling\Darling.Tests\GridlineContrast.cs" Link="GridlineContrast.cs" />
     <Compile Include="..\Darling\Darling.Tests\GridColumnLayoutProbe.cs" Link="GridColumnLayoutProbe.cs" />
+    <!-- #9992: reads the uFlags and szTip the tray library last sent the shell for an icon, shared so both apps are held to the one rule. -->
+    <Compile Include="..\Darling\Darling.Tests\TrayIconTipProbe.cs" Link="TrayIconTipProbe.cs" />
     <!-- #8223: reads a rendered grid's columns, headers, cells and filter buttons, shared so both apps are held to the one rule. -->
     <Compile Include="..\Darling\Darling.Tests\GridPolishProbe.cs" Link="GridPolishProbe.cs" />
     <!-- #6138: finds the Settings inputs a screen reader cannot name, shared so both apps are held to the one rule. -->
