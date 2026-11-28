@@ -643,7 +643,8 @@ public sealed class PgTargetBufferDrillDownTests
         {
             OnDemandFamilyBudget = null,
             OnDemandDetectorBudget = null,
-            OnDemandDrillDownBudget = null
+            OnDemandDrillDownBudget = null,
+            OnDemandPassEndBudget = null
         };
         var wholeReply = await DarlingMcpTools.AnalyzeServer(whole, postgres, ServerName, 1, as_of: asOf).WaitAsync(limit, ct);
         using var wholeDocument = JsonDocument.Parse(wholeReply);
@@ -661,7 +662,8 @@ public sealed class PgTargetBufferDrillDownTests
         {
             OnDemandFamilyBudget = null,
             OnDemandDetectorBudget = null,
-            OnDemandDrillDownBudget = budget
+            OnDemandDrillDownBudget = budget,
+            OnDemandPassEndBudget = null
         };
         string cutReply;
         await using (var locker = new NpgsqlConnection(scratch.ConnectionString))

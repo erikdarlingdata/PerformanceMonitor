@@ -1654,7 +1654,7 @@ public sealed class DarlingMcpHostService : BackgroundService
             }
 
             options.ServerInstructions = DarlingMcpInstructions.Build(
-                declaredPeers, catalog, DarlingMcpWritePolicy.ToolNames(options.ToolCollection), agentMuteRules);
+                declaredPeers, catalog, DarlingMcpWritePolicy.ToolNames(options.ToolCollection), agentMuteRules, frontDoor is not null);
 
             if (tokens is { PerRequest: true })
             {
@@ -1663,7 +1663,7 @@ public sealed class DarlingMcpHostService : BackgroundService
                 {
                     roleInstructions[LegacyRoleKey] = DarlingMcpInstructions.Build(
                         declaredPeers, catalog,
-                        DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, tokens.LegacyPolicy)), agentMuteRules);
+                        DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, tokens.LegacyPolicy)), agentMuteRules, frontDoor is not null);
                 }
 
                 foreach (var entry in tokens.Named)
@@ -1671,7 +1671,7 @@ public sealed class DarlingMcpHostService : BackgroundService
                     var policy = tokens.PolicyFor(entry);
                     roleInstructions[entry.Role] = DarlingMcpInstructions.BuildForNamedToken(
                         declaredPeers, catalog,
-                        DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, policy)), policy, agentMuteRules);
+                        DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, policy)), policy, agentMuteRules, frontDoor is not null);
                 }
 
                 /* #8737: a personal token is served operator or reader, so both roles' texts exist whatever mcp.tokens holds. */
@@ -1687,7 +1687,7 @@ public sealed class DarlingMcpHostService : BackgroundService
                         var policy = tokens.PolicyForRole(role, null);
                         roleInstructions[role] = DarlingMcpInstructions.BuildForNamedToken(
                             declaredPeers, catalog,
-                            DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, policy)), policy, agentMuteRules);
+                            DarlingMcpWritePolicy.ToolNames(DarlingMcpWritePolicy.FilterToolCollection(options.ToolCollection, policy)), policy, agentMuteRules, frontDoor is not null);
                     }
                 }
             }

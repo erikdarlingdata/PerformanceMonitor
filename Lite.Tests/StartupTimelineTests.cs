@@ -6,6 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 using PerformanceMonitorLite.Helpers;
 using Xunit;
 
@@ -71,5 +74,102 @@ public sealed class StartupTimelineTests
         Assert.Null(StartupTimeline.Report());
         StartupTimeline.MarkPhase("never begun");
         Assert.Null(StartupTimeline.Report());
+    }
+
+    /// <summary>
+    /// #9995 - a windowed start raises Loaded inside Show(), and the store open can finish there, so the line is written
+    /// before Show() returns. The sequence is the one that start produces: the mark before the Show call, the Loaded handler's
+    /// first mark, the store phases, and nothing after.
+    /// </summary>
+    [Fact]
+    public void A_windowed_start_that_writes_the_line_inside_Show_names_the_time_up_to_the_call_and_the_show_itself()
+    {
+        long now = 1_000;
+        var timeline = new StartupTimeline(14_000, "process start to OnStartup", () => now);
+
+        now += 90;
+        timeline.Mark("MainWindow route store, profile and schedule managers, timers");
+        now += 15;
+        timeline.Mark(StartupTimeline.BeforeWindowShowPhase);
+        now += 600;
+        timeline.Mark(StartupTimeline.LoadedPhase(headless: false));
+        now += 30;
+        timeline.Mark("store init before the first DuckDB open");
+        now += 200;
+        timeline.Mark("first DuckDB open (native library load)");
+        now += 400;
+        timeline.Mark("store schema check, migrations and sentinel open");
+
+        Assert.Equal(
+            "Startup phases: process start to OnStartup 14000 ms, "
+            + "MainWindow route store, profile and schedule managers, timers 90 ms, "
+            + "main window created, up to the Show call 15 ms, "
+            + "main window Show, up to the Loaded event 600 ms, "
+            + "store init before the first DuckDB open 30 ms, "
+            + "first DuckDB open (native library load) 200 ms, "
+            + "store schema check, migrations and sentinel open 400 ms, total 15335 ms",
+            timeline.Format());
+    }
+
+    [Fact]
+    public void A_headless_start_keeps_its_line_with_no_window_phase()
+    {
+        long now = 1_000;
+        var timeline = new StartupTimeline(14_000, "process start to OnStartup", () => now);
+
+        now += 90;
+        timeline.Mark("MainWindow route store, profile and schedule managers, timers");
+        now += 40;
+        timeline.Mark(StartupTimeline.LoadedPhase(headless: true));
+        now += 30;
+        timeline.Mark("store init before the first DuckDB open");
+
+        Assert.Equal(
+            "Startup phases: process start to OnStartup 14000 ms, "
+            + "MainWindow route store, profile and schedule managers, timers 90 ms, "
+            + "Loaded event after window Show 40 ms, "
+            + "store init before the first DuckDB open 30 ms, total 14160 ms",
+            timeline.Format());
+    }
+
+    [Fact]
+    public void A_windowed_line_written_before_Show_returns_carries_the_show_and_ignores_a_mark_after_it()
+    {
+        StartupTimeline.Begin("process start to OnStartup");
+        StartupTimeline.MarkPhase(StartupTimeline.BeforeWindowShowPhase);
+        StartupTimeline.MarkPhase(StartupTimeline.LoadedPhase(headless: false));
+        StartupTimeline.MarkPhase("store schema check, migrations and sentinel open");
+        var line = StartupTimeline.Report();
+
+        /* The mark that follows Show() returning, which finds no timeline once the line is written. */
+        StartupTimeline.MarkPhase("main window Show");
+        var second = StartupTimeline.Report();
+
+        Assert.NotNull(line);
+        var (phases, total) = ParseLine(line);
+        Assert.Equal(
+            new[]
+            {
+                "process start to OnStartup",
+                StartupTimeline.BeforeWindowShowPhase,
+                "main window Show, up to the Loaded event",
+                "store schema check, migrations and sentinel open",
+            },
+            phases.Select(phase => phase.Name));
+        Assert.Equal(phases.Sum(phase => phase.Ms), total);
+        Assert.Null(second);
+    }
+
+    private static (List<(string Name, long Ms)> Phases, long Total) ParseLine(string line)
+    {
+        const string prefix = "Startup phases: ";
+        Assert.StartsWith(prefix, line);
+        var totalMatch = Regex.Match(line, @", total (?<ms>\d+) ms$");
+        Assert.True(totalMatch.Success, line);
+        var body = line.Substring(prefix.Length, totalMatch.Index - prefix.Length) + ", ";
+        var phases = Regex.Matches(body, @"(?<name>.+?) (?<ms>\d+) ms, ")
+            .Select(match => (match.Groups["name"].Value, long.Parse(match.Groups["ms"].Value)))
+            .ToList();
+        return (phases, long.Parse(totalMatch.Groups["ms"].Value));
     }
 }

@@ -176,8 +176,10 @@ public class PgAnomalyDetector : IAnomalyDetector
            in the 30 days before now" while the baseline reads the 30 days before an anchored window was
            the one place the two could disagree. Identical for an unanchored pass, whose TimeRangeEnd IS
            now. */
-        if (!await HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, context.CancellationToken))
-            return anomalies;
+        /* #9879: on an on-demand pass the gate reads under the detector deadline, as the detectors do. A gate the deadline
+           stopped, or one not started because it had fired, ran no detector, so each is named as left out. */
+        var hasBaseline = await StageDeadline.RunDetectorGateAsync(
+            context, token => HasBaselineDataAsync(context.ServerId, context.TimeRangeEnd, token));
 
         /* The nine detectors, in the order their facts and their failure lines are reported. */
         Func<AnalysisContext, List<Fact>, Task>[] detectors =
@@ -192,6 +194,16 @@ public class PgAnomalyDetector : IAnomalyDetector
             DetectMemoryAnomalies,
             DetectObjectStatsAnomalies
         ];
+
+        if (hasBaseline is null)
+        {
+            foreach (var detector in detectors)
+                context.DetectorsLeftOutForTime.Add(DetectorName(detector));
+            return anomalies;
+        }
+
+        if (hasBaseline is false)
+            return anomalies;
 
         await RunDetectorsAsync(context, anomalies, detectors);
         return anomalies;

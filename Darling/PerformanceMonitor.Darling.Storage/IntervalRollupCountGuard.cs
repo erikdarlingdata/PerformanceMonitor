@@ -19,10 +19,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// (server, hour), the hour ledger (<see cref="QueryStatsHourLedger"/>, a row count the collector adds in the same
 /// transaction as its COPY) with the rollup's <c>sum(sample_count)</c>, and returns the number of pairs that disagree.
 /// The guard it replaces counted every raw row of the window; on a large store that ran past its 15 s cap and the route
-/// was never taken. The ledger half of this guard reads one row per (server, hour). The rollup half still sums every rollup
-/// row of the window (one per server, database, query_hash, sql_handle and hour): the same rows the panel's middle-hours
-/// read scans next, so the guard costs about one pass over the rollup's window and reads no raw rows. Whether that pass fits
-/// the 15 s cap on a large store is not claimed here: the acceptance read of #4605 measures it after deployment.
+/// was never taken. The ledger half of this guard reads one row per (server, hour). On a store at V323 with the rollup's hourly
+/// sample-count child (<see cref="IntervalHourlySampleCounts"/>), the rollup half reads that child, one row per (server, hour), for the
+/// hours the child holds current, and sums the rollup's rows only for the rest (<see cref="SqlFor(string, bool, bool)"/>). Without the
+/// child it sums every rollup row of the window (one per server, database, query_hash, sql_handle and hour), the same rows the panel's
+/// middle-hours read scans next. Neither form reads a raw row.
 /// <para>A result of 0 means the guard passed. <see cref="UncoveredResult"/> (-1) means the ledger does not cover the
 /// window: the state row's <c>counted_since</c> is after the window start, or the state row is missing, so the hours
 /// before it were never counted and no comparison says anything. Any other result, or a fault, means the read stays on
@@ -71,12 +72,15 @@ public static class IntervalRollupCountGuard
     /// <summary>The store schema version of the rung that creates the source's ledger tables, which the runner checks before it runs the guard. Throws for a source the guard does not serve.</summary>
     public static int RungVersionFor(string source) => Tables(source).RungVersion;
 
-    private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion);
+    /// <summary>The hourly sample-count child (<see cref="IntervalHourlySampleCounts"/>) of the source's rollup, without its schema, which the runner probes for before it compiles the form that reads it. Throws for a source the guard does not serve.</summary>
+    public static string SampleCountViewFor(string source) => Tables(source).CountView;
+
+    private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion, string RollupView, string CountView);
 
     private static GuardTables Tables(string source) => source switch
     {
-        "query_stats" => new GuardTables(QueryStatsHourLedger.LedgerTable, QueryStatsHourLedger.StateTable, "collect.query_stats_interval_hourly", QueryStatsHourLedger.RungVersion),
-        "procedure_stats" => new GuardTables(ProcedureStatsHourLedger.LedgerTable, ProcedureStatsHourLedger.StateTable, "collect.procedure_stats_interval_hourly", ProcedureStatsHourLedger.RungVersion),
+        "query_stats" => new GuardTables(QueryStatsHourLedger.LedgerTable, QueryStatsHourLedger.StateTable, "collect.query_stats_interval_hourly", QueryStatsHourLedger.RungVersion, TimescaleSupport.QueryStatsIntervalHourlyView, IntervalHourlySampleCounts.QueryStatsView),
+        "procedure_stats" => new GuardTables(ProcedureStatsHourLedger.LedgerTable, ProcedureStatsHourLedger.StateTable, "collect.procedure_stats_interval_hourly", ProcedureStatsHourLedger.RungVersion, TimescaleSupport.ProcedureStatsIntervalHourlyView, IntervalHourlySampleCounts.ProcedureStatsView),
         _ => throw new ArgumentException($"The count guard has no ledger for source '{source}'.", nameof(source)),
     };
 
@@ -84,10 +88,75 @@ public static class IntervalRollupCountGuard
     public static string SqlFor(bool withUnregisteredServers) => SqlFor("query_stats", withUnregisteredServers);
 
     /// <summary><see cref="SqlFor(bool)"/> for the named source (<c>query_stats</c> or <c>procedure_stats</c>): that source's ledger, state table and hourly interval rollup, and the same statement otherwise.</summary>
-    public static string SqlFor(string source, bool withUnregisteredServers)
+    public static string SqlFor(string source, bool withUnregisteredServers) => SqlFor(source, withUnregisteredServers, withSampleCounts: false);
+
+    /// <summary>
+    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the source's hourly
+    /// sample-count child (<see cref="IntervalHourlySampleCounts"/>, V323) for the hours it has materialized and the rollup itself for the rest.
+    /// The caller passes true only on a store at V323 or later where the child exists.
+    /// <para><b>Which hours read the child.</b> An hour reads the child when it lies below the mark and no pending invalidation reaches it. The
+    /// mark is the lower of the child's watermark (<c>cagg_watermark</c>, with the finite-sentinel guard of
+    /// <see cref="RollupMaterializationWatermark.WatermarkSql"/>) and the invalidation threshold TimescaleDB keeps on the parent's
+    /// materialization: a parent write at or above the threshold is not logged, so no hour there can be proven current. A missing or
+    /// non-finite value is minus infinity, so a child that has never refreshed reads no hour and the statement reads the rollup for the whole
+    /// window, the same rows as the plain form. The pending invalidations are the child's own materialization log (creation writes one
+    /// entry over all time, and each refresh cuts its window out of it, so an hour the child never materialized still has an entry) and the
+    /// parent materialization's hypertable log (a parent refresh that rewrites an hour after the child's last refresh logs the hour there
+    /// until the child's next refresh moves it). Each entry is closed at both ends in microseconds since the Unix epoch.</para>
+    /// <para><b>Why the counts are the rollup's.</b> The child groups the parent's rows by (server_id, server_name, hour) and sums
+    /// <c>sample_count</c>, the statement the plain form runs, so for an hour the child holds current it returns the same pairs and counts. The
+    /// three arms read disjoint hours: the child below the mark minus the pending hours, the rollup from the mark on, and the rollup for the
+    /// pending hours below the mark. The FULL JOIN with the ledger is the plain form's. A catalog that cannot be read faults the statement and
+    /// the read stays on raw.</para>
+    /// <para><b>What it does not see.</b> A parent hour that loses rows without a logged write (its chunk dropped, or its materialization
+    /// truncated) keeps the child's count until the child is rebuilt. Only the parent's retention drops its chunks, after
+    /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's retention, which is shorter.</para>
+    /// </summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts)
     {
         var tables = Tables(source);
         var scope = "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", withUnregisteredServers ? "$4" : null);
+        if (withSampleCounts)
+        {
+            return $@"
+WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
+           WHERE bucket >= $1 AND bucket < $2 AND ({scope})),
+     w AS (SELECT least(
+               coalesce((SELECT CASE WHEN isfinite(x) AND x >= '2000-01-01'::timestamp THEN x END
+                         FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(mat_hypertable_id)) AS x
+                               FROM _timescaledb_catalog.continuous_agg
+                               WHERE user_view_schema = 'collect' AND user_view_name = '{tables.CountView}') AS y), '-infinity'::timestamp),
+               coalesce((SELECT CASE WHEN isfinite(x) AND x >= '2000-01-01'::timestamp THEN x END
+                         FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(t.watermark) AS x
+                               FROM _timescaledb_catalog.continuous_aggs_invalidation_threshold AS t
+                               JOIN _timescaledb_catalog.continuous_agg AS p ON p.mat_hypertable_id = t.hypertable_id
+                               WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}') AS y), '-infinity'::timestamp)) AS mark),
+     i AS (SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
+           FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
+           JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
+           WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{tables.CountView}'
+           UNION ALL
+           SELECT g.lowest_modified_value, g.greatest_modified_value
+           FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
+           JOIN _timescaledb_catalog.continuous_agg AS p ON g.hypertable_id = p.mat_hypertable_id
+           WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{tables.RollupView}'),
+     b AS (SELECT h FROM generate_series(date_trunc('hour', $1), $2 - interval '1 microsecond', interval '1 hour') AS h
+           WHERE h < (SELECT mark FROM w)
+           AND EXISTS (SELECT 1 FROM i WHERE i.lo < (extract(epoch FROM h + interval '1 hour') * 1000000)::bigint
+                                         AND i.hi >= (extract(epoch FROM h) * 1000000)::bigint)),
+     c AS (SELECT server_id, server_name, bucket, n FROM collect.{tables.CountView}
+           WHERE bucket >= $1 AND bucket < least($2, (SELECT mark FROM w)) AND bucket <> ALL (ARRAY(SELECT h FROM b)) AND ({scope})
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= greatest($1, (SELECT mark FROM w)) AND bucket < $2 AND ({scope}) GROUP BY 1, 2, 3
+           UNION ALL
+           SELECT server_id, server_name, bucket, sum(sample_count) AS n FROM {tables.Rollup}
+           WHERE bucket >= $1 AND bucket < $2 AND bucket = ANY (ARRAY(SELECT h FROM b)) AND ({scope}) GROUP BY 1, 2, 3),
+     m AS (SELECT count(*) AS n FROM l FULL JOIN c USING (server_id, server_name, bucket) WHERE l.n IS DISTINCT FROM c.n)
+SELECT CASE WHEN (SELECT counted_since FROM {tables.State} WHERE id = 1) <= $1
+            THEN (SELECT n FROM m) ELSE -1 END;";
+        }
+
         return $@"
 WITH l AS (SELECT server_id, server_name, bucket, n FROM {tables.Ledger}
            WHERE bucket >= $1 AND bucket < $2 AND ({scope})),

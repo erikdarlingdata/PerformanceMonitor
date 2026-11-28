@@ -442,7 +442,8 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
             OnDemandFamilyBudget = null,
             OnDemandDetectorBudget = null,
             OnDemandDrillDownBudget = null,
-            OnDemandConfigCompareBudget = TimeSpan.Zero
+            OnDemandConfigCompareBudget = TimeSpan.Zero,
+            OnDemandPassEndBudget = null
         };
 
         var cut = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName, 1, asOf);
@@ -512,7 +513,8 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
             OnDemandFamilyBudget = null,
             OnDemandDetectorBudget = null,
             OnDemandDrillDownBudget = null,
-            OnDemandConfigCompareBudget = TimeSpan.Zero
+            OnDemandConfigCompareBudget = TimeSpan.Zero,
+            OnDemandPassEndBudget = null
         };
 
         /* The card is in the answer, so the pass names its compare as left out. */

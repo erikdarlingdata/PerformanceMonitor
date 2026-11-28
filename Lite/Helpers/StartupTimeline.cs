@@ -24,6 +24,22 @@ namespace PerformanceMonitorLite.Helpers;
 /// </summary>
 public sealed class StartupTimeline
 {
+    /// <summary>
+    /// A windowed start marks this right before <c>Show()</c>: the rest of the main window's construction, up to the call.
+    /// </summary>
+    public const string BeforeWindowShowPhase = "main window created, up to the Show call";
+
+    /// <summary>
+    /// A windowed start's first mark in the <c>Loaded</c> handler. <c>Loaded</c> can run inside <c>Show()</c>, and the store open
+    /// that follows can finish before <c>Show()</c> returns, which is when the line is written. So the span from
+    /// <see cref="BeforeWindowShowPhase"/> to this mark is the window's show whichever side of the return <c>Loaded</c> lands on,
+    /// and a mark placed after <c>Show()</c> could find no timeline.
+    /// </summary>
+    public const string WindowShowPhase = "main window Show, up to the Loaded event";
+
+    /// <summary>A headless start runs the <c>Loaded</c> handler's method directly, with no window and no <c>Show()</c> before it.</summary>
+    public const string HeadlessLoadedPhase = "Loaded event after window Show";
+
     private static StartupTimeline? s_current;
 
     private readonly Func<long> _elapsedMs;
@@ -91,6 +107,9 @@ public sealed class StartupTimeline
         var watch = Stopwatch.StartNew();
         Volatile.Write(ref s_current, new StartupTimeline(beforeStartMs, beforeStartPhase, () => watch.ElapsedMilliseconds));
     }
+
+    /// <summary>The name of the <c>Loaded</c> handler's first mark: the window's show for a windowed start, the unchanged name for a headless one.</summary>
+    public static string LoadedPhase(bool headless) => headless ? HeadlessLoadedPhase : WindowShowPhase;
 
     /// <summary>Marks a phase on the process's timeline. Does nothing before <see cref="Begin"/> and after <see cref="Report"/>.</summary>
     public static void MarkPhase(string name) => Volatile.Read(ref s_current)?.Mark(name);

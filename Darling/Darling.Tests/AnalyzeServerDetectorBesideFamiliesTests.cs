@@ -316,7 +316,8 @@ public sealed class AnalyzeServerDetectorBesideFamiliesLiveTests
             context.CollectionFamilyCount = families.Length;
             context.Coverage = coverage;
             var facts = new List<Fact>();
-            await PgFactCollector.RunFamiliesAsync(context, facts, families);
+            /* The probe families read no store, so none of them is put under the family deadline. */
+            await PgFactCollector.RunFamiliesAsync(context, facts, families, underDeadline: static _ => false);
             Volatile.Write(ref _stageEnded, 1);
             return facts;
         }
