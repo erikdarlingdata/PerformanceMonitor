@@ -119,7 +119,7 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         "execution_count, collection_id, query_plan_hash, avg_cpu_time_us, last_execution_time, first_ct, min_let, max_let) AS VARCHAR) " +
         $"FROM read_parquet('{path}') ORDER BY server_id, database_name, runtime_stats_interval_id, replica_role NULLS FIRST";
 
-    private string OnlyDerivedFile() => Path.Combine(Folder, Assert.Single(FolderFiles().Where(f => f.EndsWith(".parquet", StringComparison.Ordinal)))).Replace("\\", "/");
+    private string OnlyDerivedFile() => Path.Combine(Folder, Assert.Single(FolderFiles(), f => f.EndsWith(".parquet", StringComparison.Ordinal))).Replace("\\", "/");
 
     /// <summary>
     /// One row per interval key, across every server in the file: the newest Regular row by (collection_time, execution_count with
