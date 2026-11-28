@@ -238,7 +238,8 @@ internal static class DarlingHostBinding
     /// (<see cref="BindReason.OwnerUserUnknown"/>, through <see cref="RefuseUnknownOwner"/>), because the names then cannot prove the two
     /// logins differ. The only difference left between this answer and the name-level answer of the <see cref="PostgresConfig"/> overloads is the
     /// probe refusing a login whose names passed. A managed store and a container never probe
-    /// (the managed roles are the service's own, and the compose port mapping is the boundary).
+    /// (the managed roles are the service's own, and the compose port mapping is the boundary), and neither does a front door
+    /// (<paramref name="frontDoor"/>, #9985: it holds no store, so there is no owner login to keep off the network, and the rule is met).
     /// <paramref name="resolve"/> is the surface's resolver with its login flag (<c>ResolveWebBind</c> / <c>ResolveMcpBind</c> mapped to the
     /// shared decision). <paramref name="probe"/> is the connection, injectable so the decision is testable without a store; its default is
     /// <see cref="DarlingStoreLogins.ProbeSurfaceLoginAsync"/>. Returns the probe's result too, for the line that names its error class.
@@ -246,10 +247,20 @@ internal static class DarlingHostBinding
     internal static async Task<(BindDecision Bind, DarlingStoreLogins.LoginProbeResult? Probe)> ResolveBindWithLoginProbeAsync(
         DarlingStoreLogins.Surface surface, PostgresConfig postgres, bool inContainer, Func<bool, BindDecision> resolve,
         CancellationToken cancellationToken,
-        Func<DarlingStoreLogins.Surface, PostgresConfig, CancellationToken, Task<DarlingStoreLogins.LoginProbeResult>>? probe = null)
+        Func<DarlingStoreLogins.Surface, PostgresConfig, CancellationToken, Task<DarlingStoreLogins.LoginProbeResult>>? probe = null,
+        bool frontDoor = false)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(resolve);
+
+        /* #9985: a front door holds no store, so the store-login precondition (a dedicated login, and the probe of it) does not apply: there
+           is no owner login for the surface to hold. The rule counts as met, and every other rule of the ladder (token, allowFrom, listen)
+           still decides. Without this a front door outside a container could never listen on the network: its absent postgres section reads
+           as "no dedicated login", and the probe has no store to connect to. */
+        if (frontDoor)
+        {
+            return (resolve(true), null);
+        }
 
         if (postgres.Managed || inContainer)
         {

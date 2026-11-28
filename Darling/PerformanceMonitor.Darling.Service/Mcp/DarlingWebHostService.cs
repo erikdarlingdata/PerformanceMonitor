@@ -618,14 +618,15 @@ public sealed class DarlingWebHostService : BackgroundService
     /// <see cref="DarlingHostBinding.BindReason.OwnerUserUnknown"/>. Every caller that has the store's config calls this one. The host start
     /// applies the same name rules (<see cref="DarlingHostBinding.ResolveBindWithLoginProbeAsync"/>), so the answer it gives and the answer a
     /// wizard or a report gives for the same file differ only by the probe: the host also refuses a login the probe finds privileged or cannot
-    /// check, which this overload never connects to learn.
+    /// check, which this overload never connects to learn. A front door (<paramref name="frontDoor"/>, #9985) holds no store, so the login rule
+    /// does not apply to it: it is met, as in the host start.
     /// </summary>
-    internal static DarlingHostBinding.BindDecision ResolveWebBind(WebConfig web, PostgresConfig postgres, bool? inContainer = null)
+    internal static DarlingHostBinding.BindDecision ResolveWebBind(WebConfig web, PostgresConfig postgres, bool? inContainer = null, bool frontDoor = false)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var names = postgres.Managed ? DarlingStoreLogins.LoginNameCheck.NotDedicated : DarlingStoreLogins.CheckLoginNames(DarlingStoreLogins.Surface.Web, postgres);
+        var names = frontDoor || postgres.Managed ? DarlingStoreLogins.LoginNameCheck.NotDedicated : DarlingStoreLogins.CheckLoginNames(DarlingStoreLogins.Surface.Web, postgres);
         return DarlingHostBinding.RefuseUnknownOwner(
-            ResolveWebBind(web, postgres.Managed, inContainer, dedicatedLogin: names == DarlingStoreLogins.LoginNameCheck.Dedicated), names);
+            ResolveWebBind(web, postgres.Managed, inContainer, dedicatedLogin: frontDoor || names == DarlingStoreLogins.LoginNameCheck.Dedicated), names);
     }
 
     /// <summary>
@@ -854,7 +855,7 @@ public sealed class DarlingWebHostService : BackgroundService
         var (bind, loginProbe) = await DarlingHostBinding.ResolveBindWithLoginProbeAsync(
             DarlingStoreLogins.Surface.Web, config.Postgres, DarlingHostBinding.IsRunningInContainer,
             dedicatedLogin => ResolveWebBind(web, config.Postgres.Managed, DarlingHostBinding.IsRunningInContainer, dedicatedLogin),
-            stoppingToken);
+            stoppingToken, frontDoor: config.IsFrontDoor);
         LogBindReason(web, bind.Reason, loginProbe);
 
         try

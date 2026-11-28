@@ -168,11 +168,11 @@ internal static class DiagnosticsBundle
        probe finds privileged or cannot check, so a bundle never calls a listener loopback that the host serves on the network. */
     private static bool McpNetworkExposed(DarlingConfig config)
         => config.Mcp is not null
-            && DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres ?? new PostgresConfig()).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
+            && DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres ?? new PostgresConfig(), frontDoor: config.IsFrontDoor).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
 
     private static bool WebNetworkExposed(DarlingConfig config)
         => config.Web is not null
-            && DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres ?? new PostgresConfig()).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
+            && DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres ?? new PostgresConfig(), frontDoor: config.IsFrontDoor).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
 
     internal static JsonObject BuildConfigShape(DarlingConfig config)
     {

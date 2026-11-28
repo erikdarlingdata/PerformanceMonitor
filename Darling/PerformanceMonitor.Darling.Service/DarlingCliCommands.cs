@@ -1025,7 +1025,7 @@ public static partial class DarlingCliCommands
             return findings;
         }
 
-        var exposed = DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, inContainer).Mode
+        var exposed = DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, inContainer, frontDoor: config.IsFrontDoor).Mode
             == DarlingHostBinding.BindMode.NetworkAndLoopback;
         if (DarlingWebHostService.TokenSignInStartProblem(oidc.TokenSignIn, oidc.IsConfigured, exposed, oidcClientPresent: oidc.IsConfigured) is { } problem)
         {
@@ -3062,13 +3062,13 @@ public static partial class DarlingCliCommands
            service's own truth (including any fail-closed degrade), not the wizard's guess. */
         var (storeCertPath, storeKeyPath) = ResolveStoreCertPaths(postgres);
         var storeNow = DarlingManagedPostgres.ResolveNetworkExposure(postgres.Network, storeCertPath, storeKeyPath);
-        var mcpNow = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgres);
+        var mcpNow = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgres, frontDoor: config.IsFrontDoor);
         var mcpNowExposed = mcpNow.Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
         var mcpNowDegrade =
             mcpNow.Reason is DarlingMcpHostService.McpBindReason.NetworkExposed or DarlingMcpHostService.McpBindReason.LoopbackByDefault
                 ? null
                 : McpDegradeText(mcpNow.Reason, config.Mcp);
-        var webNow = DarlingWebHostService.ResolveWebBind(config.Web, postgres);
+        var webNow = DarlingWebHostService.ResolveWebBind(config.Web, postgres, frontDoor: config.IsFrontDoor);
         var webNowExposed = webNow.Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var webNowDegrade =
             webNow.Reason is DarlingHostBinding.BindReason.NetworkExposed or DarlingHostBinding.BindReason.LoopbackByDefault
@@ -3280,7 +3280,7 @@ public static partial class DarlingCliCommands
 
         if (mcp is not null)
         {
-            var check = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres);
+            var check = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor);
             if (check.Mode != DarlingMcpHostService.McpBindMode.NetworkAndLoopback)
             {
                 error.WriteLine($"Internal error: the MCP block would fail-close ({McpDegradeText(check.Reason, reparsed.Mcp)}). No changes were written.");
@@ -3290,7 +3290,7 @@ public static partial class DarlingCliCommands
 
         if (web is not null)
         {
-            var check = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres);
+            var check = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor);
             if (check.Mode != DarlingHostBinding.BindMode.NetworkAndLoopback)
             {
                 error.WriteLine($"Internal error: the web block would fail-close ({WebDegradeText(check.Reason, reparsed.Web)}). No changes were written.");
@@ -3800,9 +3800,9 @@ public static partial class DarlingCliCommands
 
         var (certPath, keyPath) = ResolveStoreCertPaths(reparsed.Postgres);
         var storeStillExposed = DarlingManagedPostgres.ResolveNetworkExposure(reparsed.Postgres.Network, certPath, keyPath).Exposed;
-        var mcpStillExposed = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres).Mode
+        var mcpStillExposed = DarlingMcpHostService.ResolveMcpBind(reparsed.Mcp, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor).Mode
             == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
-        var webStillExposed = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres).Mode
+        var webStillExposed = DarlingWebHostService.ResolveWebBind(reparsed.Web, reparsed.Postgres, frontDoor: reparsed.IsFrontDoor).Mode
             == DarlingHostBinding.BindMode.NetworkAndLoopback;
         if (storeStillExposed || mcpStillExposed || webStillExposed)
         {
@@ -4322,8 +4322,8 @@ public static partial class DarlingCliCommands
     private static string LoopbackScheme(bool mcp, DarlingConfig config)
     {
         var exposed = mcp
-            ? DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback
-            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
+            ? DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres, frontDoor: config.IsFrontDoor).Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback
+            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, frontDoor: config.IsFrontDoor).Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var listen = mcp ? config.Mcp.Network?.Listen : config.Web.Network?.Listen;
         var tls = mcp ? config.Mcp.Network?.Tls : config.Web.Network?.Tls;
         /* A block Describe refuses (a store name that is a path, say) is not served: the listener stays on loopback http. */
@@ -4687,8 +4687,8 @@ public static partial class DarlingCliCommands
     /// </summary>
     internal static bool DedicatedLoginRefusesExposure(DarlingConfig config, bool mcp) =>
         (mcp
-            ? (DarlingHostBinding.BindReason)(int)DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres).Reason
-            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres).Reason)
+            ? (DarlingHostBinding.BindReason)(int)DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres, frontDoor: config.IsFrontDoor).Reason
+            : DarlingWebHostService.ResolveWebBind(config.Web, config.Postgres, frontDoor: config.IsFrontDoor).Reason)
         is DarlingHostBinding.BindReason.DedicatedLoginRequired or DarlingHostBinding.BindReason.OwnerUserUnknown;
 
     /// <summary>The line for the refusal <see cref="DedicatedLoginRefusesExposure(DarlingConfig, bool)"/> found: which of its two causes it is.</summary>
@@ -4959,7 +4959,7 @@ public static partial class DarlingCliCommands
            port the endpoint serves. A null store answer resolves to the file value with Origin = File, which the
            describer turns into the loud fallback disclosure rather than a silent guess. */
         var mcpToggle = DarlingHostBinding.ResolveEndpointToggle(mcpStore, config.Mcp.Enabled, config.Mcp.Port);
-        var mcpBind = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgresConfig);
+        var mcpBind = DarlingMcpHostService.ResolveMcpBind(config.Mcp, postgresConfig, frontDoor: config.IsFrontDoor);
         var mcpExposed = mcpBind.Mode == DarlingMcpHostService.McpBindMode.NetworkAndLoopback;
         var mcpOpen = mcpExposed && mcpToggle.Enabled;
         plans.Add(new FirewallRulePlan(
@@ -4983,7 +4983,7 @@ public static partial class DarlingCliCommands
             SweepOtherPorts: !mcpExposed || mcpToggle.Origin == DarlingHostBinding.EndpointToggleOrigin.ControlPlane));
 
         var webToggle = DarlingHostBinding.ResolveEndpointToggle(webStore, config.Web.Enabled, config.Web.Port);
-        var webBind = DarlingWebHostService.ResolveWebBind(config.Web, postgresConfig);
+        var webBind = DarlingWebHostService.ResolveWebBind(config.Web, postgresConfig, frontDoor: config.IsFrontDoor);
         var webExposed = webBind.Mode == DarlingHostBinding.BindMode.NetworkAndLoopback;
         var webOpen = webExposed && webToggle.Enabled;
         plans.Add(new FirewallRulePlan(

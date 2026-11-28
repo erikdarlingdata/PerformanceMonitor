@@ -566,7 +566,7 @@ public sealed class DarlingMcpHostService : BackgroundService
         var (shared, loginProbe) = await DarlingHostBinding.ResolveBindWithLoginProbeAsync(
             DarlingStoreLogins.Surface.Mcp, config.Postgres, DarlingHostBinding.IsRunningInContainer,
             dedicatedLogin => ToShared(ResolveMcpBind(config.Mcp, config.Postgres.Managed, DarlingHostBinding.IsRunningInContainer, dedicatedLogin)),
-            stoppingToken);
+            stoppingToken, frontDoor: config.IsFrontDoor);
         var bind = new McpBindDecision((McpBindMode)(int)shared.Mode, (McpBindReason)(int)shared.Reason);
         LogBindReason(config.Mcp, bind.Reason, loginProbe);
 
@@ -2506,14 +2506,15 @@ public sealed class DarlingMcpHostService : BackgroundService
     /// <see cref="McpBindReason.OwnerUserUnknown"/>. Every caller that has the store's config calls this one. The host start applies the same
     /// name rules (<see cref="DarlingHostBinding.ResolveBindWithLoginProbeAsync"/>), so the answer it gives and the answer a wizard or a report
     /// gives for the same file differ only by the probe: the host also refuses a login the probe finds privileged or cannot check, which this
-    /// overload never connects to learn.
+    /// overload never connects to learn. A front door (<paramref name="frontDoor"/>, #9985) holds no store, so the login rule does not apply
+    /// to it: it is met, as in the host start.
     /// </summary>
-    internal static McpBindDecision ResolveMcpBind(McpConfig mcp, PostgresConfig postgres, bool? inContainer = null)
+    internal static McpBindDecision ResolveMcpBind(McpConfig mcp, PostgresConfig postgres, bool? inContainer = null, bool frontDoor = false)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var names = postgres.Managed ? DarlingStoreLogins.LoginNameCheck.NotDedicated : DarlingStoreLogins.CheckLoginNames(DarlingStoreLogins.Surface.Mcp, postgres);
+        var names = frontDoor || postgres.Managed ? DarlingStoreLogins.LoginNameCheck.NotDedicated : DarlingStoreLogins.CheckLoginNames(DarlingStoreLogins.Surface.Mcp, postgres);
         var decision = ToShared(ResolveMcpBind(
-            mcp, postgres.Managed, inContainer, dedicatedLogin: names == DarlingStoreLogins.LoginNameCheck.Dedicated));
+            mcp, postgres.Managed, inContainer, dedicatedLogin: frontDoor || names == DarlingStoreLogins.LoginNameCheck.Dedicated));
         var refined = DarlingHostBinding.RefuseUnknownOwner(decision, names);
         return new McpBindDecision((McpBindMode)(int)refined.Mode, (McpBindReason)(int)refined.Reason);
     }

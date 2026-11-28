@@ -277,6 +277,53 @@ public sealed class DarlingOwnStoreLoginProbeTests : IDisposable
         Assert.Equal(0, managed.Calls);
     }
 
+    /// <summary>#9985: a front door holds no store, so the store-login rule is met for it. Its absent postgres section is a default object (not
+    /// managed, no dedicated login), which the rule refused, and the probe has no store to connect to. Outside a container, with a token and an
+    /// allowFrom, both surfaces now take the network bind with no probe and nothing to log at Critical, through the host start's resolver and
+    /// the name-level one a report uses. The same listen on a store of its own with no dedicated login is still refused.</summary>
+    [Theory]
+    [MemberData(nameof(Surfaces))]
+    public async Task AFrontDoor_ListensOnTheNetworkWithNoStoreLogin_AndAnOwnStoreStillNeedsOne(bool web)
+    {
+        var surface = web ? DarlingStoreLogins.Surface.Web : DarlingStoreLogins.Surface.Mcp;
+        var ct = TestContext.Current.CancellationToken;
+        var frontDoor = new DarlingConfig { FrontDoor = new FrontDoorConfig { Enabled = true } };
+        Assert.True(frontDoor.IsFrontDoor);
+
+        var probe = new FakeProbe(Probe(DarlingStoreLogins.LoginProbeVerdict.Failed, "NpgsqlException"));
+        var (bind, result) = await DarlingHostBinding.ResolveBindWithLoginProbeAsync(
+            surface, frontDoor.Postgres, inContainer: false, ResolveFor(surface, frontDoor.Postgres, inContainer: false), ct, probe.RunAsync,
+            frontDoor: frontDoor.IsFrontDoor);
+        Assert.Equal(DarlingHostBinding.BindMode.NetworkAndLoopback, bind.Mode);
+        Assert.Equal(DarlingHostBinding.BindReason.NetworkExposed, bind.Reason);
+        Assert.Null(DarlingHostBinding.MapBindReasonSeverity(bind.Reason));
+        Assert.Null(result);
+        Assert.Equal(0, probe.Calls);
+
+        var named = web
+            ? DarlingWebHostService.ResolveWebBind(Web(), frontDoor.Postgres, inContainer: false, frontDoor: true)
+            : ToShared(DarlingMcpHostService.ResolveMcpBind(Mcp(), frontDoor.Postgres, inContainer: false, frontDoor: true));
+        Assert.Equal(bind, named);
+
+        /* Every other rule still decides for a front door: with no token the listener stays on loopback. */
+        var noToken = await DarlingHostBinding.ResolveBindWithLoginProbeAsync(
+            surface, frontDoor.Postgres, inContainer: false,
+            dedicated => DarlingHostBinding.ResolveBind("192.168.1.205", "192.168.1.0/24", tokenPresent: false, managed: false, inContainer: false, dedicatedLogin: dedicated),
+            ct, probe.RunAsync, frontDoor: true);
+        Assert.Equal(DarlingHostBinding.BindReason.TokenMissing, noToken.Bind.Reason);
+
+        /* A store of its own, not a front door, with no login of its own: still refused, and the name-level answer agrees. */
+        var own = OwnStore(Owner);
+        var refused = await DarlingHostBinding.ResolveBindWithLoginProbeAsync(
+            surface, own, inContainer: false, ResolveFor(surface, own, inContainer: false), ct, probe.RunAsync, frontDoor: false);
+        Assert.Equal(DarlingHostBinding.BindMode.LoopbackOnly, refused.Bind.Mode);
+        Assert.Equal(DarlingHostBinding.BindReason.DedicatedLoginRequired, refused.Bind.Reason);
+        Assert.Equal(0, probe.Calls);
+        Assert.Equal(refused.Bind, web
+            ? DarlingWebHostService.ResolveWebBind(Web(), own, inContainer: false)
+            : ToShared(DarlingMcpHostService.ResolveMcpBind(Mcp(), own, inContainer: false)));
+    }
+
     [Fact]
     public void AFailedProbe_NamesTheExceptionAndSqlState_NeverTheConnectionString()
     {
