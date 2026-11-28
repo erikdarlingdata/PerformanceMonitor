@@ -219,11 +219,13 @@ public sealed class ViewPanelsStartWithoutFleetBehaviourTests
     }
 
     [Fact]
-    public void APollOverAFleetView_AsksForTheRollUpOnce_AndStartsItsPanelsWithoutIt()
+    public void APollOverAFleetView_AsksForTheRollUpOnce_StartsItsPanelsWithoutIt_AndKeepsThePickersServers()
     {
         var r = Scenario("poll");
         Assert.Equal(new[] { "s1@All", "s2@All" }, Runs(r.GetProperty("before").GetProperty("calls")));
         Assert.Equal(1, r.GetProperty("after").GetProperty("fleetFetches").GetInt32());
+        // the picker the poll draws keeps the servers the reader saw while the roll-up is still held, and has them once it lands
+        Assert.Equal(new[] { AllRow, "Server A", "Server B" }, Rows(r.GetProperty("before").GetProperty("rows")));
         Assert.Equal(new[] { AllRow, "Server A", "Server B" }, Rows(r.GetProperty("after").GetProperty("rows")));
     }
 }

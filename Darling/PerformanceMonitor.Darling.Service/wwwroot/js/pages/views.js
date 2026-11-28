@@ -754,7 +754,7 @@ export async function renderView(main, id, opts) {
   /* View-level scope (Erik's Decision 1): server / time / template-variable controls at the top re-scope EVERY
      panel at once. The scope only affects composed panels (v1 read panels carry their own fixed params); flipping
      it re-runs the whole grid. `state` is the live control state; currentScope() snapshots it for a run. */
-  const fleet = fleetOptions(fleetRes);
+  const fleet = pickerFleet(fleetRes, needsFleet, hold);
   const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
   const hasComposed = panels.some((p) => p && p.source != null);
 
@@ -941,7 +941,7 @@ export async function renderNotebookDoc(main, opts) {
     currentScope = () => ({ server: scopeServer, hours: 24, variables: [], values: {} });
   }
   if (!isAlert) {
-    const fleet = fleetOptions(fleetRes);
+    const fleet = pickerFleet(fleetRes, needsFleet, opts.hold);
     const defaultHours = def.range && typeof def.range.hours === "number" ? def.range.hours : 24;
     const hasPanels = cells.some((c) => c && c.type === "panel" && c.source != null);
     const panelServer = panelFilterServer(cells.filter((c) => c && c.type === "panel"), fleet);
@@ -1240,6 +1240,19 @@ function fleetOptions(fleetRes) {
     .filter((o) => o.value);
 }
 
+/* The servers the last roll-up listed, kept so a poll over a page that drew its picker without waiting for the roll-up (#9960) keeps the
+   servers the reader sees instead of blanking the list until the roll-up lands again. */
+let lastFleetOptions = [];
+
+/* The server list a page's scope picker is first drawn with: the roll-up's own when the page waited for it, otherwise the list the last
+   roll-up gave for a poll over the page on screen, and none for a page opened fresh (the roll-up fills it when it lands). The array is
+   the picker's own copy, filled in place by fillScopePickerWhenFleetLands. */
+function pickerFleet(fleetRes, waited, onScreen) {
+  if (!waited) return onScreen ? lastFleetOptions.slice() : [];
+  lastFleetOptions = fleetOptions(fleetRes);
+  return lastFleetOptions.slice();
+}
+
 /* #9960: a page that started its panels without the fleet roll-up gets its scope picker's servers when the roll-up lands. Only the
    picker's list is redrawn: the scope the panels run under does not depend on the roll-up for this page, so nothing re-runs, and a
    scope change made before or after it lands runs as any other. A roll-up that fails leaves the picker with no servers beyond
@@ -1248,7 +1261,8 @@ function fillScopePickerWhenFleetLands(fleetRead, fleet, picker, ourHash) {
   fleetRead.then(
     (res) => {
       if (location.hash !== ourHash) return;
-      fleet.splice(0, fleet.length, ...fleetOptions(res));
+      lastFleetOptions = fleetOptions(res);
+      fleet.splice(0, fleet.length, ...lastFleetOptions);
       picker.redrawServers();
     },
     () => {}
