@@ -87,7 +87,9 @@ public sealed partial class ViewerDataService
     ///       array the row builds: <c>int8send(delta_execution_count)</c> first (big-endian, and the
     ///       <c>delta_execution_count &gt; 0</c> filter keeps it positive, so the bytes order as the
     ///       count does), then the row's hash, inline text and text digest, which ride along and
-    ///       come back out of the largest array. Ties resolve arbitrarily, exactly as ARG_MAX did.
+    ///       come back out of the largest array. Among rows tied on the count, the later bytes decide,
+    ///       and PostgreSQL sorts a NULL element above any value, so a NULL-hash row that ties a named
+    ///       hash wins the cell. The answer is one of the tied rows, which is all ARG_MAX promised.
     /// The magnitude CASE, the <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters,
     /// and the $1/$2/$3 placeholders are Lite's verbatim.
     ///

@@ -154,11 +154,10 @@ public sealed class ViewerQueryTrendsSqlTests
 }
 
 /// <summary>
-/// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that both
-/// dialect swaps landed for EVERY metric: <c>time_bucket</c> is gone (replaced by <c>date_bin</c> with an
-/// explicit epoch origin) and <c>ARG_MAX</c> is gone (replaced by a <c>MAX</c> over a byte array led by the
-/// execution count, #9993; the cells, the per-cell distinct count and the top row are proved by behaviour in
-/// the live tests, <see cref="ViewerQueryHeatmapOracleLiveTests"/> against the row-number form).
+/// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that the
+/// <c>time_bucket</c> swap landed for EVERY metric (replaced by <c>date_bin</c> with an explicit epoch origin).
+/// What replaced <c>ARG_MAX</c> is proved by behaviour, not text: the cells, the per-cell distinct count and the
+/// top row are held to the row-number form in <see cref="ViewerQueryHeatmapOracleLiveTests"/> (#9993).
 /// </summary>
 public sealed class ViewerQueryHeatmapSqlTests
 {
@@ -176,23 +175,6 @@ public sealed class ViewerQueryHeatmapSqlTests
             var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
             Assert.DoesNotContain("time_bucket", sql, StringComparison.Ordinal); /* DuckDB-only */
             Assert.Contains("date_bin(INTERVAL '5 minutes', collection_time, TIMESTAMP '1970-01-01 00:00:00')", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void HeatmapSql_RewritesArgMaxToAMaxOverTheRowsBytes_WithNoWindow_ForEveryMetric()
-    {
-        foreach (var metric in AllMetrics)
-        {
-            var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
-            Assert.DoesNotContain("ARG_MAX", sql, StringComparison.Ordinal); /* DuckDB-only */
-            /* Hottest query per cell = the max-delta_execution_count row: the count's bytes lead the array the MAX compares. */
-            Assert.Contains("MAX(ARRAY[int8send(delta_execution_count), ", sql, StringComparison.Ordinal);
-            Assert.Contains("GROUP BY time_bin, bucket_index, query_hash COLLATE \"C\"", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS query_count", sql, StringComparison.Ordinal);
-            /* #9993: no window function, so nothing in the statement asks for the window's rows in order. */
-            Assert.DoesNotContain(" OVER ", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.Ordinal);
         }
     }
 
