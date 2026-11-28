@@ -101,8 +101,9 @@ public sealed class DarlingMcpTools
                analysis_findings, and an agent that assumed otherwise would tell someone to "check the
                persisted findings" for a run that never wrote any. */
             /* #9879: a current pass that left anything out for time (a family, an anomaly detector, a compare, a finding's
-               drill-down or a read no stage owns) stored no findings either, so the stored latest batch is still the last whole pass. The reply
-               says so in persisted and persistence_note, and once more after the sentences that name what was left out. */
+               drill-down or a read no stage owns) stored no findings either, so the stored latest batch is still the last
+               whole pass. The reply says so in persisted and persistence_note, and once more after the sentences that name
+               what was left out. */
             var leftOutForTime = analysisService.LastPassLeftOutForTime;
             var storedFindings = anchor is null && !leftOutForTime;
             var persistenceNote = anchor is null
@@ -131,16 +132,18 @@ public sealed class DarlingMcpTools
                 /* #9879: the pass could not finish a read it cannot answer without (its opening reads, or the mute rules)
                    by its last instant, so it returned no finding. That is neither an all-clear nor an unobserved window:
                    the reply says which read ended it and carries no other claim. */
+                var noAnswer = new
+                {
+                    analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
+                    persisted = storedFindings,
+                    persistence_note = persistenceNote,
+                    secondary_replica_note = secondaryReplicaNote
+                };
                 return McpHelpers.Status(
                     "unavailable",
                     timeBudgetCaveat + (secondaryReplicaNote is null ? string.Empty : " " + secondaryReplicaNote),
-                    StageTimeBudget.Attach(FamilyTimeBudget.Attach(new
-                    {
-                        analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                        persisted = storedFindings,
-                        persistence_note = persistenceNote,
-                        secondary_replica_note = secondaryReplicaNote
-                    }, familiesLeftOut, familyBudget, McpHelpers.JsonOptions), stageCuts, McpHelpers.JsonOptions));
+                    StageTimeBudget.Attach(
+                        FamilyTimeBudget.Attach(noAnswer, familiesLeftOut, familyBudget, McpHelpers.JsonOptions), stageCuts, McpHelpers.JsonOptions));
             }
 
             if (analysisService.WindowEmptyMessage != null)

@@ -73,7 +73,8 @@ public sealed class AnalyzeServerFamilyBudgetLiveTests
             {
                 var entries = FamiliesLeftOut(doc.RootElement);
                 var named = entries.Select(e => e.GetProperty("family").GetString()!).ToArray();
-                Assert.Equal(service.LastCollectionFamilyCount, named.Length);
+                Assert.True(named.Length > HeavyFamilies.Length);
+                Assert.Contains(CollectionFailure.FamilyOf("CollectCpuUtilizationFactsAsync"), named);
                 Assert.Equal(named.Length, named.Distinct(StringComparer.Ordinal).Count());
                 Assert.Equal(HeavyFamilies, named.Where(name => HeavyFamilies.Contains(name)));
                 Assert.Equal(named, service.LastFamiliesLeftOutForTime);

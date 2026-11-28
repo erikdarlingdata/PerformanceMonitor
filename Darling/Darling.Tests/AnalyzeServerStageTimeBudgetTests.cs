@@ -27,7 +27,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #9879: an on-demand pass gives its anomaly detectors and its drill-downs a stated time, as it does its heavy family
+/// #9879: an on-demand pass gives its anomaly detectors and its drill-downs a stated time, as it does its family
 /// reads. These tests drive <see cref="PgAnomalyDetector.RunDetectorsAsync"/> and
 /// <see cref="PgDrillDownCollector.EnrichEachAsync"/> with planted reads, so no store is read. The deadline is a token the test
 /// fires by hand while a read is held, and a held read never finishes by itself, so no assert waits on a clock:

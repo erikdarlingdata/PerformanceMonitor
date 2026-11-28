@@ -906,7 +906,9 @@ public sealed class DarlingAnalysisService
             // nothing and names the labels as left out.
             var priorOccurrences = PriorOccurrenceRead.Empty;
             if (await StageDeadline.RunUnownedAsync(context, StageTimeBudget.RecurrenceLabels, async () =>
-                    priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd)))
+                {
+                    priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);
+                }))
             {
                 RecurrenceLabeler.Label(stories, facts, priorOccurrences);
             }
@@ -919,7 +921,9 @@ public sealed class DarlingAnalysisService
             //    could not finish it cannot tell which findings are muted, so it shows none and names the read.
             List<AnalysisFinding> findings = [];
             if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.MuteFilter, async () =>
-                    findings = await _findingStore.FilterMutedFindingsAsync(stories, context)))
+                {
+                    findings = await _findingStore.FilterMutedFindingsAsync(stories, context);
+                }))
             {
                 findings = [];
             }

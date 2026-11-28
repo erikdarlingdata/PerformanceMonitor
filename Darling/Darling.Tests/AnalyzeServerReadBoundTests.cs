@@ -325,9 +325,11 @@ VALUES ($1, $2, $2, TRUE, 15, $3, $3)", connection))
         var service = new DarlingAnalysisService(postgres, logger: new CapturingTestLogger());
 
         /* The CPU family is not one of the four heavy families, and the detector's gate read is no detector. Both read
-           the CPU table, which another session locks before the pass starts. */
+           the CPU table, which another session locks before the pass starts. The families overlap, as an on-demand
+           call's do, so the detector starts beside them. */
         using var stageDeadline = new CancellationTokenSource();
         var cut = Pass(incidentStart, ct);
+        cut.FamilyParallelism = PgFactCollector.MaxFamilyParallelism;
         cut.FamilyDeadline = stageDeadline.Token;
         cut.FamilyBudget = FamilyTimeBudget.OnDemand;
         cut.DetectorDeadline = stageDeadline.Token;
