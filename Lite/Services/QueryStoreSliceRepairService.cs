@@ -471,6 +471,17 @@ SELECT
                 survey,
                 cancellationToken);
 
+            /* #9994: a rewritten archive file is a new file, so its derived newest-row file is rebuilt. Whether or not every file
+               was repaired: the ones that were rewritten need theirs, and a failure here is only a slower compare read. */
+            try
+            {
+                await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not ArchiveService.SimulatedKillException)
+            {
+                _logger?.LogWarning(ex, "Query Store derived files could not be rebuilt after the repair; the next archive pass retries");
+            }
+
             if (result.FullyRepaired)
             {
                 /* #2465: CancellationToken.None, for the reason above and one more that is only true here.

@@ -564,6 +564,9 @@ public class ArchiveService
             }
         }
 
+        /* #9994: the derived newest-row files follow the archive's files, after compaction has settled them. */
+        await ReconcileQueryStoreDerivedFilesAsync(cancellationToken);
+
         History?.Record(new StoreHousekeepingEvent(
             DateTime.UtcNow, StoreHousekeepingHistory.KindArchive,
             passFailed ? StoreHousekeepingHistory.OutcomeFailed
@@ -2611,6 +2614,31 @@ COPY (
         }
     }
 
+    /// <summary>
+    /// Brings the <c>query_store_stats</c> derived newest-row files in line with the archive's files (#9994). It runs outside every
+    /// store lock and is best effort: a failure is logged, and a source without its file is read whole until the next pass.
+    /// </summary>
+    internal async Task ReconcileQueryStoreDerivedFilesAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Shutting down: the next pass continues. */
+        }
+        catch (Exception ex) when (ex is not SimulatedKillException)
+        {
+            _logger?.LogWarning(ex, "Query Store derived files could not be reconciled; the next archive pass retries");
+        }
+    }
+
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
     private string RestoreMarkerPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerFileName);
     private string RestoreMarkerWritingPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerWritingFileName);
@@ -3088,6 +3116,9 @@ COPY (
                    silently degrading. */
                 _logger?.LogError(compactEx, "Parquet compaction failed after the database reset");
             }
+
+            /* #9994: the promoted exports and the compacted months get their derived newest-row files. */
+            await ReconcileQueryStoreDerivedFilesAsync(cancellationToken);
         }
         catch (Exception ex) when (!resetStarted)
         {

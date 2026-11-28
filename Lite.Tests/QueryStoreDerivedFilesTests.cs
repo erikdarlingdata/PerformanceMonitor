@@ -1,0 +1,392 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #9994 part 2: the derived newest-row file of each <c>query_store_stats</c> archive file. Every test runs on a temp folder.
+/// The rows are checked against the rule the plan-regression cost read applies to the raw rows (the newest Regular row of an
+/// interval key, by collection time, then execution count with a NULL count last, then collection id), and the folder
+/// is checked against the archive it follows: a rewritten source leaves an unmatched file, a deleted source an orphan, and a
+/// crash a temp, and one reconcile pass fixes each.
+/// </summary>
+public sealed class QueryStoreDerivedFilesTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _archive;
+    private readonly DuckDbInitializer _duckDb;
+
+    public QueryStoreDerivedFilesTests()
+    {
+        Directory.CreateDirectory(_tempDir);
+        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+        _archive = _duckDb.ArchivePath;
+        Directory.CreateDirectory(_archive);
+    }
+
+    public void Dispose()
+    {
+        QueryStoreDerivedFiles.BeforeMoveForTests = null;
+        _duckDb.Dispose();
+        try
+        {
+            if (Directory.Exists(_tempDir))
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+        }
+        catch
+        {
+            /* Best-effort cleanup */
+        }
+    }
+
+    private string Folder => QueryStoreDerivedFiles.FolderFor(_archive);
+
+    private string SourcePath(string name) => Path.Combine(_archive, name).Replace("\\", "/");
+
+    private static void Exec(string sql)
+    {
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static List<string> Rows(string sql)
+    {
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<string>();
+        while (reader.Read())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
+    private const string Columns =
+        "server_id INTEGER, database_name VARCHAR, query_id BIGINT, plan_id BIGINT, replica_role VARCHAR, runtime_stats_interval_id BIGINT, " +
+        "first_execution_time TIMESTAMP, execution_type_desc VARCHAR, collection_time TIMESTAMP, execution_count BIGINT, collection_id BIGINT, " +
+        "query_plan_hash VARCHAR, avg_cpu_time_us BIGINT, avg_duration_us BIGINT, avg_rowcount BIGINT, last_execution_time TIMESTAMP, " +
+        "is_forced_plan BOOLEAN, force_failure_count BIGINT";
+
+    /* One source row. Everything not named is a fixed value the tests do not care about. A null stays NULL. */
+    private static string R(int server, string db, long query, long interval, string ct, long? count, long cid, long cpu,
+        string? let, string type = "Regular", string? role = null) =>
+        $"({server}, '{db}', {query}, 1, {(role is null ? "NULL" : $"'{role}'")}, {interval}, TIMESTAMP '2026-10-01 00:00:00', '{type}', " +
+        $"TIMESTAMP '{ct}', {(count is null ? "NULL" : count.ToString())}, {cid}, 'h{cid}', {cpu}, 5, 6, " +
+        $"{(let is null ? "NULL" : $"TIMESTAMP '{let}'")}, false, 0)";
+
+    private string WriteSource(string fileName, params string[] rows)
+    {
+        var path = SourcePath(fileName);
+        Exec($"CREATE TABLE s ({Columns}); INSERT INTO s VALUES {string.Join(", ", rows)}; COPY s TO '{path}' (FORMAT PARQUET)");
+        return path;
+    }
+
+    private static Task<QueryStoreDerivedFiles.ReconcileResult> ReconcileAsync(string archive, ArchiveReadLimiter? limiter = null) =>
+        QueryStoreDerivedFiles.ReconcileAsync(archive, logger: null, CancellationToken.None, limiter);
+
+    private List<string> FolderFiles() =>
+        Directory.Exists(Folder)
+            ? Directory.GetFiles(Folder).Select(Path.GetFileName).Cast<string>().OrderBy(f => f, StringComparer.Ordinal).ToList()
+            : [];
+
+    private static string Derived(string path) =>
+        "SELECT CAST(ROW(server_id, database_name, replica_role, runtime_stats_interval_id, execution_type_desc, collection_time, " +
+        "execution_count, collection_id, query_plan_hash, avg_cpu_time_us, last_execution_time, first_ct, min_let, max_let) AS VARCHAR) " +
+        $"FROM read_parquet('{path}') ORDER BY server_id, database_name, runtime_stats_interval_id, replica_role NULLS FIRST";
+
+    private string OnlyDerivedFile() => Path.Combine(Folder, Assert.Single(FolderFiles().Where(f => f.EndsWith(".parquet", StringComparison.Ordinal)))).Replace("\\", "/");
+
+    /// <summary>
+    /// One row per interval key, across every server in the file: the newest Regular row by (collection_time, execution_count with
+    /// a NULL last, collection_id), carrying that row's own values, plus the bounds over the key's Regular rows. A key with only a
+    /// non-Regular row has none, and a non-Regular row never wins or widens a bound.
+    /// </summary>
+    [Fact]
+    public async Task ADerivedFile_HoldsTheNewestRegularRowOfEveryKey_WithItsBounds()
+    {
+        WriteSource("202610_query_store_stats.parquet",
+            /* Key A: the 10:05 rows tie on collection_time, so the higher count (9, id 3) wins. The Aborted row is newer and larger. */
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"),
+            R(1, "db1", 1, 10, "2026-10-01 10:05:00", 7, 2, 200, "2026-10-01 10:00:00"),
+            R(1, "db1", 1, 10, "2026-10-01 10:05:00", 9, 3, 300, "2026-10-01 10:01:00"),
+            R(1, "db1", 1, 10, "2026-10-01 10:10:00", 99, 4, 400, "2026-10-01 10:09:00", type: "Aborted"),
+            /* Key B on another server: a NULL count ranks below a zero count (id 6 wins), and a NULL last_execution_time makes min_let NULL. */
+            R(2, "db1", 1, 10, "2026-10-01 11:00:00", null, 5, 1, "2026-10-01 10:30:00"),
+            R(2, "db1", 1, 10, "2026-10-01 11:00:00", 0, 6, 2, null),
+            /* Key C: a replica_role, so it is not key A's. Key D: a different interval id. */
+            R(1, "db2", 1, 10, "2026-10-01 12:00:00", 3, 7, 7, "2026-10-01 11:55:00", role: "PRIMARY"),
+            R(1, "db1", 1, 11, "2026-10-01 09:00:00", 4, 8, 8, "2026-10-01 08:55:00"),
+            /* Key E has only a non-Regular row. */
+            R(1, "db3", 1, 10, "2026-10-01 13:00:00", 4, 9, 9, "2026-10-01 12:55:00", type: "Aborted"));
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(
+        [
+            "(1, db1, NULL, 10, Regular, 2026-10-01 10:05:00, 9, 3, h3, 300, 2026-10-01 10:01:00, 2026-10-01 10:00:00, 2026-10-01 09:50:00, 2026-10-01 10:01:00)",
+            "(1, db1, NULL, 11, Regular, 2026-10-01 09:00:00, 4, 8, h8, 8, 2026-10-01 08:55:00, 2026-10-01 09:00:00, 2026-10-01 08:55:00, 2026-10-01 08:55:00)",
+            "(1, db2, PRIMARY, 10, Regular, 2026-10-01 12:00:00, 3, 7, h7, 7, 2026-10-01 11:55:00, 2026-10-01 12:00:00, 2026-10-01 11:55:00, 2026-10-01 11:55:00)",
+            "(2, db1, NULL, 10, Regular, 2026-10-01 11:00:00, 0, 6, h6, 2, NULL, 2026-10-01 11:00:00, NULL, 2026-10-01 10:30:00)",
+        ], Rows(Derived(OnlyDerivedFile())));
+    }
+
+    /// <summary>
+    /// A source written before <c>replica_role</c> and <c>runtime_stats_interval_id</c> existed reads them as NULL, as the archive
+    /// views' union_by_name does, so its rows group on the same key the full read uses and its derived file carries NULL there.
+    /// </summary>
+    [Fact]
+    public async Task ASourceWithoutTheNewerColumns_IsDerivedAsIfThoseColumnsWereNull()
+    {
+        WriteSource("202609_full.parquet",
+            R(1, "db1", 1, 10, "2026-09-01 10:00:00", 5, 1, 100, "2026-09-01 09:50:00"),
+            R(1, "db1", 1, 10, "2026-09-01 10:05:00", 7, 2, 200, "2026-09-01 10:00:00"));
+        Exec($"COPY (SELECT * EXCLUDE (replica_role, runtime_stats_interval_id, avg_rowcount, force_failure_count) " +
+             $"FROM read_parquet('{SourcePath("202609_full.parquet")}')) TO '{SourcePath("202609_query_store_stats.parquet")}' (FORMAT PARQUET)");
+        File.Delete(Path.Combine(_archive, "202609_full.parquet"));
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(
+        [
+            "(1, db1, NULL, NULL, Regular, 2026-09-01 10:05:00, 7, 2, h2, 200, 2026-09-01 10:00:00, 2026-09-01 10:00:00, 2026-09-01 09:50:00, 2026-09-01 10:00:00)",
+        ], Rows(Derived(OnlyDerivedFile())));
+    }
+
+    /// <summary>
+    /// A source that is rewritten is a different file, so its old derived file is no longer the one the source names. It stays
+    /// on disk, unread, until the next pass deletes it and builds the new one.
+    /// </summary>
+    [Fact]
+    public async Task ARewrittenSource_LeavesItsOldDerivedFileUnmatched_AndReconcileSweepsIt()
+    {
+        var source = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        await ReconcileAsync(_archive);
+        var oldName = Assert.Single(FolderFiles());
+        Assert.Equal(QueryStoreDerivedFiles.DerivedNameFor(source), oldName);
+
+        File.Delete(source);
+        WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"),
+            R(1, "db1", 1, 10, "2026-10-02 10:00:00", 6, 2, 200, "2026-10-02 09:50:00"));
+
+        var newName = QueryStoreDerivedFiles.DerivedNameFor(source);
+        Assert.NotEqual(oldName, newName);
+        Assert.Contains(oldName, FolderFiles());
+        Assert.DoesNotContain(newName, FolderFiles());
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(1, result.Swept);
+        Assert.Equal([newName], FolderFiles());
+    }
+
+    /// <summary>
+    /// A process that dies after the build wrote its temp and before the move leaves a temp and no derived file, so the reader
+    /// sees nothing for that source and reads it whole. The next pass deletes the temp and builds the file.
+    /// </summary>
+    [Fact]
+    public async Task ACrashMidBuild_LeavesATempAndNoDerivedFile_AndTheNextPassRepairsIt()
+    {
+        var source = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        var name = QueryStoreDerivedFiles.DerivedNameFor(source)!;
+
+        QueryStoreDerivedFiles.BeforeMoveForTests = _ => throw new ArchiveService.SimulatedKillException();
+        await Assert.ThrowsAsync<ArchiveService.SimulatedKillException>(() => ReconcileAsync(_archive));
+        QueryStoreDerivedFiles.BeforeMoveForTests = null;
+
+        Assert.Equal([name + QueryStoreDerivedFiles.TempSuffix], FolderFiles());
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(1, result.Swept);
+        Assert.Equal([name], FolderFiles());
+    }
+
+    /// <summary>A source that retention (or a compaction) removed leaves its derived file an orphan, which the next pass deletes.</summary>
+    [Fact]
+    public async Task ADeletedSource_LeavesAnOrphan_AndReconcileSweepsIt()
+    {
+        var kept = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        var removed = WriteSource("202401_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2024-01-01 10:00:00", 5, 1, 100, "2024-01-01 09:50:00"));
+        await ReconcileAsync(_archive);
+        Assert.Equal(2, FolderFiles().Count);
+
+        File.Delete(removed);
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(0, result.Built);
+        Assert.Equal(1, result.Swept);
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(kept)], FolderFiles());
+    }
+
+    /// <summary>A pass with nothing to do builds and deletes nothing, and a second pass over an up-to-date folder does not rebuild.</summary>
+    [Fact]
+    public async Task AnUpToDateFolder_IsLeftAlone()
+    {
+        WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        WriteSource("202610_query_store_stats_pt001.parquet",
+            R(1, "db1", 2, 10, "2026-10-01 10:00:00", 5, 2, 100, "2026-10-01 09:50:00"));
+        WriteSource("202610_query_stats.parquet", R(1, "db1", 3, 10, "2026-10-01 10:00:00", 5, 3, 100, "2026-10-01 09:50:00"));
+
+        var first = await ReconcileAsync(_archive);
+        var before = FolderFiles().Select(f => (f, new FileInfo(Path.Combine(Folder, f)).LastWriteTimeUtc)).ToList();
+        var second = await ReconcileAsync(_archive);
+
+        Assert.Equal(2, first.Built);
+        Assert.Equal(new QueryStoreDerivedFiles.ReconcileResult(0, 0, 0), second);
+        Assert.Equal(before, FolderFiles().Select(f => (f, new FileInfo(Path.Combine(Folder, f)).LastWriteTimeUtc)).ToList());
+    }
+
+    /// <summary>A build reads a source, so it waits for a slot of the shared archive read limiter and builds once one is free.</summary>
+    [Fact]
+    public async Task ABuild_WaitsForAnArchiveReadSlot()
+    {
+        WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        var limiter = new ArchiveReadLimiter(1);
+        var held = await limiter.EnterAsync(CancellationToken.None);
+
+        var pass = ReconcileAsync(_archive, limiter);
+        await Task.Delay(300);
+        Assert.False(pass.IsCompleted);
+        Assert.Empty(FolderFiles());
+
+        held.Dispose();
+        var result = await pass.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(1, limiter.Available);
+    }
+
+    /// <summary>
+    /// A source that cannot be read is counted and logged, not thrown, and leaves no temp: the reader uses the source's own rows
+    /// for it, and the other sources still get their files.
+    /// </summary>
+    [Fact]
+    public async Task AnUnreadableSource_IsCounted_AndTheOtherSourcesStillBuild()
+    {
+        File.WriteAllText(Path.Combine(_archive, "202609_query_store_stats.parquet"), "not a parquet file");
+        var good = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        Assert.Equal(1, result.Failed);
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(good)], FolderFiles());
+    }
+
+    /// <summary>
+    /// Every archive listing reads the top level only, so a folder of derived files changes none of their answers: the views' globs
+    /// and file count, the store health read, the layout read, retention's pass, an import's copy and the slice repair's survey.
+    /// </summary>
+    [Fact]
+    public async Task EveryArchiveListing_IsUnchanged_WhenTheDerivedFolderIsPresent()
+    {
+        WriteSource("202401_query_store_stats.parquet", R(1, "db1", 1, 10, "2024-01-01 10:00:00", 5, 1, 100, "2024-01-01 09:50:00"));
+        var recent = $"{DateTime.UtcNow.Date.AddDays(-3):yyyyMMdd}";
+        WriteSource($"{recent}_query_store_stats.parquet", R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 2, 100, "2026-10-01 09:50:00"));
+        WriteSource($"{recent}_query_store_stats_pt001.parquet", R(1, "db1", 2, 10, "2026-10-01 10:00:00", 5, 3, 100, "2026-10-01 09:50:00"));
+
+        await _duckDb.InitializeAsync();
+        var repair = new QueryStoreSliceRepairService(_duckDb, _archive);
+        var layoutReader = new ArchiveLayoutReader(_archive, Path.Combine(_tempDir, "test.duckdb"), _ => 1L << 40, TimeSpan.FromSeconds(60));
+
+        object[] Listings() =>
+        [
+            _duckDb.ArchiveParquetGlobs("query_store_stats"),
+            _duckDb.ArchiveParquetFileCount("query_store_stats"),
+            StoreHealthReader.ReadArchiveFolder(_archive),
+            LayoutOf(layoutReader.Read()),
+            repair.SurveyAsync().GetAwaiter().GetResult().Archive.Select(a => a.Path).ToList(),
+        ];
+
+        var without = Listings();
+        var built = await ReconcileAsync(_archive);
+        var with = Listings();
+
+        Assert.Equal(3, built.Built);
+        Assert.Equal(3, FolderFiles().Count);
+        Assert.Equal(without.Length, with.Length);
+        for (var i = 0; i < without.Length; i++)
+        {
+            Assert.Equal(without[i], with[i]);
+        }
+
+        /* Retention ages the 2024 file out and leaves the recent one. It never touches the derived folder (the next pass does). */
+        var deleted = new RetentionService(_archive).CleanupOldArchives();
+        Assert.Equal(1, deleted);
+        Assert.Equal(3, FolderFiles().Count);
+        Assert.Equal(2, SourceCount());
+
+        /* An import copies the source archive's top level, and a derived folder inside it goes nowhere. */
+        var destination = Path.Combine(_tempDir, "destination");
+        var copied = new DataImportService(_duckDb, destination).CopyParquetFiles(_archive);
+        Assert.Equal(2, copied);
+        Assert.False(Directory.Exists(Path.Combine(destination, QueryStoreDerivedFiles.DirectoryName)));
+        Assert.Equal(2, Directory.GetFiles(destination).Length);
+    }
+
+    /// <summary>Compaction merges the top level and leaves the derived folder where it is, so a pass over a folder that holds one runs and ends the same.</summary>
+    [Fact]
+    public async Task Compaction_IgnoresTheDerivedFolder()
+    {
+        WriteSource("20261001_0000_query_store_stats.parquet", R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        WriteSource("20261002_0000_query_store_stats.parquet", R(1, "db1", 1, 10, "2026-10-02 10:00:00", 6, 2, 200, "2026-10-02 09:50:00"));
+        await ReconcileAsync(_archive);
+        var derivedBefore = FolderFiles();
+
+        var complete = new ArchiveService(_duckDb, _archive).CompactParquetFiles();
+
+        Assert.True(complete);
+        Assert.Equal(derivedBefore, FolderFiles());
+        Assert.Equal("202610_query_store_stats.parquet", Assert.Single(Directory.GetFiles(_archive, "*.parquet").Select(Path.GetFileName)));
+        Assert.Equal(2L, long.Parse(Rows($"SELECT CAST(COUNT(*) AS VARCHAR) FROM read_parquet('{SourcePath("202610_query_store_stats.parquet")}')").Single()));
+
+        /* The merge made a new file, so the old derived files name sources that are gone and the new source has none. */
+        var result = await ReconcileAsync(_archive);
+        Assert.Equal(1, result.Built);
+        Assert.Equal(2, result.Swept);
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(SourcePath("202610_query_store_stats.parquet"))], FolderFiles());
+    }
+
+    private static (int Read, int Total, int Tmp, int Swap, int Replaced, int Tables) LayoutOf(ArchiveLayoutInfo info) =>
+        (info.FilesRead, info.FilesTotal, info.LeftoverTmp, info.LeftoverSwap, info.LeftoverReplaced, info.Tables.Count);
+
+    private int SourceCount() => Directory.GetFiles(_archive, "*.parquet").Length;
+}
