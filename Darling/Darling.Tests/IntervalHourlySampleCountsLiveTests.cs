@@ -15,7 +15,6 @@ using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Storage.Compose;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 

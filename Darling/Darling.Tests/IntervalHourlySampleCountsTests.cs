@@ -37,7 +37,7 @@ public sealed class IntervalHourlySampleCountsTests
         Assert.True(minute >= parentRunEnd, $"{child} starts at :{minute}, before its parent's run at :{parentMinute} can end by its recorded ceiling");
         Assert.True(minute < TimescaleSupport.HeaviestRefreshStartMinute, $"{child} starts at :{minute}, at or after the heaviest refresh");
 
-        var gridMinutes = TimescaleSupport.HourlyRefreshPhaseOrder.Select(TimescaleSupport.RefreshPhaseMinutesFor).ToArray();
+        var gridMinutes = TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)).ToArray();
         Assert.DoesNotContain(minute, gridMinutes);
         Assert.DoesNotContain(minute, TimescaleSupport.CompressionPhaseMinutes);
         Assert.Equal(1, new[] { IntervalHourlySampleCounts.QueryStatsRefreshMinute, IntervalHourlySampleCounts.ProcedureStatsRefreshMinute }.Count(m => m == minute));
