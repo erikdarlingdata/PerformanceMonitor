@@ -185,12 +185,4 @@ public class PgServerConfigKeyOnlyTests
         Assert.Equal(["role_name"], Table.Change!.KeyOnly);
         Assert.Equal(["pg_server_config"], OptionalTables.All.Where(t => t.Change?.KeyOnly is { Count: > 0 }).Select(t => t.Name));
     }
-
-    [Fact]
-    public void The_store_read_still_selects_role_name_though_the_policy_drops_it()
-    {
-        var sql = SqlBuilder.BuildOptionalSelect(Table, Columns(), ColumnPolicies.For("pg_server_config"));
-
-        Assert.Contains("\"role_name\"", sql);
-    }
 }

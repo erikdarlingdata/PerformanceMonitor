@@ -154,8 +154,9 @@ public static class ProcedurePlanExporter
             // Step 3/4/5 merged: one ordered walk over procedureKeys (already sorted by
             // digest within object). Shapes are resolved in batches of unresolved digests as
             // the walk needs them; each freshly resolved digest that turns out to be the first
-            // sighting of a NEW (object, shape) group keeps its content in groupExampleContent
-            // (bounded by distinct-group count, not digest count) for the write step below.
+            // sighting of a NEW (object, shape) group copies its content into groupExampleContent for the
+            // write step below. Fetched content is held in pendingBatchContent until the last key that carries
+            // its digest has been walked, so the held set is the digests with a key still ahead in the walk.
             var shapeByDigest = new Dictionary<string, string>(knownShapeByDigest, StringComparer.Ordinal);
             var recordedProcedureDigests = new List<(string PlanDigest, string ShapeHash)>();
             var shapeKeys = new Dictionary<(string?, string?, string?, string?, string), ShapeKey>();

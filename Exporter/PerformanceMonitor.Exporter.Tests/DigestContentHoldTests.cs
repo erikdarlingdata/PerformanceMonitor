@@ -56,16 +56,15 @@ public class DigestContentHoldTests
     }
 
     [Fact]
-    public void Content_of_a_shared_digest_serves_every_group_it_starts_with_one_fetch()
+    public void Content_held_for_a_shared_digest_is_there_for_every_key_that_starts_a_group_and_gone_after_the_last()
     {
         // Three servers each have the same procedure and the same plan digest; the keys are sorted by server, so the digest is at 0, 1, 2.
-        // One batch fetch holds the content; each key's group takes it, and only the last key releases it.
+        // Content held once is readable at every key and released only after the last one. Whether the walk fetches a shared digest once is
+        // not tested here: that is the batch loop in ProcedurePlanExporter, which this class does not run.
         string[] digests = ["same", "same", "same"];
         var hold = new DigestContentHold(digests);
-        var fetches = 0;
 
         hold.Hold("same", "<plan/>", NoHashes);
-        fetches++; // the one fetch the batch makes
 
         var groupsWithContent = 0;
         for (var idx = 0; idx < digests.Length; idx++)
@@ -78,7 +77,6 @@ public class DigestContentHoldTests
             hold.Release(digests[idx], idx);
         }
 
-        Assert.Equal(1, fetches);
         Assert.Equal(3, groupsWithContent);
         Assert.Equal(0, hold.Count);
     }

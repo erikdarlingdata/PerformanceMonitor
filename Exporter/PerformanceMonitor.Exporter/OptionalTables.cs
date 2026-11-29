@@ -163,7 +163,7 @@ public static class OptionalTables
     /// <summary>
     /// The oldest store schema whose <c>pg_server_config</c> rows went through <c>PgSettingRedactor</c> (#4348). The redactor,
     /// the collector wiring and the one-time background scrub of older rows shipped together in a build whose schema was 145
-    /// and added no rung of its own; 146 is the first schema version only a build that has them can stamp. A store below it
+    /// and added no rung of its own (#4351); 146 (V146, the first rung after it) is the first schema version only a build that has them can stamp. A store below it
     /// can hold plaintext passwords in setting, boot_val and reset_val, so the export skips it.
     /// </summary>
     public const int PgServerConfigMinSchema = 146;
