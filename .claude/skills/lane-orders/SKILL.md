@@ -58,7 +58,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 - Run targeted classes while iterating, then the gate below. Never run the full suite on the laptop: CI decides the rest.
 - **Run the classes that name what you changed.** `python .github/scripts/ci-select.py local-classes --base origin/dev` lists the test classes that name a symbol your change declares or edits. A class marked `needs rig` runs only with `DARLING_TEST_PG` set.
 - **Filter by every class in every test file you touch.** One file can hold several classes, and filtering on one skips the others.
-- Before you push, grep the test project for source counts your change moves (`Matches(`, `Count(` over a file you edited, `ViewerReadFanOut.Of(`) and run those classes. A new store read in a Viewer tab loader starts inside its fan-out.
+- Before you push, grep the test project for source counts your change moves (`Matches(`, `Count(` over a file you edited, `ViewerReadFanOut.Of(`) and run those classes. A new store read in a Viewer tab loader starts inside its fan-out. Run every new or changed Viewer tab read through `ViewerLoadTimer.Track`, so a load over `SlowLoadThresholdMs` names it in the slow-load line.
 - **The gate, before every push.** From the worktree root, run `bash .github/scripts/pre-push.sh`. It builds both test projects, runs the whole `Stage=Guard` trait, then the classes CI's test map selects for your diff plus every class in a test file that names a symbol you changed. It ends in `GATE GREEN`, `GATE RED` or `GATE STOP`.
   - Push on `GATE GREEN`. Put its two Guard result lines and its `classes:` line in the PR body.
   - `GATE STOP` (the selection is the whole suite) or a `symbols dropped` line: push on green Guard lines plus your brief's own classes.
@@ -90,13 +90,15 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
      reverted, not kept. A faster read that returns different rows or turns a test red is reverted too.
    - Anything else that drags (a test, a build, a rig step) is a bug too. Find out why before you run it again, and
      say what you found in the PR body.
+   - The product's time bars, and the check behind each, are in `PERF-BARS.md` in this folder. Name the row your change moves.
    - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
      the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
 3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
 4. **Lite parity is mandatory** wherever the same read or pattern exists in Lite.
 5. A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
 6. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
-7. Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
+7. **A failure that survives two fixes stops that item.** Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
+8. Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
 
 ## Store migrations
 
