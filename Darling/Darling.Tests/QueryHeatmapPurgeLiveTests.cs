@@ -77,17 +77,24 @@ public sealed class QueryHeatmapPurgeLiveTests
         Assert.True(await QueryHeatmapHourlyLiveTests.CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket >= '{t0.AddHours(2):yyyy-MM-dd HH:mm:ss}'", ct) > 0);
     });
 
+    private sealed class NeverBehind : ICollectionPressure
+    {
+        public string? BehindReason() => null;
+    }
+
     /// <summary>
-    /// A purge that deleted an hour's raw <c>query_stats</c> rows but did not reach the cell prune (a paced pass whose wall budget ran out between
-    /// the two) leaves that hour's cells and its build row in place, and the hour ledger (kept ninety days) still counts the hour. The Viewer's read
-    /// must still answer what raw holds now, not the stored cells.
+    /// A paced purge whose wall budget runs out the moment its raw <c>query_stats</c> delete lands (the clock reads spent once rows below the cutoff
+    /// are gone) still leaves the Viewer's heatmap answering what raw holds. The hour ledger (kept ninety days) still counts the deleted hours, so an hour
+    /// whose cells outlive its raw rows reads as whole from the stored cells. The cell prune runs before the raw loop, so any pass that deletes the
+    /// raw rows has already pruned the cells. With the prune after the loop, the spent budget skips it and the stored cells are read.
     /// </summary>
     [Fact]
-    public Task AnHourWhoseRawRowsWerePurged_WithItsCellsLeftBehind_ReadsFromRaw() => QueryHeatmapHourlyLiveTests.RunAsync(async (scratch, connection, dataSource, ct) =>
+    public Task APacedPurgeThatRunsOutOfBudgetAfterTheRawDelete_LeavesNoStoredCellsOverDeletedRawRows() => QueryHeatmapHourlyLiveTests.RunAsync(async (scratch, connection, dataSource, ct) =>
     {
-        /* Real clock, #5608: see the sibling fact. Hours well inside the ledger's horizon, ten days back. */
+        /* Real clock, #5608: see the sibling fact. */
+        const int purgeDays = 10;
         var now = DateTime.UtcNow;
-        var t0 = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified).AddDays(-10);
+        var t0 = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified).AddDays(-purgeDays);
         var hours = Enumerable.Range(-1, 6).Select(h => t0.AddHours(h)).ToArray();
         foreach (var hour in hours)
         {
@@ -106,13 +113,22 @@ public sealed class QueryHeatmapPurgeLiveTests
         var rawBefore = await QueryHeatmapHourlyLiveTests.RawWindowCellsAsync(connection, HeatmapMetric.Duration, null, start, end, ct);
         Assert.True(rawBefore.SequenceEqual(await QueryHeatmapHourlyLiveTests.ViewerCellsAsync(viewer, HeatmapMetric.Duration, null, start, end, ct)));
 
-        /* The raw delete the purge does, on the first two hours, with the cell table and the ledger left as they were. */
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE collection_time < $1", t0.AddHours(1));
-        Assert.True(await QueryHeatmapHourlyLiveTests.CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket < '{t0.AddHours(1):yyyy-MM-dd HH:mm:ss}'", ct) > 0);
+        /* Spent once the raw rows below the purge's cutoff are gone. The clock is read synchronously inside the purge, on the test's own idle connection. */
+        var cutoff = t0.AddHours(1);
+        double Clock()
+        {
+            using var command = new NpgsqlCommand("SELECT count(*) FROM query_stats WHERE collection_time < $1", connection);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = cutoff });
+            return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 0 ? 1_000_000 : 0;
+        }
+
+        var pacer = new RetentionWalPacer(rateBytesPerSecond: 1_000_000_000, delay: (_, _) => Task.CompletedTask);
+        pacer.Yield = new RetentionCollectionYield(new NeverBehind(), TimeSpan.FromSeconds(50), logger: null, delay: (_, _) => Task.CompletedTask, secondsClock: Clock);
+        await DarlingRetention.PurgeWithPacerAsync(dataSource, timescaleAvailable: false, NullLogger.Instance, ct, retentionDaysFor: _ => purgeDays, walPacer: pacer);
 
         var rawAfter = await QueryHeatmapHourlyLiveTests.RawWindowCellsAsync(connection, HeatmapMetric.Duration, null, start, end, ct);
-        Assert.True(rawAfter.Count < rawBefore.Count, "the delete removed no raw rows of the window");
+        Assert.True(rawAfter.Count < rawBefore.Count, "the purge deleted no raw rows of the window");
         Assert.True(rawAfter.SequenceEqual(await QueryHeatmapHourlyLiveTests.ViewerCellsAsync(viewer, HeatmapMetric.Duration, null, start, end, ct)),
-            $"raw answers {rawAfter.Count} cells and the Viewer a different list: the hour was read from its stored cells");
+            $"raw answers {rawAfter.Count} cells and the Viewer a different list: an hour was read from stored cells over deleted raw rows");
     });
 }
