@@ -678,6 +678,7 @@ WHERE (m.object_name, m.last_seen) IS DISTINCT FROM (newest.object_name, newest.
             .GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(worker, value);
         Set("_postgres", postgres);
         Set("_logger", Microsoft.Extensions.Logging.Abstractions.NullLogger<PerformanceMonitor.Darling.Service.DarlingWorker>.Instance);
+        Set("_readFailures", PerformanceMonitor.Alerting.AlertReadFailureCounter.Shared);
         return worker;
     }
 
