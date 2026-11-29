@@ -28,7 +28,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// one for a referenced digest that has none. The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the
 /// only statement that deletes a dimension row, and it deletes the stamp of every row it deletes in the same statement. No
 /// foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), so a delete that is not the GC's
-/// leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff. The GC first gives every
+/// leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff. When the same content is
+/// inserted again before that, the trigger's <c>DO NOTHING</c> keeps the old stamp on the new row, and the next refresh that
+/// references the digest brings it up to date. Until then the GC reads the stamp as stale and the row as fresh, so it leaves
+/// the row and the stamp alone. The GC first gives every
 /// dimension row with no stamp one (<see cref="AdoptSlice"/>).</para>
 ///
 /// <para><b>What an older build sees.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>, and
