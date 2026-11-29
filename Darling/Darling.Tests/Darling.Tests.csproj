@@ -192,8 +192,8 @@
   <!-- #9686: which test files the build without the Viewer leaves out. Two sets, both read from the code of each file, with
        comments and plain strings blanked, so a test that names the Viewer only in a comment, a path or a message still
        compiles and runs. An interpolated string is kept whole, because the holes in it are code.
-         NamesViewer: the file names the Viewer, the shared WPF library, a System.Windows namespace or ScottPlot (the Viewer's
-           chart package, which reaches this project only through the Viewer).
+         NamesViewer: the file names the Viewer, the shared WPF library, a System.Windows namespace, ScottPlot or Hardcodet (the
+           Viewer's chart and tray icon packages, which reach this project only through the Viewer).
          UsesLeftOut: the file uses a type that a left-out file declares, so it cannot compile either. The step repeats until
            no file is added, because a file left out this way can declare a type that a third file uses. A name the file
            declares itself is its own (a private helper that shares a name with one in a left-out file). Every part of a
@@ -219,7 +219,7 @@
             @"(?<keep>\$+(?<q>""{3,})[\s\S]*?\k<q>|\$@""(?:""""|[^""])*""|@\$""(?:""""|[^""])*""|\$""(?:\\.|[^""\\\n])*"")"
             + @"|(?<r>""{3,})[\s\S]*?\k<r>|@""(?:""""|[^""])*""|""(?:\\.|[^""\\\n])*""|'(?:\\.|[^'\\\n])+'|//[^\n]*|/\*[\s\S]*?\*/",
             RegexOptions.Compiled);
-        var viewer = new Regex(@"\bPerformanceMonitor\.Darling\.Viewer\b|\bPerformanceMonitor\.Ui\b|\bSystem\.Windows\b|\bScottPlot\b", RegexOptions.Compiled);
+        var viewer = new Regex(@"\bPerformanceMonitor\.Darling\.Viewer\b|\bPerformanceMonitor\.Ui\b|\bSystem\.Windows\b|\bScottPlot\b|\bHardcodet\b", RegexOptions.Compiled);
         var word = new Regex(@"[A-Za-z_][A-Za-z0-9_]*", RegexOptions.Compiled);
         const string type = @"(?:class|record[ \t]+struct|record[ \t]+class|record|struct|interface|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)";
         var topLevelType = new Regex(@"^(?:(?:public|internal|static|sealed|abstract|partial|file|readonly|ref|unsafe)[ \t]+)*" + type, RegexOptions.Multiline | RegexOptions.Compiled);
