@@ -25,11 +25,7 @@ public static class SystemHealthExporter
         "/* darling-export:system_health_events.window */ SELECT server_name, collection_time, event_time, event_type, event_xml " +
         "FROM collect.system_health_events WHERE collection_time >= @from AND collection_time < @to";
 
-    private static readonly XmlReaderSettings RootProbeSettings = new()
-    {
-        CheckCharacters = false,
-        DtdProcessing = DtdProcessing.Prohibit,
-    };
+    private static readonly XmlReaderSettings RootProbeSettings = SystemHealthXml.CreateReaderSettings();
 
     public static async Task<List<ManifestTableEntry>> ExportAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -197,10 +193,10 @@ public static class SystemHealthExporter
                 {
                     Append(SystemHealthTables.System, row =>
                     {
-                        row.AppendValue(system.State);
+                        AppendText(row, system.State);
                         AppendLong(row, system.SpinlockBackoffs);
-                        row.AppendValue(system.SickSpinlockType);
-                        row.AppendValue(system.SickSpinlockTypeAfterAv);
+                        AppendText(row, system.SickSpinlockType);
+                        AppendText(row, system.SickSpinlockTypeAfterAv);
                         AppendLong(row, system.LatchWarnings);
                         AppendLong(row, system.IsAccessViolationOccurred);
                         AppendLong(row, system.WriteAccessViolationCount);
@@ -220,11 +216,11 @@ public static class SystemHealthExporter
                 {
                     Append(SystemHealthTables.Memory, row =>
                     {
-                        row.AppendValue(memory.LastNotification);
+                        AppendText(row, memory.LastNotification);
                         AppendLong(row, memory.OutOfMemoryExceptions);
                         AppendBool(row, memory.IsAnyPoolOutOfMemory);
                         AppendLong(row, memory.ProcessOutOfMemoryPeriod);
-                        row.AppendValue(memory.Name);
+                        AppendText(row, memory.Name);
                         AppendLong(row, memory.AvailablePhysicalMemoryGb);
                         AppendLong(row, memory.AvailableVirtualMemoryGb);
                         AppendLong(row, memory.AvailablePagingFileGb);
@@ -259,7 +255,7 @@ public static class SystemHealthExporter
                 {
                     Append(SystemHealthTables.QueryProcessing, row =>
                     {
-                        row.AppendValue(cpuTasks.State);
+                        AppendText(row, cpuTasks.State);
                         AppendLong(row, cpuTasks.MaxWorkers);
                         AppendLong(row, cpuTasks.WorkersCreated);
                         AppendLong(row, cpuTasks.WorkersIdle);
@@ -280,7 +276,7 @@ public static class SystemHealthExporter
                 {
                     Append(SystemHealthTables.Io, row =>
                     {
-                        row.AppendValue(ioCounters.State);
+                        AppendText(row, ioCounters.State);
                         AppendLong(row, ioCounters.IoLatchTimeouts);
                         AppendLong(row, ioCounters.IntervalLongIos);
                         AppendLong(row, ioCounters.TotalLongIos);
@@ -292,9 +288,9 @@ public static class SystemHealthExporter
                 {
                     Append(SystemHealthTables.IoPending, row =>
                     {
-                        row.AppendValue(io.State);
+                        AppendText(row, io.State);
                         AppendLong(row, io.LongestPendingRequestsDurationMs);
-                        row.AppendValue(io.LongestPendingRequestsFilePath);
+                        AppendText(row, io.LongestPendingRequestsFilePath);
                     });
                 }
 
@@ -315,10 +311,10 @@ public static class SystemHealthExporter
                     AppendInt(row, record.ErrorNumber);
                     AppendInt(row, record.Severity);
                     AppendInt(row, record.State);
-                    row.AppendValue(record.Message);
-                    row.AppendValue(record.DatabaseName);
+                    AppendText(row, record.Message);
+                    AppendText(row, record.DatabaseName);
                     AppendInt(row, record.DatabaseId);
-                    row.AppendValue(eventXml);
+                    AppendText(row, eventXml);
                 });
                 break;
             }
@@ -344,8 +340,8 @@ public static class SystemHealthExporter
                     AppendLong(row, record.CurrentlyPredicated);
                     AppendLong(row, record.CurrentlyAllocated);
                     AppendLong(row, record.PreviouslyAllocated);
-                    row.AppendValue(record.Broker);
-                    row.AppendValue(record.Notification);
+                    AppendText(row, record.Broker);
+                    AppendText(row, record.Notification);
                 });
                 break;
             }
@@ -376,18 +372,18 @@ public static class SystemHealthExporter
                     AppendDecimal(row, record.SharedCommittedKb);
                     AppendLong(row, record.AweKb);
                     AppendLong(row, record.PagesKb);
-                    row.AppendValue(record.FailureType);
+                    AppendText(row, record.FailureType);
                     AppendLong(row, record.FailureValue);
                     AppendLong(row, record.Resources);
-                    row.AppendValue(record.FactorText);
+                    AppendText(row, record.FactorText);
                     AppendLong(row, record.FactorValue);
                     AppendLong(row, record.LastError);
                     AppendLong(row, record.PoolMetadataId);
-                    row.AppendValue(record.IsProcessInJob);
-                    row.AppendValue(record.IsSystemPhysicalMemoryHigh);
-                    row.AppendValue(record.IsSystemPhysicalMemoryLow);
-                    row.AppendValue(record.IsProcessPhysicalMemoryLow);
-                    row.AppendValue(record.IsProcessVirtualMemoryLow);
+                    AppendText(row, record.IsProcessInJob);
+                    AppendText(row, record.IsSystemPhysicalMemoryHigh);
+                    AppendText(row, record.IsSystemPhysicalMemoryLow);
+                    AppendText(row, record.IsProcessPhysicalMemoryLow);
+                    AppendText(row, record.IsProcessVirtualMemoryLow);
                 });
                 break;
             }
@@ -403,13 +399,13 @@ public static class SystemHealthExporter
 
                 Append(SystemHealthTables.Waits, row =>
                 {
-                    row.AppendValue(record.WaitType);
+                    AppendText(row, record.WaitType);
                     AppendLong(row, record.DurationMs);
                     AppendLong(row, record.SignalDurationMs);
-                    row.AppendValue(record.WaitResource);
-                    row.AppendValue(record.QueryText);
+                    AppendText(row, record.WaitResource);
+                    AppendText(row, record.QueryText);
                     AppendInt(row, record.SessionId);
-                    row.AppendValue(eventXml);
+                    AppendText(row, eventXml);
                 });
                 break;
             }
@@ -436,6 +432,23 @@ public static class SystemHealthExporter
         catch
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The one place a parsed string field reaches the table: NUL is removed first (see <see cref="SystemHealthXml.StripNul"/>).
+    /// A null value is a NULL cell.
+    /// </summary>
+    internal static void AppendText(IDuckDBAppenderRow row, string? value)
+    {
+        var text = SystemHealthXml.StripNul(value);
+        if (text is null)
+        {
+            row.AppendNullValue();
+        }
+        else
+        {
+            row.AppendValue(text);
         }
     }
 
