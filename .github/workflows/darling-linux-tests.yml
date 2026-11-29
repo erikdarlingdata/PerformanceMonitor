@@ -9,7 +9,7 @@ name: Darling Linux tests
 #      authentication on loopback, and the `darlingtest`, `probe` and `darling` databases. Classes that only make sense on
 #      Windows carry the Platform=Windows trait and are left out. It runs as 4 shards (#10052), each its own runner with
 #      its own store, cut by the duration-balanced pack the Windows legs use (.github/scripts/run-darling-linux-shard.sh),
-#      so every class runs in exactly one shard. The store keeps its data in memory (tmpfs), see the store step.
+#      so every class runs in exactly one shard.
 #   2. linux-systemd: the linux-x64 tarball installed by the steps of docs/darling/linux.md and run under systemd as the
 #      darling user (.github/scripts/darling-linux-systemd-leg.sh).
 #
@@ -84,17 +84,12 @@ jobs:
       # product's worker numbers, no durability (throwaway data), UTC, and the session id on every log line. A `docker run`
       # and not a `services:` entry, because a service container cannot be given the server's command line. The superuser is
       # `darling` with trust authentication, published on loopback only: acceptable on a throwaway runner with throwaway data.
-      # #10052: the data directory is a tmpfs. Across nightly runs of the same suite, every class that touches the store ran
-      # 1.6 to 2.4 times slower on the slow runs while the classes that never touch it ran at the same speed, and the store's
-      # own log was alike (same errors, same checkpoint count), so what moved was the runner's disk under the container. The
-      # data is throwaway and every test database is dropped at the end of its class, so RAM holds it; the cap is far under
-      # the runner's 16 GB.
       - name: Start the store (a TimescaleDB container)
         timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          docker run -d --name darling-test-store --shm-size=1g --tmpfs /var/lib/postgresql/data:rw,size=6g -p 127.0.0.1:5541:5432 \
+          docker run -d --name darling-test-store --shm-size=1g -p 127.0.0.1:5541:5432 \
             -e POSTGRES_USER=darling -e POSTGRES_DB=darling -e POSTGRES_HOST_AUTH_METHOD=trust \
             "${STORE_IMAGE}" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements \
