@@ -353,7 +353,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <item><description><see cref="DarlingModuleMap"/>'s table ensure — a cheap DDL that the start path runs
     /// for readers. The map's refresh is a DATA upsert rather than a store object, and since #5578 it no longer
     /// runs on the start path at all: it has periodic homes that fire in the sweep loop's first pass, after the
-    /// collectors start (the daily purge tick, and the hourly tick's own incremental tenant). A module_map table
+    /// collectors start (the daily purge tick, and the recent refresh's own 15-minute timer). A module_map table
     /// that failed to create is also the one item on this list whose absence is not silent: the table ensure
     /// warns when it fails, and the refreshes warn about it every run.</description></item>
     /// </list>
