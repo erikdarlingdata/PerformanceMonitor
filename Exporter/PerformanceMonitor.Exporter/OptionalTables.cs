@@ -57,9 +57,11 @@ public enum ExportGrain
 /// afresh on every collection. <c>config_id</c> is one: a plain <c>bigint NOT NULL</c> with no identity or
 /// <c>nextval</c> default, so column discovery keeps it. If it were compared, each config re-collection (every Darling
 /// restart) would come out as "changed" with identical values. <paramref name="EmitOnce"/> true means a key is emitted
-/// the first time it is seen and never again (the tracked set is effectively empty).
+/// the first time it is seen and never again (the tracked set is effectively empty). <paramref name="KeyOnly"/> names key
+/// columns that identify a row but are not exported: they are read from the store and hashed into the key, then left out of
+/// the Parquet file even when a column policy would otherwise drop them from the read.
 /// </summary>
-public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false);
+public sealed record ChangeSpec(IReadOnlyList<string> Key, IReadOnlyList<string> Ignore, bool EmitOnce = false, IReadOnlyList<string>? KeyOnly = null);
 
 /// <summary>
 /// One entry in the optional-tables registry. Immutable: a change of <see cref="Status"/> means building a new record,
@@ -506,12 +508,12 @@ public static class OptionalTables
             RollupName = "pg_replication_stats_hourly",
         },
         new("pg_server_config", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
-            "Captured GUC state; mildly text-heavy (short_desc); sizeable. role_name is dropped by column policy, so it is not in the change key. " +
+            "Captured GUC state; mildly text-heavy (short_desc); sizeable. role_name is dropped from the export by column policy but stays in the change key (key-only), so two roles with one setting stay two keys. " +
             "Gated on the schema version that first shipped PgSettingRedactor and its one-time scrub (#4348): a store below it can hold plaintext secrets in setting, boot_val and reset_val.")
         {
             MinDarlingSchemaVersion = PgServerConfigMinSchema,
             Grain = ExportGrain.Change,
-            Change = new ChangeSpec(["server_name", "name", "database_name"], ["short_desc"]),
+            Change = new ChangeSpec(["server_name", "name", "database_name", "role_name"], ["short_desc"], KeyOnly: ["role_name"]),
         },
         new("pg_session_states", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
             "Session snapshot rows; every column is exported, including username and client_addr (owner approval 2026-11-26). No query text is carried, only ids and state. " +

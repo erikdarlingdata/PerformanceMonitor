@@ -181,13 +181,14 @@ public class OptionalTablesTests
     }
 
     [Fact]
-    public void Pg_server_config_is_gated_on_the_schema_that_first_redacted_settings_and_keys_without_role_name()
+    public void Pg_server_config_is_gated_on_the_schema_that_first_redacted_settings_and_keeps_role_name_as_a_key_only_column()
     {
         var table = OptionalTables.TryGet("pg_server_config");
         Assert.NotNull(table);
         Assert.Equal(146, table!.MinDarlingSchemaVersion);
         Assert.Equal(OptionalTables.PgServerConfigMinSchema, table.MinDarlingSchemaVersion);
-        Assert.DoesNotContain("role_name", table.Change!.Key);
+        Assert.Contains("role_name", table.Change!.Key);
+        Assert.Equal(["role_name"], table.Change.KeyOnly);
     }
 
     [Fact]
