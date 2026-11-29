@@ -77,12 +77,13 @@ internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroup
 /// catalog read has been reported once at Warning.</para>
 ///
 /// <para><b>Chunks it left uncompressed (#10046).</b> A chunk whose compress half found its lock busy on every try is left uncompressed for the
-/// compression policy, which compresses the daily aggregates once a day. At the start of each job's run (a closed gate skips it, and a converged
-/// store still gets it), and between chunks for the chunks the run itself left, the drain tries the compress half once more for each uncompressed chunk of
-/// the job's tables that is inside the job's reach and old enough that the table's compression policy would compress it (<c>compress_after</c> is
-/// read from the policy job). The chunks come from one catalog read per job per start (<see cref="TimescaleSupport.ReadLeftUncompressedChunksAsync"/>), so a chunk
-/// left by an earlier process or by a cancelled compress half is covered. A chunk still busy waits for the next start, counts toward neither
-/// the failure limit nor the lost-rewrite limit, and does not stop the run. A chunk whose compression fails, or runs into the statement cap, is
+/// compression policy, which compresses the daily aggregates once a day. The decompress writes a marker for the chunk in the same transaction
+/// (<see cref="TimescaleSupport.RegroupPerfmonChunkAsync"/>) and the compress deletes it, so a marker means "the drain decompressed this chunk and has not compressed it
+/// again". At the start of each job's run (a closed gate skips it, and a converged store still gets it), and between chunks for the chunks the run itself left,
+/// the drain tries the compress half once more for each chunk that has a marker and is still uncompressed. The chunks come from one catalog read per job per start
+/// (<see cref="TimescaleSupport.ReadLeftUncompressedChunksAsync"/>), so a chunk left by an earlier process or by a cancelled compress half is covered, and a chunk the
+/// drain never decompressed (one an operator decompressed, or one the policy has not reached yet) is never touched. A chunk still busy waits for the next start, counts
+/// toward neither the failure limit nor the lost-rewrite limit, and does not stop the run. A chunk whose compression fails, or runs into the statement cap, is
 /// left to the compression policy while the process lives, as a decompress that was cancelled is. These compressions keep the drain's pace: each one that
 /// ran owes the store a pause as long as it took (at least the minimum pause), waited before the next compress or the next rewrite, and the pause the perfmon
 /// job owes at its end is waited before the aggregate job's first compress.</para>
@@ -270,22 +271,28 @@ public sealed class PerfmonRegroupDrain
             if (leftThisRun.Count > 0)
             {
                 /* #10046: between chunks, the chunks this run left uncompressed get their one more try. The pause the last rewrite owes is waited before
-                   the first compress, and the catalog is read after it. */
+                   the first compress, and the catalog is read after it. A chunk compressed here ends the rewrite that left it, so it clears the
+                   failure that rewrite counted, as a rewrite that compressed does. */
                 var retry = leftThisRun.ToArray();
                 leftThisRun.Clear();
-                owedPause = await CompressLeftUncompressedAsync(connection, retry, owedPause, cancellationToken);
+                var retried = await CompressLeftUncompressedAsync(connection, retry, owedPause, cancellationToken);
+                owedPause = retried.OwedPause;
+                if (retried.Compressed > 0)
+                {
+                    failuresInARow = 0;
+                }
             }
 
             var read = await job.ReadCandidates(connection, _logger, reach, cancellationToken);
             LogLeftOutAggregates(job, read);
             if (!swept && read.Status == TimescaleSupport.PerfmonRegroupReadStatus.Candidates)
             {
-                /* #10046: the chunks an earlier re-group left uncompressed get one more try per start, before any rewrite and also when no chunk has
-                   the old grouping any more. A closed gate (the hypertable not yet on the wanted settings) skips it: a compress now would write the
-                   old settings again. The pause the perfmon job owes (carried in) is waited before the first compress. */
+                /* #10046: the chunks an earlier re-group decompressed and left uncompressed (the ones with a marker) get one more try per start, before
+                   any rewrite and also when no chunk has the old grouping any more. A closed gate (the hypertable not yet on the wanted settings) skips it:
+                   a compress now would write the old settings again. The pause the perfmon job owes (carried in) is waited before the first compress. */
                 swept = true;
-                owedPause = await CompressLeftUncompressedAsync(
-                    connection, await TimescaleSupport.ReadLeftUncompressedChunksAsync(connection, _logger, job.Aggregates, reach, cancellationToken), owedPause, cancellationToken);
+                owedPause = (await CompressLeftUncompressedAsync(
+                    connection, await TimescaleSupport.ReadLeftUncompressedChunksAsync(connection, _logger, job.Aggregates, cancellationToken), owedPause, cancellationToken)).OwedPause;
             }
 
             var next = Next(job, read, skipped, out end, out left);
@@ -356,7 +363,7 @@ public sealed class PerfmonRegroupDrain
 
                 case TimescaleSupport.PerfmonRegroupChunkResult.LeftUncompressed:
                     /* The chunk is no longer a candidate (it is not compressed). It gets one more try between chunks (#10046) and one at every
-                       start while the compression policy has not compressed it. The store just did a whole rewrite, and it counts toward the limit. */
+                       start while it has its marker. The store just did a whole rewrite, and it counts toward the limit until a try compresses it. */
                     failuresInARow++;
                     leftThisRun.Add(new TimescaleSupport.LeftUncompressedChunk(chunk, next.Value.Table, next.Value.Wanted ?? TimescaleSupport.PerfmonStatsChunkSegmentBy));
                     break;
@@ -430,7 +437,7 @@ public sealed class PerfmonRegroupDrain
     }
 
     /// <summary>
-    /// One more try of the compress half for each of <paramref name="chunks"/> (#10046), in the order given: <c>compress_chunk</c> with
+    /// One more try of the compress half for each of <paramref name="chunks"/> (#10046), the chunks the drain decompressed and has not compressed again, in the order given: <c>compress_chunk</c> with
     /// <c>if_not_compressed</c>, one attempt, behind the same lock timeout as every other statement of the drain. A chunk compressed gets one
     /// Information line, and a chunk still busy stays uncompressed for the next start with no Warning of its own and counts toward neither the failure
     /// limit nor the lost-rewrite limit, which only a rewrite does. A chunk whose compression failed or ran into its cap is not tried again while the process lives.
@@ -438,11 +445,12 @@ public sealed class PerfmonRegroupDrain
     /// <para>It keeps the drain's pace: <paramref name="owedPause"/> (the pause the work before it earned) is waited before the first compress, and each compress that ran
     /// owes the store <c>Max(elapsed, minimum pause)</c>, which is waited before the next one. That covers a compress that failed or ran into the statement cap, which did
     /// as much store work as one that finished. A chunk that was busy (the lock was never taken) or skipped owes nothing. Returns the pause still owed, which the
-    /// caller waits before its next store statement (and not at all when nothing follows). A cancellation propagates.</para>
+    /// caller waits before its next store statement (and not at all when nothing follows). Also returns how many chunks were compressed. A cancellation propagates.</para>
     /// </summary>
-    private async Task<TimeSpan> CompressLeftUncompressedAsync(
+    private async Task<(TimeSpan OwedPause, int Compressed)> CompressLeftUncompressedAsync(
         NpgsqlConnection connection, IReadOnlyList<TimescaleSupport.LeftUncompressedChunk> chunks, TimeSpan owedPause, CancellationToken cancellationToken)
     {
+        var compressed = 0;
         foreach (var item in chunks)
         {
             if (_extraTryFailed.Contains(item.Chunk))
@@ -462,6 +470,7 @@ public sealed class PerfmonRegroupDrain
             if (result == TimescaleSupport.PerfmonRegroupChunkResult.Regrouped)
             {
                 owedPause = Max(clock.Elapsed, _minPause);
+                compressed++;
                 _logger?.LogInformation(
                     "TimescaleDB: {Table} chunk {Chunk} was left uncompressed by an earlier re-group and is compressed again now with '{New}' in {ElapsedMs} ms, without waiting for the compression policy (#10046)",
                     item.Table, item.Chunk, item.Wanted, clock.ElapsedMilliseconds);
@@ -477,7 +486,7 @@ public sealed class PerfmonRegroupDrain
             }
         }
 
-        return owedPause;
+        return (owedPause, compressed);
     }
 
     /// <summary>An aggregate left out of the drain because it has no compression policy job gets one Information line per process (#10007).</summary>

@@ -15808,6 +15808,15 @@ ORDER BY c.range_start DESC";
     /// line). Needs room for the whole chunk uncompressed plus its indexes, and writes it to the WAL, for the length of one
     /// chunk.</para>
     ///
+    /// <para><b>A marker for the chunk the drain left behind (#10046).</b> The decompress transaction also writes a row to
+    /// <c>collect.collector_state</c> (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's
+    /// quoted name as the key, and the table and grouping as the value), so the marker commits exactly when the decompress commits and rolls back with it. The
+    /// compress half (<see cref="CompressRegroupedChunkAsync"/>) deletes it in the transaction that compresses the chunk. A chunk the compress half left
+    /// uncompressed therefore keeps its marker, and the drain's next start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), which is the
+    /// only way the drain takes a chunk it did not just decompress: a chunk decompressed by anyone else has no marker and stays as it is. A marker that
+    /// outlives its chunk, because retention dropped the chunk or the compression policy compressed it, is deleted by the next start's read. After a
+    /// rollback to a build that never reads the markers a stray marker is harmless, and the next start of this build deletes it.</para>
+    ///
     /// <para>Never throws, except for cancellation.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
@@ -15858,6 +15867,14 @@ ORDER BY c.range_start DESC";
             connection,
             async transaction =>
             {
+                /* The marker goes in first, so the decompress's closing ACCESS EXCLUSIVE lock is not held for one more statement. It commits with the
+                   decompress or not at all. */
+                using var mark = new NpgsqlCommand(LeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                mark.Parameters.AddWithValue(chunk);
+                mark.Parameters.AddWithValue(candidate.Table);
+                mark.Parameters.AddWithValue(candidate.Wanted ?? PerfmonStatsChunkSegmentBy);
+                await mark.ExecuteNonQueryAsync(cancellationToken);
+
                 using var decompress = new NpgsqlCommand("SELECT decompress_chunk($1::regclass)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                 decompress.Parameters.AddWithValue(chunk);
                 await decompress.ExecuteNonQueryAsync(cancellationToken);
@@ -15960,6 +15977,10 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// (one attempt). A chunk still busy then logs Debug instead of the Warning, since the re-group that left it has said so, and any other failure
     /// returns <see cref="PerfmonRegroupChunkResult.Failed"/>, so the caller can leave the chunk alone instead of repeating a compression that failed.</para>
     ///
+    /// <para><b>The marker.</b> Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the transaction that runs
+    /// <c>compress_chunk</c>, so a chunk compressed here, or one the policy had already compressed (<c>if_not_compressed</c> is then a no-op and the delete still runs),
+    /// keeps none, and a try that rolls back leaves it for the next start.</para>
+    ///
     /// <para><b>Only a busy lock is retried</b> (55P03, behind that lock timeout): any other error, a statement that ran
     /// into its cap included, ends the tries at once, because a second try of a compression that just failed (or ran
     /// 30 minutes) is another whole compression. The busy tries are not fed to <see cref="BusyStreaks"/>: three tries inside
@@ -15982,6 +16003,12 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                         using var compress = new NpgsqlCommand("SELECT compress_chunk($1::regclass, if_not_compressed => true)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                         compress.Parameters.AddWithValue(chunk);
                         await compress.ExecuteNonQueryAsync(cancellationToken);
+
+                        /* #10046: the chunk is compressed (or was already, when the policy got there first), so it keeps no marker. The delete commits
+                           with the compression and rolls back with it. */
+                        using var unmark = new NpgsqlCommand(DeleteLeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                        unmark.Parameters.AddWithValue(chunk);
+                        await unmark.ExecuteNonQueryAsync(cancellationToken);
                     },
                     logger, $"re-grouping {table} chunk {chunk} (compress)", cancellationToken,
                     recordBusyStreak: false, distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
@@ -16235,88 +16262,82 @@ ORDER BY c.range_start DESC";
     /* ---------------- chunks a re-group left uncompressed (#10046) ---------------- */
 
     /// <summary>The most chunks one start tries to compress again for a job: the read is one statement, the list is cut at newest first, and the rest
-    /// wait for the next start. A store with a backlog of old uncompressed chunks (a compression policy that was off) is the compression policy's
-    /// to work off, not a run of this drain.</summary>
+    /// wait for the next start. A backlog of uncompressed chunks is the compression policy's to work off: the drain takes only the chunks it
+    /// decompressed itself, which are the ones a rewrite of its own could not compress again.</summary>
     internal const int LeftUncompressedSweepLimit = 16;
 
-    /// <summary>An uncompressed chunk of one of the drain's tables that its compression policy would compress by now (#10046): the chunk, the
-    /// table name the drain-level lines use, and the settings the compress writes, as the Warning of the compress half names them.</summary>
+    /// <summary>The <c>collect.collector_state</c> owner of the markers the drain writes for the chunks it decompresses (#10046), under server 0.</summary>
+    internal const string LeftUncompressedMarkerOwner = "regroup_left_uncompressed";
+
+    /// <summary>
+    /// The marker of a chunk the drain has decompressed (#10046): $1 the chunk's quoted name (the state key), $2 the table the drain-level lines
+    /// name (the hypertable, or the aggregate's view), $3 the grouping the compress writes, the last two as a JSON object in the state value.
+    /// It runs inside the decompress transaction, so it commits with the decompress and rolls back with it.
+    /// </summary>
+    private const string LeftUncompressedMarkerSql = $@"
+INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
+VALUES (0, '{LeftUncompressedMarkerOwner}', $1, jsonb_build_object('table', $2::text, 'wanted', $3::text)::text, now() AT TIME ZONE 'UTC')
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>Deletes a chunk's marker ($1 the chunk's quoted name). It runs inside the transaction that compresses the chunk.</summary>
+    private const string DeleteLeftUncompressedMarkerSql = $@"
+DELETE FROM collect.collector_state
+WHERE server_id = 0 AND collector_name = '{LeftUncompressedMarkerOwner}' AND state_key = $1";
+
+    /// <summary>A chunk of one of the drain's tables that it decompressed and has not compressed again (#10046): the chunk, the table name the
+    /// drain-level lines use, and the settings the compress writes, as the Warning of the compress half names them.</summary>
     internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
 
     /// <summary>
-    /// The uncompressed chunks of perfmon_stats inside the reach that the table's compression policy would compress by now, newest first
-    /// (#10046): $1 the reach in days, $2 the most chunks. One statement over <c>timescaledb_information.chunks</c> (one table's chunks) joined to
-    /// <c>timescaledb_information.jobs</c> (the table's one compression policy job, whose <c>compress_after</c> is read from its config, never
-    /// written here). A table with no scheduled compression policy job reads as no rows.
+    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job ($1 true), newest first, at most
+    /// $2 (#10046). A chunk is in the list when it has a marker (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed: a chunk
+    /// without a marker, one an operator decompressed or one no re-group ever touched, is never in it. A marker whose chunk is compressed (the compression
+    /// policy got there) or gone (retention dropped it) is deleted by the same statement, through a data-modifying CTE, so the markers do not pile up.
+    ///
+    /// <para>The marker is the whole eligibility. The compression policy's <c>compress_after</c> and its job are not read: the chunk was compressed
+    /// when the drain took it, so it is past the policy's age, and the drain compresses it in the same grouping the policy would. The chunk's own
+    /// hypertable is found by the marker's table (a perfmon_stats marker names the hypertable, an aggregate marker its view, whose materialization
+    /// hypertable the continuous aggregate catalog gives), so the chunk catalog is read for those hypertables only, and not at all when there is no marker.</para>
     /// </summary>
-    private const string PerfmonLeftUncompressedSql = @"
-SELECT format('%I.%I', c.chunk_schema, c.chunk_name)
-FROM timescaledb_information.chunks AS c
-JOIN timescaledb_information.jobs AS j
-  ON j.proc_name = 'policy_compression'
- AND j.scheduled
- AND j.hypertable_schema = c.hypertable_schema
- AND j.hypertable_name::text = c.hypertable_name::text
-WHERE c.hypertable_schema = 'collect'
-AND   c.hypertable_name = 'perfmon_stats'
-AND   NOT c.is_compressed
-AND   c.range_end > now() - make_interval(days => $1)
-AND   c.range_end <= now() - (j.config->>'compress_after')::interval
-ORDER BY c.range_start DESC
+    private const string LeftUncompressedSql = $@"
+WITH m AS MATERIALIZED (
+    SELECT s.state_key, s.state_value::jsonb AS v
+    FROM collect.collector_state AS s
+    WHERE s.server_id = 0 AND s.collector_name = '{LeftUncompressedMarkerOwner}'
+    AND   ((s.state_value::jsonb->>'table') = '{PerfmonStatsTable}') <> $1
+),
+live AS (
+    SELECT m.state_key, m.v, c.range_start, c.is_compressed
+    FROM m
+    LEFT JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = m.v->>'table'
+    JOIN timescaledb_information.chunks AS c
+      ON c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')
+     AND c.hypertable_name = COALESCE(ca.materialization_hypertable_name, m.v->>'table')
+     AND format('%I.%I', c.chunk_schema, c.chunk_name) = m.state_key
+    WHERE EXISTS (SELECT 1 FROM m)
+),
+stale AS (
+    DELETE FROM collect.collector_state AS d
+    USING m
+    WHERE d.server_id = 0 AND d.collector_name = '{LeftUncompressedMarkerOwner}' AND d.state_key = m.state_key
+    AND   NOT EXISTS (SELECT 1 FROM live AS l WHERE l.state_key = m.state_key AND NOT l.is_compressed)
+    RETURNING d.state_key
+)
+SELECT l.state_key, l.v->>'table', l.v->>'wanted'
+FROM live AS l
+WHERE NOT l.is_compressed
+ORDER BY l.range_start DESC
 LIMIT $2";
 
     /// <summary>
-    /// The same read for the aggregates whose compression order was changed (#10046): the materialization hypertables found as
-    /// <see cref="AggregateRecompressCandidatesSql"/> finds them (an <c>applied</c> history row), both policy jobs looked up by the aggregate's VIEW
-    /// name (trap #3610), the reach clamped by the retention <c>drop_after</c> less the margin as that read clamps it. $1 the reach in days, $2 the
-    /// clock (a <c>timestamptz</c> bind), $3 the retention margin in days, $4 the most chunks.
-    /// </summary>
-    private const string AggregateLeftUncompressedSql = @"
-WITH applied AS (
-    SELECT DISTINCT h.view_name
-    FROM collect.aggregate_compression_order_history AS h
-    WHERE h.outcome = 'applied'
-),
-mat AS (
-    SELECT a.view_name,
-           ca.materialization_hypertable_schema AS mat_schema,
-           ca.materialization_hypertable_name AS mat_name
-    FROM applied AS a
-    JOIN timescaledb_information.continuous_aggregates AS ca
-      ON ca.view_schema = 'collect' AND ca.view_name = a.view_name
-)
-SELECT format('%I.%I', c.chunk_schema, c.chunk_name), m.view_name
-FROM mat AS m
-JOIN timescaledb_information.chunks AS c
-  ON c.hypertable_schema = m.mat_schema AND c.hypertable_name = m.mat_name
-JOIN timescaledb_information.jobs AS cj
-  ON cj.proc_name = 'policy_compression'
- AND cj.scheduled
- AND cj.hypertable_schema = 'collect'
- AND cj.hypertable_name::text = m.view_name::text
-LEFT JOIN LATERAL (
-    SELECT (j.config->>'drop_after')::interval AS drop_after
-    FROM timescaledb_information.jobs AS j
-    WHERE j.proc_name = 'policy_retention'
-    AND   j.hypertable_schema = 'collect'
-    AND   j.hypertable_name::text = m.view_name::text
-    LIMIT 1
-) AS r ON true
-WHERE NOT c.is_compressed
-AND   c.range_end > $2::timestamptz - LEAST(make_interval(days => $1), r.drop_after - make_interval(days => $3))
-AND   c.range_end <= $2::timestamptz - (cj.config->>'compress_after')::interval
-ORDER BY c.range_start DESC
-LIMIT $4";
-
-    /// <summary>
-    /// The chunks a re-group decompressed and did not compress again, read from the catalog (#10046): for the perfmon job
-    /// (<paramref name="aggregates"/> false) or the aggregate job, one statement through <see cref="JobCatalogReadTimeoutSeconds"/>. It reads the
-    /// chunk, job and continuous aggregate catalogs (and, for aggregates, the order history table), so a chunk left over from an earlier process is found
-    /// as well as one left by this run. Returns an empty list when the
-    /// read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
+    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job (<paramref name="aggregates"/> false) or the
+    /// aggregate job: one statement through <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>), which also deletes the markers
+    /// whose chunk is compressed or gone. A chunk left by an earlier process or by a cancelled compress half is found as well as one left by this run,
+    /// because the marker is durable. Returns an empty list when the read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
     /// </summary>
     internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
-        NpgsqlConnection connection, ILogger? logger, bool aggregates, int reachDays, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, bool aggregates, CancellationToken cancellationToken)
     {
         if (connection is null)
         {
@@ -16326,21 +16347,13 @@ LIMIT $4";
         var found = new List<LeftUncompressedChunk>();
         try
         {
-            using var read = new NpgsqlCommand(aggregates ? AggregateLeftUncompressedSql : PerfmonLeftUncompressedSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
-            read.Parameters.AddWithValue(reachDays);
-            if (aggregates)
-            {
-                read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
-                read.Parameters.AddWithValue(AggregateRecompressRetentionMarginDays);
-            }
-
+            using var read = new NpgsqlCommand(LeftUncompressedSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            read.Parameters.AddWithValue(aggregates);
             read.Parameters.AddWithValue(LeftUncompressedSweepLimit);
             await using var chunks = await read.ExecuteReaderAsync(cancellationToken);
             while (await chunks.ReadAsync(cancellationToken))
             {
-                found.Add(aggregates
-                    ? new LeftUncompressedChunk(chunks.GetString(0), chunks.GetString(1), "the hypertable's compression settings")
-                    : new LeftUncompressedChunk(chunks.GetString(0), PerfmonStatsTable, PerfmonStatsChunkSegmentBy));
+                found.Add(new LeftUncompressedChunk(chunks.GetString(0), chunks.GetString(1), chunks.GetString(2)));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
