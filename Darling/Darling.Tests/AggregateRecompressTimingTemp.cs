@@ -73,6 +73,11 @@ public sealed class AggregateRecompressTimingTemp
                     using var doc = JsonDocument.Parse(json);
                     var root = doc.RootElement[0];
                     var plan = root.GetProperty("Plan");
+                    if (i == 0 && label == "before")
+                    {
+                        var nodes = System.Text.RegularExpressions.Regex.Matches(json, "\"(Node Type|Relation Name|Actual Rows|Subplans Removed|Shared Read Blocks|Shared Hit Blocks)\": (\"[^\"]*\"|[0-9]+)");
+                        report.Append("PLAN " + string.Join(",", nodes.Select(m => m.Groups[1].Value.Replace("Shared ", "S").Replace(" Blocks", "").Replace("Relation Name", "R").Replace("Actual Rows", "AR").Replace("Node Type", "N") + "=" + m.Groups[2].Value.Trim('"'))).Substring(0, 1800) + "; ");
+                    }
                     report.Append($"{label}#{i + 1}: hit={plan.GetProperty("Shared Hit Blocks").GetInt64()} read={plan.GetProperty("Shared Read Blocks").GetInt64()} exec_ms={root.GetProperty("Execution Time").GetDouble():F1}; ");
                 }
             }
