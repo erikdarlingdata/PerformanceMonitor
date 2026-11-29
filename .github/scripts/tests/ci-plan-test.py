@@ -707,7 +707,7 @@ check("quiet: a failed scan is every area", (r["areas"], "scan for test classes 
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
                  ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the CI workflow", ".github/workflows/pr.yml"),
-                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"), ("the test build project", ".github/ci-test-build.proj"),
+                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")

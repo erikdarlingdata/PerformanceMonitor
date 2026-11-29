@@ -225,8 +225,8 @@ def unknown_paths(rules, files: "list[str]") -> "list[str]":
 # keeps rule 5. Any other workflow is checked by actionlint (the `actionlint` output) and by the classes that name it (#9441).
 CI_WORKFLOWS = (".github/workflows/pr.yml", ".github/workflows/build.yml", ".github/workflows/fork-ci-result.yml")
 # Files of the repository that only a build tool or the runner reads, not the product or a test: the compiler settings and the
-# test build's own project (a .csproj and the other restore inputs are handled by ci-select.py's restore_input).
-CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt", ".github/ci-test-build.proj")
+# quarantine list (a .csproj and the other restore inputs are handled by ci-select.py's restore_input).
+CI_BUILD_FILES = (".editorconfig", ".github/ci-quarantine.txt")
 
 
 def keeps_full(f: str) -> bool:
