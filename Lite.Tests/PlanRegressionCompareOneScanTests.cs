@@ -11,7 +11,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -297,6 +299,43 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
 
             Assert.Equal(1, paired.PlanRegressionCostStatementRunsForTests);
         }
+    }
+
+    [Fact]
+    public async Task ABudgetedWriterThatArrivesAtTheStartOfThePairRead_GetsTheLockBetweenItsDatabaseBatches()
+    {
+        /* Three databases, so the pair read is more than one batch: the largest database alone, then the rest. The writer arrives inside
+           the first batch's hold with the 5 s budget of the housekeeping writers and parks at once (a park tail as long as its budget), so
+           it gets the lock where that hold ends and the next batch waits for it. A read over every database in one hold lets it in only
+           after the read's last statement, however long that takes. */
+        Seed(Regresses.InBoth, queries: 20, databases: 3);
+        var budget = TimeSpan.FromSeconds(5);
+        _duckDb.WriteLockParkTail = budget;
+        var holds = 0;
+        var holdsWhenTheWriterGotIn = -1;
+        Task? writer = null;
+        var paired = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            InPlanRegressionComparePairHoldForTests = () =>
+            {
+                if (Interlocked.Increment(ref holds) != 1) return;
+                writer = Task.Run(() =>
+                {
+                    using var held = _duckDb.AcquireWriteLock(budget);
+                    holdsWhenTheWriterGotIn = Volatile.Read(ref holds);
+                });
+                /* Up to 30 s, a hang guard only. */
+                TestWait.WaitUntil(() => _duckDb.ParkedWriterCountForTests > 0, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
+            },
+        };
+
+        Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        Assert.NotNull(writer);
+        /* Throws when the writer's budget ran out. */
+        await writer.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal(1, holdsWhenTheWriterGotIn);
+        Assert.True(holds > holdsWhenTheWriterGotIn, $"the writer got the lock only after the pair read's last hold ({holds} holds)");
     }
 
     [Fact]

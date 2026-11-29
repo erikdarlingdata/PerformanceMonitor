@@ -432,6 +432,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal Action? AfterPlanRegressionDatabaseReadForTests { get; set; }
 
+    /// <summary>
+    /// A test seam: runs inside each hold of the store's read lock in a compare's two-window read, before the batch's statement (#9994),
+    /// so a test can have a writer arrive while the read holds the lock. Null in production.
+    /// </summary>
+    internal Action? InPlanRegressionComparePairHoldForTests { get; set; }
+
     /// <summary>A test seam: the longest hold a batch of databases aims for (#9353), so a test can make every database a batch of its own (zero) or none. Null in production.</summary>
     internal TimeSpan? PlanRegressionHoldTargetForTests { get; set; }
 
