@@ -1060,6 +1060,9 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
         // V323 (#9960): the hourly sample-count children of the two interval hourlies. The sentinel is each child present or its parent absent, so the rewind drops the
         // children, and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and its V322 rewind removes the mark the arm also needs.
         new(323, "hasIntervalHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_interval_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_interval_hour_counts;"),
+        // V324 (#10007): the outcome index on the compression order history. It is the probe's newest sentinel. The rewind drops it, so a re-run of V324 makes it again
+        // and re-applies the plan cache daily order, which is idempotent. Safe on a store that never had it.
+        new(324, "hasPlanCacheDailyHashOrder", "DROP INDEX IF EXISTS collect.ix_aggregate_compression_order_history_outcome;"),
     ];
 
     /// <summary>
