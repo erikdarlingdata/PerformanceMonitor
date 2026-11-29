@@ -623,6 +623,34 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     }
 
     /// <summary>
+    /// Runs <paramref name="readOne"/> once for every database, under one hold of the store's read lock, over a
+    /// <see cref="QueryStoreReducedSource"/> built for <paramref name="reducedWindows"/> in one read transaction (#9994). The reduced source
+    /// holds about one row per interval, so one statement over every database costs about what the batches of
+    /// <see cref="ReadPlanRegressionByDatabaseAsync{T}"/> cost together, and the batches add a database list and a statement of their
+    /// own each. The compare's two-window read runs here, so its first call pays for one statement and no list. The hold is the whole
+    /// statement's, which on a large store is longer than <see cref="PlanRegressionHoldTarget"/>.
+    /// </summary>
+    internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionInOneHoldAsync<T>(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
+        Func<(DuckDBConnection Connection, QueryStoreReducedSource Source), Task<List<T>>> readOne,
+        IReadOnlyList<QueryStoreReducedSource.Window> reducedWindows)
+    {
+        var time = default(PlanRegressionStatementTime);
+        var waitStarted = Stopwatch.GetTimestamp();
+        using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
+        var heldFrom = Stopwatch.GetTimestamp();
+        time.Wait = Stopwatch.GetElapsedTime(waitStarted, heldFrom);
+        using var connection = duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+        var statementFrom = Stopwatch.GetTimestamp();
+        var rows = await QueryStoreReducedSource.RunAsync(
+            connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne((connection, source)), context.CancellationToken);
+        time.Statement = Stopwatch.GetElapsedTime(statementFrom);
+        time.Held = Stopwatch.GetElapsedTime(heldFrom);
+        return (rows, time);
+    }
+
+    /// <summary>
     /// The window the cost statement scans, and what keys the keep for it (#9957). <c>ScanStart</c> is the lower bound on
     /// <c>last_execution_time</c> (the window start less 14 days) and <c>ScanEnd</c> the upper bound on <c>collection_time</c>.
     /// </summary>
@@ -723,7 +751,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so
     /// the two fact passes that follow (a compare's baseline and comparison) are answered from the keep and the archive is read once, not
-    /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>).
+    /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>). The scan
+    /// is one statement over every database under one hold of the read lock (<see cref="ReadPlanRegressionInOneHoldAsync{T}"/>).
     /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
     /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
     /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
@@ -748,10 +777,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
-            var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
+            var (rows, time) = await ReadPlanRegressionInOneHoldAsync(
                 _duckDb, first, plan,
-                (connection, databases, source) => ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source),
-                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, both,
+                read => ReadRankedPlanRegressionPairAsync(read.Connection, first, plan, null, both, firstScan, secondScan, read.Source),
                 [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)]);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
