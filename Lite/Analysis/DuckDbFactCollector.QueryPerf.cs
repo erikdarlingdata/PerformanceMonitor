@@ -540,6 +540,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             AfterPlanRegressionFailuresReadForTests?.Invoke();
 
+            BeforePlanRegressionCostReadForTests?.Invoke(context);
+
             /* #9994: one window of a compare takes its cost rows from the compare's two-window read, and the second window's
                check follows the first's. The read lock is not held here. */
             await WaitForCompareOverlapAsync(context);

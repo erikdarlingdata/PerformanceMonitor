@@ -45,6 +45,12 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: runs after each collector of a pass ends, with the pass's context and the collector's name. Null in production.</summary>
     internal Action<AnalysisContext, string>? CollectorFinishedForTests { get; set; }
 
+    /// <summary>A test seam: runs in the plan regression collector before its cost read, with no store lock held, so a test can fail one window's collector. Null in production.</summary>
+    internal Action<AnalysisContext>? BeforePlanRegressionCostReadForTests { get; set; }
+
+    /// <summary>A test seam: runs when a compare's second window is about to wait for the first window's plan check. Null in production.</summary>
+    internal Action? SecondWindowWaitsForFirstPlanCheckForTests { get; set; }
+
     /// <summary>
     /// Both windows' facts of one compare, read at the same time, with the two-window cost read beside them when
     /// <paramref name="pairCostReads"/> is set. Each list is the list <see cref="CollectFactsAsync"/> returns for that window. Every
@@ -112,6 +118,10 @@ public partial class DuckDbFactCollector
             AppLogger.Debug("DuckDbFactCollector", $"The two-window plan regression cost read ended in {ex.GetType().Name}; this window reads its own rows");
         }
 
-        if (!overlap.IsFirst(context)) await overlap.FirstPlanCheck.WaitAsync(context.CancellationToken);
+        if (!overlap.IsFirst(context))
+        {
+            SecondWindowWaitsForFirstPlanCheckForTests?.Invoke();
+            await overlap.FirstPlanCheck.WaitAsync(context.CancellationToken);
+        }
     }
 }

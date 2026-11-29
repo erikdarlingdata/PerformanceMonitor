@@ -809,7 +809,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal PlanRegressionCostKeep CostKeep
     {
-        get => _costKeep ??= new PlanRegressionCostKeep();
+        /* A compare's cost read and its fact passes run on threads of their own (#9994), so a collector built on its own makes one keep, whoever asks first. */
+        get => _costKeep ?? Interlocked.CompareExchange(ref _costKeep, new PlanRegressionCostKeep(), null) ?? _costKeep;
         set => _costKeep = value;
     }
 

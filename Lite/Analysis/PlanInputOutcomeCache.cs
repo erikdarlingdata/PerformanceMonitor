@@ -89,6 +89,17 @@ public sealed class PlanInputOutcomeCache
         _time = time ?? TimeProvider.System;
     }
 
+    /// <summary>A test seam: forgets every outcome and every skip, so two reads a test compares start from the same state (#9994).</summary>
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _entries.Clear();
+            _skippedPlans.Clear();
+            _skippedPairs.Clear();
+        }
+    }
+
     /// <summary>Entries held, including any that expired and have not been asked for since.</summary>
     internal int Count
     {
