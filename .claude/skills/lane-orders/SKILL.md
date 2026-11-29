@@ -84,9 +84,14 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
      more data. If it still can't, say so in the PR body with what you tried, and name what the field re-time must
      measure. Don't guess at a cause instead.
    - After the fix the same command passes, and it still fails on the old code.
+   - Re-time the way you timed the baseline: same command, same window, same cold or warm cache (a first read
+     after a restart is not a warm read). Change one thing at a time. Repeat each timing and compare the gain with
+     the spread between runs: a gain inside that spread is not a gain, and a change that does not beat it is
+     reverted, not kept. A faster read that returns different rows or turns a test red is reverted too.
    - Anything else that drags (a test, a build, a rig step) is a bug too. Find out why before you run it again, and
      say what you found in the PR body.
-   - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license).
+   - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
+     the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
 3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
 4. **Lite parity is mandatory** wherever the same read or pattern exists in Lite.
 5. A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
