@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -60,11 +61,12 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _rawUnmatched;
     private readonly IReadOnlyList<string> _rawStraddling;
     private readonly IReadOnlyList<string> _derivedStraddling;
+    private readonly IReadOnlyList<DateTime?> _fileLowestFirst;
 
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
         IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
-        IReadOnlyList<string> derivedStraddling)
+        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst)
     {
         _windows = windows;
         _ready = ready;
@@ -74,6 +76,7 @@ internal sealed class QueryStoreReducedSource
         _rawUnmatched = rawUnmatched;
         _rawStraddling = rawStraddling;
         _derivedStraddling = derivedStraddling;
+        _fileLowestFirst = fileLowestFirst;
     }
 
     /// <summary>True when the hot part is the raw table (the newest table is not ready or not kept for this store).</summary>
@@ -157,6 +160,7 @@ internal sealed class QueryStoreReducedSource
         var unmatched = new List<string>();
         var straddling = new List<string>();
         var derivedStraddling = new List<string>();
+        var fileLowest = new DateTime?[windows.Count];
         if (!hotOnly)
         {
             var folder = QueryStoreDerivedFiles.FolderFor(duckDb.ArchivePath);
@@ -190,14 +194,19 @@ internal sealed class QueryStoreReducedSource
                 using var cmd = connection.CreateCommand();
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                 var tests = new List<string>();
+                var lowests = new List<string>();
                 for (var w = 0; w < windows.Count; w++)
                 {
                     cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].Start });
                     cmd.Parameters.Add(new DuckDBParameter { Value = windows[w].End });
-                    tests.Add(Straddles("$" + (2 + 2 * w), "$" + (3 + 2 * w)));
+                    var test = Straddles("$" + (2 + 2 * w), "$" + (3 + 2 * w));
+                    tests.Add(test);
+                    lowests.Add($"min(first_ct) FILTER (WHERE {test})");
                 }
 
-                cmd.CommandText = $"SELECT DISTINCT filename FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1 AND ({string.Join(" OR ", tests)})";
+                /* Per straddling file, the earliest collection_time of a key that straddles each window: every raw row such a key needs
+                   is collected at or after it. */
+                cmd.CommandText = $"SELECT filename, {string.Join(", ", lowests)} FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1 AND ({string.Join(" OR ", tests)}) GROUP BY filename";
                 using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
@@ -206,12 +215,18 @@ internal sealed class QueryStoreReducedSource
                     {
                         straddling.Add(source);
                         derivedStraddling.Add(candidates.First(c => string.Equals(Slashed(Path.GetFullPath(c)), derivedPath, StringComparison.OrdinalIgnoreCase)));
+                        for (var w = 0; w < windows.Count; w++)
+                        {
+                            if (reader.IsDBNull(1 + w)) continue;
+                            var at = Convert.ToDateTime(reader.GetValue(1 + w), CultureInfo.InvariantCulture);
+                            if (fileLowest[w] is not { } kept || at < kept) fileLowest[w] = at;
+                        }
                     }
                 }
             }
         }
 
-        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling);
+        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest);
     }
 
     /// <summary>
@@ -277,12 +292,23 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
     private static string RawFiles(IEnumerable<string> files) =>
         $"(SELECT {Columns} FROM query_store_stats WHERE false UNION ALL BY NAME SELECT * FROM read_parquet({List(files)}, union_by_name=true))";
 
+    /// <summary>
+    /// <paramref name="at"/> as a TIMESTAMP literal to the microsecond, the precision DuckDB keeps (a DateTime parameter is cut to it
+    /// the same way). DuckDB pushes a literal bound into the scan of a table or a Parquet file, where zone maps and row group statistics
+    /// skip the rows outside it. It pushes no parameter.
+    /// </summary>
+    private static string Literal(DateTime at) =>
+        "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
+
     private static string KeyJoin(string left, string right) =>
         string.Join(" AND ", QueryStoreIntervalNewestSql.KeyColumns.Select(c => $"{left}.{c} IS NOT DISTINCT FROM {right}.{c}"));
 
     /// <summary>
     /// <paramref name="sql"/> with every <see cref="Marker"/> replaced by this source, its parameters added to <paramref name="cmd"/>
-    /// after the ones already there. The statement keeps its own filters, so they apply to every row of the source.
+    /// after the ones already there. The statement keeps its own filters, so they apply to every row of the source. The straddling
+    /// keys' subqueries carry the statement's <c>/*DB*/</c> marker, which the caller replaces after this, so a batch of databases reads
+    /// only its own databases' keys. The raw rows of the straddling keys are bounded by literal collection times, from the earliest
+    /// straddling key's <c>first_ct</c> to the window's end, so their scans skip the rest of the table and of each file.
     /// </summary>
     internal string Apply(DuckDBCommand cmd, string sql)
     {
@@ -290,13 +316,14 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
         var needsHotStraddle = _ready;
         var needsFileStraddle = !_hotOnly && _rawStraddling.Count > 0;
-        var windows = new List<(string Start, string End, string? Lowest)>();
+        var windows = new List<(string Start, string End, bool HotRaw, bool FileRaw)>();
         for (var w = 0; w < _windows.Count; w++)
         {
             var hotRaw = needsHotStraddle && _lowestFirst[w] is not null;
-            if (!hotRaw && !needsFileStraddle)
+            var fileRaw = needsFileStraddle && _fileLowestFirst[w] is not null;
+            if (!hotRaw && !fileRaw)
             {
-                windows.Add(("", "", null));
+                windows.Add(("", "", false, false));
                 continue;
             }
 
@@ -304,14 +331,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
             var start = "$" + cmd.Parameters.Count;
             cmd.Parameters.Add(new DuckDBParameter { Value = _windows[w].End });
             var end = "$" + cmd.Parameters.Count;
-            string? lowest = null;
-            if (hotRaw)
-            {
-                cmd.Parameters.Add(new DuckDBParameter { Value = _lowestFirst[w]!.Value });
-                lowest = "$" + cmd.Parameters.Count;
-            }
-
-            windows.Add((start, end, lowest));
+            windows.Add((start, end, hotRaw, fileRaw));
         }
 
         if (!_ready)
@@ -322,13 +342,14 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         {
             branches.Add($"SELECT {Columns} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1");
             branches.Add($"SELECT {Columns} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1");
-            foreach (var (start, end, lowest) in windows)
+            for (var w = 0; w < windows.Count; w++)
             {
-                if (lowest is null) continue;
+                var (start, end, hotRaw, _) = windows[w];
+                if (!hotRaw) continue;
                 branches.Add($@"SELECT {Columns} FROM query_store_stats AS q
-    SEMI JOIN (SELECT {Keys} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {Straddles(start, end)}) AS k
+    SEMI JOIN (SELECT {Keys} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {Straddles(start, end)} /*DB*/) AS k
         ON {KeyJoin("q", "k")}
-    WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {lowest} AND {end}");
+    WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {Literal(_lowestFirst[w]!.Value)} AND {Literal(_windows[w].End)}");
             }
         }
 
@@ -348,12 +369,14 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
             {
                 /* The straddling keys come from the derived files of the straddling sources only: a key that straddles in another file
                    has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. */
-                foreach (var (start, end, _) in windows)
+                for (var w = 0; w < windows.Count; w++)
                 {
+                    var (start, end, _, fileRaw) = windows[w];
+                    if (!fileRaw) continue;
                     branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
-    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)}) AS k
+    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)} /*DB*/) AS k
         ON {KeyJoin("q", "k")}
-    WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time <= {end}");
+    WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {Literal(_fileLowestFirst[w]!.Value)} AND {Literal(_windows[w].End)}");
                 }
             }
         }

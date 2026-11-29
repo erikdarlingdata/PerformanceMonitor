@@ -464,7 +464,9 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
         var rows = new List<Row>();
         SeedBase(rows);
         /* Query 7's archived interval sits across the later window's start, so its file straddles. An older file of 3000 exact keys
-           does not: its derived rows are read as the newest rows, and never again to find straddling keys. */
+           does not: its derived rows are read as the newest rows, and never again to find straddling keys. The straddling file also
+           holds 2000 exact keys of Db3 inside both windows, collected before query 7's interval, so the straddling key side reads
+           their derived rows and a batch of another database has to drop them in its scans. */
         var windowStart = Scan(Now).ScanStart;
         rows.AddRange(Query(7));
         rows.Add(Snapshot(7, 21, Old.AddMinutes(30), windowStart.AddHours(1), 600_000, 40));
@@ -478,6 +480,14 @@ INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, dat
 SELECT 1000000 + i, {Ts(older)} + to_seconds(i), {ServerId}, 'SRV', 'Db3', 100000 + i, 100000 + i, 'Regular',
      {Ts(older)}, {Ts(older)} + to_seconds(i), 'SELECT 1', '0xH', 30, 100, 1, 200, 50, '0xOLD', false, 0, 500, 10
 FROM range(3000) AS r(i)");
+        var straddlingFileDb3 = Now.AddDays(-7);
+        Execute(store, $@"
+INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
+     max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, avg_rowcount)
+SELECT 2000000 + i, {Ts(straddlingFileDb3)} + to_seconds(i), {ServerId}, 'SRV', 'Db3', 200000 + i, 200000 + i, 'Regular',
+     {Ts(straddlingFileDb3)}, {Ts(straddlingFileDb3)} + to_seconds(i), 'SELECT 1', '0xH', 30, 100, 1, 200, 50, '0xMID', false, 0, 600, 10
+FROM range(2000) AS r(i)");
         await RefreshAsync(store);
         await ArchiveBeforeAsync(store, Now.AddDays(-9), "20260101_000000_query_store_stats.parquet");
         await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260102_000000_query_store_stats.parquet");
@@ -513,7 +523,7 @@ FROM range(3000) AS r(i)");
         var parquetRows = ParquetRowsRead(profile);
         Assert.True(parquetRows < 3 * derivedRows, $"the reduced statement read {parquetRows} Parquet rows, {derivedRows} derived rows in the archive");
 
-        /* A batch of one database: the 3000 keys of Db3 never leave the scans. */
+        /* A batch of one database: the 5000 keys of Db3 never leave the scans, the straddling key side's included. */
         File.Delete(profile);
         List<DuckDbFactCollector.WindowedPlanRegression> batch;
         using (DuckDbReadProfile.ScopeForTests(true, profiles))
