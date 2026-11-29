@@ -65,7 +65,7 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
 
             await locker.OpenAsync(ct);
             lockTransaction = await locker.BeginTransactionAsync(ct);
-            using (var lockCommand = new NpgsqlCommand("LOCK TABLE query_stats IN ACCESS EXCLUSIVE MODE", locker, lockTransaction))
+            using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", locker, lockTransaction))
                 await lockCommand.ExecuteNonQueryAsync(ct);
 
             var service = new DarlingAnalysisService(postgres) { OnDemandFamilyBudget = TimeSpan.FromSeconds(8) };
@@ -99,7 +99,7 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
     private static async Task<bool> AReadIsWaitingAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation' AND relation = 'query_stats'::regclass)", connection);
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation' AND relation = 'collect.query_stats'::regclass)", connection);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
