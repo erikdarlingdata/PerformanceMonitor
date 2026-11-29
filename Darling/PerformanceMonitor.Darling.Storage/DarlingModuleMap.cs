@@ -55,7 +55,7 @@ public static class DarlingModuleMap
     refreshed_at timestamp
 )";
 
-    /// <summary>The late-commit slack the hourly refresh re-reads behind the watermark: a procedure_stats row
+    /// <summary>The late-commit slack the 15-minute recent refresh re-reads behind the watermark: a procedure_stats row
     /// committed up to this long after its <c>collection_time</c> is still picked up by the next refresh. A row
     /// committed later than that waits for the daily refresh, which re-reads
     /// <see cref="DailyRepairSlack"/> behind the watermark.</summary>
@@ -63,8 +63,8 @@ public static class DarlingModuleMap
 
     /// <summary>
     /// How far behind the watermark the daily refresh re-reads (#5519). It is the repair for what
-    /// the hourly path can miss: a procedure_stats row committed more than <see cref="WatermarkSlack"/> after its
-    /// <c>collection_time</c> sits behind the watermark and no hourly run looks there. The hourly refresh keeps the
+    /// the 15-minute recent path can miss: a procedure_stats row committed more than <see cref="WatermarkSlack"/> after its
+    /// <c>collection_time</c> sits behind the watermark and no recent run looks there. The recent refresh keeps the
     /// watermark near now, so the span must cover the daily's own 24-hour cadence plus a margin for how late a row
     /// commits: 30 hours does, so a row stamped anywhere in the day since the previous daily run is re-read, however
     /// late it committed (up to the margin). The old daily read (<see cref="RefreshSql"/>, a flat two days) cost
@@ -76,7 +76,7 @@ public static class DarlingModuleMap
     /// </summary>
     public static readonly TimeSpan DailyRepairSlack = TimeSpan.FromHours(30);
 
-    /// <summary>The farthest back an hourly refresh ever reads, inside procedure_stats' 4-day raw retention.
+    /// <summary>The farthest back a recent refresh ever reads, inside procedure_stats' 4-day raw retention.
     /// It bounds the first refresh on a store with no watermark, and a refresh after a long stall.</summary>
     public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(2);
 
@@ -125,7 +125,7 @@ public static class DarlingModuleMap
     /// same key keeps that order once the <c>NOT EXISTS</c> filter wraps the DISTINCT ON.</para>
     ///
     /// <para>A row whose values are unchanged is not written (#5824). Each refresh re-reads a slack behind the
-    /// watermark (10 minutes hourly, <see cref="DailyRepairSlack"/> daily), so most handles it reads are already
+    /// watermark (10 minutes on the 15-minute refresh, <see cref="DailyRepairSlack"/> on the daily), so most handles it reads are already
     /// in the map with the same names and the same <c>last_seen</c>. The update arm used to rewrite them anyway
     /// (<c>&gt;=</c> lets an equal <c>last_seen</c> through): a new row version and WAL for every handle in the
     /// window, about 9 MB per 20,000 unchanged handles on a test store. Two guards stop it. The <c>NOT EXISTS</c>
@@ -210,9 +210,9 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
 " + UpsertAndAdvanceTail;
 
     /// <summary>
-    /// The hourly refresh: the same upsert and watermark advance as <see cref="RefreshSql"/>, over the rows at or
+    /// The recent refresh: the same upsert and watermark advance as <see cref="RefreshSql"/>, over the rows at or
     /// after the bound <c>$1</c> (a naive UTC timestamp, Kind Unspecified). The caller computes it from the
-    /// watermark (see <see cref="SinceFor"/>), so each run reads about the last hour and a little behind it
+    /// watermark (see <see cref="SinceFor"/>), so each run reads about the last 15 minutes plus the 10-minute slack behind it
     /// instead of two days. No clock inside the statement: the bound is a parameter like every other windowed
     /// read.
     /// </summary>
@@ -232,14 +232,14 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
     private const int WatermarkReadTimeoutSeconds = 30;
 
     /// <summary>
-    /// The lower bound of the hourly refresh: the watermark (never later than <paramref name="utcNow"/>) less
+    /// The lower bound of the recent refresh: the watermark (never later than <paramref name="utcNow"/>) less
     /// <see cref="WatermarkSlack"/>, but never older than <see cref="MaxLookback"/> before <paramref name="utcNow"/>;
     /// with no watermark, exactly that floor. The result is a naive (Kind Unspecified) timestamp ready to bind.
     /// </summary>
     public static DateTime SinceFor(DateTime? watermark, DateTime utcNow) => SinceFor(watermark, utcNow, WatermarkSlack);
 
     /// <summary><see cref="SinceFor(DateTime?, DateTime)"/> with the slack behind the watermark chosen by the
-    /// caller: <see cref="WatermarkSlack"/> for the hourly refresh, <see cref="DailyRepairSlack"/>
+    /// caller: <see cref="WatermarkSlack"/> for the recent refresh, <see cref="DailyRepairSlack"/>
     /// for the start-up and daily ones.</summary>
     public static DateTime SinceFor(DateTime? watermark, DateTime utcNow, TimeSpan slack)
     {
@@ -283,7 +283,7 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
 
     /// <summary>The daily refresh (#5519). Once the map has a watermark and rows it re-reads only the span from
     /// <see cref="DailyRepairSlack"/> behind the watermark (capped at <see cref="MaxLookback"/>), which is the
-    /// repair for rows the hourly path missed by committing late; with no watermark, or an empty map, it reads the
+    /// repair for rows the recent path missed by committing late; with no watermark, or an empty map, it reads the
     /// last two days (<see cref="RefreshSql"/>). Returns the number of map rows written (new or changed); a failure warns and the
     /// existing map keeps serving (never throws). Called from the daily purge, which fires fire-and-track from the
     /// sweep loop (its first pass is right after the collectors start, #5578), never from the start path: this
@@ -362,16 +362,16 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
     public static Task<int> RefreshRecentAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         RefreshRecentAsync(connection, logger, DateTime.UtcNow, cancellationToken);
 
-    /// <summary>The hourly refresh against an explicit clock, which only the lookback floor reads; the tests pass
+    /// <summary>The recent refresh against an explicit clock, which only the lookback floor reads; the tests pass
     /// a fixed one.</summary>
     public static async Task<int> RefreshRecentAsync(NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
         var watermarkBefore = await ReadWatermarkAsync(connection, cancellationToken);
-        return await RefreshSinceWatermarkAsync(connection, logger, watermarkBefore, utcNow, WatermarkSlack, "module_map hourly refresh", cancellationToken);
+        return await RefreshSinceWatermarkAsync(connection, logger, watermarkBefore, utcNow, WatermarkSlack, "module_map recent refresh", cancellationToken);
     }
 
-    /// <summary>The one watermark-bounded read the hourly and daily refreshes share: reads from
+    /// <summary>The one watermark-bounded read the recent and daily refreshes share: reads from
     /// <see cref="SinceFor(DateTime?, DateTime, TimeSpan)"/> over <see cref="RefreshSinceSql"/>.
     /// <paramref name="label"/> names the caller in the log lines.</summary>
     private static async Task<int> RefreshSinceWatermarkAsync(

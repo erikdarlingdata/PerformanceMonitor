@@ -19,9 +19,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The module map's refresh watermark and the hourly incremental refresh that advances it (#4605). The watermark
+/// The module map's refresh watermark and the 15-minute incremental refresh that advances it (#4605). The watermark
 /// is the largest <c>procedure_stats.collection_time</c> a refresh has read, written in the same statement as the
-/// map upsert; the hourly refresh reads from ten minutes behind it so a row committed late is still picked up.
+/// map upsert; the 15-minute refresh reads from ten minutes behind it so a row committed late is still picked up.
 /// Every fact mints its own scratch store, seeds at a fixed past anchor, and passes the clock explicitly, so none
 /// reads the wall clock and none touches another class's rows.
 /// </summary>
@@ -135,7 +135,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
             Assert.NotNull(watermark);
             Assert.True(watermark <= DateTime.UtcNow.AddSeconds(5), $"the watermark {watermark:O} ran ahead of the store's clock");
 
-            /* The next hourly refresh still picks up a row stamped now. */
+            /* The next 15-minute refresh still picks up a row stamped now. */
             var current = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified);
             await InsertProcAsync(connection, current, "0xRECENT_NOW", "current", ct);
             await DarlingModuleMap.RefreshRecentAsync(connection, null, DateTime.UtcNow, ct);
@@ -178,7 +178,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
         await RunLiveAsync(async (connection, ct) =>
         {
             /* #5519: the map holds one handle and a watermark three hours back. A second handle was stamped an hour
-               before that watermark: the hourly read (watermark less ten minutes) never covers it, and the daily
+               before that watermark: the 15-minute read (watermark less ten minutes) never covers it, and the daily
                read must (it repairs what the old two-day read repaired). A third is newer than the watermark, and a
                fourth sits 35 hours behind it, past the repair slack, where the two-day read no longer goes. */
             var watermark = Ago(TimeSpan.FromHours(3));
@@ -205,10 +205,10 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     {
         await RunLiveAsync(async (connection, ct) =>
         {
-            /* #5519 review: the hourly refresh keeps the watermark near now, so a daily that fires every 24 hours
+            /* #5519 review: the 15-minute refresh keeps the watermark near now, so a daily that fires every 24 hours
                has to reach back a day plus the lateness, not a few hours. Another server's rows (stamped 20 minutes
                ago) have moved the shared watermark; server A's row, stamped 20 hours ago, commits only now, behind
-               it. The hourly read (watermark less ten minutes) cannot see it, and a daily read that only
+               it. The 15-minute read (watermark less ten minutes) cannot see it, and a daily read that only
                reached six hours behind the watermark never repaired it either, so its handle read "(ad hoc)" once raw
                procedure_stats aged out. */
             var watermark = Ago(TimeSpan.FromMinutes(20));
@@ -219,7 +219,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
             await InsertProcAsync(connection, Ago(TimeSpan.FromHours(20)), "0xLATE_DAILY", "late-daily", ct);
             await InsertProcAsync(connection, Ago(TimeSpan.FromHours(26)), "0xLATE_START", "late-start", ct);
 
-            /* The hourly path cannot see either row. It re-reads the seed, which is unchanged, so it writes nothing
+            /* The 15-minute path cannot see either row. It re-reads the seed, which is unchanged, so it writes nothing
                (#5824: an unchanged row is not rewritten). */
             Assert.Equal(0, await DarlingModuleMap.RefreshRecentAsync(connection, null, DateTime.UtcNow, ct));
             Assert.False(await InMapAsync(connection, "0xLATE_DAILY", ct));
@@ -273,7 +273,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     {
         await RunLiveAsync(async (connection, ct) =>
         {
-            /* The hourly path misses a row committed more than ten minutes after its collection_time, because the
+            /* The 15-minute path misses a row committed more than ten minutes after its collection_time, because the
                watermark has moved past it. The daily refresh reads DailyRepairSlack (30 hours) behind the watermark:
                it repairs rows three and ten hours behind, and leaves one 40 hours behind, where the old read (two
                days) caught all three. */
@@ -440,8 +440,8 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     /// <summary>
     /// #5824: the refresh's only deterministic lock order is the outer <c>ORDER BY n.server_name, n.sql_handle</c> on the
     /// conflict key (the <c>NOT EXISTS</c> filter now wraps the DISTINCT ON whose sort used to give it), the #1801 rule for a
-    /// batch upsert. Two refreshes in two connections at once, the hourly shape (ten minutes behind the newest rows) and the
-    /// daily one (thirty hours behind), over overlapping handle sets: the daily one also reads handles the hourly window does
+    /// batch upsert. Two refreshes in two connections at once, the 15-minute shape (ten minutes behind the newest rows) and the
+    /// daily one (thirty hours behind), over overlapping handle sets: the daily one also reads handles the 15-minute window does
     /// not reach. Every round gives every shared handle a newer row, so both statements write and lock the same rows. Both
     /// must complete (a deadlock is 40P01 from one of them; the statement is run directly, because the refresh methods log a
     /// failure and return 0), and the map must hold the newest row per handle.
@@ -620,7 +620,7 @@ WHERE (m.object_name, m.last_seen) IS DISTINCT FROM (newest.object_name, newest.
         {
             Assert.Null(await DarlingModuleMap.ReadWatermarkAsync(connection, ct));
 
-            /* No watermark: the hourly refresh falls back to the two-day floor and writes the first row. */
+            /* No watermark: the recent refresh falls back to the two-day floor and writes the first row. */
             await InsertProcAsync(connection, Anchor.AddHours(-47), "0xRECENT_OLD", "old", ct);
             await InsertProcAsync(connection, Anchor.AddHours(-49), "0xRECENT_TOOOLD", "too_old", ct);
             await DarlingModuleMap.RefreshRecentAsync(connection, null, Now, ct);
