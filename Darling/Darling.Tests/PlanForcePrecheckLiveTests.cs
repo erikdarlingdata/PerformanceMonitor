@@ -310,7 +310,13 @@ VALUES ($1,$2,$3,$4,$5,$6,1,'Regular',901,$7,$7,$8,60,NULL,7000,100,FALSE,0)",
     {
         foreach (var table in new[] { "query_store_stats", "collect.query_store_text", "collect.query_store_health", "collect.query_store_plan_map" })
             await Exec(c, ct, "DELETE FROM " + table + " WHERE server_id = $1", ServerId);
-        await Exec(c, ct, "DELETE FROM query_plan_dim WHERE last_seen = $1 AND query_plan_xml LIKE '%<!-- plan %'", Anchor);
+        /* The stamps go with their rows: the store holds no foreign key from the stamp table to remove them (V326). */
+        await Exec(
+            c,
+            ct,
+            "WITH gone AS (DELETE FROM query_plan_dim WHERE last_seen = $1 AND query_plan_xml LIKE '%<!-- plan %' RETURNING digest) "
+            + "DELETE FROM collect.query_plan_dim_seen WHERE digest IN (SELECT digest FROM gone)",
+            Anchor);
         await Exec(c, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
     }
 }

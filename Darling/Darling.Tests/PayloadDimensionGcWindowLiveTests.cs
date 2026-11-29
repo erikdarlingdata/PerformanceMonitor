@@ -32,7 +32,9 @@ namespace Darling.Tests;
 /// <para>The stamps (#10025): the reference store holds the stamp table's cascading foreign key, which deletes the stamp of
 /// each deleted row by a lookup of the stamp table's primary key, and the shipped store's batch deletes them itself by heap
 /// position. Both stores must be left with the same stamps, and the shipped drain must start no scan of the stamp table's
-/// primary key at all, read from the same statistics. The other tests are the stamps the cascade never met: a stamp with no
+/// primary key for a deleted row, read from the same statistics. Planning a batch scans that key a fixed number of times,
+/// whatever the batch deletes, so the test counts the scans of planning one batch alone (EXPLAIN, never run) and allows the
+/// drain that many a batch. The other tests are the stamps the cascade never met: a stamp with no
 /// dimension row, and a stamp refreshed alone while the batch holds its row.</para>
 /// </summary>
 /* #1776 own-store: every fact mints its own scratch databases through ScratchPostgres and touches nothing on the shared one. */
@@ -138,6 +140,7 @@ public sealed class PayloadDimensionGcWindowLiveTests
            transactions the backend has not reported yet (the seed looks stamps up by key), and nothing is reported while a
            transaction is open. */
         await using var transaction = await shipped.BeginTransactionAsync(ct);
+        var (planScans, stampPlanLines) = await PlanStampKeyScansAsync(shipped, transaction, dimTable, cutoff, ct);
         var keyScansBefore = await KeyScansAsync(shipped, transaction, dimTable, ct);
         var stampKeyScansBefore = await StampKeyScansAsync(shipped, transaction, dimTable, ct);
         var shippedBatches = await DrainAsync(shipped, transaction, dimTable, cutoff, (cap, hasCursor) => PayloadDimensions.CursoredDeleteSql(dimTable, cap, hasCursor), ct);
@@ -165,12 +168,17 @@ public sealed class PayloadDimensionGcWindowLiveTests
         Assert.True(keyProbes < deleted, $"the shipped drain probed {dimTable}'s primary key {keyProbes} time(s) for {deleted} deleted row(s)");
 
         /* The stamps: every kept row has its stamp but the five written without one, on both stores, and no deleted row left
-           one. The cascade looks a stamp up by key for every deleted row, and the shipped drain for none. */
+           one. The cascade looks a stamp up by key for every deleted row, and the shipped drain for none. The scans its
+           transaction does count are the planner's: planning a batch reads the stamp key itself, measured above by planning the
+           statement without running it, so the drain is allowed that many scans a batch and not one more. */
         var expectedStamps = expectedKept.Where(p => !p.Contains("-unstamped-", StringComparison.Ordinal)).Select(p => Hex(PayloadDimensions.Digest(p))).Order().ToArray();
         Assert.Equal(expectedStamps, await StampDigestsAsync(reference, dimTable, ct));
         Assert.Equal(expectedStamps, await StampDigestsAsync(shipped, dimTable, ct));
         Assert.True(referenceStampKeyProbes >= deleted, $"the cascade looked a stamp up by key {referenceStampKeyProbes} time(s) for {deleted} deleted row(s)");
-        Assert.True(stampKeyProbes == 0, $"the shipped drain looked a stamp up by key {stampKeyProbes} time(s) for {deleted} deleted row(s)");
+        Assert.True(
+            stampKeyProbes <= planScans * shippedBatches.Count,
+            $"the shipped drain looked a stamp up by key {stampKeyProbes} time(s) for {deleted} deleted row(s), and planning one batch scans the key {planScans} time(s) " +
+            $"over {shippedBatches.Count} batch(es). The plan's stamp table nodes: {stampPlanLines}");
     }
 
     /// <summary>
@@ -388,6 +396,44 @@ public sealed class PayloadDimensionGcWindowLiveTests
         await using var command = new NpgsqlCommand("SELECT pg_stat_get_xact_numscans(to_regclass($1))", connection, transaction);
         command.Parameters.AddWithValue("collect." + PayloadDimensionSeen.PrimaryKeyName(dimTable));
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// How many scans of the stamp table's primary key planning one batch starts, and the lines of its plan that name the stamp
+    /// table. Each form of the statement is planned by EXPLAIN with the batch's own parameters and never run, and the count is
+    /// the larger of the two.
+    /// </summary>
+    private static async Task<(long Scans, string StampPlanLines)> PlanStampKeyScansAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string dimTable, DateTime cutoff, CancellationToken ct)
+    {
+        long most = 0;
+        var lines = new List<string>();
+        foreach (var hasCursor in new[] { false, true })
+        {
+            var before = await StampKeyScansAsync(connection, transaction, dimTable, ct);
+            await using (var explain = new NpgsqlCommand("EXPLAIN " + PayloadDimensions.CursoredDeleteSql(dimTable, Cap, hasCursor), connection, transaction))
+            {
+                explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff });
+                if (hasCursor)
+                {
+                    explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff.AddDays(-30) });
+                }
+
+                await using var reader = await explain.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var line = reader.GetString(0).Trim();
+                    if (hasCursor && line.Contains(PayloadDimensionSeen.SeenName(dimTable), StringComparison.Ordinal))
+                    {
+                        lines.Add(line);
+                    }
+                }
+            }
+
+            most = Math.Max(most, await StampKeyScansAsync(connection, transaction, dimTable, ct) - before);
+        }
+
+        return (most, string.Join(" | ", lines));
     }
 
     /// <summary>Whether <paramref name="waiterPid"/> waits on a lock <paramref name="holderPid"/> holds, asked until it does or <paramref name="statement"/> ends.</summary>
