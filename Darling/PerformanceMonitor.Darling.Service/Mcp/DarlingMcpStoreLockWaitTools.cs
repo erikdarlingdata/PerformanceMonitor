@@ -54,7 +54,13 @@ public sealed class DarlingMcpStoreLockWaitTools
     /// <summary>The setting that decides whether PostgreSQL writes lock waits to its log at all.</summary>
     internal const string LogLockWaitsSetting = "log_lock_waits";
 
-    /// <summary>One page of waits, newest first. $1 window start, $2 window end (naive UTC), $3 role or null, $4 relation or null, $5 rows.</summary>
+    /// <summary>
+    /// One page of waits, newest first. $1 window start, $2 window end (naive UTC), $3 role or null, $4 relation filter or null, $5 the
+    /// filter's name without its schema when the filter is <c>schema.name</c> (else null), $6 rows. A stored relation is
+    /// <c>schema.name</c> when the sweep resolved it from the lock's oid and the bare name when the log's CONTEXT line named it, so the
+    /// relation filter matches either: the stored text itself, the bare name a qualified filter ends in, and, for a bare filter, any
+    /// schema's table of that name. A qualified filter never matches another schema's stored <c>schema.name</c>.
+    /// </summary>
     internal const string WaitsSql = @"
 SELECT w.wait_started_at,
        w.waiter_pid,
@@ -72,9 +78,12 @@ FROM collect.store_lock_waits AS w
 WHERE w.wait_started_at >= $1
 AND   w.wait_started_at < $2
 AND   ($3::text IS NULL OR w.waiter_role = $3 OR $3 = ANY(w.holder_roles))
-AND   ($4::text IS NULL OR w.relation_name IS NOT DISTINCT FROM $4)
+AND   ($4::text IS NULL
+       OR w.relation_name = $4
+       OR w.relation_name = $5::text
+       OR ($5::text IS NULL AND right(w.relation_name, length($4) + 1) = '.' || $4))
 ORDER BY w.wait_started_at DESC, w.wait_id DESC
-LIMIT $5";
+LIMIT $6";
 
     /// <summary>The setting's value now, or no row when the setting is unknown.</summary>
     internal const string SettingSql = @"
@@ -102,7 +111,9 @@ WHERE s.name = 'log_lock_waits'";
         + "on the store: precondition names it when it is off. <<GUIDE>> "
         + "Reads collect.store_lock_waits, which the hourly store-log sweep fills from the lock waits PostgreSQL logs on the store. A wait "
         + "is logged after deadlock_timeout, so the log (and this read) only holds waits past that, and the service keeps those that lasted at "
-        + "least threshold_ms. role matches the waiter's role or any holder's role exactly. relation matches the relation name as schema.name. "
+        + "least threshold_ms. role matches the waiter's role or any holder's role exactly. relation matches as schema.name or as the bare name: "
+        + "the bare name finds that table in every schema, and schema.name keeps tables of the same name in other schemas apart. A wait the log "
+        + "named without a schema is found by either form. "
         + "Both filters are applied before limit, so a page holds matching rows only. limit is 1-200; a larger value is refused, not cut, and "
         + "truncated says the window held more rows than the page. Roles and applications of a holder come from a one-minute read of the "
         + "store's processes (background processes included, by backend type), so a holder that began and ended between two reads shows "
@@ -114,7 +125,7 @@ WHERE s.name = 'log_lock_waits'";
         [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
         [Description("Maximum waits to return. Default 50; max 200.")] int limit = DefaultLimit,
         [Description("Only waits where this role waited or held the lock (exact name, such as the unresolved marker or a database role). Default none.")] string? role = null,
-        [Description("Only waits on this relation, as schema.name. Default none.")] string? relation = null,
+        [Description("Only waits on this relation, as schema.name or as the bare name. Default none.")] string? relation = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default) =>
         GetStoreLockWaits(postgres, hours_back, limit, role, relation, as_of, lcMessagesOverride: null, cancellationToken);
@@ -248,6 +259,7 @@ WHERE s.name = 'log_lock_waits'";
         command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlDbType.Timestamp });
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)role ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)relation ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)BareName(relation) ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
         command.Parameters.Add(new NpgsqlParameter { Value = rows, NpgsqlDbType = NpgsqlDbType.Integer });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -268,6 +280,21 @@ WHERE s.name = 'log_lock_waits'";
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The name a <c>schema.name</c> filter ends in, split at its first dot, or null for a filter that names no schema (no dot, or a dot
+    /// at either end), which is matched as one piece of text.
+    /// </summary>
+    internal static string? BareName(string? relation)
+    {
+        if (relation is null)
+        {
+            return null;
+        }
+
+        var dot = relation.IndexOf('.', StringComparison.Ordinal);
+        return dot > 0 && dot < relation.Length - 1 ? relation[(dot + 1)..] : null;
     }
 
     /// <summary>The store's <c>lc_messages</c>, or null when the setting cannot be seen.</summary>
