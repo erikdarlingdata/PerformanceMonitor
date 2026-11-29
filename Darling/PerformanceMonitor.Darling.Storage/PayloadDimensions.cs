@@ -473,40 +473,90 @@ public static class PayloadDimensions
     /// goes with its dimension row through the foreign key's cascade, in the same statement, so a batch that times out
     /// rolls back both.
     ///
-    /// <para>The order and the cap come from the stamp table's own index, so the batch reads the narrow table and probes the
-    /// dimension row of each due stamp by primary key. A dimension row that is not there (never, while the foreign key
-    /// holds) deletes nothing and returns nothing, so it takes no place under the cap.</para>
+    /// <para><b>Which rows.</b> The batch is the first <paramref name="cap"/> stamps behind the cutoff, in stamp order, whose
+    /// dimension row's own <c>last_seen</c> is behind the cutoff too. A stamp that is stale while its dimension row is fresh (a
+    /// store back from an older build, which stamped the dimension row only) takes no place under the cap: <c>more</c> reads on
+    /// past the first <paramref name="cap"/> stamps for as many due rows as such stamps left out.</para>
+    ///
+    /// <para><b>How it finds the dimension rows (#10025).</b> The stamp index gives the due digests in a few milliseconds. A
+    /// primary key probe of the dimension per digest is one random leaf read of an index that does not stay in memory on a
+    /// large store, and those reads were most of each batch's time. Rows that age out together were mostly written together,
+    /// so they sit on a short run of heap pages. The batch probes every <see cref="GcPageSampleEvery"/>th due digest and the
+    /// last one by key, takes the 5th to 95th percentile of their heap pages as a window, and reads the window's pages in order
+    /// with a TID range scan, keeping the rows whose digest is due. The <c>OFFSET 0</c> keeps the window a page read, so the
+    /// planner cannot turn it back into a key probe per due digest. A due digest outside the window gets the primary key probe. A window wider
+    /// than a quarter of <paramref name="cap"/> pages is not read, and every digest gets the probe. The window decides only how
+    /// a row is found, never whether it is deleted, so the rows a batch deletes are the rows the probe alone finds.</para>
     ///
     /// <para>The dimension row's own <c>last_seen</c> is tested twice, as <c>QueryStoreTextSeen.PruneSql</c> tests the text
-    /// row's. Inside the capped select, so a stamp that is stale while its dimension row is fresh (a store back from an older
-    /// build, which stamped the dimension row only) takes no place under the cap. And on the <c>DELETE</c> itself, which is
-    /// what a concurrent refresh is re-checked against: every stamp behind the cutoff is also behind
+    /// row's: when the row is found, so a fresh row takes no place under the cap, and on the <c>DELETE</c> itself, which is
+    /// what a concurrent refresh is re-checked against. Every stamp behind the cutoff is also behind
     /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/>, so a refresh that references the digest rewrites the dimension
-    /// row first (<see cref="TouchSql"/>), and the delete, which waited for that row, reads the new version and skips it.
-    /// Without the second test the re-check would only compare the digest and delete a row the refresh just kept alive.</para>
-    ///
-    /// <para>The <c>LATERAL ... OFFSET 0</c> keeps the dimension side a primary-key probe per stale stamp, in stamp order, so
-    /// the <c>LIMIT</c> stops the stamp index scan after <paramref name="cap"/> due rows.</para>
+    /// row first (<see cref="TouchSql"/>), and the delete, which waited for that row, reads the new version and skips it.</para>
     /// </summary>
     public static string CursoredDeleteSql(string dimTable, int cap, bool hasCursor)
     {
         var seen = PayloadDimensionSeen.TableName(dimTable);
+        var capText = cap.ToString(CultureInfo.InvariantCulture);
+        var windowPages = Math.Max(1, cap / 4).ToString(CultureInfo.InvariantCulture);
+        var sampleEvery = GcPageSampleEvery.ToString(CultureInfo.InvariantCulture);
         return
-            $"WITH due AS (\n" +
+            $"WITH stale AS MATERIALIZED (\n" +
             $"    SELECT s.{DigestColumn}, s.{LastSeenColumn} FROM {seen} s\n" +
+            $"    WHERE s.{LastSeenColumn} < $1\n" +
+            (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
+            $"    ORDER BY s.{LastSeenColumn} LIMIT {capText}),\n" +
+            $"sample AS MATERIALIZED (\n" +
+            $"    SELECT (k.ctid::text::point)[0]::bigint AS page\n" +
+            $"    FROM (SELECT f.{DigestColumn}, row_number() OVER (ORDER BY f.{LastSeenColumn}) AS rn FROM stale f) AS u\n" +
+            $"    JOIN collect.{dimTable} k ON k.{DigestColumn} = u.{DigestColumn}\n" +
+            $"    WHERE u.rn % {sampleEvery} = 1 OR u.rn = (SELECT count(*) FROM stale)),\n" +
+            $"win AS MATERIALIZED (\n" +
+            $"    SELECT w.lo, w.hi FROM (\n" +
+            $"        SELECT percentile_disc(0.05) WITHIN GROUP (ORDER BY page) AS lo,\n" +
+            $"               percentile_disc(0.95) WITHIN GROUP (ORDER BY page) AS hi\n" +
+            $"        FROM sample) AS w\n" +
+            $"    WHERE w.hi - w.lo < {windowPages}),\n" +
+            $"near AS MATERIALIZED (\n" +
+            $"    SELECT r.{DigestColumn}, r.row_ctid FROM (\n" +
+            $"        SELECT d.{DigestColumn}, d.ctid AS row_ctid, d.{LastSeenColumn} FROM collect.{dimTable} d\n" +
+            $"        WHERE d.ctid >= (SELECT format('(%s,0)', w.lo)::tid FROM win w)\n" +
+            $"        AND   d.ctid <  (SELECT format('(%s,0)', w.hi + 1)::tid FROM win w)\n" +
+            $"        OFFSET 0) AS r\n" +
+            $"    WHERE r.{LastSeenColumn} < $1\n" +
+            $"    AND   r.{DigestColumn} IN (SELECT f.{DigestColumn} FROM stale f)),\n" +
+            $"judged AS MATERIALIZED (\n" +
+            $"    SELECT f.{DigestColumn}, f.{LastSeenColumn},\n" +
+            $"           COALESCE(n.row_ctid, (SELECT k.ctid FROM collect.{dimTable} k\n" +
+            $"                                 WHERE k.{DigestColumn} = f.{DigestColumn} AND k.{LastSeenColumn} < $1)) AS row_ctid\n" +
+            $"    FROM stale f LEFT JOIN near n ON n.{DigestColumn} = f.{DigestColumn}),\n" +
+            $"more AS MATERIALIZED (\n" +
+            $"    SELECT s.{DigestColumn}, s.{LastSeenColumn}, x.row_ctid FROM {seen} s\n" +
             $"    CROSS JOIN LATERAL (\n" +
-            $"        SELECT k.{DigestColumn} FROM collect.{dimTable} k\n" +
+            $"        SELECT k.ctid AS row_ctid FROM collect.{dimTable} k\n" +
             $"        WHERE k.{DigestColumn} = s.{DigestColumn}\n" +
             $"        AND   k.{LastSeenColumn} < $1\n" +
             $"        OFFSET 0) AS x\n" +
             $"    WHERE s.{LastSeenColumn} < $1\n" +
-            (hasCursor ? $"    AND   s.{LastSeenColumn} >= $2\n" : string.Empty) +
-            $"    ORDER BY s.{LastSeenColumn} LIMIT {cap.ToString(CultureInfo.InvariantCulture)}),\n" +
+            $"    AND   s.{LastSeenColumn} >= (SELECT max(f.{LastSeenColumn}) FROM stale f)\n" +
+            $"    AND   NOT EXISTS (SELECT 1 FROM stale f WHERE f.{DigestColumn} = s.{DigestColumn})\n" +
+            $"    ORDER BY s.{LastSeenColumn}\n" +
+            $"    LIMIT (SELECT {capText} - count(*) FROM judged j WHERE j.row_ctid IS NOT NULL)),\n" +
+            $"due AS MATERIALIZED (\n" +
+            $"    SELECT j.{DigestColumn}, j.{LastSeenColumn}, j.row_ctid FROM judged j WHERE j.row_ctid IS NOT NULL\n" +
+            $"    UNION ALL\n" +
+            $"    SELECT m.{DigestColumn}, m.{LastSeenColumn}, m.row_ctid FROM more m),\n" +
             $"gone AS (\n" +
-            $"    DELETE FROM collect.{dimTable} d USING due\n" +
-            $"    WHERE d.{DigestColumn} = due.{DigestColumn}\n" +
+            $"    DELETE FROM collect.{dimTable} d\n" +
+            $"    WHERE d.ctid = ANY (ARRAY(SELECT due.row_ctid FROM due))\n" +
             $"    AND   d.{LastSeenColumn} < $1\n" +
-            $"    RETURNING due.{LastSeenColumn})\n" +
-            $"SELECT {LastSeenColumn} FROM gone";
+            $"    RETURNING d.{DigestColumn})\n" +
+            $"SELECT due.{LastSeenColumn} FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}";
     }
+
+    /// <summary>
+    /// How sparsely the dimension GC samples a batch's due digests for its heap window (<see cref="CursoredDeleteSql"/>):
+    /// one primary key probe per this many due digests. A batch at the 50,000-row ceiling probes 250.
+    /// </summary>
+    public const int GcPageSampleEvery = 200;
 }
