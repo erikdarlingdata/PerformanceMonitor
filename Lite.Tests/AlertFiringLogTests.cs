@@ -115,7 +115,7 @@ public class AlertFiringLogTests
         /* And the funnel really does log before delivering - logging after would lose the record of an alert
            whose delivery hung, which is exactly the alert someone later goes looking for. */
         var funnel = engineSource[engineSource.IndexOf("private async Task<AlertDelivery?> FireAsync(AlertOutcome outcome", System.StringComparison.Ordinal)..];
-        var logIndex = funnel.IndexOf("AlertFiringLog.Fired(", System.StringComparison.Ordinal);
+        var logIndex = funnel.IndexOf("AlertFiringLine.For(", System.StringComparison.Ordinal);
         var deliverIndex = funnel.IndexOf("_deliverer.DeliverAndReportAsync(", System.StringComparison.Ordinal);
         Assert.True(logIndex > 0 && logIndex < deliverIndex, "the funnel must log BEFORE it delivers");
     }

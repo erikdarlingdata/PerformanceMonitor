@@ -348,7 +348,7 @@ public sealed class LivenessAdoptSliceLiveTests
         var first = NewState();
         await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 30, livenessAdopt: first);
         Assert.Equal(Hex(keys[4]), Hex((byte[])Assert.Single(first.CursorOf(seenTable)!)));
-        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[4] }), await StoredCursorAsync(connection, seenTable, ct));
+        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[4] }), await StoredCursorAsync(connection, seenTable, 1, ct));
 
         /* The second key, behind the cursor, and the eighth, ahead of it, lose their stamp rows. A new state reads the cursor
            back and covers keys six to ten: the row ahead gets its stamp row, the one behind does not. */
@@ -359,7 +359,7 @@ public sealed class LivenessAdoptSliceLiveTests
         await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 30, livenessAdopt: second);
         Assert.Equal(new[] { Hex(behind) }, (await MissingAsync(connection, dimTable, ct)).Select(Hex).ToArray());
         Assert.Equal(Hex(keys[9]), Hex((byte[])Assert.Single(second.CursorOf(seenTable)!)));
-        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[9] }), await StoredCursorAsync(connection, seenTable, ct));
+        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[9] }), await StoredCursorAsync(connection, seenTable, 1, ct));
 
         /* A stored cursor that is not a cursor starts the table at its first key and fails nothing: the row behind is adopted. */
         await ExecuteAsync(
@@ -439,7 +439,7 @@ public sealed class LivenessAdoptSliceLiveTests
                 Assert.Null(cursor);
             }
 
-            Assert.Equal(LivenessAdoptState.EncodeCursor(cursor), await StoredCursorAsync(connection, seenTable, ct));
+            Assert.Equal(LivenessAdoptState.EncodeCursor(cursor), await StoredCursorAsync(connection, seenTable, 3, ct));
         }
 
         /* Every text has its seen row, stamped with the text row's own stamp, and no text was retired. */
@@ -507,14 +507,20 @@ public sealed class LivenessAdoptSliceLiveTests
     private static string TextKey(int serverId, string databaseName, long queryId) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{serverId}/{databaseName}/{queryId}");
 
-    /// <summary>The adopt cursor the store holds for <paramref name="livenessTable"/>, or null when it holds none.</summary>
-    private static async Task<string?> StoredCursorAsync(NpgsqlConnection connection, string livenessTable, CancellationToken ct)
+    /// <summary>
+    /// The adopt cursor the store holds for <paramref name="livenessTable"/> in the form <see cref="LivenessAdoptState.EncodeCursor"/>
+    /// writes, or null when it holds no row. The stored value also carries the rows the cycle under way has adopted, and the
+    /// cursor is read out of it.
+    /// </summary>
+    private static async Task<string?> StoredCursorAsync(NpgsqlConnection connection, string livenessTable, int keyColumnCount, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
             "SELECT state_value FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = $2", connection);
         command.Parameters.AddWithValue(LivenessAdoptState.CursorStateCollectorName);
         command.Parameters.AddWithValue(livenessTable);
-        return await command.ExecuteScalarAsync(ct) as string;
+        return await command.ExecuteScalarAsync(ct) is string stored
+            ? LivenessAdoptState.EncodeCursor(LivenessAdoptState.DecodeProgress(stored, keyColumnCount).Cursor)
+            : null;
     }
 
     /// <summary>A clock that reads one second later each time. A slice reads it at its start and at its end, so it takes one second.</summary>

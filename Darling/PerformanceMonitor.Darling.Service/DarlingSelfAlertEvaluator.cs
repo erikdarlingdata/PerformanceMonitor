@@ -11209,10 +11209,19 @@ ORDER BY ag_name, database_name, replica_server_name";
         }
         else
         {
-            _logger?.LogWarning(
-                "{Line}",
-                AlertFiringLog.Fired(
-                    serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null));
+            /* #10047: a recovery fired as an alert of its own ("Server Restored", fired with no severity) is a clear,
+               not a fault. It is logged at Information in the RESOLVED shape, so it neither reads as TRIGGERED nor
+               counts in the Windows event log and the start's warning count. Delivery below is unchanged. */
+            var entry = AlertFiringLine.For(
+                serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null);
+            if (entry.IsRecovery)
+            {
+                _logger?.LogInformation("{Line}", entry.Line);
+            }
+            else
+            {
+                _logger?.LogWarning("{Line}", entry.Line);
+            }
         }
 
         return await _deliverer.DeliverAndReportAsync(new AlertOutcome(
