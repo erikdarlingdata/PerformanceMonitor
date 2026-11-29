@@ -42,12 +42,14 @@ public sealed class RunScheduler(
         }
 
         var nowUtc = (options.NowUtc ?? clock()).ToUniversalTime();
-        var (loaded, stateError) = ScheduleState.Load(settings.StatePath);
-        if (options.PlanOnly) return PlanOnly(nowUtc, loaded, stateError);
+        // This first read only refuses a state file the run cannot use, before any lock is taken, and serves a plan
+        // (which writes nothing and needs no lock). A run that goes on reads the state again once it holds the lock.
+        var (firstLoad, firstLoadError) = ScheduleState.Load(settings.StatePath);
+        if (options.PlanOnly) return PlanOnly(nowUtc, firstLoad, firstLoadError);
 
-        if (stateError is not null)
+        if (firstLoadError is not null)
         {
-            output.WriteLine(stateError);
+            output.WriteLine(firstLoadError);
             return ExitRefused;
         }
 
@@ -79,6 +81,15 @@ public sealed class RunScheduler(
         {
             output.WriteLine("another run holds the lock; exiting");
             return ExitOk;
+        }
+
+        // The state the run works on is read now, with the lock held. The copy read before the lock can be stale: a run
+        // that held the lock meanwhile may have moved the state on, and this run would write the old copy back over it.
+        var (loaded, stateError) = ScheduleState.Load(settings.StatePath);
+        if (stateError is not null)
+        {
+            output.WriteLine(stateError);
+            return ExitRefused;
         }
 
         var stopwatch = Stopwatch.StartNew();
