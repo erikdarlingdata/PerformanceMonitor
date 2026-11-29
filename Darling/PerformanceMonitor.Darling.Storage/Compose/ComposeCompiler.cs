@@ -1335,7 +1335,13 @@ public static class ComposeCompiler
            m_last's rows only. Measured on the plant (10 servers, 2.88 million rows): flattened, the planner hash-joined a seq scan of the
            window's whole procedure_stats (0.9 s for 2.88 million rows when collect.servers had no statistics), and with the anti-join
            inlined it estimated that at one row and seq-scanned the window before joining (0.52 to 0.70 s). The window-start bound is
-           repeated beside the LEAST so the planner can exclude chunks before the window when it plans the read. */
+           repeated beside the LEAST so the planner can exclude chunks before the window when it plans the read.
+
+           #9960: the range read holds every collection of every handle in the overlay (on a large store about 27 rows per handle
+           over a 55-minute overlay), and one global DISTINCT ON over all of it sorted that whole set and spilled to disk. Each
+           server's read now keeps only its newest row per (server_name, sql_handle) before it joins the rest. The outer DISTINCT ON
+           stays over the much smaller result: two registry rows that share a historical server_name still collapse to one row per
+           pair, newest first, so m_last holds the same rows as before. */
         sql.Append("WITH m_last AS MATERIALIZED (\n");
         sql.Append("    SELECT DISTINCT ON (rows_ps.server_name, rows_ps.sql_handle)\n");
         sql.Append("           rows_ps.server_name, rows_ps.sql_handle, rows_ps.object_name, rows_ps.schema_name, rows_ps.database_name\n");
@@ -1350,7 +1356,8 @@ public static class ComposeCompiler
         sql.Append("        LIMIT 1\n");
         sql.Append("    ) AS last_ps\n");
         sql.Append("    CROSS JOIN LATERAL (\n");
-        sql.Append("        SELECT ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n");
+        sql.Append("        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n");
+        sql.Append("               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n");
         sql.Append("        FROM ").Append(schema).Append(".procedure_stats AS ps\n");
         sql.Append("        WHERE ps.server_id = srv.server_id\n");
         sql.Append("          AND ps.collection_time >= LEAST(last_ps.collection_time, ").Append(overlayFloorParam).Append(")\n");
@@ -1358,6 +1365,7 @@ public static class ComposeCompiler
         sql.Append("          AND ps.collection_time <= ").Append(endParam).Append('\n');
         sql.Append("          AND ps.sql_handle IS NOT NULL\n");
         sql.Append("          AND ps.sql_handle <> ''\n");
+        sql.Append("        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n");
         sql.Append("        OFFSET 0\n");
         sql.Append("    ) AS rows_ps\n");
         if (serverScopeParam is not null)

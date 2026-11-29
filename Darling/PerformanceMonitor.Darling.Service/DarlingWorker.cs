@@ -353,7 +353,7 @@ public sealed partial class DarlingWorker : BackgroundService
     /// <item><description><see cref="DarlingModuleMap"/>'s table ensure — a cheap DDL that the start path runs
     /// for readers. The map's refresh is a DATA upsert rather than a store object, and since #5578 it no longer
     /// runs on the start path at all: it has periodic homes that fire in the sweep loop's first pass, after the
-    /// collectors start (the daily purge tick, and the hourly tick's own incremental tenant). A module_map table
+    /// collectors start (the daily purge tick, and the recent refresh's own 15-minute timer). A module_map table
     /// that failed to create is also the one item on this list whose absence is not silent: the table ensure
     /// warns when it fails, and the refreshes warn about it every run.</description></item>
     /// </list>
@@ -624,6 +624,11 @@ public sealed partial class DarlingWorker : BackgroundService
        readable at the service's start minute and the fleet panel's tail depended on when the service started. At 15 minutes an hour that comes
        of age (QueryStoreComposeStamp.BuildLag) waits at most 15 minutes for its build, and a tick with nothing to build is a plan read. */
     private static readonly TimeSpan s_composeStampInterval = QueryStoreComposeStamp.ComposeTickInterval;
+
+    /* #9960: the recent module-map refresh's own timer. It was a tenant of the hourly maintenance tick, so the map's watermark moved once an hour and a
+       composed panel that joins module names read an overlay of procedure_stats rows 10 to 70 minutes wide (the overlay starts a slack behind the
+       watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
+    private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
 
     /* #4823: the checkpointer's cumulative sync time is read once a minute, so the hourly Store Checkpointer Pressure
        evaluation knows which minutes a sync ran in (#9549: it fires when a store read or write suffered inside one) and
@@ -1315,11 +1320,16 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #7762: the in-flight Query Store compose rollup tick and its next due time. MinValue = the first tick runs on the first pass after the start. Only
        the launch loop writes them. */
     private Task? _composeStampTick;
+
+    /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
+    private Task? _moduleMapRecentTick;
     /// <summary>Test-only: the tracked tick tasks, null before each tick's first launch. A tracked task completes once the tick's
     /// body has finished and any failure is logged, which is when the launcher accepts the next tick; a test awaits it instead of waiting out a delay.</summary>
     internal Task? StoreMaintenanceTickForTests => _storeMaintenanceTick;
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
+    internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the

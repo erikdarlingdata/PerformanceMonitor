@@ -3571,7 +3571,8 @@ public sealed class DarlingComposeTests
         + "        LIMIT 1\n"
         + "    ) AS last_ps\n"
         + "    CROSS JOIN LATERAL (\n"
-        + "        SELECT ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n"
+        + "        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n"
+        + "               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n"
         + "        FROM collect.procedure_stats AS ps\n"
         + "        WHERE ps.server_id = srv.server_id\n"
         + $"          AND ps.collection_time >= LEAST(last_ps.collection_time, {floor})\n"
@@ -3579,6 +3580,7 @@ public sealed class DarlingComposeTests
         + "          AND ps.collection_time <= $2\n"
         + "          AND ps.sql_handle IS NOT NULL\n"
         + "          AND ps.sql_handle <> ''\n"
+        + "        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n"
         + "        OFFSET 0\n"
         + "    ) AS rows_ps\n"
         + (scopeParam is null ? string.Empty : $"    WHERE srv.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY({scopeParam})))\n")

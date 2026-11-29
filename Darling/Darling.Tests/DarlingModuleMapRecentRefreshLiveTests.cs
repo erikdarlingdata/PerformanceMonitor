@@ -19,9 +19,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The module map's refresh watermark and the hourly incremental refresh that advances it (#4605). The watermark
+/// The module map's refresh watermark and the 15-minute incremental refresh that advances it (#4605). The watermark
 /// is the largest <c>procedure_stats.collection_time</c> a refresh has read, written in the same statement as the
-/// map upsert; the hourly refresh reads from ten minutes behind it so a row committed late is still picked up.
+/// map upsert; the 15-minute refresh reads from ten minutes behind it so a row committed late is still picked up.
 /// Every fact mints its own scratch store, seeds at a fixed past anchor, and passes the clock explicitly, so none
 /// reads the wall clock and none touches another class's rows.
 /// </summary>
@@ -135,7 +135,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
             Assert.NotNull(watermark);
             Assert.True(watermark <= DateTime.UtcNow.AddSeconds(5), $"the watermark {watermark:O} ran ahead of the store's clock");
 
-            /* The next hourly refresh still picks up a row stamped now. */
+            /* The next 15-minute refresh still picks up a row stamped now. */
             var current = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified);
             await InsertProcAsync(connection, current, "0xRECENT_NOW", "current", ct);
             await DarlingModuleMap.RefreshRecentAsync(connection, null, DateTime.UtcNow, ct);
@@ -178,7 +178,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
         await RunLiveAsync(async (connection, ct) =>
         {
             /* #5519: the map holds one handle and a watermark three hours back. A second handle was stamped an hour
-               before that watermark: the hourly read (watermark less ten minutes) never covers it, and the daily
+               before that watermark: the 15-minute read (watermark less ten minutes) never covers it, and the daily
                read must (it repairs what the old two-day read repaired). A third is newer than the watermark, and a
                fourth sits 35 hours behind it, past the repair slack, where the two-day read no longer goes. */
             var watermark = Ago(TimeSpan.FromHours(3));
@@ -205,10 +205,10 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     {
         await RunLiveAsync(async (connection, ct) =>
         {
-            /* #5519 review: the hourly refresh keeps the watermark near now, so a daily that fires every 24 hours
+            /* #5519 review: the 15-minute refresh keeps the watermark near now, so a daily that fires every 24 hours
                has to reach back a day plus the lateness, not a few hours. Another server's rows (stamped 20 minutes
                ago) have moved the shared watermark; server A's row, stamped 20 hours ago, commits only now, behind
-               it. The hourly read (watermark less ten minutes) cannot see it, and a daily read that only
+               it. The 15-minute read (watermark less ten minutes) cannot see it, and a daily read that only
                reached six hours behind the watermark never repaired it either, so its handle read "(ad hoc)" once raw
                procedure_stats aged out. */
             var watermark = Ago(TimeSpan.FromMinutes(20));
@@ -219,7 +219,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
             await InsertProcAsync(connection, Ago(TimeSpan.FromHours(20)), "0xLATE_DAILY", "late-daily", ct);
             await InsertProcAsync(connection, Ago(TimeSpan.FromHours(26)), "0xLATE_START", "late-start", ct);
 
-            /* The hourly path cannot see either row. It re-reads the seed, which is unchanged, so it writes nothing
+            /* The 15-minute path cannot see either row. It re-reads the seed, which is unchanged, so it writes nothing
                (#5824: an unchanged row is not rewritten). */
             Assert.Equal(0, await DarlingModuleMap.RefreshRecentAsync(connection, null, DateTime.UtcNow, ct));
             Assert.False(await InMapAsync(connection, "0xLATE_DAILY", ct));
@@ -273,7 +273,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     {
         await RunLiveAsync(async (connection, ct) =>
         {
-            /* The hourly path misses a row committed more than ten minutes after its collection_time, because the
+            /* The 15-minute path misses a row committed more than ten minutes after its collection_time, because the
                watermark has moved past it. The daily refresh reads DailyRepairSlack (30 hours) behind the watermark:
                it repairs rows three and ten hours behind, and leaves one 40 hours behind, where the old read (two
                days) caught all three. */
@@ -325,7 +325,7 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
         var ensure = worker.IndexOf("DarlingModuleMap.EnsureTableAsync(", StringComparison.Ordinal);
         Assert.True(ensure > 0 && ensure < collectorsStart, "the table ensure must stay on the start path, before the collectors start");
 
-        /* Exactly two refresh call sites: the daily purge's full-or-repair read and the hourly tick's watermarked one.
+        /* Exactly two refresh call sites: the daily purge's full-or-repair read and the recent refresh's watermarked one.
            The removed start-up refresh must not come back under either name. */
         Assert.DoesNotContain("RefreshAtStartAsync", worker, StringComparison.Ordinal);
         var refreshCalls = new System.Collections.Generic.List<int>();
@@ -338,9 +338,8 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
         Assert.Equal(2, refreshCalls.Count);
         Assert.Contains("DarlingModuleMap.RefreshAsync(moduleMapConnection, _logger, outcome", worker, StringComparison.Ordinal);
         Assert.Contains("DarlingModuleMap.RefreshRecentAsync(connection", worker, StringComparison.Ordinal);
-        Assert.Contains("await RefreshModuleMapRecentAsync(stoppingToken);", worker, StringComparison.Ordinal);
 
-        /* The refresh bodies sit in methods below the start path; what matters is where those methods are launched. */
+        /* The refresh bodies sit in methods below the start path; what matters is where those methods are launched (the recent refresh since #9960 from its own 15-minute timer, whose launcher is tested in StoreMaintenanceTickLaunchTests). */
         var purgeLaunch = worker.IndexOf("TryStartScheduledPurge(", StringComparison.Ordinal);
         var tickLaunch = worker.IndexOf("TryStartStoreMaintenanceTick(token =>", StringComparison.Ordinal);
         Assert.True(purgeLaunch > collectorsStart, "the daily purge must launch from the sweep loop, after the collectors start");
@@ -441,8 +440,8 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
     /// <summary>
     /// #5824: the refresh's only deterministic lock order is the outer <c>ORDER BY n.server_name, n.sql_handle</c> on the
     /// conflict key (the <c>NOT EXISTS</c> filter now wraps the DISTINCT ON whose sort used to give it), the #1801 rule for a
-    /// batch upsert. Two refreshes in two connections at once, the hourly shape (ten minutes behind the newest rows) and the
-    /// daily one (thirty hours behind), over overlapping handle sets: the daily one also reads handles the hourly window does
+    /// batch upsert. Two refreshes in two connections at once, the 15-minute shape (ten minutes behind the newest rows) and the
+    /// daily one (thirty hours behind), over overlapping handle sets: the daily one also reads handles the 15-minute window does
     /// not reach. Every round gives every shared handle a newer row, so both statements write and lock the same rows. Both
     /// must complete (a deadlock is 40P01 from one of them; the statement is run directly, because the refresh methods log a
     /// failure and return 0), and the map must hold the newest row per handle.
@@ -621,7 +620,7 @@ WHERE (m.object_name, m.last_seen) IS DISTINCT FROM (newest.object_name, newest.
         {
             Assert.Null(await DarlingModuleMap.ReadWatermarkAsync(connection, ct));
 
-            /* No watermark: the hourly refresh falls back to the two-day floor and writes the first row. */
+            /* No watermark: the recent refresh falls back to the two-day floor and writes the first row. */
             await InsertProcAsync(connection, Anchor.AddHours(-47), "0xRECENT_OLD", "old", ct);
             await InsertProcAsync(connection, Anchor.AddHours(-49), "0xRECENT_TOOOLD", "too_old", ct);
             await DarlingModuleMap.RefreshRecentAsync(connection, null, Now, ct);
@@ -668,56 +667,63 @@ WHERE (m.object_name, m.last_seen) IS DISTINCT FROM (newest.object_name, newest.
         }
     }
 
-    [Fact]
-    public void TheTenant_IsAwaitedRightBeforeThePlanRegressionBuilder_WithItsOwnCatchAll()
+    private static NpgsqlDataSource DataSourceFor(NpgsqlConnection connection) => NpgsqlDataSource.Create(connection.ConnectionString);
+
+    /// <summary>A worker with only what the refresh tick body and the hourly maintenance tick read: the store, a logger, and the stop token.</summary>
+    private static PerformanceMonitor.Darling.Service.DarlingWorker WorkerOver(NpgsqlDataSource postgres)
     {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var tick = Body(code, "private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tick), "could not locate RunStoreMaintenanceTickAsync");
-
-        const string Refresh = "await RefreshModuleMapRecentAsync(stoppingToken);";
-        var refreshAt = tick.IndexOf(Refresh, StringComparison.Ordinal);
-        Assert.True(refreshAt > tick.IndexOf("await BuildQueryStoreTopDailyAsync(stoppingToken);", StringComparison.Ordinal), "the refresh is awaited after the summary builder");
-        Assert.Equal(1, tick.Split(Refresh).Length - 1);
-        Assert.Equal(1, code.Split(Refresh).Length - 1);
-        /* #5448: the PLAN_REGRESSION day-totals builder is the seventh tenant and follows the refresh directly; the refresh is
-           no longer last, but nothing may sit between the two awaits, and the builder is the last await in the tick. */
-        const string PlanRegression = "await BuildPlanRegressionDailyAsync(stoppingToken);";
-        var planRegressionAt = tick.IndexOf(PlanRegression, StringComparison.Ordinal);
-        Assert.True(planRegressionAt >= 0, "the PLAN_REGRESSION builder is awaited in the tick");
-        Assert.True(string.IsNullOrWhiteSpace(tick[(refreshAt + Refresh.Length)..planRegressionAt]), "nothing sits between the refresh and the PLAN_REGRESSION builder");
-        Assert.True(string.IsNullOrWhiteSpace(tick[(planRegressionAt + PlanRegression.Length)..]), "nothing follows the PLAN_REGRESSION builder in the tick");
-
-        var tenant = Body(code, "private async Task RefreshModuleMapRecentAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tenant), "could not locate RefreshModuleMapRecentAsync");
-        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", tenant, StringComparison.Ordinal);
-        Assert.Contains("DarlingModuleMap.RefreshRecentAsync(", tenant, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", tenant, StringComparison.Ordinal);
+        var worker = (PerformanceMonitor.Darling.Service.DarlingWorker)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(PerformanceMonitor.Darling.Service.DarlingWorker));
+        void Set(string name, object value) => typeof(PerformanceMonitor.Darling.Service.DarlingWorker)
+            .GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(worker, value);
+        Set("_postgres", postgres);
+        Set("_logger", Microsoft.Extensions.Logging.Abstractions.NullLogger<PerformanceMonitor.Darling.Service.DarlingWorker>.Instance);
+        Set("_readFailures", PerformanceMonitor.Alerting.AlertReadFailureCounter.Shared);
+        return worker;
     }
 
-    private static string Body(string source, string signature)
+    private static Task InvokeAsync(PerformanceMonitor.Darling.Service.DarlingWorker worker, string method, CancellationToken ct) =>
+        (Task)typeof(PerformanceMonitor.Darling.Service.DarlingWorker)
+            .GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(worker, [ct])!;
+
+    private static async Task<long> StepRowsAsync(NpgsqlConnection c, string pass, string step, CancellationToken ct) =>
+        (long)(await ScalarAsync(c, $"SELECT count(*) FROM collect.store_pass_steps WHERE pass = '{pass}' AND step = '{step}' AND outcome = 'ok'", ct))!;
+
+    /* #9960: the refresh tick body on its own timer: it refreshes the map from the rows since the watermark and records its step under its own pass. */
+    [Fact]
+    public async Task TheRecentRefreshTick_RefreshesTheMap_AndRecordsItsStepUnderItsOwnPass()
     {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
+        await RunLiveAsync(async (connection, ct) =>
         {
-            return string.Empty;
-        }
+            await using var postgres = DataSourceFor(connection);
+            var recent = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-5), DateTimeKind.Unspecified);
+            await InsertProcAsync(connection, recent, "0xTICK_BODY", "tick_body_proc", ct);
 
-        var open = source.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
+            await InvokeAsync(WorkerOver(postgres), "RefreshModuleMapRecentAsync", ct);
+
+            Assert.Equal("tick_body_proc", await ObjectNameForAsync(connection, "0xTICK_BODY", ct));
+            Assert.Equal(1L, await StepRowsAsync(connection, StorePassSteps.ModuleMapRecentPass, "module_map_refresh", ct));
+            Assert.Equal(0L, await StepRowsAsync(connection, StorePassSteps.StoreMaintenancePass, "module_map_refresh", ct));
+        });
+    }
+
+    /* #9960: the refresh left the hourly maintenance tick. The tick runs for real against a store: its last tenant (the PLAN_REGRESSION builder) records
+       a step, which shows the tick ran to its end, and no module_map_refresh step is recorded under any pass. */
+    [Fact]
+    public async Task TheHourlyMaintenanceTick_RunsToItsEnd_AndNoLongerRefreshesTheModuleMap()
+    {
+        await RunLiveAsync(async (connection, ct) =>
         {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source[(open + 1)..i];
-            }
-        }
+            await using var postgres = DataSourceFor(connection);
+            var recent = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-5), DateTimeKind.Unspecified);
+            await InsertProcAsync(connection, recent, "0xHOURLY_TICK", "hourly_tick_proc", ct);
 
-        return string.Empty;
+            await InvokeAsync(WorkerOver(postgres), "RunStoreMaintenanceTickAsync", ct);
+
+            Assert.Equal(1L, await StepRowsAsync(connection, StorePassSteps.StoreMaintenancePass, "plan_regression_daily", ct));
+            Assert.Equal(0L, (long)(await ScalarAsync(connection, "SELECT count(*) FROM collect.store_pass_steps WHERE step = 'module_map_refresh'", ct))!);
+            Assert.Null(await ObjectNameForAsync(connection, "0xHOURLY_TICK", ct));
+        });
     }
 }
