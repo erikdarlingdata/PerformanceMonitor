@@ -142,8 +142,10 @@ CREATE INDEX IF NOT EXISTS idx_query_heatmap_hourly_hour
 ON collect.query_heatmap_hourly (server_id, bucket);
 
 /* Which (server, hour) the cell table holds. raw_rows: the rows the hour ledger counts that the build read. ledger_rows: what
-   collect.query_stats_hour_ledger held for the hour in the same snapshot. The hour is whole when raw_rows equals the ledger now; the tick
-   builds the hour again when the ledger is no longer ledger_rows. */
+   collect.query_stats_hour_ledger held for the hour in the same snapshot. The hour is whole when ledger_rows equals raw_rows (the ledger
+   counted what raw held) and raw_rows equals the ledger now; the tick builds the hour again when the ledger is no longer ledger_rows. The
+   retention purge sets raw_rows to -1 for the hours it deletes raw rows of (MarkPurgedSql), which no ledger count equals, so such an hour reads
+   from raw and is not built again (its ledger has not moved). */
 CREATE TABLE IF NOT EXISTS collect.query_heatmap_hourly_built
 (
     server_id integer NOT NULL,
@@ -594,9 +596,35 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     }
 
     /// <summary>
+    /// Marks every built hour that starts before $1 as not whole: raw_rows is set to -1, so <see cref="IncompleteHoursSql"/> lists it and the Viewer reads
+    /// the hour from raw. The purge's raw DELETE never touches the hour ledger (kept ninety days), so a built row left behind would keep
+    /// raw_rows = ledger_rows and read as whole over raw rows that are gone (#10030). The row stays, so the prunes still find the hour, and the
+    /// build is not due again because the ledger has not moved. $1 is the purge's own query_stats cutoff.
+    /// </summary>
+    public const string MarkPurgedSql = @"
+UPDATE collect.query_heatmap_hourly_built
+SET raw_rows = -1
+WHERE bucket < $1 AND raw_rows <> -1;";
+
+    /// <summary>
+    /// Runs <see cref="MarkPurgedSql"/> on a connection of its own. The retention purge calls it outside its wall-budget gate, before and after its
+    /// raw <c>query_stats</c> delete, so a pass that stops anywhere leaves no built hour standing over deleted raw rows.
+    /// </summary>
+    public static async Task<int> MarkPurgedAsync(NpgsqlDataSource dataSource, DateTime cutoff, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+
+        await using var command = dataSource.CreateCommand(MarkPurgedSql);
+        command.CommandTimeout = CommandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// The retention purge's prune (#9993): removes the hours that start before <paramref name="cutoff"/> from both tables, on a connection of its
     /// own. An hour that starts before the cutoff has lost raw rows when the purge deleted <c>collection_time</c> below it, so it must not read as
-    /// whole from the table. The hours left over a tick's time bound go to the build tick's own prune.
+    /// whole from the table. The hours left over this prune's time bound stay for the build tick's own prune, which follows the configured
+    /// retention and not a purge's custom days, so the purge marks them first with <see cref="MarkPurgedAsync"/>.
     /// </summary>
     public static async Task<long> PruneForPurgeAsync(NpgsqlDataSource dataSource, DateTime cutoff, CancellationToken cancellationToken)
     {
