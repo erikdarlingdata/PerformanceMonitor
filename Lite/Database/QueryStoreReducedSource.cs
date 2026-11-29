@@ -13,10 +13,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
-using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 
-namespace PerformanceMonitorLite.Analysis;
+namespace PerformanceMonitorLite.Database;
 
 /// <summary>
 /// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994 part 2): the newest row of every Query
@@ -30,6 +29,9 @@ namespace PerformanceMonitorLite.Analysis;
 /// straddles the window. The source is every newest row (the hot table's, the pending rows not yet merged into it, and the derived
 /// files' of the archive), plus the raw rows of the straddling intervals. All of them are real rows, so the statement's own filter and its
 /// newest-row aggregate give the answer the full read gives, and a row held twice is harmless (the aggregate is a max).</para>
+///
+/// <para>It lives in Database, not Analysis, because it reads storage the way the <c>v_</c> views do: the hot table and every archive
+/// source itself, so history survives the 512 MB reset.</para>
 ///
 /// <para>A store that is not ready reads its hot part raw. An archive file with no derived file that matches its
 /// current length and write time is read raw. Both cost time, never rows.</para>
