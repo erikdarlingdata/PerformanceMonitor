@@ -62,9 +62,9 @@ Backtrack every issue number the wave filed or touched:
 
 A wave that files follow-ups faster than it closes them hides its own backlog.
 
-After each wave, measure it with `lane-audit.py`, as the guardrails' "Measure every wave" section says. Record the WAVE line, and the defects you fixed in each PR, in the handoff.
+After each wave, measure it with `lane-audit.py`, as the guardrails' "Measure every wave" section says. Record the WAVE line, and the defects you fixed in each PR, in the wave history file the guardrails name. A persistent coordinator keeps no handoff file: compaction keeps its state.
 
-A defect that came back in this wave's PRs becomes a check (a test, a hook, a script), not another written rule. Name the check in the handoff.
+A defect that came back in this wave's PRs becomes a check (a test, a hook, a script), not another written rule. Name the check in the wave report.
 
 ## Census of failures
 
