@@ -366,7 +366,10 @@ internal static class DarlingQueryHeatmapReader
             return null;
         }
 
-        var from = CeilingHour(startUtc > floor ? startUtc : floor);
+        /* #10038: the window is (start, end], so a row stamped exactly at start is not in it, and the hour that starts at start holds such a row. The first
+           whole hour of the window is therefore the first hour boundary strictly after start. The floor is the other kind of bound: the start of the oldest
+           hour the rollup holds, inclusive, so a window that begins before it reads from the floor itself. */
+        var from = startUtc >= floor ? FirstHourAfter(startUtc) : CeilingHour(floor);
         var lastWholeHour = new DateTime(endUtc.Year, endUtc.Month, endUtc.Day, endUtc.Hour, 0, 0, DateTimeKind.Unspecified);
         var to = lastWholeHour < ceiling ? lastWholeHour : ceiling;
         if (to <= from)
@@ -379,6 +382,10 @@ internal static class DarlingQueryHeatmapReader
             DateTime.SpecifyKind(from, DateTimeKind.Unspecified),
             DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
     }
+
+    /// <summary>The first whole hour boundary strictly after <paramref name="t"/>: an exclusive window start on the hour is not its own first whole hour (#10038).</summary>
+    private static DateTime FirstHourAfter(DateTime t)
+        => new DateTime(t.Year, t.Month, t.Day, t.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
 
     private static DateTime CeilingHour(DateTime t)
     {
