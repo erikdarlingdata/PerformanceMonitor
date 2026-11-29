@@ -48,7 +48,7 @@ public class FreshTablesOptionalWarningTests
 
         Assert.Equal(RunScheduler.ExitOk, exit);
         var state = r.ReadState();
-        Assert.Equal("2026-09-28T12:00:00.0000000Z", state["fresh"]!["last_to"]!.GetValue<string>());
+        Assert.Equal("2026-09-28T13:00:00.0000000Z", state["fresh"]!["last_to"]!.GetValue<string>());
         var failure = Assert.Single(state["optional_failures"]!.AsArray())!;
         Assert.Equal("pg_log_events", failure["table"]!.GetValue<string>());
         Assert.Equal("store timeout", failure["error"]!.GetValue<string>());
