@@ -601,6 +601,214 @@ public sealed class AggregateRecompressDrainLiveTests
         }
     }
 
+    /// <summary>
+    /// The sweep keeps the drain's pace (#10046): with every chunk of the view left uncompressed, it waits the owed pause (at least the minimum pause)
+    /// before each compress after the first, once per compress that ran and never after the last. The wait is the injected one, so the test records the
+    /// pauses and the number of chunks compressed when each was asked for, and measures no time.
+    /// </summary>
+    [Fact]
+    public async Task ASweepOfSeveralLeftChunks_WaitsTheOwedPauseBetweenThem_AndNotAfterTheLast()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var chunks = await DecompressAllAsync(connection, ct);
+            Assert.True(chunks.Count >= 2, "the sweep needs two chunks to wait between");
+            var logger = new CapturingTestLogger();
+            var minPause = TimeSpan.FromSeconds(7);
+            var pauses = new List<(TimeSpan Pause, int Compressed)>();
+            var drain = NewPacedDrain(scratch.ConnectionString, logger, minPause, (pause, _) =>
+            {
+                pauses.Add((pause, CompressedAgainLines(logger)));
+                return Task.CompletedTask;
+            });
+
+            var result = await drain.RunAggregatesDetailedAsync(ct);
+
+            Assert.Equal(0, result.Done);
+            Assert.Equal(chunks.Count, CompressedAgainLines(logger));
+            Assert.Equal(chunks.Count - 1, pauses.Count);
+            for (var i = 0; i < pauses.Count; i++)
+            {
+                Assert.True(pauses[i].Pause >= minPause, $"pause {i} was {pauses[i].Pause}");
+                Assert.Equal(i + 1, pauses[i].Compressed);
+            }
+
+            foreach (var chunk in chunks)
+            {
+                Assert.True(await IsCompressedAsync(connection, chunk, ct), chunk);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The aggregate job's sweep waits the pause the perfmon job owes before its first compress (#10046): the perfmon job's one chunk (a stub
+    /// read hands it a chunk that no longer exists, which costs the job a rewrite attempt and so owes the pause) leaves it owing, the aggregate job
+    /// carries it in, and the sweep waits it before compressing anything, and then once between each pair of chunks.
+    /// </summary>
+    [Fact]
+    public async Task TheAggregateSweep_WaitsThePerfmonJobsOwedPause_BeforeItsFirstCompress()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var chunks = await DecompressAllAsync(connection, ct);
+            Assert.True(chunks.Count >= 1);
+            var logger = new CapturingTestLogger();
+            var minPause = TimeSpan.FromSeconds(7);
+            const string goneChunk = "_timescaledb_internal._hyper_99999_99999_chunk";
+            var pauses = new List<(TimeSpan Pause, int Compressed)>();
+            var drain = NewPacedDrain(
+                scratch.ConnectionString, logger, minPause,
+                (pause, _) =>
+                {
+                    pauses.Add((pause, CompressedAgainLines(logger)));
+                    return Task.CompletedTask;
+                },
+                (_, _, _, _) => Task.FromResult(new TimescaleSupport.PerfmonRegroupRead(
+                    TimescaleSupport.PerfmonRegroupReadStatus.Candidates, [new TimescaleSupport.PerfmonRegroupCandidate(goneChunk, "server_id")], null)));
+
+            var done = await drain.RunAllAsync(ct);
+
+            Assert.Equal(0, done);
+            Assert.Contains(logger.Lines, line => line.Contains("no longer exists", StringComparison.Ordinal) && line.Contains(goneChunk, StringComparison.Ordinal));
+            Assert.Equal(chunks.Count, CompressedAgainLines(logger));
+
+            /* The first pause is the perfmon job's, waited before the first compress; then one between each pair of chunks and none after the last. */
+            Assert.Equal(chunks.Count, pauses.Count);
+            for (var i = 0; i < pauses.Count; i++)
+            {
+                Assert.True(pauses[i].Pause >= minPause, $"pause {i} was {pauses[i].Pause}");
+                Assert.Equal(i, pauses[i].Compressed);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A chunk whose extra compress fails (the statement cap fires on a lock held through the sweep, with the lock timeout above the cap, so the
+    /// outcome is a failure and not a busy lock) is given up for this process (#10046): one Information line says so, the next start does not try the
+    /// chunk and logs nothing about it, and a drain started afresh (the service restarted) compresses it once the lock is gone.
+    /// </summary>
+    [Fact]
+    public async Task AChunkWhoseExtraCompressFails_IsGivenUpWithOneLine_NotTriedAtTheNextStart_AndCompressedAfterARestart()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            /* Every chunk but one is compressed again in the hypertable's order, so the one left uncompressed is the only chunk the sweep tries. */
+            var chunks = await DecompressAllAsync(connection, ct);
+            var held = chunks[0];
+            foreach (var chunk in chunks.Skip(1))
+            {
+                await ExecAsync(connection, $"SELECT compress_chunk('{chunk}')", ct);
+            }
+
+            await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            await ExecAsync(holder, "BEGIN", ct);
+            await ExecAsync(holder, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
+            var logger = new CapturingTestLogger();
+            var drain = NewDrain(scratch.ConnectionString, logger, 2, PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+
+            var first = await drain.RunAggregatesDetailedAsync(ct);
+
+            Assert.Equal(0, first.Done);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("could not be compressed again", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            Assert.Equal(0, CompressedAgainLines(logger));
+
+            /* The lock is gone, and the next start of the same drain leaves the chunk alone without a word. */
+            await ExecAsync(holder, "ROLLBACK", ct);
+            var linesBefore = logger.Lines.Count;
+            var second = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, second.Done);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(held, StringComparison.Ordinal));
+
+            /* A drain started afresh has no memory of the failure and compresses the chunk. */
+            var afresh = NewDrain(scratch.ConnectionString, logger, 2, PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+            await afresh.RunAggregatesDetailedAsync(ct);
+            Assert.True(await IsCompressedAsync(connection, held, ct));
+            Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static int CompressedAgainLines(CapturingTestLogger logger)
+        => logger.Lines.Count(line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+
+    /// <summary>Decompresses every compressed chunk of the view and returns their names, in the catalog's order.</summary>
+    private static async Task<List<string>> DecompressAllAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var chunks = (await ChunkSettingsAsync(connection, View, ct)).Select(c => c.Chunk).ToList();
+        foreach (var chunk in chunks)
+        {
+            await ExecAsync(connection, $"SELECT decompress_chunk('{chunk}')", ct);
+        }
+
+        return chunks;
+    }
+
+    /// <summary>A drain with the given minimum pause and wait, and no hook: for a test that records the pauses it is asked for.</summary>
+    private static PerfmonRegroupDrain NewPacedDrain(
+        string connectionString, CapturingTestLogger logger, TimeSpan minPause, Func<TimeSpan, CancellationToken, Task> delay,
+        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null)
+        => new(
+            async token =>
+            {
+                var drainConnection = new NpgsqlConnection(connectionString);
+                await drainConnection.OpenAsync(token);
+                return drainConnection;
+            },
+            logger, TimescaleSupport.PerfmonRegroupReachDays, minPause, delay,
+            TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates);
+
     /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
     /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close
     /// together, and neither is asserted on.</summary>
