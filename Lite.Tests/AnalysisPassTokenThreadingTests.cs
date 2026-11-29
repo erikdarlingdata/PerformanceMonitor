@@ -226,8 +226,10 @@ public sealed class AnalysisPassTokenThreadingTests
            34 since #9957: the plan regression cost window read is one more; it lets the abandonment through and
            reports any other fault without marking the family unread, since the read keeps its exact window.
            35 since #9994: a compare's two-window cost read is one more; it lets the abandonment through and reports any
-           other fault without marking the family unread, so each window's own read still runs. */
-        Assert.Equal(35, AnalysisSources()
+           other fault without marking the family unread, so each window's own read still runs.
+           36 since #9994: the wait of a compare window's plan regression collector for that two-window read is one more; it
+           lets the abandonment through and logs any other fault, so the window's own read still runs. */
+        Assert.Equal(36, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));
