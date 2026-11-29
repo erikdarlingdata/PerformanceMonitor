@@ -362,7 +362,7 @@ public sealed class LivenessAdoptState
         return DecodeCursorParts(parts, keyColumnCount);
     }
 
-    private static IReadOnlyList<object>? DecodeCursorParts(string[]? parts, int keyColumnCount)
+    private static object[]? DecodeCursorParts(string[]? parts, int keyColumnCount)
     {
         if (parts is null || parts.Length != keyColumnCount)
         {
