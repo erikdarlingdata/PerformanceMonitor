@@ -11,26 +11,36 @@ namespace PerformanceMonitor.Exporter.Tests;
 /// test returns without asserting, like the other Docker-backed suites.
 /// </summary>
 [Trait("Category", "Slow")]
-public sealed class QuerySnapshotsSharedPlanTests : IClassFixture<GenericRawTableEquivalenceTests.GenericPgFixture>
+public sealed class QuerySnapshotsSharedPlanTests : IClassFixture<QuerySnapshotsSharedPlanTests.StoreFixture>
 {
     private const string Plan = "<ShowPlanXML><StmtSimple QueryPlanHash=\"0xabc123\" /></ShowPlanXML>";
     private static readonly string[] Columns = ["collection_time", "server_name", "session_id"];
+
+    /// <summary>One store with one query_snapshots row carrying a plan, built once for the class.</summary>
+    public sealed class StoreFixture : IDisposable
+    {
+        public GenericRawTableEquivalenceTests.GenericPgFixture Pg { get; } = new();
+
+        public StoreFixture()
+        {
+            if (Pg.Builder is null) { return; }
+            var r = Pg.Psql(
+                "CREATE SCHEMA IF NOT EXISTS collect;" +
+                // The chunk guard reads the TimescaleDB catalog view, which a plain PostgreSQL lacks: an empty stand-in.
+                "CREATE SCHEMA timescaledb_information;" +
+                "CREATE VIEW timescaledb_information.chunks AS SELECT NULL::text AS chunk_name, NULL::boolean AS is_compressed, " +
+                "NULL::text AS hypertable_schema, NULL::text AS hypertable_name, NULL::timestamp AS range_start, NULL::timestamp AS range_end WHERE false;" +
+                "CREATE TABLE collect.query_snapshots (server_name text, collection_time timestamp, session_id int, query_plan text, live_query_plan text);" +
+                $"INSERT INTO collect.query_snapshots VALUES ('srv1', '2026-10-22 11:30:00', 7, '{Plan}', NULL);");
+            Assert.True(r.code == 0, r.output);
+        }
+
+        public void Dispose() => Pg.Dispose();
+    }
+
     private readonly GenericRawTableEquivalenceTests.GenericPgFixture _pg;
 
-    public QuerySnapshotsSharedPlanTests(GenericRawTableEquivalenceTests.GenericPgFixture pg)
-    {
-        _pg = pg;
-        if (_pg.Builder is null) { return; }
-        var r = _pg.Psql(
-            "CREATE SCHEMA IF NOT EXISTS collect;" +
-            // The chunk guard reads the TimescaleDB catalog view, which a plain PostgreSQL lacks: an empty stand-in.
-            "CREATE SCHEMA timescaledb_information;" +
-            "CREATE VIEW timescaledb_information.chunks AS SELECT NULL::text AS chunk_name, NULL::boolean AS is_compressed, " +
-            "NULL::text AS hypertable_schema, NULL::text AS hypertable_name, NULL::timestamp AS range_start, NULL::timestamp AS range_end WHERE false;" +
-            "CREATE TABLE IF NOT EXISTS collect.query_snapshots (server_name text, collection_time timestamp, session_id int, query_plan text, live_query_plan text);" +
-            $"INSERT INTO collect.query_snapshots VALUES ('srv1', '2026-10-22 11:30:00', 7, '{Plan}', NULL);");
-        Assert.True(r.code == 0, r.output);
-    }
+    public QuerySnapshotsSharedPlanTests(StoreFixture store) => _pg = store.Pg;
 
     private static ExportOptions Options(string store, string root) => ExportOptions.Validate(
         store, "2026-10-22T11:00:00Z", "2026-10-22T12:00:00Z", Path.Combine(root, "out"), null,
