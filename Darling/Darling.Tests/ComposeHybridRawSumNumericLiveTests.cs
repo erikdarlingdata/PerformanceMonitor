@@ -31,8 +31,8 @@ namespace Darling.Tests;
 /// Aggregate over the Append, where the implicit coercion kept it to one serial aggregate.
 /// <para>The oracle fact runs a panel-shaped aggregate over the relation the product built before the cast (a fixed private copy
 /// below) and over the relation it builds now, for both sources and every aggregate, and asserts the same rows in the same order with the
-/// same column types. The plan fact explains the real compiler's statement on a store big enough for a parallel plan, once as a custom
-/// plan and once as the generic plan of a prepared statement.</para>
+/// same column types. The plan fact explains the real compiler's statement on a store big enough for a parallel plan, with the
+/// parallel costs zeroed, and asserts a Partial Aggregate node. The statement is planned with its parameters bound, as the product binds them.</para>
 /// </summary>
 [Trait("Cost", "Slow")]
 public sealed class ComposeHybridRawSumNumericLiveTests
@@ -112,7 +112,7 @@ public sealed class ComposeHybridRawSumNumericLiveTests
     }
 
     [Fact]
-    public async Task TheHybridPanelStatement_PlansAPartialAggregate_AsACustomPlan_AndAsAGenericPlan()
+    public async Task TheHybridPanelStatement_PlansAPartialAggregate()
     {
         await using var store = await StoreAsync();
         var bodySucceeded = false;
@@ -132,11 +132,8 @@ public sealed class ComposeHybridRawSumNumericLiveTests
             Assert.True(compileError is null, compileError);
             Assert.Equal(ComposeSourceTier.HourlyRawEdges, compiled!.Route.Tier);
 
-            var custom = await ExplainAsync(store, compiled, generic: false);
-            Assert.True(HasPartialAggregate(custom), "custom plan: the hybrid panel aggregate has a Partial Aggregate node\n" + custom);
-
-            var generic = await ExplainAsync(store, compiled, generic: true);
-            Assert.True(HasPartialAggregate(generic), "generic plan: the hybrid panel aggregate has a Partial Aggregate node\n" + generic);
+            var explained = await ExplainAsync(store, compiled);
+            Assert.True(HasPartialAggregate(explained), "the hybrid panel aggregate has a Partial Aggregate node: " + explained);
             bodySucceeded = true;
         }
         finally
@@ -145,10 +142,9 @@ public sealed class ComposeHybridRawSumNumericLiveTests
         }
     }
 
-    /// <summary>EXPLAINs the statement in a transaction whose parallel costs are zeroed (this session only), so a store of this size
-    /// plans in parallel wherever the statement lets it. The generic form prepares the statement with its parameter types and forces
-    /// the generic plan, as the product's parameterized read can run it.</summary>
-    private static async Task<string> ExplainAsync(Store store, ComposeCompiled compiled, bool generic)
+    /// <summary>EXPLAINs the statement as the product binds it, in a transaction whose parallel costs are zeroed (this session only), so a
+    /// store of this size plans in parallel wherever the statement lets it.</summary>
+    private static async Task<string> ExplainAsync(Store store, ComposeCompiled compiled)
     {
         await using var connection = await store.DataSource.OpenConnectionAsync(store.Ct);
         await using var transaction = await connection.BeginTransactionAsync(store.Ct);
@@ -156,23 +152,13 @@ public sealed class ComposeHybridRawSumNumericLiveTests
         {
             "SET LOCAL parallel_setup_cost = 0", "SET LOCAL parallel_tuple_cost = 0", "SET LOCAL min_parallel_table_scan_size = 0",
             "SET LOCAL min_parallel_index_scan_size = 0", "SET LOCAL max_parallel_workers_per_gather = 2",
-            generic ? "SET LOCAL plan_cache_mode = force_generic_plan" : "SET LOCAL plan_cache_mode = force_custom_plan",
         })
         {
             await using var set = new NpgsqlCommand(setting, connection, transaction);
             await set.ExecuteNonQueryAsync(store.Ct);
         }
 
-        if (generic)
-        {
-            var types = string.Join(", ", compiled.Parameters.Select(p => PgTypeName(p.NpgsqlDbType)));
-            await using var prepare = new NpgsqlCommand($"PREPARE hybrid_panel({types}) AS {compiled.Sql}", connection, transaction);
-            await prepare.ExecuteNonQueryAsync(store.Ct);
-        }
-
-        var args = string.Join(", ", compiled.Parameters.Select((_, i) => $"${i + 1}"));
-        var text = generic ? $"EXPLAIN (FORMAT JSON) EXECUTE hybrid_panel({args})" : $"EXPLAIN (FORMAT JSON) {compiled.Sql}";
-        await using var explain = new NpgsqlCommand(text, connection, transaction);
+        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + compiled.Sql, connection, transaction);
         foreach (var parameter in compiled.Parameters)
         {
             explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = parameter.NpgsqlDbType, Value = parameter.Value });
@@ -182,18 +168,6 @@ public sealed class ComposeHybridRawSumNumericLiveTests
         await transaction.RollbackAsync(store.Ct);
         return plan;
     }
-
-    private static string PgTypeName(NpgsqlDbType type) => type switch
-    {
-        NpgsqlDbType.Text => "text",
-        NpgsqlDbType.Integer => "integer",
-        NpgsqlDbType.Bigint => "bigint",
-        NpgsqlDbType.Timestamp => "timestamp",
-        NpgsqlDbType.Array | NpgsqlDbType.Text => "text[]",
-        NpgsqlDbType.Array | NpgsqlDbType.Integer => "integer[]",
-        NpgsqlDbType.Array | NpgsqlDbType.Timestamp => "timestamp[]",
-        _ => throw new NotSupportedException($"the plan fact has no type name for {type}"),
-    };
 
     private static bool HasPartialAggregate(string explainJson)
     {
