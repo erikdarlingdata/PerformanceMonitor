@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// an hour's sums fails the same oracle. The ledger makes a late row rebuild the hour, the prune follows raw's horizon, and the rung makes both
 /// tables on a fresh store and on one upgraded from V324.
 /// </summary>
+[Collection("timing")]
 public sealed class QueryHeatmapHourlyLiveTests
 {
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live #9993 heatmap hourly tests.";
