@@ -680,6 +680,42 @@ WHEN (OLD.bucket = '2026-08-01 01:00'::timestamp) EXECUTE FUNCTION collect.fail_
         });
 
     /// <summary>
+    /// #10012: the summary line of a tick that builds hours names the oldest and newest hour it built. A tick that builds none logs a line that
+    /// names no hour.
+    /// </summary>
+    [Fact]
+    public Task ATickThatBuildsHours_NamesTheOldestAndNewestHourItBuilt() =>
+        WithStoreAsync(tiered: false, async (scratch, connection, ct) =>
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var seeder = new RawSeeder(connection, ct);
+            foreach (var serverId in new[] { ServerId, OtherServerId })
+            {
+                await seeder.SeedHourAsync(serverId, Hour9);
+                await seeder.SeedHourAsync(serverId, Hour10);
+            }
+
+            await QueryStatsLedgerSeed.SeedAsync(connection, Hour8, Hour10.AddHours(1), ct);
+
+            var logger = new CapturingTestLogger();
+            var result = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, logger, ct);
+
+            Assert.Equal(0, result.Failed);
+            Assert.True(result.HoursBuilt > 0);
+            var oldest = await ScalarAsync<DateTime>(connection, "SELECT min(bucket) FROM collect.query_stats_host_hourly_built", ct);
+            var newest = await ScalarAsync<DateTime>(connection, "SELECT max(bucket) FROM collect.query_stats_host_hourly_built", ct);
+            var summary = logger.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
+            Assert.Contains($"({oldest:yyyy-MM-dd HH}:00 to {newest:yyyy-MM-dd HH}:00)", summary, StringComparison.Ordinal);
+
+            var idle = new CapturingTestLogger();
+            var next = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, idle, ct);
+
+            Assert.Equal(0, next.HoursBuilt);
+            var idleSummary = idle.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
+            Assert.DoesNotContain($"{oldest:yyyy-MM-dd}", idleSummary, StringComparison.Ordinal);
+        });
+
+    /// <summary>
     /// The tick prunes and plans at the horizon <see cref="QueryStatsHostHourly.HorizonDaysAsync"/> resolves. Where raw is a raw hypertable
     /// that is four days, and a tick removes the older rollup and built rows, builds nothing older, and builds every hour inside. Where raw
     /// is a plain table the collector's thirty days stand and the older rows stay.
