@@ -1,7 +1,7 @@
 name: PR CI
 
-# #6656: the pull request and dev-push CI. One plan job decides the work from the changed files, one build job builds
-# both test projects once, N test legs run weighted slices of the classes from that build, and one verdict job turns the
+# #6656: the pull request and dev-push CI. One plan job decides the work from the changed files, two build jobs build
+# the two test projects side by side (#10053), N test legs run weighted slices of the classes from those builds, and one verdict job turns the
 # result into the commit status `CI result`. `CI result` is a commit status and not a job: a skipped required job counts
 # as passing, so a skipped run could leave a green on a SHA nobody tested. The status stays pending until the
 # verdict sets it, so a run that is cancelled or dies early never passes. A fork pull request's run has a read-only
@@ -403,8 +403,8 @@ jobs:
         shell: bash
         run: bash .github/scripts/check-web-js.sh
 
-  build:
-    name: Build the test projects
+  build-darling:
+    name: Build Darling.Tests
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' }}
     runs-on: windows-latest
@@ -442,7 +442,7 @@ jobs:
       # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
       # the message build.yml's restore step carries: a title that says only that a restore failed, and both
       # regeneration commands, offered for NU1004 alone.
-      - name: Restore the test projects
+      - name: Restore Darling.Tests
         shell: bash
         run: |
           set -euo pipefail
@@ -450,34 +450,17 @@ jobs:
           trap 'echo "::error title=A locked-mode restore failed::If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with '"'"'dotnet restore PerformanceMonitor.sln --force-evaluate'"'"' and, on Windows, '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
 
           dotnet restore Darling/Darling.Tests/Darling.Tests.csproj --locked-mode
-          dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
 
-      # The WPF smoke harness is outside the solution and referenced by no test project, so the step above never reaches its
-      # lock file (the plan job's harness_restore output says when a restore input changed, #8529). The same shell and errexit
-      # line as the step above, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
-      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
-      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
-      # the solution.
-      - name: Restore the WPF smoke harness (locked)
-        if: needs.plan.outputs.harness_restore == 'true'
+      # #10053: Darling.Tests builds in its own job, beside the Lite.Tests job, so the two builds no longer run one after the
+      # other in one MSBuild process. Each job is its own runner, so a library the two share is built in both and no file is
+      # written twice. The Release build keeps warnings as errors and analyzers. Every output is where a build of this test
+      # project alone puts it.
+      - name: Build Darling.Tests
         shell: bash
         run: |
           set -euo pipefail
 
-          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
-
-          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
-
-      # #9261: both test projects in ONE MSBuild process, so the Lite chain builds beside the Darling chain and a library the two
-      # share is built once. Two dotnet build processes at the same time would each build the shared libraries and could write
-      # the same files at once (MSB3026, MSB3027). The project file passes no property and sets no output path, so every
-      # output is where a build of each test project alone puts it, and the Release build keeps warnings as errors and analyzers.
-      - name: Build the test projects
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          dotnet build .github/ci-test-build.proj -c Release --no-restore
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore
 
       # #5320, #8756: the statement filter release gate, before the tag. StatementCensus_PendingEntries_BlockARelease fails
       # while any statement-column census entry or watched writer is pending, in every normal Darling test run, so a pull
@@ -502,15 +485,15 @@ jobs:
             throw "The statement filter release gate did not run exactly one passing test; the summary above is not 'Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0'."
           }
 
-      # Where this build was made and from what, for the legs' check. No dot-prefix (upload-artifact skips hidden files).
-      - name: Record where this build was made
+      # Where this darling build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
+      - name: Record where the darling build was made
         shell: pwsh
         env:
           PRODUCER_WORKSPACE: ${{ github.workspace }}
           PRODUCER_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          Set-Content -Path guard-build-origin.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+          Set-Content -Path guard-build-origin-darling.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
 
       # The legs run on windows-latest (win-x64), which loads only runtimes/win, runtimes/unix and runtimes/win-x64. The
       # other platforms' native libraries (osx, linux, arm, x86: DuckDB, Skia, MSAL, HarfBuzz) were 822 of the 1,054 MB
@@ -521,7 +504,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $keep = @('win', 'win-x64', 'unix')
-          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release', 'Lite.Tests/bin/Release')
+          $roots = @('Darling/Darling.Tests/bin/Release', 'Darling/PerformanceMonitor.Darling.Service/bin/Release')
           $removed = 0
           foreach ($root in $roots) {
             foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
@@ -535,13 +518,13 @@ jobs:
           }
           Write-Host "Removed $removed runtime folder(s) for other platforms."
 
-      # The same file lists the Guard build uploaded for the two projects. One day of retention: only this run's legs read it.
+      # The same file lists the Guard build uploaded for this project. One day of retention: only this run's legs and jobs read it.
       - name: Upload the built test projects
         uses: actions/upload-artifact@v6
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: |
-            guard-build-origin.txt
+            guard-build-origin-darling.txt
             Darling/Darling.Tests/bin/Release
             Darling/PerformanceMonitor.Darling.Service/bin/Release
             Darling/Darling.Tests/obj/project.assets.json
@@ -549,6 +532,124 @@ jobs:
             Darling/Darling.Tests/obj/*.nuget.g.props
             Darling/Darling.Tests/obj/*.nuget.g.targets
             Darling/Darling.Tests/obj/*.nuget.dgspec.json
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+          if-no-files-found: error
+
+  build-lite:
+    name: Build Lite.Tests
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      # #6497: a runner whose processes cannot start (0xC0000142 STATUS_DLL_INIT_FAILED) would otherwise fail one
+      # step at a time and pay each job's own timeout. This is the first step, so such a runner fails here in seconds.
+      - name: Check the runner can start a process
+        timeout-minutes: 2
+        shell: bash
+        run: dotnet --version
+
+      - uses: actions/checkout@v7
+
+      # The exact SDK version from global.json, not its feature band. Given a band, setup-dotnet resolves the newest
+      # patch through aka.ms links, and on 2026-10-25 those links sent every run to a download that failed with HTTP 409.
+      # With an exact version the install script downloads from the release feed and never asks aka.ms.
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
+      # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
+      # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
+      # the message build.yml's restore step carries: a title that says only that a restore failed, and both
+      # regeneration commands, offered for NU1004 alone.
+      - name: Restore Lite.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'echo "::error title=A locked-mode restore failed::If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with '"'"'dotnet restore PerformanceMonitor.sln --force-evaluate'"'"' and, on Windows, '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+
+          dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
+
+      # The WPF smoke harness is outside the solution and referenced by no test project, so the step above never reaches its
+      # lock file (the plan job's harness_restore output says when a restore input changed, #8529). The same shell and errexit
+      # line as the step above, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
+      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
+      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
+      # the solution.
+      - name: Restore the WPF smoke harness (locked)
+        if: needs.plan.outputs.harness_restore == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+
+          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
+
+      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). This job finishes
+      # earlier, so the harness restore above rides here and not in the Darling.Tests job.
+      - name: Build Lite.Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore
+
+      # Where this lite build was made and from what, for the legs' check (each build job writes its own file, so a fetch that lacks one fails). No dot-prefix (upload-artifact skips hidden files).
+      - name: Record where the lite build was made
+        shell: pwsh
+        env:
+          PRODUCER_WORKSPACE: ${{ github.workspace }}
+          PRODUCER_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Content -Path guard-build-origin-lite.txt -Value @("workspace=$env:PRODUCER_WORKSPACE", "sha=$env:PRODUCER_SHA") -Encoding utf8NoBOM
+
+      # The legs run on windows-latest (win-x64), which loads only runtimes/win, runtimes/unix and runtimes/win-x64. The
+      # other platforms' native libraries (osx, linux, arm, x86: DuckDB, Skia, MSAL, HarfBuzz) were 822 of the 1,054 MB
+      # of the first artifact and what 16 legs spent minutes downloading at once (#6656). Nothing reads them: the tests
+      # that name runtimes/ plant their own tree. PDBs stay, for stack traces with line numbers.
+      - name: Leave other platforms' native libraries out of the artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keep = @('win', 'win-x64', 'unix')
+          $roots = @('Lite.Tests/bin/Release')
+          $removed = 0
+          foreach ($root in $roots) {
+            foreach ($runtimes in @(Get-ChildItem -Path $root -Directory -Recurse -Filter runtimes)) {
+              foreach ($rid in @(Get-ChildItem -Path $runtimes.FullName -Directory)) {
+                if ($keep -notcontains $rid.Name) {
+                  Remove-Item -Recurse -Force $rid.FullName
+                  $removed++
+                }
+              }
+            }
+          }
+          Write-Host "Removed $removed runtime folder(s) for other platforms."
+
+      # The same file lists the Guard build uploaded for this project. One day of retention: only this run's legs and jobs read it.
+      - name: Upload the built test projects
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-test-build-lite
+          path: |
+            guard-build-origin-lite.txt
             Lite.Tests/bin/Release
             Lite/bin/**/PerformanceMonitorLite.runtimeconfig.json
             Lite.Tests/obj/project.assets.json
@@ -563,7 +664,7 @@ jobs:
 
   test:
     name: Test leg ${{ matrix.leg }}/${{ needs.plan.outputs.legs }}
-    needs: [plan, build]
+    needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
     # The test step has 25 minutes; the rest is setup, the artifact fetch and the uploads.
@@ -582,14 +683,18 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # #10053: the two build jobs each upload their own artifact. The pattern fetches both into the workspace root, where
+      # the two trees (Darling/ and Lite.Tests/) do not overlap.
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          pattern: ci-test-build-*
+          merge-multiple: true
           path: .
 
       # A fetched build that is not for THIS workspace and commit is an error: the tests find the repo root through
-      # [CallerFilePath], so a binary built at another path would read another tree.
+      # [CallerFilePath], so a binary built at another path would read another tree. Each build job wrote its own origin
+      # file, so both are checked.
       - name: Check the fetched build is for this workspace and commit
         shell: pwsh
         env:
@@ -598,13 +703,16 @@ jobs:
           REQUIRED_FILES: Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.dll;Darling/Darling.Tests/obj/project.assets.json;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.dll;Darling/Darling.Tests/bin/Release/net10.0-windows/Darling.Tests.exe;Lite.Tests/bin/Release/net10.0-windows/Lite.Tests.exe;Lite.Tests/obj/project.assets.json
         run: |
           $ErrorActionPreference = 'Stop'
-          $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
-          }
-          if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
-            Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this leg is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
-            exit 1
+          foreach ($kind in @('darling', 'lite')) {
+            $origin = @{}
+            $originFile = "guard-build-origin-$kind.txt"
+            if (Test-Path $originFile) {
+              foreach ($line in Get-Content $originFile) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+            }
+            if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
+              Write-Host "::error title=Build is for another workspace or commit::The fetched $kind build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this leg is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
+              exit 1
+            }
           }
           foreach ($file in ($env:REQUIRED_FILES -split ';')) {
             if (-not (Test-Path $file)) {
@@ -835,7 +943,7 @@ jobs:
   # changed (ci-plan.py's PG_OLD_TARGET_PATHS); the nightly runs it every night. Reuses the build job's artifact.
   pg-old-targets:
     name: PostgreSQL collectors on old targets
-    needs: [plan, build]
+    needs: [plan, build-darling]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.pg_old_targets == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -850,7 +958,7 @@ jobs:
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: .
 
       # The tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
@@ -862,8 +970,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
           }
           if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
             Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
@@ -976,7 +1084,7 @@ jobs:
   # a test leg's, so a failure here fails the pull request; its log and error annotation name the pinned time.
   pinned-hours:
     name: Live classes at 23:30 and 00:30 UTC
-    needs: [plan, build]
+    needs: [plan, build-darling]
     if: ${{ github.event_name == 'pull_request' && needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.pinned == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -991,7 +1099,7 @@ jobs:
       - name: Fetch the build
         uses: actions/download-artifact@v8
         with:
-          name: ci-test-build
+          name: ci-test-build-darling
           path: .
 
       # The tests find the repo root through [CallerFilePath], so a binary built at another path would read another tree.
@@ -1003,8 +1111,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $origin = @{}
-          if (Test-Path guard-build-origin.txt) {
-            foreach ($line in Get-Content guard-build-origin.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
+          if (Test-Path guard-build-origin-darling.txt) {
+            foreach ($line in Get-Content guard-build-origin-darling.txt) { if ($line -match '^(\w+)=(.*)$') { $origin[$Matches[1]] = $Matches[2] } }
           }
           if ($origin['workspace'] -ne $env:THIS_WORKSPACE -or $origin['sha'] -ne $env:THIS_SHA) {
             Write-Host "::error title=Build is for another workspace or commit::The fetched build says workspace '$($origin['workspace'])' at '$($origin['sha'])'; this job is at '$env:THIS_WORKSPACE' at '$env:THIS_SHA'."
@@ -1102,7 +1210,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1130,7 +1238,8 @@ jobs:
           PLAN_OUTCOME: ${{ needs.plan.outputs.outcome }}
           PLAN_BUILD: ${{ needs.plan.outputs.build }}
           PLAN_LEGS: ${{ needs.plan.outputs.legs }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          BUILD_DARLING_RESULT: ${{ needs.build-darling.result }}
+          BUILD_LITE_RESULT: ${{ needs.build-lite.result }}
           TEST_RESULT: ${{ needs.test.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
@@ -1161,7 +1270,8 @@ jobs:
           else
             want_build=skipped; [ "${PLAN_BUILD}" = "true" ] && want_build=success
             want_test=skipped;  [ "${PLAN_LEGS}" != "0" ] && want_test=success
-            [ "${BUILD_RESULT}" = "${want_build}" ] || { state=failure; failed="${failed} build (${BUILD_RESULT})"; }
+            [ "${BUILD_DARLING_RESULT}" = "${want_build}" ] || { state=failure; failed="${failed} build-darling (${BUILD_DARLING_RESULT})"; }
+            [ "${BUILD_LITE_RESULT}" = "${want_build}" ] || { state=failure; failed="${failed} build-lite (${BUILD_LITE_RESULT})"; }
             [ "${TEST_RESULT}" = "${want_test}" ]   || { state=failure; failed="${failed} test (${TEST_RESULT})"; }
             want_pg=skipped;    [ "${PLAN_PG_OLD}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pg=success
             [ "${PG_OLD_RESULT}" = "${want_pg}" ]   || { state=failure; failed="${failed} pg-old-targets (${PG_OLD_RESULT})"; }
