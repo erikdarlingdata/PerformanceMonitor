@@ -375,7 +375,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            primary stay in the window, so the read skips those databases. */
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -431,7 +431,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
         while (await reader.ReadAsync(context.CancellationToken))
@@ -455,21 +455,30 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? ReplicaRole);
 
     /// <summary>
-    /// The statement's database predicate for its <c>/*DB*/</c> marker, adding the names to <paramref name="cmd"/> as parameters (#9353).
+    /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string constants
+    /// (<see cref="SqlStringConstant"/>). A constant, not a parameter (#9994): with the names bound as parameters, a batch does not read
+    /// exactly its own databases' rows for every name the store holds. The names are collected text, so the callers write the
+    /// predicate after every other rewrite of the statement's text: <see cref="ArchiveReadPlan.Apply"/> replaces view names wherever they
+    /// appear, inside a constant too.
     /// No databases: no predicate, every database. A NULL database_name cannot reach the Query Store table (its column is NOT NULL), and a
     /// row with one would not reach a result anyway, because the statements pair a plan with the best plan of the same database
     /// (<c>b.database_name = l.database_name</c>), which a NULL never matches. So the rows never depend on how many databases the store has.
     /// </summary>
-    internal static string DatabaseFilter(DuckDBCommand cmd, IReadOnlyList<string>? databases)
+    internal static string DatabaseFilter(IReadOnlyList<string>? databases)
     {
         if (databases is null) return "";
-        var markers = new List<string>();
-        foreach (var database in databases)
-        {
-            cmd.Parameters.Add(new DuckDBParameter { Value = database });
-            markers.Add("$" + cmd.Parameters.Count);
-        }
-        return $"AND database_name IN ({string.Join(", ", markers)})";
+        return $"AND database_name IN ({string.Join(", ", databases.Select(SqlStringConstant))})";
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> as a DuckDB string constant: between single quotes, each single quote doubled. Every other character
+    /// stands for itself there, a backslash included. A NUL is written as <c>chr(0)</c> joined to the quoted parts with <c>||</c>, because
+    /// the statement's text reaches DuckDB as a NUL-terminated string, where a NUL would end the text inside the quotes.
+    /// </summary>
+    internal static string SqlStringConstant(string value)
+    {
+        var parts = value.Split('\0').Select(p => "'" + p.Replace("'", "''", StringComparison.Ordinal) + "'").ToList();
+        return parts.Count == 1 ? parts[0] : "(" + string.Join(" || chr(0) || ", parts) + ")";
     }
 
     /// <summary>A database of the plan regression window and the rows it holds there, the measure of how long its read takes.</summary>
@@ -479,6 +488,15 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// The longest hold of the store's read lock one batch of databases aims for (#9353): a fifth of the 5 s the housekeeping writers wait.
     /// </summary>
     internal static readonly TimeSpan PlanRegressionHoldTarget = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The longest hold of the store's read lock one batch of databases aims for in a compare's two-window read (#9994). Longer than
+    /// <see cref="PlanRegressionHoldTarget"/>, because each batch is a statement of its own and the compare's first call waits for all of
+    /// them. Three seconds, because a budgeted writer that arrives during a batch still gets in: its park tail is 1.25 times the
+    /// longest recent read hold, and a hold counts toward the tail only up to 0.8 of the writer's budget (#9196), 4 s of the 5 s the
+    /// housekeeping writers wait. So a hold up to 3.2 s is outwaited in full.
+    /// </summary>
+    internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromSeconds(3);
 
     /// <summary>
     /// How many rows the next batch may read: the rows the last batch read, scaled by how far its hold was from <paramref name="target"/>.
@@ -713,7 +731,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so
     /// the two fact passes that follow (a compare's baseline and comparison) are answered from the keep and the archive is read once, not
-    /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>).
+    /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>). The scan
+    /// reads the databases in batches, each under a hold of its own that aims for <see cref="PlanRegressionComparePairHoldTarget"/>.
     /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
     /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
     /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
@@ -740,8 +759,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, first, plan,
-                (connection, databases, source) => ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source),
-                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, both,
+                (connection, databases, source) =>
+                {
+                    InPlanRegressionComparePairHoldForTests?.Invoke();
+                    return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source);
+                },
+                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
                 [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)]);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
