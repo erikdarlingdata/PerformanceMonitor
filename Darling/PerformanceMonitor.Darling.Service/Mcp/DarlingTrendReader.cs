@@ -1752,10 +1752,10 @@ internal static class DarlingTrendReader
            raised to the rollup's hour on the hourly tier), and the default of one minute leaves each collection, or each
            rollup hour, its own point. */
         var items = tier == RetentionTier.Raw
-            ? await ReadQueryHistoryAsync(postgres, QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, cancellationToken)
+            ? await ReadQueryHistoryAsync(postgres, QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan: true, cancellationToken)
             : rawTailFromUtc is null
-                ? await ReadQueryHistoryAsync(postgres, QueryHistoryHourlySqlFor(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, cancellationToken)
-                : await ReadQueryHistoryAsync(postgres, DurationTrendRouting.BuildQueryHistoryHourlyWithRawTailSql(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, cancellationToken);
+                ? await ReadQueryHistoryAsync(postgres, QueryHistoryHourlySqlFor(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan: false, cancellationToken)
+                : await ReadQueryHistoryAsync(postgres, DurationTrendRouting.BuildQueryHistoryHourlyWithRawTailSql(hourlySource), serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, bitmapPlan: false, cancellationToken);
 
         /* #7416 item 21: the aged-out reason only when the start is older than what the answering tier keeps. The coverage
            begins at the first collection the store held (#8063), not at the first bucket's stamp, which is clamped to the
@@ -1773,12 +1773,73 @@ internal static class DarlingTrendReader
             DurationTrendRouting.TierKeepsDays(tier, hourlyAvailable));
     }
 
-    private static async Task<List<QueryHistoryPoint>> ReadQueryHistoryAsync(
+    /* #10008: the raw read of one query_hash runs with the plain index scan off, so each uncompressed chunk reads through a
+       Bitmap Heap Scan on idx_query_stats_server_hash_time. The planner estimates a few dozen rows a chunk for one hash where
+       a busy statement keeps many plan cache rows in every collection, so it costs an Index Scan cheapest and fetches the
+       heap one random page a row. A collection writes all of a server's rows together, so one hash's rows lie a page or so
+       apart all over the chunk. The bitmap plan reads the same pages in block order, with read-ahead, for the
+       same rows. SET LOCAL lasts to the end of the transaction, and that transaction holds this one SELECT, so no other
+       statement on the pooled connection inherits it. A compressed chunk keeps its seek on the compressed table's segmentby
+       index (as a bitmap scan of that index). The setting turns index-only scans off too, and the read has none to lose:
+       it reads columns the index does not hold. */
+    internal const string QueryHistoryRawScanSettingSql = "SET LOCAL enable_indexscan = off";
+
+    /// <summary>
+    /// #10008: <c>EXPLAIN (FORMAT JSON)</c> of the raw-tier query-history read as <see cref="GetQueryHistoryAsync"/> runs
+    /// it, in the same transaction under the same setting, for the live plan pin. <paramref name="bitmapPlan"/> false
+    /// explains the same text under the store's own settings, the plan the read would get without
+    /// <see cref="QueryHistoryRawScanSettingSql"/>. Returns the plan document's text.
+    /// </summary>
+    internal static async Task<string> ExplainRawQueryHistoryAsync(
+        NpgsqlDataSource postgres, int serverId, string databaseName, string queryHash,
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, bool bitmapPlan = true, CancellationToken cancellationToken = default)
+    {
+        var plan = string.Empty;
+        await RunQueryHistoryCommandAsync(
+            postgres, "EXPLAIN (FORMAT JSON) " + QueryHistorySql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, null, bitmapPlan,
+            async (reader, ct) =>
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    plan += reader.GetString(0);
+                }
+            },
+            cancellationToken);
+        return plan;
+    }
+
+    /// <summary>
+    /// #10008: the query-history read with the plan choice explicit, so the live oracle reads the same text with and
+    /// without <see cref="QueryHistoryRawScanSettingSql"/>. <see cref="GetQueryHistoryAsync"/> passes
+    /// <paramref name="bitmapPlan"/> true on the raw tier only.
+    /// </summary>
+    internal static async Task<List<QueryHistoryPoint>> ReadQueryHistoryAsync(
         NpgsqlDataSource postgres, string sql, int serverId, string databaseName, string queryHash,
-        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, CancellationToken cancellationToken)
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, bool bitmapPlan, CancellationToken cancellationToken)
     {
         var items = new List<QueryHistoryPoint>();
-        await using var command = postgres.CreateCommand(sql);
+        await RunQueryHistoryCommandAsync(
+            postgres, sql, serverId, databaseName, queryHash, startUtc, endUtc, bucketMinutes, rawTailFromUtc, bitmapPlan,
+            (reader, ct) => MapQueryHistoryAsync(reader, items, ct),
+            cancellationToken);
+        return items;
+    }
+
+    private static async Task RunQueryHistoryCommandAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, string databaseName, string queryHash,
+        DateTime startUtc, DateTime endUtc, int bucketMinutes, DateTime? rawTailFromUtc, bool bitmapPlan,
+        Func<NpgsqlDataReader, CancellationToken, Task> read, CancellationToken cancellationToken)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = bitmapPlan ? await connection.BeginTransactionAsync(cancellationToken) : null;
+        if (transaction is not null)
+        {
+            await using var setting = new NpgsqlCommand(QueryHistoryRawScanSettingSql, connection, transaction);
+            setting.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            await setting.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddText(command, databaseName);
@@ -1791,7 +1852,19 @@ internal static class DarlingTrendReader
             DarlingMcpReadParameters.AddTimestamp(command, rawTailFrom);
         }
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            await read(reader, cancellationToken);
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+    }
+
+    private static async Task MapQueryHistoryAsync(NpgsqlDataReader reader, List<QueryHistoryPoint> items, CancellationToken cancellationToken)
+    {
         while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(new QueryHistoryPoint(
@@ -1811,8 +1884,6 @@ internal static class DarlingTrendReader
                 reader.IsDBNull(13) ? null : reader.GetDateTime(13),
                 reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetValue(14))));
         }
-
-        return items;
     }
 
     /* ─────────── "which nothing is this?" probes for the three windowed trends ─────────── */
