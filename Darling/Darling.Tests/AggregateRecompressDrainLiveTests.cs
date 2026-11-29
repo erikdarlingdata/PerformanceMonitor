@@ -327,7 +327,7 @@ public sealed class AggregateRecompressDrainLiveTests
     /// <summary>
     /// The decompress succeeds and another connection then holds the chunk through every compress try (the hook runs between the halves): the chunk is
     /// left uncompressed with every row, for the compression policy. It is not a lost rewrite (no probe or decompress lock was lost, and the chunk is
-    /// no candidate once it is uncompressed), so no run gives it up, and once the lock is gone the policy's own compress puts it in the hypertable's order.
+    /// no candidate once it is uncompressed), so no run gives it up, and once the lock is gone the next start compresses it in the hypertable's order (#10046).
     /// </summary>
     [Fact]
     public async Task AChunkThatStaysBusyThroughTheCompressHalf_IsLeftUncompressed_WithEveryRow_AndIsNotGivenUpAsALostRewrite()
@@ -385,7 +385,7 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.Equal(rowsBefore, await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct));
             Assert.DoesNotContain((await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates, c => c.Chunk == held);
 
-            /* Past the limit of lost rewrites: more runs than the limit, and none gives the chunk up or touches it. */
+            /* Past the limit of lost rewrites: more runs than the limit, none gives the chunk up or decompresses it again, and the first compresses it (#10046). */
             await ExecAsync(holder, "ROLLBACK", ct);
             for (var run = 0; run < TimescaleSupport.PerfmonRegroupLostRewriteLimit; run++)
             {
@@ -398,7 +398,7 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
             Assert.DoesNotContain(logger.Lines, line => line.Contains("lost its rewrite", StringComparison.Ordinal));
 
-            /* The policy's own compress, with the lock gone, writes it in the hypertable's order. */
+            /* The policy's own compress finds nothing to do, and the chunk is in the hypertable's order. */
             await ExecAsync(connection, $"SELECT compress_chunk('{held}'::regclass, if_not_compressed => true)", ct);
             Assert.Equal(await HypertableSettingsAsync(connection, View, ct), (await ChunkSettingsAsync(connection, View, ct)).Single(c => c.Chunk == held).Settings);
             Assert.Equal(rowsBefore, await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct));
@@ -409,6 +409,225 @@ public sealed class AggregateRecompressDrainLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    /* ---------------- chunks left uncompressed by the compress half (#10046) ---------------- */
+
+    private const string LeftUncompressedLine = "was left uncompressed by an earlier re-group and is compressed again now";
+
+    /// <summary>
+    /// A chunk the compress half left uncompressed (the hook holds it from the end of its decompress) is compressed by the next start once the lock is
+    /// gone, in the hypertable's order, without waiting for the compression policy and without a second decompress: the hook, which runs after every
+    /// decompress that committed, has run once per chunk of the first start and never again. The compressed chunk is no rewrite, so the start's
+    /// <c>Done</c> stays 0, and a start after that has nothing to compress.
+    /// </summary>
+    [Fact]
+    public async Task AChunkTheCompressHalfLeftUncompressed_IsCompressedAtTheNextStart_WithNoSecondDecompress()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var before = await ChunkSettingsAsync(connection, View, ct);
+            var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
+            var rowsBefore = await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct);
+            await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            var logger = new CapturingTestLogger();
+            var decompressed = new List<string>();
+            var drain = NewHoldingDrain(scratch.ConnectionString, logger, holder, held, decompressed, ct);
+
+            var first = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(before.Count - 1, first.Done);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+            Assert.DoesNotContain(logger.Lines, line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+
+            await ExecAsync(holder, "ROLLBACK", ct);
+            var second = await drain.RunAggregatesDetailedAsync(ct);
+
+            /* Compressed in the hypertable's order with every row, by the drain and not by the policy, and no decompress ran for it a second time. */
+            Assert.Equal(0, second.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+            Assert.True(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(await HypertableSettingsAsync(connection, View, ct), (await ChunkSettingsAsync(connection, View, ct)).Single(c => c.Chunk == held).Settings);
+            Assert.Equal(rowsBefore, await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.Equal(1, decompressed.Count(chunk => chunk == held));
+            Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+
+            /* Nothing is left uncompressed now, so the next start says nothing more. */
+            var linesBefore = logger.Lines.Count;
+            var third = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, third.Done);
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+            Assert.Equal(before.Count, decompressed.Count);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A chunk still held at the next start stays uncompressed: the extra try is busy, the start still ends as a start with nothing left (not on the
+    /// failure limit, not skipped, not given up as a lost rewrite), and it logs no Warning of its own and no second decompress runs. The start after
+    /// the lock is gone compresses it.
+    /// </summary>
+    [Fact]
+    public async Task AChunkStillHeldAtTheNextStart_StaysUncompressed_IsNotAFailure_AndIsCompressedAtTheStartAfter()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var before = await ChunkSettingsAsync(connection, View, ct);
+            var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
+            var rowsBefore = await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct);
+            await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            var logger = new CapturingTestLogger();
+            var decompressed = new List<string>();
+            var drain = NewHoldingDrain(scratch.ConnectionString, logger, holder, held, decompressed, ct);
+
+            await drain.RunAggregatesDetailedAsync(ct);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            var linesBefore = logger.Lines.Count;
+
+            /* The second start, with the chunk still held. */
+            var second = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, second.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.StartsWith("Warning:", StringComparison.Ordinal) || line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+            Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("lost its rewrite", StringComparison.Ordinal));
+
+            /* The third start, with the lock gone. */
+            await ExecAsync(holder, "ROLLBACK", ct);
+            var third = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, third.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, third.End);
+            Assert.True(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(await HypertableSettingsAsync(connection, View, ct), (await ChunkSettingsAsync(connection, View, ct)).Single(c => c.Chunk == held).Settings);
+            Assert.Equal(rowsBefore, await ScalarAsync(connection, $"SELECT count(*) FROM {held}", ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// An uncompressed chunk the compression policy would not compress yet is not touched, and "yet" is the policy's own <c>compress_after</c>, read from
+    /// its job: the policy's value is raised past the chunk's age (the chunk is "too new"), the drain starts and leaves it, the original value is put
+    /// back, and the next start compresses it.
+    /// </summary>
+    [Fact]
+    public async Task AnUncompressedChunkNewerThanThePoliciesCompressAfter_IsNotTouched_UntilItIsOldEnough()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var before = await ChunkSettingsAsync(connection, View, ct);
+            var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
+            await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            var logger = new CapturingTestLogger();
+            var decompressed = new List<string>();
+            var drain = NewHoldingDrain(scratch.ConnectionString, logger, holder, held, decompressed, ct);
+
+            await drain.RunAggregatesDetailedAsync(ct);
+            await ExecAsync(holder, "ROLLBACK", ct);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+
+            var policy = $"proc_name = 'policy_compression' AND hypertable_schema = 'collect' AND hypertable_name = '{View}'";
+            var jobId = Convert.ToInt64(await ScalarAsync(connection, $"SELECT job_id FROM timescaledb_information.jobs WHERE {policy}", ct), System.Globalization.CultureInfo.InvariantCulture);
+            var original = (string)(await ScalarAsync(connection, $"SELECT config->>'compress_after' FROM timescaledb_information.jobs WHERE {policy}", ct))!;
+            Assert.False(string.IsNullOrEmpty(original));
+
+            await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('3650 days'::text)))", ct);
+            var linesBefore = logger.Lines.Count;
+            var tooNew = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, tooNew.Done);
+            Assert.False(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal) || line.Contains("(compress)", StringComparison.Ordinal));
+
+            await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('{original}'::text)))", ct);
+            await drain.RunAggregatesDetailedAsync(ct);
+            Assert.True(await IsCompressedAsync(connection, held, ct));
+            Assert.Equal(before.Count, decompressed.Count);
+            Assert.Single(logger.Lines, line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
+    /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close
+    /// together, and neither is asserted on.</summary>
+    private static PerfmonRegroupDrain NewHoldingDrain(string connectionString, CapturingTestLogger logger, NpgsqlConnection holder, string held, List<string> decompressed, CancellationToken ct)
+        => new(
+            async token =>
+            {
+                var drainConnection = new NpgsqlConnection(connectionString);
+                await drainConnection.OpenAsync(token);
+                return drainConnection;
+            },
+            logger, TimescaleSupport.PerfmonRegroupReachDays, TimeSpan.Zero, (_, _) => Task.CompletedTask,
+            TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, null, null, "300ms", null,
+            async chunk =>
+            {
+                decompressed.Add(chunk);
+                if (chunk == held)
+                {
+                    await ExecAsync(holder, "BEGIN", ct);
+                    await ExecAsync(holder, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
+                }
+            },
+            TimeSpan.FromMilliseconds(50));
+
+    private static async Task<bool> IsCompressedAsync(NpgsqlConnection connection, string chunk, CancellationToken ct)
+        => (bool)(await ScalarAsync(connection,
+            $"SELECT is_compressed FROM timescaledb_information.chunks WHERE format('%I.%I', chunk_schema, chunk_name) = '{chunk.Replace("'", "''", StringComparison.Ordinal)}'", ct))!;
 
     private static PerfmonRegroupDrain NewDrain(string connectionString, CapturingTestLogger logger, int statementTimeoutSeconds, string? lockTimeoutOverride)
         => new(

@@ -15964,7 +15964,7 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
         int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
-        string table = PerfmonStatsTable, string? wanted = null)
+        string table = PerfmonStatsTable, string? wanted = null, bool warnWhenBusy = true)
     {
         wanted ??= PerfmonStatsChunkSegmentBy;
         try
@@ -16019,9 +16019,19 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
             throw;
         }
 
-        logger?.LogWarning(
-            "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
-            table, chunk, attempts, wanted);
+        if (warnWhenBusy)
+        {
+            logger?.LogWarning(
+                "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
+                table, chunk, attempts, wanted);
+        }
+        else
+        {
+            /* The extra try for a chunk an earlier re-group left uncompressed (#10046) runs at every start, so a chunk someone holds for hours would
+               be a Warning an hour. The re-group that left it already logged the Warning. */
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} is still busy, so it is left uncompressed for the next start (#10046)", table, chunk);
+        }
+
         return PerfmonRegroupChunkResult.LeftUncompressed;
     }
 
@@ -16214,6 +16224,126 @@ ORDER BY c.range_start DESC";
         }
 
         return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null, noPolicy);
+    }
+
+    /* ---------------- chunks a re-group left uncompressed (#10046) ---------------- */
+
+    /// <summary>The most chunks one start tries to compress again for a job: the read is one statement, the list is cut at newest first, and the rest
+    /// wait for the next start. A store with a backlog of old uncompressed chunks (a compression policy that was off) is the compression policy's
+    /// to work off, not a run of this drain.</summary>
+    internal const int LeftUncompressedSweepLimit = 16;
+
+    /// <summary>An uncompressed chunk of one of the drain's tables that its compression policy would compress by now (#10046): the chunk, the
+    /// table name the drain-level lines use, and the settings the compress writes, as the Warning of the compress half names them.</summary>
+    internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
+
+    /// <summary>
+    /// The uncompressed chunks of perfmon_stats inside the reach that the table's compression policy would compress by now, newest first
+    /// (#10046): $1 the reach in days, $2 the most chunks. One statement over <c>timescaledb_information.chunks</c> (one table's chunks) joined to
+    /// <c>timescaledb_information.jobs</c> (the table's one compression policy job, whose <c>compress_after</c> is read from its config, never
+    /// written here). A table with no scheduled compression policy job reads as no rows.
+    /// </summary>
+    private const string PerfmonLeftUncompressedSql = @"
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name)
+FROM timescaledb_information.chunks AS c
+JOIN timescaledb_information.jobs AS j
+  ON j.proc_name = 'policy_compression'
+ AND j.scheduled
+ AND j.hypertable_schema = c.hypertable_schema
+ AND j.hypertable_name::text = c.hypertable_name::text
+WHERE c.hypertable_schema = 'collect'
+AND   c.hypertable_name = 'perfmon_stats'
+AND   NOT c.is_compressed
+AND   c.range_end > now() - make_interval(days => $1)
+AND   c.range_end <= now() - (j.config->>'compress_after')::interval
+ORDER BY c.range_start DESC
+LIMIT $2";
+
+    /// <summary>
+    /// The same read for the aggregates whose compression order was changed (#10046): the materialization hypertables found as
+    /// <see cref="AggregateRecompressCandidatesSql"/> finds them (an <c>applied</c> history row), both policy jobs looked up by the aggregate's VIEW
+    /// name (trap #3610), the reach clamped by the retention <c>drop_after</c> less the margin as that read clamps it. $1 the reach in days, $2 the
+    /// clock (a <c>timestamptz</c> bind), $3 the retention margin in days, $4 the most chunks.
+    /// </summary>
+    private const string AggregateLeftUncompressedSql = @"
+WITH applied AS (
+    SELECT DISTINCT h.view_name
+    FROM collect.aggregate_compression_order_history AS h
+    WHERE h.outcome = 'applied'
+),
+mat AS (
+    SELECT a.view_name,
+           ca.materialization_hypertable_schema AS mat_schema,
+           ca.materialization_hypertable_name AS mat_name
+    FROM applied AS a
+    JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = a.view_name
+)
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name), m.view_name
+FROM mat AS m
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = m.mat_schema AND c.hypertable_name = m.mat_name
+JOIN timescaledb_information.jobs AS cj
+  ON cj.proc_name = 'policy_compression'
+ AND cj.scheduled
+ AND cj.hypertable_schema = 'collect'
+ AND cj.hypertable_name::text = m.view_name::text
+LEFT JOIN LATERAL (
+    SELECT (j.config->>'drop_after')::interval AS drop_after
+    FROM timescaledb_information.jobs AS j
+    WHERE j.proc_name = 'policy_retention'
+    AND   j.hypertable_schema = 'collect'
+    AND   j.hypertable_name::text = m.view_name::text
+    LIMIT 1
+) AS r ON true
+WHERE NOT c.is_compressed
+AND   c.range_end > $2::timestamptz - LEAST(make_interval(days => $1), r.drop_after - make_interval(days => $3))
+AND   c.range_end <= $2::timestamptz - (cj.config->>'compress_after')::interval
+ORDER BY c.range_start DESC
+LIMIT $4";
+
+    /// <summary>
+    /// The chunks a re-group decompressed and did not compress again, read from the catalog (#10046): for the perfmon job
+    /// (<paramref name="aggregates"/> false) or the aggregate job, one statement through <see cref="JobCatalogReadTimeoutSeconds"/>. It reads the
+    /// chunk, job and continuous aggregate catalogs (and, for aggregates, the order history table), so a chunk left over from an earlier process is found
+    /// as well as one left by this run. Returns an empty list when the
+    /// read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
+    /// </summary>
+    internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
+        NpgsqlConnection connection, ILogger? logger, bool aggregates, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var found = new List<LeftUncompressedChunk>();
+        try
+        {
+            using var read = new NpgsqlCommand(aggregates ? AggregateLeftUncompressedSql : PerfmonLeftUncompressedSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            read.Parameters.AddWithValue(reachDays);
+            if (aggregates)
+            {
+                read.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+                read.Parameters.AddWithValue(AggregateRecompressRetentionMarginDays);
+            }
+
+            read.Parameters.AddWithValue(LeftUncompressedSweepLimit);
+            await using var chunks = await read.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                found.Add(aggregates
+                    ? new LeftUncompressedChunk(chunks.GetString(0), chunks.GetString(1), "the hypertable's compression settings")
+                    : new LeftUncompressedChunk(chunks.GetString(0), PerfmonStatsTable, PerfmonStatsChunkSegmentBy));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("TimescaleDB: could not read the {Job} chunks left uncompressed (#10046): {Message}", aggregates ? "aggregate" : "perfmon_stats", ex.Message);
+            return new List<LeftUncompressedChunk>();
+        }
+
+        return found;
     }
 
     /* ---------------- compression-job self-heal (#1581) ---------------- */

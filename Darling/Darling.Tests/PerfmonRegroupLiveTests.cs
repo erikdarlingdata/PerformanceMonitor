@@ -385,6 +385,126 @@ public sealed class PerfmonRegroupLiveTests
         TimescaleSupport.BusyStreaks.Reset();
     }
 
+    /* ---------------- chunks left uncompressed by the compress half (#10046) ---------------- */
+
+    private const string LeftUncompressedLine = "was left uncompressed by an earlier re-group and is compressed again now";
+
+    /// <summary>
+    /// A perfmon_stats chunk the compress half left uncompressed (the hook holds it from the end of its decompress) is compressed by the next start once
+    /// the lock is gone, with the new grouping and every row, by the drain and not by the compression policy, and without a second decompress: the hook,
+    /// which runs after every decompress that committed, has run once per re-grouped chunk and never again.
+    /// </summary>
+    [Fact]
+    public async Task APerfmonChunkTheCompressHalfLeftUncompressed_IsCompressedAtTheNextStart_WithNoSecondDecompress()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        Assert.Equal("server_id, counter_name", await HypertableSegmentByAsync(connection, ct));
+        TimescaleSupport.BusyStreaks.Reset();
+
+        var held = ChunkOfDay(await ReadChunksAsync(connection, ct), 3);
+        var fingerprint = await FingerprintAsync(connection, ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        var logger = new CapturingTestLogger();
+        var decompressed = new List<string>();
+        var drain = NewHoldingDrain(scratch.ConnectionString, logger, holder, held.Name, decompressed, ct);
+
+        var first = await RunDetailedBoundedAsync(drain, 120, ct);
+        Assert.Equal(4, first.Done);
+        Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name).IsCompressed);
+        Assert.Equal(5, decompressed.Count);
+        Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+        Assert.DoesNotContain(logger.Lines, line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+
+        await ExecAsync(holder, "ROLLBACK", ct);
+        var second = await RunDetailedBoundedAsync(drain, 120, ct);
+
+        Assert.Equal(0, second.Done);
+        Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+        var after = (await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name);
+        Assert.True(after.IsCompressed);
+        Assert.Equal(WantedChunkSegmentBy, after.SegmentBy);
+        Assert.Equal(fingerprint, await FingerprintAsync(connection, ct));
+        Assert.Equal(5, decompressed.Count);
+        Assert.Equal(1, decompressed.Count(chunk => chunk == held.Name));
+        Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held.Name, StringComparison.Ordinal));
+        Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+
+        var linesBefore = logger.Lines.Count;
+        Assert.Equal(0, (await RunDetailedBoundedAsync(drain, 120, ct)).Done);
+        Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+        Assert.Equal(5, decompressed.Count);
+        TimescaleSupport.BusyStreaks.Reset();
+    }
+
+    /// <summary>
+    /// A perfmon_stats chunk still held at the next start stays uncompressed with no Warning and no failure, and no second decompress. Once the lock is
+    /// gone, a chunk the policy would not compress yet is not touched, with "yet" being the policy's own <c>compress_after</c> read from its job (it
+    /// is raised past the chunk's age, then put back), and the start after that compresses it.
+    /// </summary>
+    [Fact]
+    public async Task APerfmonChunkStillHeldAtTheNextStart_StaysUncompressed_AndOneTooNewForThePolicyIsNotTouched()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        TimescaleSupport.BusyStreaks.Reset();
+
+        var held = ChunkOfDay(await ReadChunksAsync(connection, ct), 3);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        var logger = new CapturingTestLogger();
+        var decompressed = new List<string>();
+        var drain = NewHoldingDrain(scratch.ConnectionString, logger, holder, held.Name, decompressed, ct);
+
+        await RunDetailedBoundedAsync(drain, 120, ct);
+        Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name).IsCompressed);
+        var linesBefore = logger.Lines.Count;
+
+        /* Still held at the second start. */
+        var second = await RunDetailedBoundedAsync(drain, 120, ct);
+        Assert.Equal(0, second.Done);
+        Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+        Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name).IsCompressed);
+        Assert.Equal(5, decompressed.Count);
+        Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.StartsWith("Warning:", StringComparison.Ordinal) || line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+        Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+
+        /* Free, but too new for the policy. */
+        await ExecAsync(holder, "ROLLBACK", ct);
+        var policy = "proc_name = 'policy_compression' AND hypertable_schema = 'collect' AND hypertable_name = 'perfmon_stats'";
+        var jobId = await ScalarAsync<long>(connection, $"SELECT job_id FROM timescaledb_information.jobs WHERE {policy}", ct);
+        var original = await ScalarAsync<string>(connection, $"SELECT config->>'compress_after' FROM timescaledb_information.jobs WHERE {policy}", ct);
+        Assert.False(string.IsNullOrEmpty(original));
+        await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('3650 days'::text)))", ct);
+        linesBefore = logger.Lines.Count;
+        Assert.Equal(0, (await RunDetailedBoundedAsync(drain, 120, ct)).Done);
+        Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name).IsCompressed);
+        Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal) || line.Contains("(compress)", StringComparison.Ordinal));
+
+        /* Old enough again: compressed at the next start. */
+        await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('{original}'::text)))", ct);
+        Assert.Equal(0, (await RunDetailedBoundedAsync(drain, 120, ct)).Done);
+        var after = (await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name);
+        Assert.True(after.IsCompressed);
+        Assert.Equal(WantedChunkSegmentBy, after.SegmentBy);
+        Assert.Equal(5, decompressed.Count);
+        Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held.Name, StringComparison.Ordinal));
+        TimescaleSupport.BusyStreaks.Reset();
+    }
+
     /// <summary>
     /// The plan shape the whole change is for (#5574): a one-counter read over a chunk filters the COMPRESSED chunk on the
     /// segment columns, <c>server_id</c> and <c>counter_name</c>, once it is re-grouped. Over the same chunk before the
@@ -857,6 +977,30 @@ public sealed class PerfmonRegroupLiveTests
                 return Task.CompletedTask;
             },
             statementTimeoutSeconds, readCandidates, lostWorkThreshold, lockTimeoutOverride);
+
+    /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
+    /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close
+    /// together, and neither is asserted on.</summary>
+    private static PerfmonRegroupDrain NewHoldingDrain(
+        string connectionString, CapturingTestLogger logger, NpgsqlConnection holder, string held, List<string> decompressed, CancellationToken ct) =>
+        new(async token =>
+            {
+                var connection = new NpgsqlConnection(connectionString);
+                await connection.OpenAsync(token);
+                return connection;
+            },
+            logger, 30, TimeSpan.Zero, (pause, token) => Task.CompletedTask,
+            TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, null, null, "300ms", null,
+            async chunk =>
+            {
+                decompressed.Add(chunk);
+                if (chunk == held)
+                {
+                    await ExecAsync(holder, "BEGIN", ct);
+                    await ExecAsync(holder, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
+                }
+            },
+            TimeSpan.FromMilliseconds(50));
 
     /// <summary>A candidates read that always answers with <paramref name="read"/> (a catalog the product's query cannot be made
     /// to produce on a real store: a chunk that stays a candidate, a failed read, a chunk that is already gone).</summary>

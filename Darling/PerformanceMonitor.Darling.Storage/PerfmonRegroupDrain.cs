@@ -76,6 +76,14 @@ internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroup
 /// than the cap, or a cancel), which would be cancelled again every hour (the log line says which and how long it ran); and that a failed
 /// catalog read has been reported once at Warning.</para>
 ///
+/// <para><b>Chunks it left uncompressed (#10046).</b> A chunk whose compress half found its lock busy on every try is left uncompressed for the
+/// compression policy, which compresses the daily aggregates once a day. At the start of each job's run (a closed gate skips it, and a converged
+/// store still gets it), and between chunks for the chunks the run itself left, the drain tries the compress half once more for each uncompressed chunk of
+/// the job's tables that is inside the job's reach and old enough that the table's compression policy would compress it (<c>compress_after</c> is
+/// read from the policy job). The chunks come from one catalog read per job per start (<see cref="TimescaleSupport.ReadLeftUncompressedChunksAsync"/>), so a chunk
+/// left by an earlier process or by a cancelled compress half is covered. A chunk still busy waits for the next start, counts toward neither
+/// the failure limit nor the lost-rewrite limit, and does not stop the run.</para>
+///
 /// <para>Gated exactly as the first version was: <see cref="TimescaleSupport.PerfmonRegroupBlockedReason"/> is asked
 /// before every chunk (the hypertable must already carry the new grouping, TimescaleDB must be able to change settings
 /// with compressed chunks, and the per-chunk settings view must exist), and the caller starts it only on a store with
@@ -136,10 +144,10 @@ public sealed class PerfmonRegroupDrain
         _lockTimeoutOverride = lockTimeoutOverride;
         _activeLabel = "perfmon_stats";
         _perfmonJob = new Job(
-            "perfmon_stats", TimescaleSupport.PerfmonStatsSegmentBy,
+            "perfmon_stats", TimescaleSupport.PerfmonStatsSegmentBy, false,
             EffectiveReachDaysAsync, readCandidates ?? TimescaleSupport.ReadPerfmonRegroupCandidatesAsync);
         _aggregateJob = new Job(
-            "aggregate", "the hypertable's compression settings",
+            "aggregate", "the hypertable's compression settings", true,
             (_, _) => Task.FromResult(TimescaleSupport.AggregateRecompressReachDays), readAggregateCandidates ?? TimescaleSupport.ReadAggregateRecompressCandidatesAsync);
         _lostWorkThreshold = lostWorkThreshold ?? DefaultLostWorkThreshold;
         _openConnection = openConnection ?? throw new ArgumentNullException(nameof(openConnection));
@@ -250,11 +258,27 @@ public sealed class PerfmonRegroupDrain
         var left = 0;
         var end = PerfmonRegroupRunEnd.NothingLeft;
         var started = false;
+        var swept = false;
+        var leftThisRun = new List<TimescaleSupport.LeftUncompressedChunk>();
 
         while (true)
         {
             var read = await job.ReadCandidates(connection, _logger, reach, cancellationToken);
             LogLeftOutAggregates(job, read);
+            if (!swept && read.Status == TimescaleSupport.PerfmonRegroupReadStatus.Candidates)
+            {
+                /* #10046: the chunks an earlier re-group left uncompressed get one more try per start, before any rewrite and also when no chunk has
+                   the old grouping any more. A closed gate (the hypertable not yet on the wanted settings) skips it: a compress now would write the
+                   old settings again. */
+                swept = true;
+                var compressedFor = await CompressLeftUncompressedAsync(
+                    connection, await TimescaleSupport.ReadLeftUncompressedChunksAsync(connection, _logger, job.Aggregates, reach, cancellationToken), cancellationToken);
+                if (compressedFor > TimeSpan.Zero)
+                {
+                    owedPause = Max(owedPause, Max(compressedFor, _minPause));
+                }
+            }
+
             var next = Next(job, read, skipped, out end, out left);
             if (next is null)
             {
@@ -272,6 +296,18 @@ public sealed class PerfmonRegroupDrain
                 if (next is null)
                 {
                     break;
+                }
+            }
+
+            if (leftThisRun.Count > 0)
+            {
+                /* #10046: between chunks, the chunks this run left uncompressed get their one more try, after the pause that has just passed. */
+                var retry = leftThisRun.ToArray();
+                leftThisRun.Clear();
+                var compressedFor = await CompressLeftUncompressedAsync(connection, retry, cancellationToken);
+                if (compressedFor > TimeSpan.Zero)
+                {
+                    await _delay(Max(compressedFor, _minPause), cancellationToken);
                 }
             }
 
@@ -322,9 +358,10 @@ public sealed class PerfmonRegroupDrain
                     break;
 
                 case TimescaleSupport.PerfmonRegroupChunkResult.LeftUncompressed:
-                    /* The chunk is now the compression policy's (no longer a candidate: it is not compressed). The store
-                       just did a whole rewrite, and it counts toward the limit. */
+                    /* The chunk is no longer a candidate (it is not compressed). It gets one more try between chunks (#10046) and one at every
+                       start while the compression policy has not compressed it. The store just did a whole rewrite, and it counts toward the limit. */
                     failuresInARow++;
+                    leftThisRun.Add(new TimescaleSupport.LeftUncompressedChunk(chunk, next.Value.Table, next.Value.Wanted ?? TimescaleSupport.PerfmonStatsChunkSegmentBy));
                     break;
 
                 case TimescaleSupport.PerfmonRegroupChunkResult.Gone:
@@ -393,6 +430,34 @@ public sealed class PerfmonRegroupDrain
         }
 
         return (new PerfmonRegroupRunResult(done, end), owedPause);
+    }
+
+    /// <summary>
+    /// One more try of the compress half for each of <paramref name="chunks"/> (#10046), in the order given: <c>compress_chunk</c> with
+    /// <c>if_not_compressed</c>, one attempt, behind the same lock timeout as every other statement of the drain. A chunk compressed gets one
+    /// Information line, and a chunk still busy stays uncompressed for the next start with no Warning of its own and counts toward neither the failure
+    /// limit nor the lost-rewrite limit, which only a rewrite does. Returns the time the compressions took, so the caller can owe the store the pause
+    /// that work earns. A cancellation propagates.
+    /// </summary>
+    private async Task<TimeSpan> CompressLeftUncompressedAsync(
+        NpgsqlConnection connection, IReadOnlyList<TimescaleSupport.LeftUncompressedChunk> chunks, CancellationToken cancellationToken)
+    {
+        var spent = TimeSpan.Zero;
+        foreach (var item in chunks)
+        {
+            var clock = Stopwatch.StartNew();
+            var result = await TimescaleSupport.CompressRegroupedChunkAsync(
+                connection, _logger, item.Chunk, 1, TimeSpan.Zero, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, item.Table, item.Wanted, warnWhenBusy: false);
+            if (result == TimescaleSupport.PerfmonRegroupChunkResult.Regrouped)
+            {
+                spent += clock.Elapsed;
+                _logger?.LogInformation(
+                    "TimescaleDB: {Table} chunk {Chunk} was left uncompressed by an earlier re-group and is compressed again now with '{New}' in {ElapsedMs} ms, without waiting for the compression policy (#10046)",
+                    item.Table, item.Chunk, item.Wanted, clock.ElapsedMilliseconds);
+            }
+        }
+
+        return spent;
     }
 
     /// <summary>An aggregate left out of the drain because it has no compression policy job gets one Information line per process (#10007).</summary>
@@ -493,12 +558,13 @@ public sealed class PerfmonRegroupDrain
     private sealed class Job
     {
         public Job(
-            string label, string wanted,
+            string label, string wanted, bool aggregates,
             Func<NpgsqlConnection, CancellationToken, Task<int>> resolveReach,
             Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>> readCandidates)
         {
             Label = label;
             Wanted = wanted;
+            Aggregates = aggregates;
             ResolveReachAsync = resolveReach;
             ReadCandidates = readCandidates;
         }
@@ -506,6 +572,9 @@ public sealed class PerfmonRegroupDrain
         public string Label { get; }
 
         public string Wanted { get; }
+
+        /// <summary>Whether this is the aggregate job, which decides which catalog read finds its chunks left uncompressed (#10046).</summary>
+        public bool Aggregates { get; }
 
         public Func<NpgsqlConnection, CancellationToken, Task<int>> ResolveReachAsync { get; }
 
