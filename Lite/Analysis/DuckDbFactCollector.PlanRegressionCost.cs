@@ -457,8 +457,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string literals, quotes
     /// doubled. A literal, not a parameter (#9994): DuckDB pushes a literal predicate into the scans of the tables and Parquet files the
-    /// statement reads, where it drops the other databases' rows, and it pushes no parameter, so with a parameter every batch carried
-    /// every database's rows through the scans.
+    /// statement reads, where it drops the other databases' rows. It pushes no parameter, so a parameter would carry every database's
+    /// rows through the scans of every batch.
     /// No databases: no predicate, every database. A NULL database_name cannot reach the Query Store table (its column is NOT NULL), and a
     /// row with one would not reach a result anyway, because the statements pair a plan with the best plan of the same database
     /// (<c>b.database_name = l.database_name</c>), which a NULL never matches. So the rows never depend on how many databases the store has.
