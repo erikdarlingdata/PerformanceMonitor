@@ -82,7 +82,8 @@ internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroup
 /// the job's tables that is inside the job's reach and old enough that the table's compression policy would compress it (<c>compress_after</c> is
 /// read from the policy job). The chunks come from one catalog read per job per start (<see cref="TimescaleSupport.ReadLeftUncompressedChunksAsync"/>), so a chunk
 /// left by an earlier process or by a cancelled compress half is covered. A chunk still busy waits for the next start, counts toward neither
-/// the failure limit nor the lost-rewrite limit, and does not stop the run.</para>
+/// the failure limit nor the lost-rewrite limit, and does not stop the run. A chunk whose compression fails, or runs into the statement cap, is
+/// left to the compression policy while the process lives, as a decompress that was cancelled is.</para>
 ///
 /// <para>Gated exactly as the first version was: <see cref="TimescaleSupport.PerfmonRegroupBlockedReason"/> is asked
 /// before every chunk (the hypertable must already carry the new grouping, TimescaleDB must be able to change settings
@@ -108,6 +109,7 @@ public sealed class PerfmonRegroupDrain
     private readonly object _gate = new();
     private readonly HashSet<string> _regrouped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _gaveUp = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _extraTryFailed = new(StringComparer.Ordinal);
     private readonly Func<string, Task>? _afterDecompress;
     private readonly TimeSpan? _compressRetryDelay;
     private readonly Dictionary<string, int> _lostRewrites = new(StringComparer.Ordinal);
@@ -436,7 +438,7 @@ public sealed class PerfmonRegroupDrain
     /// One more try of the compress half for each of <paramref name="chunks"/> (#10046), in the order given: <c>compress_chunk</c> with
     /// <c>if_not_compressed</c>, one attempt, behind the same lock timeout as every other statement of the drain. A chunk compressed gets one
     /// Information line, and a chunk still busy stays uncompressed for the next start with no Warning of its own and counts toward neither the failure
-    /// limit nor the lost-rewrite limit, which only a rewrite does. Returns the time the compressions took, so the caller can owe the store the pause
+    /// limit nor the lost-rewrite limit, which only a rewrite does. A chunk whose compression failed or ran into its cap is not tried again while the process lives. Returns the time the compressions took, so the caller can owe the store the pause
     /// that work earns. A cancellation propagates.
     /// </summary>
     private async Task<TimeSpan> CompressLeftUncompressedAsync(
@@ -445,15 +447,28 @@ public sealed class PerfmonRegroupDrain
         var spent = TimeSpan.Zero;
         foreach (var item in chunks)
         {
+            if (_extraTryFailed.Contains(item.Chunk))
+            {
+                continue;
+            }
+
             var clock = Stopwatch.StartNew();
             var result = await TimescaleSupport.CompressRegroupedChunkAsync(
-                connection, _logger, item.Chunk, 1, TimeSpan.Zero, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, item.Table, item.Wanted, warnWhenBusy: false);
+                connection, _logger, item.Chunk, 1, TimeSpan.Zero, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, item.Table, item.Wanted, extraTry: true);
             if (result == TimescaleSupport.PerfmonRegroupChunkResult.Regrouped)
             {
                 spent += clock.Elapsed;
                 _logger?.LogInformation(
                     "TimescaleDB: {Table} chunk {Chunk} was left uncompressed by an earlier re-group and is compressed again now with '{New}' in {ElapsedMs} ms, without waiting for the compression policy (#10046)",
                     item.Table, item.Chunk, item.Wanted, clock.ElapsedMilliseconds);
+            }
+            else if (result == TimescaleSupport.PerfmonRegroupChunkResult.Failed)
+            {
+                /* A compression that failed, or ran into its cap, is not repeated at every start: a whole compression costs minutes. The statement's own Warning has said why. */
+                _extraTryFailed.Add(item.Chunk);
+                _logger?.LogInformation(
+                    "TimescaleDB: {Table} chunk {Chunk} could not be compressed again, so the drain does not try it again until the service restarts and the compression policy compresses it at its next run (#10046)",
+                    item.Table, item.Chunk);
             }
         }
 

@@ -15956,6 +15956,10 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// at its next run. <c>if_not_compressed</c> makes a policy run that got there first a success, not an error.
     /// A cancellation (the service stopping) leaves the chunk the same way, says so at Information, and propagates.
     ///
+    /// <para><b>The extra try (#10046).</b> <paramref name="extraTry"/> marks the call the drain makes for a chunk an earlier re-group left uncompressed
+    /// (one attempt). A chunk still busy then logs Debug instead of the Warning, since the re-group that left it has said so, and any other failure
+    /// returns <see cref="PerfmonRegroupChunkResult.Failed"/>, so the caller can leave the chunk alone instead of repeating a compression that failed.</para>
+    ///
     /// <para><b>Only a busy lock is retried</b> (55P03, behind that lock timeout): any other error, a statement that ran
     /// into its cap included, ends the tries at once, because a second try of a compression that just failed (or ran
     /// 30 minutes) is another whole compression. The busy tries are not fed to <see cref="BusyStreaks"/>: three tries inside
@@ -15964,7 +15968,7 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
         int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
-        string table = PerfmonStatsTable, string? wanted = null, bool warnWhenBusy = true)
+        string table = PerfmonStatsTable, string? wanted = null, bool extraTry = false)
     {
         wanted ??= PerfmonStatsChunkSegmentBy;
         try
@@ -16002,7 +16006,9 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                     logger?.LogInformation(
                         "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574, #10007: the drain only touches a table that has that policy)",
                         table, chunk, compressed, wanted);
-                    return PerfmonRegroupChunkResult.LeftUncompressed;
+
+                    /* The extra try (#10046) reports a compression that failed as Failed, so its caller does not repeat a compression that just failed or ran into its cap. */
+                    return extraTry ? PerfmonRegroupChunkResult.Failed : PerfmonRegroupChunkResult.LeftUncompressed;
                 }
 
                 if (attempt < attempts)
@@ -16019,7 +16025,7 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
             throw;
         }
 
-        if (warnWhenBusy)
+        if (!extraTry)
         {
             logger?.LogWarning(
                 "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",

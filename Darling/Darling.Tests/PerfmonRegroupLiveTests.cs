@@ -142,12 +142,12 @@ public sealed class PerfmonRegroupLiveTests
 
     /// <summary>
     /// A crash between the two halves (the decompress committed, the compress never ran) leaves a chunk that is
-    /// uncompressed, not broken (#5574). The drain does not see it (it is not compressed, so it is not a candidate) and
-    /// goes on with the others; the compression policy then compresses it with the hypertable's NEW grouping, with every
-    /// row intact. The settings change itself is the product's: the policy step run on the old store.
+    /// uncompressed, not broken (#5574). It is not a candidate (it is not compressed), so the drain re-groups the four others, and its
+    /// start compresses the crashed chunk with the hypertable's NEW grouping (#10046), with every row intact and no Warning. A start after
+    /// that, and the policy's next run, find nothing to do. The settings change itself is the product's: the policy step run on the old store.
     /// </summary>
     [Fact]
-    public async Task ACrashBetweenTheTwoHalves_LeavesAnUncompressedChunk_ThatThePolicyCompressesWithTheNewGrouping()
+    public async Task ACrashBetweenTheTwoHalves_LeavesAnUncompressedChunk_ThatTheNextDrainStartCompressesWithTheNewGrouping()
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
@@ -163,19 +163,21 @@ public sealed class PerfmonRegroupLiveTests
         var crashed = ChunkOfDay(await ReadChunksAsync(connection, ct), 3);
         await ExecAsync(connection, $"SELECT decompress_chunk('{crashed.Name}')", ct);
 
-        /* The drain goes on with the four others and leaves the crashed one alone. */
+        /* The drain re-groups the four others (the compressed chunk is not one of its rewrites) and compresses the crashed one at its start. */
         var logger = new CapturingTestLogger();
         Assert.Equal(4, await RunBoundedAsync(NewDrain(scratch.ConnectionString, logger, TimeSpan.Zero, new List<TimeSpan>()), 120, ct));
         Assert.Equal(0, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+        Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("was left uncompressed by an earlier re-group", StringComparison.Ordinal) && line.Contains(crashed.Name, StringComparison.Ordinal));
         var afterDrain = await ReadChunksAsync(connection, ct);
-        Assert.False(afterDrain.Single(chunk => chunk.Name == crashed.Name).IsCompressed);
-        Assert.All(afterDrain.Where(chunk => chunk.Name != crashed.Name && chunk.Start > RunStartUtc.AddDays(-30)), chunk => Assert.Equal(WantedChunkSegmentBy, chunk.SegmentBy));
-
-        /* The policy's next run compresses it with the hypertable's grouping. */
-        await RunPerfmonPolicyAsync(connection, ct);
-        var recompressed = (await ReadChunksAsync(connection, ct)).Single(chunk => chunk.Name == crashed.Name);
+        var recompressed = afterDrain.Single(chunk => chunk.Name == crashed.Name);
         Assert.True(recompressed.IsCompressed);
         Assert.Equal(WantedChunkSegmentBy, recompressed.SegmentBy);
+        Assert.All(afterDrain.Where(chunk => chunk.Start > RunStartUtc.AddDays(-30)), chunk => Assert.Equal(WantedChunkSegmentBy, chunk.SegmentBy));
+        Assert.Equal(fingerprint, await FingerprintAsync(connection, ct));
+
+        /* The policy's next run has nothing left to compress. */
+        await RunPerfmonPolicyAsync(connection, ct);
+        Assert.Equal(afterDrain, await ReadChunksAsync(connection, ct));
         Assert.Equal(fingerprint, await FingerprintAsync(connection, ct));
     }
 
@@ -488,20 +490,57 @@ public sealed class PerfmonRegroupLiveTests
         var jobId = await ScalarAsync<long>(connection, $"SELECT job_id FROM timescaledb_information.jobs WHERE {policy}", ct);
         var original = await ScalarAsync<string>(connection, $"SELECT config->>'compress_after' FROM timescaledb_information.jobs WHERE {policy}", ct);
         Assert.False(string.IsNullOrEmpty(original));
-        await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('3650 days'::text)))", ct);
+        await ExecAsync(connection, SetCompressAfterSql(jobId, "3650 days"), ct);
         linesBefore = logger.Lines.Count;
         Assert.Equal(0, (await RunDetailedBoundedAsync(drain, 120, ct)).Done);
         Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name).IsCompressed);
         Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal) || line.Contains("(compress)", StringComparison.Ordinal));
 
         /* Old enough again: compressed at the next start. */
-        await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('{original}'::text)))", ct);
+        await ExecAsync(connection, SetCompressAfterSql(jobId, original), ct);
         Assert.Equal(0, (await RunDetailedBoundedAsync(drain, 120, ct)).Done);
         var after = (await ReadChunksAsync(connection, ct)).Single(c => c.Name == held.Name);
         Assert.True(after.IsCompressed);
         Assert.Equal(WantedChunkSegmentBy, after.SegmentBy);
         Assert.Equal(5, decompressed.Count);
         Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held.Name, StringComparison.Ordinal));
+        TimescaleSupport.BusyStreaks.Reset();
+    }
+
+    /// <summary>
+    /// The extra try for a chunk an earlier re-group left uncompressed (#10046) is one attempt: a chunk still busy is reported as left uncompressed and
+    /// logs no Warning (the re-group that left it has said so), and a compression that fails (here a statement that runs into its cap behind a lock
+    /// held far longer) is reported as failed, so the drain does not repeat it.
+    /// </summary>
+    [Fact]
+    public async Task TheExtraTry_ReportsABusyChunkAsLeftUncompressedWithoutAWarning_AndAFailedCompressionAsFailed()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await BuildOldStoreAsync(connection, scratch.ConnectionString, ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+        TimescaleSupport.BusyStreaks.Reset();
+
+        var chunk = ChunkOfDay(await ReadChunksAsync(connection, ct), 3);
+        await ExecAsync(connection, $"SELECT decompress_chunk('{chunk.Name}')", ct);
+        await using var holder = await HoldLockAsync(scratch.ConnectionString, chunk.Name, ct);
+
+        var busy = new CapturingTestLogger();
+        Assert.Equal(TimescaleSupport.PerfmonRegroupChunkResult.LeftUncompressed,
+            await TimescaleSupport.CompressRegroupedChunkAsync(connection, busy, chunk.Name, 1, TimeSpan.Zero, ct, lockTimeoutOverride: "300ms", extraTry: true));
+        Assert.Equal(0, busy.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+        Assert.Equal(1, busy.Lines.Count(line => line.Contains("not changed this pass", StringComparison.Ordinal)));
+
+        var failed = new CapturingTestLogger();
+        Assert.Equal(TimescaleSupport.PerfmonRegroupChunkResult.Failed,
+            await TimescaleSupport.CompressRegroupedChunkAsync(connection, failed, chunk.Name, 1, TimeSpan.Zero, ct, statementTimeoutSeconds: 1, lockTimeoutOverride: LockTimeoutFarAboveTheCap, extraTry: true));
+        Assert.Equal(1, failed.Lines.Count(line => line.Contains("(compress) could not be changed", StringComparison.Ordinal)));
+        Assert.False((await ReadChunksAsync(connection, ct)).Single(c => c.Name == chunk.Name).IsCompressed);
+        await holder.ReleaseAsync(ct);
         TimescaleSupport.BusyStreaks.Reset();
     }
 
@@ -977,6 +1016,10 @@ public sealed class PerfmonRegroupLiveTests
                 return Task.CompletedTask;
             },
             statementTimeoutSeconds, readCandidates, lostWorkThreshold, lockTimeoutOverride);
+
+    /// <summary>Puts <paramref name="interval"/> in a compression policy job's <c>compress_after</c> and leaves the rest of its config as it is.</summary>
+    private static string SetCompressAfterSql(long jobId, string interval)
+        => $"SELECT alter_job({jobId}, config => (SELECT j.config FROM timescaledb_information.jobs AS j WHERE j.job_id = {jobId}) || jsonb_build_object('compress_after', '{interval}'::text))";
 
     /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
     /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close

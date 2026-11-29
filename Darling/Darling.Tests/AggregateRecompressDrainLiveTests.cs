@@ -580,7 +580,7 @@ public sealed class AggregateRecompressDrainLiveTests
             var original = (string)(await ScalarAsync(connection, $"SELECT config->>'compress_after' FROM timescaledb_information.jobs WHERE {policy}", ct))!;
             Assert.False(string.IsNullOrEmpty(original));
 
-            await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('3650 days'::text)))", ct);
+            await ExecAsync(connection, SetCompressAfterSql(jobId, "3650 days"), ct);
             var linesBefore = logger.Lines.Count;
             var tooNew = await drain.RunAggregatesDetailedAsync(ct);
             Assert.Equal(0, tooNew.Done);
@@ -588,7 +588,7 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.Equal(before.Count, decompressed.Count);
             Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal) || line.Contains("(compress)", StringComparison.Ordinal));
 
-            await ExecAsync(connection, $"SELECT alter_job({jobId}, config => jsonb_set(config, '{{compress_after}}', to_jsonb('{original}'::text)))", ct);
+            await ExecAsync(connection, SetCompressAfterSql(jobId, original), ct);
             await drain.RunAggregatesDetailedAsync(ct);
             Assert.True(await IsCompressedAsync(connection, held, ct));
             Assert.Equal(before.Count, decompressed.Count);
@@ -624,6 +624,10 @@ public sealed class AggregateRecompressDrainLiveTests
                 }
             },
             TimeSpan.FromMilliseconds(50));
+
+    /// <summary>Puts <paramref name="interval"/> in a compression policy job's <c>compress_after</c> and leaves the rest of its config as it is.</summary>
+    private static string SetCompressAfterSql(long jobId, string interval)
+        => $"SELECT alter_job({jobId}, config => (SELECT j.config FROM timescaledb_information.jobs AS j WHERE j.job_id = {jobId}) || jsonb_build_object('compress_after', '{interval}'::text))";
 
     private static async Task<bool> IsCompressedAsync(NpgsqlConnection connection, string chunk, CancellationToken ct)
         => (bool)(await ScalarAsync(connection,
