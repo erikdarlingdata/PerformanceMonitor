@@ -521,6 +521,43 @@ public static class DarlingRetention
 
         try
         {
+            var queryStatsSummaryDays = EffectivePurgeRetentionDays(
+                "query_stats",
+                retentionDaysFor?.Invoke("query_stats")
+                    ?? (CollectorScheduleDefaults.All.TryGetValue("query_stats", out var queryStatsSchedule) ? queryStatsSchedule.RetentionDays : DataRetentionBaseDays));
+            /* collect.query_heatmap_hourly and its built table (#9993, V325): the Query Heatmap's cells, one per closed hour, built from raw query_stats.
+               NOT in CollectorCatalog.All (the heatmap tick writes them), so the loop below skips them. The tick prunes them to the horizon raw is held
+               to, but this sweep also deletes raw at a retention the caller names (purge_now with custom days), and an hour whose raw rows are gone
+               would still read as whole from the table, so the sweep removes the hours that start before its own raw cutoff too, at the same resolved
+               days as query_stats. Where raw query_stats is a hypertable (gatedRawRelations) the sweep drops none of it, so it prunes none of these.
+               Sliced by hour and bounded in time inside PruneForPurgeAsync. Failure-isolated like every sibling.
+               It runs BEFORE the raw loop below, not after it (#10030): a wall budget that runs out between the raw query_stats delete and a
+               later prune would leave the deleted hours' cells in the table, and with the hour ledger (kept ninety days) still counting them they
+               would read as whole and draw cells raw no longer holds. Before the loop, any pass that deletes a raw query_stats row has pruned
+               the hours that delete can touch, and a pass whose budget is spent here starts no raw delete either. */
+            if (!gatedRawRelations.Contains("query_stats"))
+            {
+                /* The same wall-budget gate every PurgeOneAsync has (#5592, #10030): a spent budget starts nothing and records the table as not
+                   reached. tablesPurged counts it as its siblings do (they return 0 and the caller counts), and the summary takes it back out. */
+                if (walPacer?.Yield is { } heatmapGate && heatmapGate.SkipTableOnBudget(QueryHeatmapHourly.Table))
+                {
+                    tablesPurged++;
+                }
+                else
+                {
+                    try
+                    {
+                        var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
+                        tablesPurged++;
+                        totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
+                        tablesFailed++;
+                    }
+                }
+            }
             foreach (var definition in CollectorCatalog.All)
             {
                 if (!CollectorScheduleDefaults.All.TryGetValue(definition.Name, out var schedule))
@@ -1316,10 +1353,6 @@ public static class DarlingRetention
                raw holds a chunk past that cutoff when a purge gate holds it, which only leaves raw with MORE than the summary, and a window the
                summary no longer covers reads raw. A plain table with a plain time-sliced DELETE on both store kinds; about one row per database per
                collection, so a slice is a small fraction of a raw slice. Failure-isolated like every sibling. */
-            var queryStatsSummaryDays = EffectivePurgeRetentionDays(
-                "query_stats",
-                retentionDaysFor?.Invoke("query_stats")
-                    ?? (CollectorScheduleDefaults.All.TryGetValue("query_stats", out var queryStatsSchedule) ? queryStatsSchedule.RetentionDays : DataRetentionBaseDays));
             var queryStatsSummaryDeleted = await PurgeOneAsync(
                 postgres, QueryStatsCollectionSummary.Table,
                 TimeSlicedDeleteSql(QueryStatsCollectionSummary.Table, "collection_time"),
@@ -1333,35 +1366,6 @@ public static class DarlingRetention
             else
             {
                 tablesFailed++;
-            }
-            /* collect.query_heatmap_hourly and its built table (#9993, V325): the Query Heatmap's cells, one per closed hour, built from raw query_stats.
-               NOT in CollectorCatalog.All (the heatmap tick writes them), so the loop above skips them. The tick prunes them to the horizon raw is held
-               to, but this sweep also deletes raw at a retention the caller names (purge_now with custom days), and an hour whose raw rows are gone
-               would still read as whole from the table, so the sweep removes the hours that start before its own raw cutoff too, at the same resolved
-               days as query_stats. Where raw query_stats is a hypertable (gatedRawRelations) the sweep drops none of it, so it prunes none of these.
-               Sliced by hour and bounded in time inside PruneForPurgeAsync. Failure-isolated like every sibling. */
-            if (!gatedRawRelations.Contains("query_stats"))
-            {
-                /* The same wall-budget gate every PurgeOneAsync has (#5592, #10030): a spent budget starts nothing and records the table as not
-                   reached. tablesPurged counts it as its siblings do (they return 0 and the caller counts), and the summary takes it back out. */
-                if (walPacer?.Yield is { } heatmapGate && heatmapGate.SkipTableOnBudget(QueryHeatmapHourly.Table))
-                {
-                    tablesPurged++;
-                }
-                else
-                {
-                    try
-                    {
-                        var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
-                        tablesPurged++;
-                        totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
-                        tablesFailed++;
-                    }
-                }
             }
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
