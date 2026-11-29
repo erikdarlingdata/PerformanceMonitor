@@ -49,6 +49,7 @@ The invariants agents most often miss:
 - **Per-row versus per-snapshot semantics:** "newest row per key" is not "the newest snapshot".
 - **Lite parity**, claimed as checked. Verify the claim, not just its presence.
 - **Tests that pin spelling:** no assert on how SQL or source text is spelled.
+- **Bar moved:** scan each diff for a raised timeout or threshold, a new skipped test, a looser assert, a new warning suppression, or a source check or pin weakened. Each needs a PR body sentence saying why its rule no longer holds, or the PR goes back. A perf change names its row in `PERF-BARS.md`.
 - **Public text:** no attribution lines, no words the PR body must avoid (see "Finish" in `SKILL.md`).
 
 ## At each wave boundary
@@ -62,6 +63,8 @@ Backtrack every issue number the wave filed or touched:
 A wave that files follow-ups faster than it closes them hides its own backlog.
 
 After each wave, measure it with `lane-audit.py`, as the guardrails' "Measure every wave" section says. Record the WAVE line, and the defects you fixed in each PR, in the handoff.
+
+A defect that came back in this wave's PRs becomes a check (a test, a hook, a script), not another written rule. Name the check in the handoff.
 
 ## Census of failures
 
