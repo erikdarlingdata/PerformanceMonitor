@@ -3640,7 +3640,9 @@ END $$;";
     ///
     /// <para><b>An older build against this store.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>
     /// and never reads the stamp tables. Its prune has no index to order by, so it scans the dimension. The triggers stay, so the
-    /// rows it inserts get stamp rows, and the cascade removes the stamp rows of the rows it prunes. See
+    /// rows it inserts get stamp rows. The foreign key removes the stamp rows of the rows it prunes while the store holds it. V326
+    /// drops it (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), and from then the stamp of a row an older build prunes stays
+    /// until this build's GC deletes it as a stamp with no dimension row. See
     /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for what keeps its first prune from retiring live content.</para>
     /// </summary>
     private static readonly string V298Sql = PayloadDimensionSeen.RungSql(MigrationCommandTimeoutSeconds - 20);
@@ -4169,6 +4171,12 @@ END $$;";
         /* V325 (#9993): the Query Heatmap's hourly cells, collect.query_heatmap_hourly and collect.query_heatmap_hourly_built, created empty. The service's hourly tick
            fills them from raw query_stats and prunes them with it. No rows move. An older build ignores both tables and neither builds nor prunes them. */
         new Migration(QueryHeatmapHourly.Version, "query-heatmap-hourly", QueryHeatmapHourly.CreateSql),
+        /* V326 (#10025): drops the foreign key from each payload dimension's stamp table to its dimension. The key costs one lookup of the stamp table's primary key per
+           deleted dimension row, and the dimension GC deletes the stamps of the rows it deleted by heap position in the same statement. V298's text is unchanged, so a fresh
+           store makes the key at V298 and drops it here. Each DROP CONSTRAINT takes a short exclusive lock on the stamp table and the dimension under a 5 s lock timeout, so
+           a rung that meets a held lock gives way and the start's retry runs it again. No rows move. The service drops the key again on each start, after the ladder, when a
+           store at V326 or later holds it again (PayloadDimensionSeenForeignKeyDrop.ReassertAsync). An older build from V298 on relies on the key: see the rollback list. */
+        new Migration(PayloadDimensionSeenForeignKeyDrop.Version, "payload-dimension-seen-fk-drop", PayloadDimensionSeenForeignKeyDrop.MigrationSql),
     };
 
     /// <summary>
@@ -11873,7 +11881,8 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     ///
     /// <para>Then, on every call, it drops <c>idx_query_stats_host_hourly_hash</c> if the store holds it again
     /// (<see cref="HostHourlyHashIndexDrop.ReassertAsync"/>), because V322 runs once and the viewer reads the index's
-    /// absence as V322's mark. Best-effort and failure-isolated like the search path, and no lock while the index is absent.</para>
+    /// absence as V322's mark. Best-effort and failure-isolated like the search path, and no lock while the index is absent. The
+    /// same goes for the stamp tables' foreign keys V326 drops (<see cref="PayloadDimensionSeenForeignKeyDrop.ReassertAsync"/>).</para>
     /// </summary>
     public static async Task<int> MigrateAsync(
         NpgsqlConnection connection, ILogger? logger, IMigrationRungObserver? observer, CancellationToken cancellationToken = default)
@@ -11891,6 +11900,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
                below never needed the lock in the first place. */
             await TrySetDatabaseSearchPathAsync(connection, logger, cancellationToken);
             await HostHourlyHashIndexDrop.ReassertAsync(connection, logger, cancellationToken);
+            await PayloadDimensionSeenForeignKeyDrop.ReassertAsync(connection, logger, cancellationToken);
             return 0;
         }
 
@@ -11920,6 +11930,10 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         /* The store is at this build's top rung here, V322 or later, so the hash index V322 drops is gone unless something put it back after the rung ran. The rung does
            not run twice, and the viewer reads the index's absence as the V322 mark, so the drop is asserted again on every start (#9863). */
         await HostHourlyHashIndexDrop.ReassertAsync(connection, logger, cancellationToken);
+
+        /* The same for the stamp tables' foreign keys V326 drops: a key put back after the rung ran costs the dimension GC a key lookup per deleted row, and the viewer
+           reads the keys' absence as the V326 mark (#10025). */
+        await PayloadDimensionSeenForeignKeyDrop.ReassertAsync(connection, logger, cancellationToken);
         return applied;
     }
 

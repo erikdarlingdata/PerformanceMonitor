@@ -1774,7 +1774,7 @@ public static class DarlingRetention
                        own justification. The router is pure so the scoping is pinned by tests. */
                     /* #9304: both dimensions are capped by ROWS, ordered by the stamp table's own index
                        (PayloadDimensions.CursoredDeleteSql), because the dimension row no longer carries an index on
-                       last_seen. The delete cascades to the stamp row. #2386 is why a row cap and not a one-day slice:
+                       last_seen. The same statement deletes the stamp row. #2386 is why a row cap and not a one-day slice:
                        the plan dim's TOAST payloads make a day that cannot be deleted inside the command timeout. */
                     var dimCutoff = ComputeDimTableCutoff(dimTable, dimensionCutoff, planDimensionCutoff);
 

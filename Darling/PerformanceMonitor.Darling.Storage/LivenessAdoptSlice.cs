@@ -20,8 +20,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the insert trigger off (a restore that disables triggers, a session in replica mode), and a prune that reads the
 /// liveness table alone would keep such a row for good.
 ///
-/// <para><b>Why slices.</b> The liveness table's foreign key cascades, so its keys are a subset of the source table's, and
-/// finding the missing ones means comparing the two primary keys. Compared whole, that is a read of both indexes from
+/// <para><b>Why slices.</b> The liveness table holds a key for nearly every source row, so
+/// finding the missing ones means comparing the two primary keys. It can also hold a key with no source row: the text's seen
+/// table cannot, because its foreign key cascades, and a dimension's stamp table can until the dimension GC deletes that stamp
+/// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>). Such a key changes neither statement: the slice's bounds come from the
+/// source table's keys alone, and the comparison only asks whether a source key is missing from the liveness side. Compared whole, that is a read of both indexes from
 /// end to end, which grows with the table. A slice is the keys after a cursor up to the Nth key in key order: the first
 /// statement (<see cref="UpperKeySql"/>) finds that Nth key with a read of the source table's primary key alone, and the
 /// second (<see cref="InsertSql"/>) carries the range on both primary keys, so each side of the comparison starts at the

@@ -613,7 +613,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", connection);
         /* The dimension rows are keyed by digest, so they go by the plans this class planted. */
         for (int n = 1; n <= 12; n++)
         {
-            await using var dim = new NpgsqlCommand("DELETE FROM query_plan_dim WHERE digest = $1", connection);
+            await using var dim = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest = $1) DELETE FROM query_plan_dim WHERE digest = $1", connection);
             dim.Parameters.AddWithValue(PayloadDimensions.Digest(Variant(n)));
             await dim.ExecuteNonQueryAsync(ct);
         }

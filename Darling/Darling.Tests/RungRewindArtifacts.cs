@@ -1067,6 +1067,16 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
         // empty and the service builds the hours again. Safe on a store that never had them.
         new(325, "hasQueryHeatmapHourly", @"DROP TABLE IF EXISTS collect.query_heatmap_hourly;
 DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
+        // V326 (#10025): the foreign key of each payload dimension's stamp table is gone. It is the probe's newest sentinel, and the sentinel is the keys' absence. The rewind puts
+        // both keys back, NOT VALID so a stamp with no dimension row does not refuse it, and a re-run of V326 drops them. Safe on a store that never had the stamp tables: the block does nothing.
+        new(326, "hasPayloadDimensionSeenForeignKeyDropped", @"DO $$ BEGIN
+    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_text_dim_seen') AND conname = 'query_text_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_text_dim_seen ADD CONSTRAINT query_text_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_text_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_plan_dim_seen') AND conname = 'query_plan_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+END $$;"),
     ];
 
     /// <summary>

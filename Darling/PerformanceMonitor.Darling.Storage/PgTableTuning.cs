@@ -800,7 +800,7 @@ public static class PgTableTuning
            been vacuumed 152 times. The parent is the half that matters here, because the dead rows a purge
            leaves behind are precisely the index entries the NEXT purge has to visit and test for visibility
            before discarding (from V298, #9304, those are the idx_query_plan_dim_seen_last_seen entries of the
-           narrow stamp table, which cascades with the row; the wide row's own last_seen is no longer indexed).
+           narrow stamp table, whose rows the GC deletes with the row; the wide row's own last_seen is no longer indexed).
            Untuned, each purge makes the following one slower and then waits days for cleanup.
 
            0.02 + 10000 sizes the trigger to roughly one purge's worth of deletions rather than to the

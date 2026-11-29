@@ -35,7 +35,9 @@ namespace Darling.Tests;
 /// <item>a cursor kept in the store carries over to a new state, as after a restart, and one that does not fit starts the
 /// table at its first key;</item>
 /// <item>the Query Store text's three-column key is covered slice by slice across servers and databases, with its cursor
-/// carried from state to state through the store.</item>
+/// carried from state to state through the store;</item>
+/// <item>a stamp with no dimension row inside a slice moves no slice bound and is neither adopted nor changed, read from
+/// the two statements run slice by slice (#10025).</item>
 /// </list>
 /// The clock is the test's: it advances one second each time it is read, and a slice reads it twice, so every slice takes
 /// one second and a budget is a count of slices. The timeout is forced by a lock the test holds and releases when the
@@ -105,6 +107,111 @@ public sealed class LivenessAdoptSliceLiveTests
         Assert.Equal(
             23L,
             await CountAsync(connection, $"SELECT count(*) FROM collect.{dimTable} AS d JOIN {seenTable} AS s ON s.digest = d.digest AND s.last_seen = d.last_seen", ct));
+    }
+
+    /// <summary>
+    /// #10025: a dimension's stamp table can hold a stamp with no dimension row until the GC deletes it. Such a stamp sits
+    /// inside a slice's key range and changes nothing: the slice still ends at the Nth dimension key, the insert still writes
+    /// the stamps of exactly the dimension rows that have none, and the stamp with no row stays as it was.
+    /// </summary>
+    [Theory]
+    [InlineData(PayloadDimensions.QueryTextDimTable)]
+    [InlineData(PayloadDimensions.QueryPlanDimTable)]
+    public async Task AStampWithNoDimensionRow_InsideASlice_MovesNoSliceBound_AndIsNeitherAdoptedNorChanged(string dimTable)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var seenTable = PayloadDimensionSeen.TableName(dimTable);
+        var lastSeen = WholeSecondNow().AddHours(-1);
+        var loneStamp = lastSeen.AddMinutes(-7);
+
+        /* Twelve rows the trigger stamps. Four lose their stamp row: the second, fifth, seventh and twelfth key in key order. */
+        await InsertRowsAsync(connection, dimTable, first: 1, last: 12, lastSeen, ct);
+        var keys = await DigestsInKeyOrderAsync(connection, $"SELECT digest FROM collect.{dimTable} ORDER BY digest", ct);
+        Assert.Equal(12, keys.Count);
+        var unstamped = new[] { 1, 4, 6, 11 };
+        foreach (var i in unstamped)
+        {
+            await ExecuteAsync(connection, $"DELETE FROM {seenTable} WHERE digest = $1", ct, Bytea(keys[i]));
+        }
+
+        /* Four stamps with no dimension row, each one bit from a dimension key, so each sorts next to that key and inside a
+           slice: two of them next to a key that has no stamp row. */
+        var lone = new[] { 1, 3, 6, 8 }.Select(i => OneBitFrom(keys[i])).ToList();
+        foreach (var digest in lone)
+        {
+            await ExecuteAsync(connection, $"INSERT INTO {seenTable} (digest, last_seen) VALUES ($1, $2)", ct, Bytea(digest), loneStamp);
+        }
+
+        /* Three slices of five dimension keys. Each ends at the fifth dimension key after its cursor and counts dimension keys
+           only, and each insert writes the stamps of the dimension keys without one in its range. */
+        var slice = PayloadDimensionSeen.AdoptSlice(dimTable);
+        var cutoff = lastSeen.AddDays(-30);
+        byte[]? cursor = null;
+        var expectedUpper = new[] { keys[4], keys[9], keys[11] };
+        var expectedKeys = new[] { 5L, 5L, 2L };
+        var expectedAdopted = new[] { 2, 1, 1 };
+        for (var i = 0; i < 3; i++)
+        {
+            byte[] upper;
+            long counted;
+            await using (var upperKey = new NpgsqlCommand(slice.UpperKeySql(cursor is not null), connection))
+            {
+                if (cursor is not null)
+                {
+                    upperKey.Parameters.Add(Bytea(cursor));
+                }
+
+                upperKey.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 5 });
+                await using var reader = await upperKey.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct), $"slice {i + 1} found no key");
+                upper = (byte[])reader.GetValue(0);
+                counted = reader.GetInt64(1);
+            }
+
+            Assert.Equal(Hex(expectedUpper[i]), Hex(upper));
+            Assert.Equal(expectedKeys[i], counted);
+
+            await using (var insert = new NpgsqlCommand(slice.InsertSql(cursor is not null), connection))
+            {
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff });
+                if (cursor is not null)
+                {
+                    insert.Parameters.Add(Bytea(cursor));
+                }
+
+                insert.Parameters.Add(Bytea(upper));
+                Assert.Equal(expectedAdopted[i], await insert.ExecuteNonQueryAsync(ct));
+            }
+
+            cursor = upper;
+        }
+
+        /* Every dimension row has its stamp row, stamped with its own stamp, and the four stamps with no row are as they were. */
+        Assert.Empty(await MissingAsync(connection, dimTable, ct));
+        Assert.Equal(
+            12L,
+            await CountAsync(connection, $"SELECT count(*) FROM collect.{dimTable} AS d JOIN {seenTable} AS s ON s.digest = d.digest AND s.last_seen = d.last_seen", ct));
+        Assert.Equal(16L, await CountAsync(connection, $"SELECT count(*) FROM {seenTable}", ct));
+        var loneNow = await DigestsInKeyOrderAsync(
+            connection,
+            $"SELECT s.digest FROM {seenTable} AS s WHERE NOT EXISTS (SELECT 1 FROM collect.{dimTable} AS d WHERE d.digest = s.digest) ORDER BY s.digest",
+            ct);
+        Assert.Equal(lone.Select(Hex).Order(StringComparer.Ordinal).ToArray(), loneNow.Select(Hex).Order(StringComparer.Ordinal).ToArray());
+        await using var stamps = new NpgsqlCommand($"SELECT count(*) FROM {seenTable} WHERE digest = ANY($1) AND last_seen = $2", connection);
+        stamps.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = lone.ToArray() });
+        stamps.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = loneStamp });
+        Assert.Equal(4L, (long)(await stamps.ExecuteScalarAsync(ct))!);
+    }
+
+    /// <summary>A digest that differs from <paramref name="key"/> in its last bit, so it sorts beside it.</summary>
+    private static byte[] OneBitFrom(byte[] key)
+    {
+        var neighbour = (byte[])key.Clone();
+        neighbour[^1] ^= 1;
+        return neighbour;
     }
 
     [Fact]

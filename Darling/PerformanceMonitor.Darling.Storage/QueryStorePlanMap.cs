@@ -164,15 +164,16 @@ WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
     /// <para><b>The two dimension steps never wait on a row lock (#9304).</b> <c>dim_touch</c> (the stamp row of
     /// <c>query_plan_dim_seen</c>) and <c>dim_wide_touch</c> (the dimension row's own <c>last_seen</c>, for an older build)
     /// each choose their rows with <c>FOR UPDATE SKIP LOCKED</c>, as <see cref="PayloadDimensions.TouchSql"/> does. The
-    /// dimension GC locks the dimension row first and the stamp row in its cascade, and this statement reaches the stamp
+    /// dimension GC locks the dimension row first and its stamp row after it, and this statement reaches the stamp
     /// row first, so a plan seen again while a GC batch held its dimension row would otherwise wait on it while the GC
     /// waited on the stamp row, a deadlock (40P01) that rolls back the whole cycle. A skipped row is one the GC already
     /// holds, so the plan is at the GC's cutoff and the touch could not keep it. <c>dim_adopt</c> gives a plan whose
     /// dimension row has no stamp row (a dimension row written with the insert trigger off, such as a restore) one, as
-    /// <see cref="PayloadDimensions.TouchSql"/>'s adopt step does, so the GC's judgement of it starts from this touch. The
-    /// stamp insert takes a key share lock on the dimension row through the foreign key, so <c>dim_adopt</c> tests the row with
-    /// <c>FOR KEY SHARE SKIP LOCKED</c> and leaves a row a GC batch holds, which would otherwise wait on it and deadlock (#9304).
-    /// The GC adopts that row's stamp itself on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the dimension row of every touched plan: only a digest with no stamp row is locked (#9304).</para>
+    /// <see cref="PayloadDimensions.TouchSql"/>'s adopt step does, so the GC's judgement of it starts from this touch.
+    /// <c>dim_adopt</c> tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves a row a GC batch holds: a stamp written for a
+    /// row that batch then deletes would outlive it (#10025), and on a store that holds the stamp table's foreign key again the stamp
+    /// insert would wait on that row through the key and deadlock (#9304).
+    /// The GC adopts the stamp of a row it kept on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the dimension row of every touched plan: only a digest with no stamp row is locked (#9304).</para>
     ///
     /// <para>The CTE is ordered by the map's primary key for the #1801 reason on <see cref="UpsertSql"/> —
     /// this is the one statement in the design that touches many rows across two tables on every cycle of

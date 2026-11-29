@@ -363,7 +363,8 @@ public sealed class PayloadDimensionLiveTests
     private static async Task DeleteDimRowAsync(
         NpgsqlConnection connection, string dimTable, byte[] digest, CancellationToken cancellationToken)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM {dimTable} WHERE digest = $1", connection);
+        using var cleanup = new NpgsqlCommand(
+            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.SeenName(dimTable)} WHERE digest = $1) DELETE FROM {dimTable} WHERE digest = $1", connection);
         cleanup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = digest });
         await cleanup.ExecuteNonQueryAsync(cancellationToken);
     }
