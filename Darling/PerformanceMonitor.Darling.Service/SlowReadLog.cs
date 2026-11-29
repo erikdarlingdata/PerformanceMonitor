@@ -145,6 +145,13 @@ WHERE slow_read_id IN
     internal bool ShouldRecord(ReadOutcome outcome, long totalMs) =>
         totalMs >= ThresholdMs || outcome is ReadOutcome.Timeout or ReadOutcome.Error or ReadOutcome.Limit;
 
+    /// <summary>#9879: the recording rule, and also a read whose scope noted it left something out for time
+    /// (<see cref="ReadScope.NoteLeftOutForTime"/>), whatever its length and with its outcome unchanged: an on-demand analysis pass
+    /// that answered with a family or stage cut ends under the threshold by design, and the row is the only record of what it spent
+    /// its time on.</summary>
+    internal bool ShouldRecord(ReadOutcome outcome, long totalMs, ReadScope? scope) =>
+        ShouldRecord(outcome, totalMs) || scope is { LeftOutForTime: true };
+
     /// <summary>Decides, builds and enqueues one record. Never throws. <paramref name="caller"/> (#5793) is the finished
     /// caller string from <see cref="ReadCaller"/>, never the request. <paramref name="replyBytes"/> (#9433) is the size in bytes of the reply the
     /// caller received, null when the surface cannot say.</summary>
@@ -162,7 +169,7 @@ WHERE slow_read_id IN
                 Harm.Record(StoreHarmKind.HostReadDeadline, route, DateTime.UtcNow, totalMs);
             }
 
-            if (!ShouldRecord(outcome, totalMs))
+            if (!ShouldRecord(outcome, totalMs, scope))
             {
                 return;
             }
@@ -245,7 +252,8 @@ WHERE slow_read_id IN
             argumentsJson,
             argumentsTruncated,
             scope.Source,
-            scope.SourceReason,
+            /* #9879: a read kept because it left something out for time says so when no reader noted a reason of its own. */
+            scope.SourceReason ?? (scope.LeftOutForTime ? PerformanceMonitor.Analysis.FamilyTimeBudget.Reason : null),
             statements.ToJsonString(),
             scope.StatementTotal,
             statementsTruncated,

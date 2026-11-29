@@ -48,7 +48,7 @@ public sealed class DarlingMcpSlowReadTools
         + "<<GUIDE>> "
         + "Gets the reads the monitoring tool itself answered slowly or badly. The service records one row per read on any "
         + "surface (web dashboard, composed panel, MCP tool) when the read took 5 seconds or more, or ended in a timeout, "
-        + "error or limit. A cancelled read or a fallback is recorded only when it was also slow; their counts live in "
+        + "error or limit, and an analyze_server pass that left a family or stage out for time, however short (its source_reason is time_budget). A cancelled read or a fallback is recorded only when it was also slow; their counts live in "
         + "get_read_latency. A read refused busy, a wait for a slot and a read answered from the read cache are never recorded "
         + "here, however long the caller waited; get_read_latency counts them. Each row carries surface, route, outcome, total_ms, the server it named (server_name, null for "
         + "a store-wide read), the arguments (short scalars only: numbers, booleans and strings of 128 characters or fewer; "
@@ -128,7 +128,7 @@ public sealed class DarlingMcpSlowReadTools
                     "empty",
                     $"No slow read recorded {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}" +
                     (serverId is null && string.IsNullOrWhiteSpace(surface) && string.IsNullOrWhiteSpace(route) ? "" : " for that filter") +
-                    ". The service records a read that took 5 seconds or more, or ended in a timeout, error or limit; " +
+                    ". The service records a read that took 5 seconds or more, or ended in a timeout, error or limit, or an analyze_server pass that left something out for time; " +
                     "a fresh store, or a quiet window, has none.");
             }
 
