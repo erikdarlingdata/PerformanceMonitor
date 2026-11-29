@@ -569,7 +569,7 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
     {
         /* Hours around a cutoff the purge computes from the clock: ten days back, so the hour containing it is T0 and the hour before it holds no raw row after the purge. */
         const int purgeDays = 10;
-        var now = DateTime.UtcNow;
+        var now = LiveClock.Now();
         var t0 = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified).AddDays(-purgeDays);
         var hours = Enumerable.Range(-1, 6).Select(h => t0.AddHours(h)).ToArray();
         foreach (var hour in hours)
