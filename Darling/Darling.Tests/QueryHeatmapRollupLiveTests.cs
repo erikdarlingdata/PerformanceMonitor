@@ -312,7 +312,7 @@ public sealed class QueryHeatmapRollupLiveTests
             await using var _ = pg;
 
             var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-                pg, coverage, ServerId, HeatmapMetric.Duration, first, t.End.AddMinutes(30), DatabaseFilter.One(null), bin, 5000, 80, ct);
+                pg, coverage, ServerId, HeatmapMetric.Duration, first.AddMinutes(-5), t.End.AddMinutes(30), DatabaseFilter.One(null), bin, 5000, 80, ct);
 
             Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
             Assert.Equal(first, routed.Rollup!.FromUtc);
