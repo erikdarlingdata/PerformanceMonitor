@@ -697,8 +697,10 @@ WHEN (OLD.bucket = '2026-08-01 01:00'::timestamp) EXECUTE FUNCTION collect.fail_
 
             await QueryStatsLedgerSeed.SeedAsync(connection, Hour8, Hour10.AddHours(1), ct);
 
+            // One day of retention plans fewer hours than MaxHoursPerTick, so this tick builds every due hour and the next one is idle.
+            const int WindowDays = 1;
             var logger = new CapturingTestLogger();
-            var result = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, logger, ct);
+            var result = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, WindowDays, logger, ct);
 
             Assert.Equal(0, result.Failed);
             Assert.True(result.HoursBuilt > 0);
@@ -707,14 +709,8 @@ WHEN (OLD.bucket = '2026-08-01 01:00'::timestamp) EXECUTE FUNCTION collect.fail_
             var summary = logger.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
             Assert.Contains($"({oldest:yyyy-MM-dd HH}:00 to {newest:yyyy-MM-dd HH}:00)", summary, StringComparison.Ordinal);
 
-            // A tick builds at most MaxHoursPerTick hours, so the next tick is not idle until the older hours are built too.
             var idle = new CapturingTestLogger();
-            var next = new QueryStatsHostHourly.TickResult(int.MaxValue, 0, 0, 0, 0);
-            for (var ticks = 0; ticks < 8 && next.HoursBuilt > 0; ticks++)
-            {
-                idle = new CapturingTestLogger();
-                next = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, RetentionDays, idle, ct);
-            }
+            var next = await QueryStatsHostHourly.RunTickAsync(postgres, TickNow, WindowDays, idle, ct);
 
             Assert.Equal(0, next.HoursBuilt);
             var idleSummary = idle.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
