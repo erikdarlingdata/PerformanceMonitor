@@ -3512,13 +3512,22 @@ public sealed class DarlingComposeTests
         return compiled!;
     }
 
-    private static string EdgeFrom(string suffix) =>
+    private static string EdgeFrom(string suffix)
+    {
+        /* #9960: the raw arms cast each SUM measure to numeric, the type the rollup's sum already has. */
+        var raw = suffix == "sum"
+            ? "CAST(delta_worker_time AS numeric) AS delta_worker_time, CAST(delta_elapsed_time AS numeric) AS delta_elapsed_time, CAST(delta_execution_count AS numeric) AS delta_execution_count"
+            : "delta_worker_time, delta_elapsed_time, delta_execution_count";
+        return EdgeFromWithRawMeasures(suffix, raw);
+    }
+
+    private static string EdgeFromWithRawMeasures(string suffix, string raw) =>
         "(SELECT mid.server_id, mid.server_name, mid.database_name, mid.query_hash, mid.sql_handle, mid.bucket AS collection_time, "
         + $"mid.worker_time_{suffix} AS delta_worker_time, mid.elapsed_time_{suffix} AS delta_elapsed_time, mid.execution_count_{suffix} AS delta_execution_count, "
         + "1 AS sample_interval_seconds FROM collect.query_stats_interval_hourly AS mid WHERE mid.bucket >= $3 AND mid.bucket < $4 "
-        + "UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds "
+        + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $3 AND collection_time < $4 AND sample_interval_seconds = 0 "
-        + "UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds "
+        + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $1 AND collection_time <= $2 AND (collection_time < $3 OR collection_time >= $4))";
 
     [Fact]

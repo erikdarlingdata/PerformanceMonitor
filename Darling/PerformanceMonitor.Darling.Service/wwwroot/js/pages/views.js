@@ -776,7 +776,7 @@ export async function renderView(main, id, opts) {
   const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid") : null;
   const gridBox = liveGrid || el("div", { class: "panel-grid" });
   if (!liveGrid) keepLonePanelsWide(gridBox); /* #7534: a half-width panel with no partner on its row takes the whole row. */
-  /* #7257: the panels of a render start their reads two at a time. A new render ends the one before it. */
+  /* #7257: the panels of a render start their reads three at a time. A new render ends the one before it. */
   let panelRender = null;
   function buildGrid() {
     if (scopeNote) scopeNote.textContent = panelServerNote(state, panelServer);
@@ -987,7 +987,7 @@ export async function renderNotebookDoc(main, opts) {
       return cells.map((cell, i) => renderAlertCell(cell, i, readSet, sourceSet, scope, opts, limiter));
     }
     refreshScopeNote();
-    /* #7257: a saved notebook starts its panel reads two at a time, and a new render (a scope change) ends the one before it. */
+    /* #7257: a saved notebook starts its panel reads three at a time, and a new render (a scope change) ends the one before it. */
     if (panelRender) panelRender.end();
     const render = (panelRender = newPanelRender(ourHash));
     /* The cell's index is its slot: the identity under which a composed panel cell holds its zoom and drill (#7923), so the
@@ -1441,9 +1441,9 @@ function panelProblem(p, readSet, sourceSet) {
   return null;
 }
 
-/* #7257: the most long reads one saved view starts at once. The service default for reads.maxHeavyReads is 4 (#7357) and the
-   page cannot read the service's limit. The page stays at 2 so one saved view leaves slots for other readers. */
-const SAVED_VIEW_READS = 2;
+/* #7257, #9960: the most long reads one saved view starts at once. The service default for reads.maxHeavyReads is 4 (#7357) and the
+   page cannot read the service's limit. The page starts 3 at a time, so one open saved view still leaves a slot for other readers. */
+const SAVED_VIEW_READS = 3;
 
 /* One render of a saved dashboard or notebook: its own limiter (the alert notebook's InFlightLimiter) and a way to end it.
    A render ends when a newer one replaces it (a scope change, an in-place refresh that was cancelled) or the route changes.
