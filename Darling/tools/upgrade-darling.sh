@@ -357,6 +357,10 @@ elif [ -f "${SCRIPT_DIR}/${SERVICE_DLL}" ]; then
 else
     RUN_TOOL_VERSION=unknown
 fi
+# The build in ${INSTALL_ROOT} moves to ${PREVIOUS_ROOT} with its record below, and every failure from here on writes
+# this run's record over that build's, so the record of this upgrade names that run first, before anything can write
+# (#10057), as a --rollback does. With no record to read, it names no run, as before.
+read_stepped_back_run
 note "Stopping ${UNIT_NAME}..."
 if ! stop_and_confirm; then
     RUN_STOP_CHECK="blocked: ${LEFT_RUNNING:-}"
@@ -364,9 +368,6 @@ if ! stop_and_confirm; then
 ${LEFT_RUNNING:-}"
 fi
 RUN_STOP_CHECK=clear
-# The build in ${INSTALL_ROOT} moves to ${PREVIOUS_ROOT} with its record below, so the record of this upgrade names that
-# run first (#10057), as a --rollback does. With no record to read, it names no run, as before.
-read_stepped_back_run
 
 # ---- 3. the rollback copy and the new build ----
 # -T on each move of a whole folder: when the target is still there, the move fails, where a plain mv would put the
