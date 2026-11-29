@@ -428,7 +428,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, $11, $12, $13)", connection
                 digests.Add(Digest(100 + c, k));
         }
 
-        await using (var cmd = new NpgsqlCommand("DELETE FROM query_text_dim WHERE digest = ANY($1)", connection)
+        await using (var cmd = new NpgsqlCommand("WITH stamps AS (DELETE FROM query_text_dim_seen WHERE digest = ANY($1)) DELETE FROM query_text_dim WHERE digest = ANY($1)", connection)
         {
             CommandTimeout = LiveTimeoutSeconds
         })

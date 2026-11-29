@@ -1067,6 +1067,15 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
         // empty and the service builds the hours again. Safe on a store that never had them.
         new(325, "hasQueryHeatmapHourly", @"DROP TABLE IF EXISTS collect.query_heatmap_hourly;
 DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
+        // V326 (#10025): the foreign key of each payload dimension's stamp table is gone. It is the probe's newest sentinel, and the sentinel is the keys' absence. The rewind deletes
+        // the stamps that have no dimension row, as a store that holds the keys has none, puts both keys back NOT VALID, and a re-run of V326 drops them. Safe on a store that never had the stamp tables: the block does nothing.
+        new(326, "hasPayloadDimensionSeenForeignKeyDropped", "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + @"    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_text_dim_seen') AND conname = 'query_text_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_text_dim_seen ADD CONSTRAINT query_text_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_text_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_plan_dim_seen') AND conname = 'query_plan_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+END $$;"),
     ];
 
     /// <summary>
@@ -1080,5 +1089,31 @@ DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
             await using var command = new NpgsqlCommand(rung.DropSql, connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    /* The deletes of DeleteStampsWithNoDimensionRowSql, as the body of a DO block. A store with no stamp tables does nothing. */
+    private const string DeleteStampsWithNoDimensionRowBody =
+        "    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_text_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_text_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n" +
+        "    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_plan_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_plan_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n";
+
+    /// <summary>Deletes every payload dimension stamp that has no dimension row, in both stamp tables.</summary>
+    internal const string DeleteStampsWithNoDimensionRowSql = "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + "END $$;";
+
+    /// <summary>
+    /// Deletes every payload dimension stamp that has no dimension row (#10025). A store at V326 holds no foreign key from a
+    /// stamp table to its dimension, so a delete of a dimension row that is not the GC's leaves the stamp. V298's rung adds
+    /// that key when it is absent and validates it over the stamps that are there, so one stamp with no row fails a climb
+    /// that runs V298 again with the stamp tables in place. A test that lowers a store's version rows below V298 and keeps the
+    /// tables calls this before the climb, and the V326 entry of <see cref="Ladder"/> runs the same deletes before it puts
+    /// the keys back.
+    /// </summary>
+    internal static async Task DeleteStampsWithNoDimensionRowAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DeleteStampsWithNoDimensionRowSql, connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

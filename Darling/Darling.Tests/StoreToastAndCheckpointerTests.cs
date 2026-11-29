@@ -1971,7 +1971,11 @@ public sealed class StoreToastAndCheckpointerLivePostgresTests
         Assert.True(fullPct > 90, $"a freshly loaded file must read almost entirely live, not {fullPct} %");
 
         /* The #3783 shape: half the rows go, VACUUM runs, the file keeps its pages. */
-        await Exec(connection, $"DELETE FROM {dim} WHERE get_byte({PayloadDimensions.DigestColumn}, 0) % 2 = 0", ct);
+        await Exec(
+            connection,
+            $"WITH stamps AS (DELETE FROM {PayloadDimensionSeen.TableName(PayloadDimensions.QueryPlanDimTable)} WHERE get_byte({PayloadDimensions.DigestColumn}, 0) % 2 = 0) " +
+            $"DELETE FROM {dim} WHERE get_byte({PayloadDimensions.DigestColumn}, 0) % 2 = 0",
+            ct);
         /* The proxy read below compares n_live_tup to n_dead_tup on the TOAST relation, and those two counters
            reach pg_stat_all_tables by different roads: VACUUM reports its reset straight into shared stats,
            while the DELETE's dead-tuple increment sits in this backend's PENDING stats until the next report,

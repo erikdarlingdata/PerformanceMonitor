@@ -729,7 +729,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         foreach (var server in new[] { ServerId, ReplicaServerId, FailServerId })
         {
             await using var dims = new NpgsqlCommand(
-                "DELETE FROM query_plan_dim WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)", connection)
+                "WITH stamps AS (DELETE FROM query_plan_dim_seen WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)) DELETE FROM query_plan_dim WHERE digest IN (SELECT digest FROM collect.query_store_plan_map WHERE server_id = $1)", connection)
             { CommandTimeout = LiveTimeoutSeconds };
             dims.Parameters.AddWithValue(server);
             await dims.ExecuteNonQueryAsync(ct);

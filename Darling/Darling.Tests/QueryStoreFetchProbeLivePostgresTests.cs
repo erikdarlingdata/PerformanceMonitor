@@ -306,7 +306,7 @@ SELECT
         {
             await DarlingMcpTestData.ExecAsync(target, token,
                 "DELETE FROM collect.query_stats WHERE server_id = $1", ServerId);
-            using var outside = new NpgsqlCommand("DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", target);
+            using var outside = new NpgsqlCommand("WITH stamps AS (DELETE FROM collect.query_plan_dim_seen WHERE digest = ANY($1)) DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", target);
             outside.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, new[] { outsideOurs, outsideOther });
             await outside.ExecuteNonQueryAsync(token);
         }
@@ -421,7 +421,7 @@ SELECT
     /// </summary>
     private static async Task DeleteKnownPlanDimensionRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var dimension = new NpgsqlCommand("DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
+        using var dimension = new NpgsqlCommand("WITH stamps AS (DELETE FROM collect.query_plan_dim_seen WHERE digest = ANY($1)) DELETE FROM collect.query_plan_dim WHERE digest = ANY($1)", connection);
         dimension.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, KnownDigests);
         await dimension.ExecuteNonQueryAsync(ct);
     }

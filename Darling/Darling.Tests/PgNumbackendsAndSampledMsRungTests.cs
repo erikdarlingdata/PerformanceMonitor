@@ -298,6 +298,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
                here (the fixture store converts them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS numbackends");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_wait_sampling DROP COLUMN IF EXISTS sampled_ms");
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 133");
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 133), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));

@@ -315,6 +315,8 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
                 await DarlingMcpTestData.ExecAsync(connection, ct, $"ALTER TABLE collect.pg_cpu_utilization DROP COLUMN IF EXISTS {column}");
             }
 
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 136");
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= 136), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
