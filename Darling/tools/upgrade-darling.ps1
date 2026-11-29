@@ -4017,6 +4017,8 @@ function Remove-DarlingStaleFiles([string]$installRoot, $relativePaths, $shipped
 #     tool version, target build and start time.
 #   - at the end: the end time, exit code, the stop check's result, the rollback folder, the first error if it failed, and
 #     state succeeded or failed.
+#   - the start record names the run whose record it replaces, when the install root held one (#10057): stepped_back_run_id, and the state,
+#     end time and exit code that record last held. Every later write of the run keeps them. The service closes that run's row from them.
 #   - -MarkVerified rewrites it to verified once the operator's checks pass. It does no upgrade.
 #   - the rollback backup does not hold it (#9940, Get-DarlingRollbackBackupFiles). A rollback on Windows is the backup's files copied
 #     back by hand, so the record of the run that is taken back stays in the install root with its last state, and the build that is
@@ -4046,8 +4048,12 @@ function Get-DarlingBuildVersion([string]$exePath) {
 }
 
 # A new run record: state in_progress, a new run id and the start time. An ordered hashtable, so the file reads the same every time.
-function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [datetime]$nowUtc) {
-    return [ordered]@{
+# $previous is the record this run finds in the install root (Read-DarlingUpgradeRunFile), or $null. When it names a run, the new
+# record names that run in four stepped_back_ fields, the same ones the Linux script writes, with what the old record last said
+# (#10057). The new record is written over the old file, and a run whose end was never read into the store would stay in_progress
+# there for good: the service closes that row from these fields. With no record, or one with no run id, no fields are added.
+function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [datetime]$nowUtc, $previous = $null) {
+    $run = [ordered]@{
         run_id          = [guid]::NewGuid().ToString()
         state           = 'in_progress'
         tool_version    = $toolVersion
@@ -4060,6 +4066,23 @@ function New-DarlingUpgradeRun([string]$toolVersion, [string]$targetBuild, [date
         first_error     = $null
         verified_utc    = $null
     }
+    $previousId = [guid]::Empty
+    if ($null -ne $previous -and $previous.Contains('run_id') -and [guid]::TryParse("$($previous['run_id'])", [ref]$previousId) -and "$previousId" -ne $run['run_id']) {
+        $state = "$($previous['state'])"
+        $ended = $null
+        $endedValue = if ($previous.Contains('ended_utc')) { $previous['ended_utc'] } else { $null }
+        $parsedEnded = [datetime]::MinValue
+        if ($endedValue -is [datetime]) { $ended = $endedValue.ToUniversalTime().ToString('o') }
+        elseif ($null -ne $endedValue -and [datetime]::TryParse("$endedValue", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsedEnded)) {
+            $ended = $parsedEnded.ToUniversalTime().ToString('o')
+        }
+        $code = if ($previous.Contains('exit_code') -and ($previous['exit_code'] -is [int] -or $previous['exit_code'] -is [long])) { [int]$previous['exit_code'] } else { $null }
+        $run['stepped_back_run_id'] = "$previousId"
+        $run['stepped_back_state'] = if ($state -in @('in_progress', 'succeeded', 'failed', 'verified')) { $state } else { $null }
+        $run['stepped_back_ended_utc'] = $ended
+        $run['stepped_back_exit_code'] = $code
+    }
+    return $run
 }
 
 # The run record at its end, as a copy. A failed run carries its first error, cut at 2000 characters, the most the service reads.
@@ -4748,7 +4771,9 @@ $upgradeToolVersion = Get-DarlingBuildVersion (Join-Path $PSScriptRoot $serviceE
 if (-not $upgradeToolVersion) { $upgradeToolVersion = 'unknown' }
 $upgradeTargetBuild = if ($sourceIsZip) { [IO.Path]::GetFileName($Source) } else { Get-DarlingBuildVersion (Join-Path $Source $serviceExeName) }
 if (-not $upgradeTargetBuild) { $upgradeTargetBuild = 'unknown' }
-$script:UpgradeRun = New-DarlingUpgradeRun $upgradeToolVersion $upgradeTargetBuild ([datetime]::UtcNow)
+# #10057: the record already in the install root is the run this one steps past. It is read here, before the first write below
+# replaces the file, and a second upgrade within the service's five-minute store pass would otherwise leave the first run in_progress.
+$script:UpgradeRun = New-DarlingUpgradeRun $upgradeToolVersion $upgradeTargetBuild ([datetime]::UtcNow) (Read-DarlingUpgradeRunFile $InstallRoot)
 $script:UpgradeRunSucceeded = $false
 $script:UpgradeStopCheck = $null
 $script:UpgradeRollbackFolder = $null
