@@ -714,7 +714,7 @@ WHEN (OLD.bucket = '2026-08-01 01:00'::timestamp) EXECUTE FUNCTION collect.fail_
 
             Assert.Equal(0, next.HoursBuilt);
             var idleSummary = idle.Lines.Single(l => l.StartsWith("Information:", StringComparison.Ordinal) && l.Contains("host hourly rollup: built", StringComparison.Ordinal));
-            Assert.DoesNotContain($"{oldest:yyyy-MM-dd}", idleSummary, StringComparison.Ordinal);
+            Assert.Contains("built 0 hour(s) for ", idleSummary, StringComparison.Ordinal);
         });
 
     /// <summary>
