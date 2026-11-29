@@ -80,11 +80,12 @@ public static class HourlyRollupExporter
                 $"'{spec.Name}' is missing key/rule column(s) required by its rollup spec: {string.Join(", ", missing)}.");
         }
 
-        var spillRoot = Path.Combine(Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(spillRoot);
+        // On disk, not :memory:. The raw rows of a large hour (pg_statement_stats) took 345 MB of memory per million rows held in
+        // memory, against about 16 MB in a database file, and DuckDB pages a file-backed table out under the memory limit.
+        var tempDbPath = Path.Combine(Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}.duckdb");
         try
         {
-            using var connection = DuckDbSession.OpenInMemory(spillRoot);
+            using var connection = DuckDbSession.Open(tempDbPath);
             var columnDefs = string.Join(", ", columns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}"));
             Execute(connection, $"CREATE TABLE raw ({columnDefs})");
 
@@ -111,6 +112,8 @@ public static class HourlyRollupExporter
                 var writeStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var rollupSql = RollupSql.Build(spec, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));
                 Execute(connection, $"CREATE TABLE rolled AS {rollupSql}");
+                // The raw rows are not read again; free them before the sort and the COPY below.
+                Execute(connection, "DROP TABLE raw");
                 // RollupSql emits source_store as a NULL placeholder; the store this export ran for fills it in.
                 Execute(connection, $"UPDATE rolled SET source_store = '{store.Replace("'", "''")}'");
 
@@ -140,19 +143,7 @@ public static class HourlyRollupExporter
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(spillRoot))
-                {
-                    Directory.Delete(spillRoot, recursive: true);
-                }
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            DuckDbSession.DeleteTempDatabase(tempDbPath);
         }
     }
 
