@@ -156,7 +156,7 @@ public sealed class AggregateRecompressDrainLiveTests
         Assert.Equal(reasons.Length, reasons.Distinct(StringComparer.Ordinal).Count() + 1);
     }
 
-    private static string AlterSql(string view, string orderBy)
+    internal static string AlterSql(string view, string orderBy)
         => $"ALTER MATERIALIZED VIEW collect.{view} SET (timescaledb.compress, timescaledb.compress_segmentby = '{TimescaleSupport.AggregateCompressionSegmentBy}', timescaledb.compress_orderby = '{orderBy}')";
 
     /* Each compressed chunk's own settings, as the catalog spells them. */
@@ -192,7 +192,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '" + view + "'", ct))!;
 
     /* 30,000 rows over three days, 100 hashes, two servers. The INSERT names every column of the materialization, so it follows the rollup's shape:
        the grouping columns by name, the hashes by their type, every number 1 and anything else NULL. */
-    private static async Task<string> SeedSqlAsync(NpgsqlConnection connection, string schema, string name, string relation, CancellationToken ct)
+    internal static async Task<string> SeedSqlAsync(NpgsqlConnection connection, string schema, string name, string relation, CancellationToken ct)
     {
         var columns = new List<string>();
         var values = new List<string>();
@@ -227,7 +227,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '" + view + "'", ct))!;
         static string Hex(string type, string hex) => type == "bytea" ? $"decode({hex}, 'hex')" : hex;
     }
 
-    private static async Task ExecSeedAsync(NpgsqlConnection connection, string sql, DateTime firstDay, CancellationToken ct)
+    internal static async Task ExecSeedAsync(NpgsqlConnection connection, string sql, DateTime firstDay, CancellationToken ct)
     {
         await using var seed = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         seed.Parameters.AddWithValue(firstDay);
@@ -235,17 +235,17 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '" + view + "'", ct))!;
         await seed.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task CompressAllAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+    internal static async Task CompressAllAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
         => Assert.True((long)(await ScalarAsync(connection,
             $"SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('{relation}'::regclass) AS c", ct))! > 0);
 
-    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    internal static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    internal static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         return await command.ExecuteScalarAsync(ct);
