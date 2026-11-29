@@ -368,7 +368,9 @@ public static class ChangeOnlyExporter
         var rowsSuppressed = rowsRead - emittedRowCount;
 
         // The state write: one (key_hash, value_hash) row per key, from that key's LAST row in the window, but only
-        // when it differs from prev or this is a baseline window.
+        // when it differs from the recorded state (p.value_hash; a key with no recorded state counts as different)
+        // or this is a baseline window. Not from the previous row in the window: that would skip recording a window
+        // that ends on a changed value after repeated samples, and the next window would emit it again.
         if (changeStateStore is not null)
         {
             changeStateStore.DeleteWindow(store, table.Name, toUtc);
@@ -378,7 +380,7 @@ public static class ChangeOnlyExporter
             {
                 command.CommandText =
                     "SELECT s.key_hash, s.value_hash FROM seq s LEFT JOIN " + prevTempTable + " p ON p.key_hash = s.key_hash " +
-                    "WHERE s._rn_last = 1 AND (coalesce(s._prev_in_win, p.value_hash) IS DISTINCT FROM s.value_hash" +
+                    "WHERE s._rn_last = 1 AND (p.value_hash IS DISTINCT FROM s.value_hash" +
                     (baseline ? " OR TRUE" : string.Empty) + ")";
                 using var stateReader = command.ExecuteReader();
                 while (stateReader.Read())

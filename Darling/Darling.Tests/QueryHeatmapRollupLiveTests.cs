@@ -228,13 +228,56 @@ public sealed class QueryHeatmapRollupLiveTests
 
             Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
             Assert.Equal(t.End, routed.Rollup!.ToUtc);
-            Assert.Equal(start, routed.Rollup.FromUtc);
+            Assert.Equal(start.AddHours(1), routed.Rollup.FromUtc); /* #10038: start is on the hour and exclusive, so the first whole hour is the next one. */
             var past = routed.Rows.Single(r => r.TopQueryHash == "PAST");
             Assert.Equal(t.End, past.TimeBucket);
             Assert.Equal("SELECT PAST", past.TopQueryText);
             var open = routed.Rows.Single(r => r.TopQueryHash == "OPEN");
             Assert.Equal(t.End.AddHours(1), open.TimeBucket);
             Assert.Equal(await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct), routed.Rows);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10038: the window is (start, end], so a row stamped exactly at an on-the-hour start is not in it. The rollup route must leave it out
+    /// as the raw read does, and a start one microsecond past the hour must agree too. A row at the hour and one a microsecond later are seeded, so a
+    /// whole-hour read from the hour that starts at the window's start would count the first of them.</summary>
+    [Fact]
+    public async Task RollupRoute_LeavesOutTheRowAtAnOnTheHourStart_AsTheRawReadDoes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, t.End.AddHours(-8), t.End, hashes: 3, samplesPerHour: 1, ct);
+            var edge = t.End.AddHours(-5);
+            await InsertAsync(connection, edge, "ATHOUR", 100, 7_000_000, ct);
+            await InsertAsync(connection, edge.AddTicks(10), "AFTER", 100, 7_000_000, ct);
+            await RefreshAsync(connection, t.End.AddHours(-9), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+            var end = t.End.AddHours(1).AddMinutes(30);
+
+            foreach (var start in new[] { edge, edge.AddTicks(10) })
+            {
+                var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                    pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 60, 5000, 80, ct);
+                var raw = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+
+                Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+                Assert.Equal(edge.AddHours(1), routed.Rollup!.FromUtc);
+                Assert.DoesNotContain(raw, r => r.TopQueryHash == "ATHOUR");
+                Assert.Equal(raw, routed.Rows);
+            }
+
             bodySucceeded = true;
         }
         finally
@@ -269,7 +312,7 @@ public sealed class QueryHeatmapRollupLiveTests
             await using var _ = pg;
 
             var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-                pg, coverage, ServerId, HeatmapMetric.Duration, first, t.End.AddMinutes(30), DatabaseFilter.One(null), bin, 5000, 80, ct);
+                pg, coverage, ServerId, HeatmapMetric.Duration, first.AddMinutes(-5), t.End.AddMinutes(30), DatabaseFilter.One(null), bin, 5000, 80, ct);
 
             Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
             Assert.Equal(first, routed.Rollup!.FromUtc);
