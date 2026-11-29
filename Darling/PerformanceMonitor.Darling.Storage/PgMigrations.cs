@@ -4166,6 +4166,9 @@ END $$;";
            query's days sit together in a compressed batch and the fleet summary's mid arm skips the batches of other hashes. A catalog-only ALTER per daily: compressed
            chunks keep their order, new ones take the new one. An older build ignores the order and the sentinel index. */
         new Migration(PlanCacheDailyCompressionOrder.Version, "plan-cache-daily-compress-orderby", PlanCacheDailyCompressionOrder.MigrationSql(MigrationCommandTimeoutSeconds - 20)),
+        /* V325 (#9993): the Query Heatmap's hourly cells, collect.query_heatmap_hourly and collect.query_heatmap_hourly_built, created empty. The service's hourly tick
+           fills them from raw query_stats and prunes them with it. No rows move. An older build ignores both tables and neither builds nor prunes them. */
+        new Migration(QueryHeatmapHourly.Version, "query-heatmap-hourly", QueryHeatmapHourly.CreateSql),
     };
 
     /// <summary>

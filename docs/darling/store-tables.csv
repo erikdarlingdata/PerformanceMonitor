@@ -123,6 +123,8 @@ procedure_stats_interval_hourly,derived,derived,rollup view
 procedure_stats_io_hourly,derived,derived,rollup view
 procedure_stats_totals,derived,derived,per-collection totals of procedure_stats
 pvs_stats,collected,yes,
+query_heatmap_hourly,derived,derived,hourly Query Heatmap cells built from query_stats
+query_heatmap_hourly_built,internal,no,which hours are built
 query_plan_dim,collected,yes,query plan text shared by the Query Store rows
 query_plan_dim_seen,internal,no,liveness stamp of each stored query plan
 query_snapshots,collected,yes,

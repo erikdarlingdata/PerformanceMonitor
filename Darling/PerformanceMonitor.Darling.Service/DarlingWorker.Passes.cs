@@ -1409,6 +1409,26 @@ public sealed partial class DarlingWorker
         {
             _logger.LogWarning("Query stats host hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
         }
+
+        /* #9993: the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon as the host rollup above. It has its
+           own tables and its own catch, so a failure here leaves the host rollup standing and the reverse. */
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_heatmap_hourly", async () =>
+            {
+                var tick = await QueryHeatmapHourly.RunTickAsync(
+                    _postgres!,
+                    DateTime.UtcNow,
+                    DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
+                    _logger,
+                    stoppingToken);
+                return new StorePassSteps.StepCounts(Built: tick.HoursBuilt, Removed: tick.RowsRemoved, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Query heatmap hourly could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
     }
 
     /// <summary>

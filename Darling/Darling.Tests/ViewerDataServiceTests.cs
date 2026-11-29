@@ -752,15 +752,24 @@ public sealed class ViewerSchemaVersionGateTests
            sentinel but that one and V293's, V294's and V295's is a V291 store and maps to 291, not 292. Each sentinel below shifts one place from the end. */
         /* #10007: the V324 sentinel (the outcome index on the compression order history) is the last parameter, so a store that has every sentinel but that one
            is a V323 store and maps to 323, not 324. Each sentinel below shifts one place from the end. */
+        /* #9993: the V325 sentinel (the Query Heatmap's hourly built table) is the last parameter, so a store that has every sentinel but that one is a V324 store and
+           maps to 324, not 325. Each sentinel below shifts one place from the end. */
+        var allButV325 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        allButV325[^1] = false;
+        Assert.Equal("hasQueryHeatmapHourly", map.GetParameters()[^1].Name);
+        Assert.Equal(324, (int)map.Invoke(null, allButV325)!);
+
         var allButV324 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         allButV324[^1] = false;
-        Assert.Equal("hasPlanCacheDailyHashOrder", map.GetParameters()[^1].Name);
+        allButV324[^2] = false;
+        Assert.Equal("hasPlanCacheDailyHashOrder", map.GetParameters()[^2].Name);
         Assert.Equal(323, (int)map.Invoke(null, allButV324)!);
 
         /* #10007: the V324 arm also needs V322's marks, so a store with the V324 sentinel whose V322 index was put back by hand maps to 321. */
         var v324WithoutV322 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        v324WithoutV322[^3] = false;
-        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^3].Name);
+        v324WithoutV322[^1] = false;
+        v324WithoutV322[^4] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^4].Name);
         Assert.Equal(321, (int)map.Invoke(null, v324WithoutV322)!);
 
         /* #9960: the V323 sentinel (the hourly sample-count children, or no parent rollup) is the one before the last, so a store that has every sentinel but that one
@@ -768,15 +777,17 @@ public sealed class ViewerSchemaVersionGateTests
         var allButV323 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         allButV323[^1] = false;
         allButV323[^2] = false;
-        Assert.Equal("hasIntervalHourlySampleCounts", map.GetParameters()[^2].Name);
+        allButV323[^3] = false;
+        Assert.Equal("hasIntervalHourlySampleCounts", map.GetParameters()[^3].Name);
         Assert.Equal(322, (int)map.Invoke(null, allButV323)!);
 
         /* #9960: a store without TimescaleDB shows the V323 sentinel at any version, so the V323 arm also needs V322's sentinels. A store with the V323 sentinel
            and every sentinel below V322's maps to 321. */
         var withoutV322 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         withoutV322[^1] = false;
-        withoutV322[^3] = false;
-        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^3].Name);
+        withoutV322[^2] = false;
+        withoutV322[^4] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^4].Name);
         Assert.Equal(321, (int)map.Invoke(null, withoutV322)!);
 
         /* #9863: the V322 sentinel (the hourly host rollup's hash index is gone) is the one before the last, so a store that has every sentinel but that one and V323's is a V321 store
@@ -785,18 +796,20 @@ public sealed class ViewerSchemaVersionGateTests
         allButV322[^1] = false;
         allButV322[^2] = false;
         allButV322[^3] = false;
-        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^3].Name);
+        allButV322[^4] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^4].Name);
         Assert.Equal(321, (int)map.Invoke(null, allButV322)!);
 
         /* #9863: an index dropped by hand shows the V322 sentinel on a store that never ran V321, so the V322 arm also needs V321's sentinel. A store with the V322 sentinel
            and every sentinel below V321's maps to 320, and a store with both maps to 322. */
         var withoutV321 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         withoutV321[^1] = false;
+        withoutV321[^2] = false;
         var v321Ordinal = Array.FindIndex(map.GetParameters(), p => p.Name == "hasSlowReadConnectionOpens");
         Assert.True(v321Ordinal >= 0);
         withoutV321[v321Ordinal] = false;
         Assert.Equal(320, (int)map.Invoke(null, withoutV321)!);
-        Assert.Equal(324, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
+        Assert.Equal(325, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
 
         /* #9923: the V321 sentinel (the connection open columns on the slow read record) is the one before the last, so a store that has every sentinel but that one and V322's is a V320 store
            and maps to 320, not 321. Each sentinel below shifts one place from the end. */
@@ -805,7 +818,8 @@ public sealed class ViewerSchemaVersionGateTests
         allButV321[^2] = false;
         allButV321[^3] = false;
         allButV321[^4] = false;
-        Assert.Equal("hasSlowReadConnectionOpens", map.GetParameters()[^4].Name);
+        allButV321[^5] = false;
+        Assert.Equal("hasSlowReadConnectionOpens", map.GetParameters()[^5].Name);
         Assert.Equal(320, (int)map.Invoke(null, allButV321)!);
 
         /* #9705: the V320 sentinel (the slim query-tag sightings table) is the last parameter, so a store that has every sentinel but that one is a V319 store
@@ -816,6 +830,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV320[^3] = false;
         allButV320[^4] = false;
         allButV320[^5] = false;
+        allButV320[^6] = false;
         Assert.Equal(319, (int)map.Invoke(null, allButV320)!);
 
         /* #9662: the V319 sentinel (the three argument advanced web access setter) is the last parameter, so a store that has every sentinel but that one is a V318 store
@@ -827,7 +842,8 @@ public sealed class ViewerSchemaVersionGateTests
         allButV319[^4] = false;
         allButV319[^5] = false;
         allButV319[^6] = false;
-        Assert.Equal("hasWebAccessAdvancedActor", map.GetParameters()[^6].Name);
+        allButV319[^7] = false;
+        Assert.Equal("hasWebAccessAdvancedActor", map.GetParameters()[^7].Name);
         Assert.Equal(318, (int)map.Invoke(null, allButV319)!);
 
         /* #9485: the V318 sentinel (the planned change windows table) is the last parameter, so a store that has every sentinel but that one is a V317 store
@@ -838,10 +854,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV318[^3] = false;
         allButV318[^4] = false;
         allButV318[^5] = false;
-        Assert.Equal("hasInvestigationChangeWindows", map.GetParameters()[^7].Name);
-        allButV318[^5] = false;
+        allButV318[^6] = false;
+        Assert.Equal("hasInvestigationChangeWindows", map.GetParameters()[^8].Name);
         allButV318[^6] = false;
         allButV318[^7] = false;
+        allButV318[^8] = false;
         Assert.Equal(317, (int)map.Invoke(null, allButV318)!);
 
         /* #9433: the V317 sentinel (the reply size columns) is the last parameter, so a store that has every sentinel but that one is a V316 store
@@ -853,10 +870,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV317[^4] = false;
         allButV317[^5] = false;
         allButV317[^6] = false;
-        Assert.Equal("hasReadReplyBytes", map.GetParameters()[^8].Name);
-        allButV317[^6] = false;
+        allButV317[^7] = false;
+        Assert.Equal("hasReadReplyBytes", map.GetParameters()[^9].Name);
         allButV317[^7] = false;
         allButV317[^8] = false;
+        allButV317[^9] = false;
         Assert.Equal(316, (int)map.Invoke(null, allButV317)!);
 
         /* #9439: the V316 sentinel (the lock waits table) is the last parameter, so a store that has every sentinel but that one is a V315 store
@@ -869,10 +887,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV316[^5] = false;
         allButV316[^6] = false;
         allButV316[^7] = false;
-        Assert.Equal("hasStoreLockWaits", map.GetParameters()[^9].Name);
-        allButV316[^7] = false;
+        allButV316[^8] = false;
+        Assert.Equal("hasStoreLockWaits", map.GetParameters()[^10].Name);
         allButV316[^8] = false;
         allButV316[^9] = false;
+        allButV316[^10] = false;
         Assert.Equal(315, (int)map.Invoke(null, allButV316)!);
 
         /* #9434: the V315 sentinel (the read_latency unique key index) is the last parameter, so a store that has every sentinel but that one is a V314 store
@@ -886,10 +905,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV315[^6] = false;
         allButV315[^7] = false;
         allButV315[^8] = false;
-        Assert.Equal("hasReadLatencyProcessStart", map.GetParameters()[^10].Name);
-        allButV315[^8] = false;
+        allButV315[^9] = false;
+        Assert.Equal("hasReadLatencyProcessStart", map.GetParameters()[^11].Name);
         allButV315[^9] = false;
         allButV315[^10] = false;
+        allButV315[^11] = false;
         Assert.Equal(314, (int)map.Invoke(null, allButV315)!);
 
         /* #9437: the V314 sentinel (the two store connection tables) is the last parameter, so a store that has every sentinel but that one is a V313 store
@@ -904,10 +924,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV314[^7] = false;
         allButV314[^8] = false;
         allButV314[^9] = false;
-        Assert.Equal("hasStoreConnectionSamples", map.GetParameters()[^11].Name);
-        allButV314[^9] = false;
+        allButV314[^10] = false;
+        Assert.Equal("hasStoreConnectionSamples", map.GetParameters()[^12].Name);
         allButV314[^10] = false;
         allButV314[^11] = false;
+        allButV314[^12] = false;
         Assert.Equal(313, (int)map.Invoke(null, allButV314)!);
 
         /* #9427: the V313 sentinel (the store setting state and changes tables) is the last parameter, so a store that has every sentinel but that one is a V312 store
@@ -923,10 +944,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV313[^8] = false;
         allButV313[^9] = false;
         allButV313[^10] = false;
-        Assert.Equal("hasStoreSettingChanges", map.GetParameters()[^12].Name);
-        allButV313[^10] = false;
+        allButV313[^11] = false;
+        Assert.Equal("hasStoreSettingChanges", map.GetParameters()[^13].Name);
         allButV313[^11] = false;
         allButV313[^12] = false;
+        allButV313[^13] = false;
         Assert.Equal(312, (int)map.Invoke(null, allButV313)!);
 
         /* #9432: the V312 sentinel (the upgrade run table) is the last parameter, so a store that has every sentinel but that one is a V311 store
@@ -943,10 +965,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV312[^9] = false;
         allButV312[^10] = false;
         allButV312[^11] = false;
-        Assert.Equal("hasUpgradeRuns", map.GetParameters()[^13].Name);
-        allButV312[^11] = false;
+        allButV312[^12] = false;
+        Assert.Equal("hasUpgradeRuns", map.GetParameters()[^14].Name);
         allButV312[^12] = false;
         allButV312[^13] = false;
+        allButV312[^14] = false;
         Assert.Equal(311, (int)map.Invoke(null, allButV312)!);
 
         /* #9438: the V311 sentinel (the migration rung object table) is the last parameter, so a store that has every sentinel but that one is a V310 store
@@ -964,10 +987,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV311[^10] = false;
         allButV311[^11] = false;
         allButV311[^12] = false;
-        Assert.Equal("hasServiceStartRungObjects", map.GetParameters()[^14].Name);
-        allButV311[^12] = false;
+        allButV311[^13] = false;
+        Assert.Equal("hasServiceStartRungObjects", map.GetParameters()[^15].Name);
         allButV311[^13] = false;
         allButV311[^14] = false;
+        allButV311[^15] = false;
         Assert.Equal(310, (int)map.Invoke(null, allButV311)!);
 
         /* #9452: the V310 sentinel (the partial index of the oversized-plan backlog's pending rows) is the last parameter, so a store that has every sentinel but that
@@ -986,10 +1010,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV310[^11] = false;
         allButV310[^12] = false;
         allButV310[^13] = false;
-        Assert.Equal("hasOversizedPlanBacklogPendingIndex", map.GetParameters()[^15].Name);
-        allButV310[^13] = false;
+        allButV310[^14] = false;
+        Assert.Equal("hasOversizedPlanBacklogPendingIndex", map.GetParameters()[^16].Name);
         allButV310[^14] = false;
         allButV310[^15] = false;
+        allButV310[^16] = false;
         Assert.Equal(309, (int)map.Invoke(null, allButV310)!);
 
         /* #9414: the V309 sentinel (the store checkpoint rows' table) is the one before the last, so a store that has every sentinel but that one and V310's is a V308 store
@@ -1009,10 +1034,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV309[^12] = false;
         allButV309[^13] = false;
         allButV309[^14] = false;
-        Assert.Equal("hasStoreCheckpoints", map.GetParameters()[^16].Name);
-        allButV309[^14] = false;
+        allButV309[^15] = false;
+        Assert.Equal("hasStoreCheckpoints", map.GetParameters()[^17].Name);
         allButV309[^15] = false;
         allButV309[^16] = false;
+        allButV309[^17] = false;
         Assert.Equal(308, (int)map.Invoke(null, allButV309)!);
 
         /* #9413: the V308 sentinel (the per-table activity tables) is the last parameter, so a store that has every sentinel but that one is a V307 store
@@ -1033,10 +1059,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV308[^13] = false;
         allButV308[^14] = false;
         allButV308[^15] = false;
-        Assert.Equal("hasStoreTableActivity", map.GetParameters()[^17].Name);
-        allButV308[^15] = false;
+        allButV308[^16] = false;
+        Assert.Equal("hasStoreTableActivity", map.GetParameters()[^18].Name);
         allButV308[^16] = false;
         allButV308[^17] = false;
+        allButV308[^18] = false;
         Assert.Equal(307, (int)map.Invoke(null, allButV308)!);
 
         /* #9415: the V307 sentinel (the service start history's tables) is the last parameter, so a store that has every sentinel but that one is a V306 store
@@ -1058,10 +1085,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV307[^14] = false;
         allButV307[^15] = false;
         allButV307[^16] = false;
-        Assert.Equal("hasServiceStartHistory", map.GetParameters()[^18].Name);
-        allButV307[^16] = false;
+        allButV307[^17] = false;
+        Assert.Equal("hasServiceStartHistory", map.GetParameters()[^19].Name);
         allButV307[^17] = false;
         allButV307[^18] = false;
+        allButV307[^19] = false;
         Assert.Equal(306, (int)map.Invoke(null, allButV307)!);
 
         /* #9411: the V306 sentinel (the background pass step history table) is the last parameter, so a store that has every sentinel but that one is a V305 store
@@ -1084,10 +1112,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV306[^15] = false;
         allButV306[^16] = false;
         allButV306[^17] = false;
-        Assert.Equal("hasStorePassSteps", map.GetParameters()[^19].Name);
-        allButV306[^17] = false;
+        allButV306[^18] = false;
+        Assert.Equal("hasStorePassSteps", map.GetParameters()[^20].Name);
         allButV306[^18] = false;
         allButV306[^19] = false;
+        allButV306[^20] = false;
         Assert.Equal(305, (int)map.Invoke(null, allButV306)!);
 
         /* #9419: the V305 sentinel (the WAL columns on the store metrics table) is the last parameter, so a store that has every sentinel but that one is a V304
@@ -1111,10 +1140,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV305[^16] = false;
         allButV305[^17] = false;
         allButV305[^18] = false;
-        Assert.Equal("hasStoreWalFigures", map.GetParameters()[^20].Name);
-        allButV305[^18] = false;
+        allButV305[^19] = false;
+        Assert.Equal("hasStoreWalFigures", map.GetParameters()[^21].Name);
         allButV305[^19] = false;
         allButV305[^20] = false;
+        allButV305[^21] = false;
         Assert.Equal(304, (int)map.Invoke(null, allButV305)!);
 
         /* #9410: the V304 sentinel (the statement history's write counters) is the last parameter, so a store that has every sentinel but that one is a V303 store
@@ -1139,10 +1169,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV304[^17] = false;
         allButV304[^18] = false;
         allButV304[^19] = false;
-        Assert.Equal("hasStatementHistoryWriteCounters", map.GetParameters()[^21].Name);
-        allButV304[^19] = false;
+        allButV304[^20] = false;
+        Assert.Equal("hasStatementHistoryWriteCounters", map.GetParameters()[^22].Name);
         allButV304[^20] = false;
         allButV304[^21] = false;
+        allButV304[^22] = false;
         Assert.Equal(303, (int)map.Invoke(null, allButV304)!);
 
         /* #9384: the V303 sentinel (the clutter-day stamp table) is the last parameter, so a store that has every sentinel but that one is a V302 store
@@ -1168,10 +1199,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV303[^18] = false;
         allButV303[^19] = false;
         allButV303[^20] = false;
-        Assert.Equal("hasClutterDayBuilt", map.GetParameters()[^22].Name);
-        allButV303[^20] = false;
+        allButV303[^21] = false;
+        Assert.Equal("hasClutterDayBuilt", map.GetParameters()[^23].Name);
         allButV303[^21] = false;
         allButV303[^22] = false;
+        allButV303[^23] = false;
         Assert.Equal(302, (int)map.Invoke(null, allButV303)!);
 
         /* #8570: the V302 sentinel (the partial index of failed Agent job outcomes on job_history) is the last parameter, so a store that has every sentinel
@@ -1198,10 +1230,11 @@ public sealed class ViewerSchemaVersionGateTests
         allButV302[^19] = false;
         allButV302[^20] = false;
         allButV302[^21] = false;
-        Assert.Equal("hasJobHistoryFailedIndex", map.GetParameters()[^23].Name);
-        allButV302[^21] = false;
+        allButV302[^22] = false;
+        Assert.Equal("hasJobHistoryFailedIndex", map.GetParameters()[^24].Name);
         allButV302[^22] = false;
         allButV302[^23] = false;
+        allButV302[^24] = false;
         Assert.Equal(301, (int)map.Invoke(null, allButV302)!);
 
         /* #9374: the V301 sentinel (the last measured relation sizes and their measured time) is the last parameter, so a store that has every sentinel but
@@ -1231,6 +1264,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV301[^22] = false;
         allButV301[^23] = false;
         allButV301[^24] = false;
+        allButV301[^25] = false;
         Assert.Equal(300, (int)map.Invoke(null, allButV301)!);
 
         /* #9357: the V300 sentinel (the procedure_stats hour ledger's tables) is the one before the last, so a store that has every sentinel but that one
@@ -1261,6 +1295,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV300[^23] = false;
         allButV300[^24] = false;
         allButV300[^25] = false;
+        allButV300[^26] = false;
         Assert.Equal(299, (int)map.Invoke(null, allButV300)!);
 
         /* #9349: the V299 sentinel (the object usage chain's tables) is the last parameter, so a store that has every sentinel but that one
@@ -1292,6 +1327,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV299[^24] = false;
         allButV299[^25] = false;
         allButV299[^26] = false;
+        allButV299[^27] = false;
         Assert.Equal(298, (int)map.Invoke(null, allButV299)!);
 
         /* #9304: the V298 sentinel (the payload dimension tables' stamp tables) is the last parameter, so a store that has every sentinel but that one
@@ -1324,6 +1360,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV298[^25] = false;
         allButV298[^26] = false;
         allButV298[^27] = false;
+        allButV298[^28] = false;
         Assert.Equal(297, (int)map.Invoke(null, allButV298)!);
 
         /* #8784 part 2: the V297 sentinel (the dependency list and the per-day referenced-names summary) is the last parameter, so a store that has
@@ -1357,6 +1394,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV297[^26] = false;
         allButV297[^27] = false;
         allButV297[^28] = false;
+        allButV297[^29] = false;
         Assert.Equal(296, (int)map.Invoke(null, allButV297)!);
 
         /* #9280: the V296 sentinel (the hourly Query Store summary's index) is the one before the last, so a store that has every sentinel but that
@@ -1391,6 +1429,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV296[^27] = false;
         allButV296[^28] = false;
         allButV296[^29] = false;
+        allButV296[^30] = false;
         Assert.Equal(295, (int)map.Invoke(null, allButV296)!);
 
         /* #9225: the V295 sentinel (the plan regression block tables) is the one before the last, so a store that has every sentinel but that one and V296's
@@ -1426,6 +1465,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV295[^28] = false;
         allButV295[^29] = false;
         allButV295[^30] = false;
+        allButV295[^31] = false;
         Assert.Equal(294, (int)map.Invoke(null, allButV295)!);
 
         /* #9284: the V294 sentinel (the view-and-time index on the aggregate compression order history) is the one before V295's, so a store that has every
@@ -1462,6 +1502,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV294[^29] = false;
         allButV294[^30] = false;
         allButV294[^31] = false;
+        allButV294[^32] = false;
         Assert.Equal(293, (int)map.Invoke(null, allButV294)!);
 
         /* #9277: the V293 sentinel (the partial counter-row index on attention_events) is the one before the last, so a store that has every
@@ -1499,6 +1540,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV293[^30] = false;
         allButV293[^31] = false;
         allButV293[^32] = false;
+        allButV293[^33] = false;
         Assert.Equal(292, (int)map.Invoke(null, allButV293)!);
 
         var allButV292 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1535,6 +1577,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV292[^31] = false;
         allButV292[^32] = false;
         allButV292[^33] = false;
+        allButV292[^34] = false;
         Assert.Equal(291, (int)map.Invoke(null, allButV292)!);
 
         /* #9215: the V291 sentinel (the covering server index on the corrected hourly Query Store rollup) is the one before the last, so a store that has every
@@ -1574,6 +1617,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV291[^32] = false;
         allButV291[^33] = false;
         allButV291[^34] = false;
+        allButV291[^35] = false;
         Assert.Equal(290, (int)map.Invoke(null, allButV291)!);
 
         /* #9193: the V290 sentinel (the query_stats summary floor table) is the third from the end, so a store that has every sentinel but that one
@@ -1614,6 +1658,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV290[^33] = false;
         allButV290[^34] = false;
         allButV290[^35] = false;
+        allButV290[^36] = false;
         Assert.Equal(289, (int)map.Invoke(null, allButV290)!);
 
         var allButV289 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1653,6 +1698,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV289[^34] = false;
         allButV289[^35] = false;
         allButV289[^36] = false;
+        allButV289[^37] = false;
         Assert.Equal(288, (int)map.Invoke(null, allButV289)!);
 
         var allButV288 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1693,6 +1739,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV288[^35] = false;
         allButV288[^36] = false;
         allButV288[^37] = false;
+        allButV288[^38] = false;
         Assert.Equal(287, (int)map.Invoke(null, allButV288)!);
 
         var allButV287 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1734,6 +1781,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV287[^36] = false;
         allButV287[^37] = false;
         allButV287[^38] = false;
+        allButV287[^39] = false;
         Assert.Equal(286, (int)map.Invoke(null, allButV287)!);
 
         var allButV286 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1776,6 +1824,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV286[^37] = false;
         allButV286[^38] = false;
         allButV286[^39] = false;
+        allButV286[^40] = false;
         Assert.Equal(285, (int)map.Invoke(null, allButV286)!);
 
         var allButV285 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1819,6 +1868,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV285[^38] = false;
         allButV285[^39] = false;
         allButV285[^40] = false;
+        allButV285[^41] = false;
         Assert.Equal(284, (int)map.Invoke(null, allButV285)!);
 
         var allButV284 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1863,6 +1913,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV284[^39] = false;
         allButV284[^40] = false;
         allButV284[^41] = false;
+        allButV284[^42] = false;
         Assert.Equal(283, (int)map.Invoke(null, allButV284)!);
 
         var allButV283 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1908,6 +1959,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV283[^40] = false;
         allButV283[^41] = false;
         allButV283[^42] = false;
+        allButV283[^43] = false;
         Assert.Equal(282, (int)map.Invoke(null, allButV283)!);
 
         var allButV282 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -1954,6 +2006,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV282[^41] = false;
         allButV282[^42] = false;
         allButV282[^43] = false;
+        allButV282[^44] = false;
         Assert.Equal(281, (int)map.Invoke(null, allButV282)!);
 
         var allButV281 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2001,6 +2054,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV281[^42] = false;
         allButV281[^43] = false;
         allButV281[^44] = false;
+        allButV281[^45] = false;
         Assert.Equal(280, (int)map.Invoke(null, allButV281)!);
 
         var allButV280 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2049,6 +2103,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV280[^43] = false;
         allButV280[^44] = false;
         allButV280[^45] = false;
+        allButV280[^46] = false;
         Assert.Equal(279, (int)map.Invoke(null, allButV280)!);
 
         var allButV279 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2098,6 +2153,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV279[^44] = false;
         allButV279[^45] = false;
         allButV279[^46] = false;
+        allButV279[^47] = false;
         Assert.Equal(278, (int)map.Invoke(null, allButV279)!);
 
         var allButV278 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2148,6 +2204,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV278[^45] = false;
         allButV278[^46] = false;
         allButV278[^47] = false;
+        allButV278[^48] = false;
         Assert.Equal(277, (int)map.Invoke(null, allButV278)!);
 
         var allButV277 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2199,6 +2256,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV277[^46] = false;
         allButV277[^47] = false;
         allButV277[^48] = false;
+        allButV277[^49] = false;
         Assert.Equal(276, (int)map.Invoke(null, allButV277)!);
 
         var allButV276 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2251,6 +2309,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV276[^47] = false;
         allButV276[^48] = false;
         allButV276[^49] = false;
+        allButV276[^50] = false;
         Assert.Equal(275, (int)map.Invoke(null, allButV276)!);
 
         var allButV275 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2304,6 +2363,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV275[^48] = false;
         allButV275[^49] = false;
         allButV275[^50] = false;
+        allButV275[^51] = false;
         Assert.Equal(274, (int)map.Invoke(null, allButV275)!);
 
         var allButV274 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
@@ -2358,6 +2418,7 @@ public sealed class ViewerSchemaVersionGateTests
         allButV274[^49] = false;
         allButV274[^50] = false;
         allButV274[^51] = false;
+        allButV274[^52] = false;
         Assert.Equal(273, (int)map.Invoke(null, allButV274)!);
 
         /* Probe row width vs mapper arity is not checked HERE, and the reason it was left to the live probes

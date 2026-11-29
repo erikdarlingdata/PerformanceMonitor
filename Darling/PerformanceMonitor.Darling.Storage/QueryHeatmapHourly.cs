@@ -1,0 +1,513 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// The hourly store of the Query Heatmap's cells (#9993): for each closed UTC hour, the cells the heatmap statement answers over that
+/// hour's raw <c>collect.query_stats</c> rows, for all five metrics, once for all databases and once for each database. A reader that
+/// needs a long range takes whole built hours from this table and reads raw only for the edges.
+///
+/// <para><b>Why not an existing rollup.</b> The heatmap bins at a fixed five minutes and puts each raw row in a magnitude bucket by that
+/// row's own per-execution figure. An hourly sum blurs that: ten runs at 5 ms at 12:02 and ten at 50 ms at 12:37 are two cells from raw,
+/// but one cell from an hourly sum of time over a sum of runs. A cell's query count is a distinct count of hashes, which no sum gives.
+/// So a row here is a finished cell, built from the same rows by the same rules as the heatmap statement
+/// (<c>ViewerDataService.BuildQueryHeatmapSql</c>, which the oracle test holds this build to).</para>
+///
+/// <para><b>What an hour holds.</b> The rows with <c>collection_time</c> in <c>[bucket, bucket + 1 hour)</c>, binned into twelve 5-minute
+/// bins from the Unix epoch, as the statement bins them. A cell's <c>query_count</c> is its distinct query hashes (a NULL hash is one),
+/// and <c>top_query_hash</c> and <c>top_query_text</c> are the most-executed row's hash and 120-character preview. <c>database_name</c>
+/// is NULL for the all-databases set and the database for its own set: a row with no database is in the all-databases set only, as the
+/// statement's database filter never matches it. A filter of two or more databases has no row here, because a distinct count of hashes
+/// does not add across databases, so a reader takes that from raw.</para>
+///
+/// <para><b>One read of the hour.</b> The hour's rows are read once and fanned out to the five metrics. A hash's most-executed row per
+/// (database, cell) is the first level, and both sets come from it: a database's cell is a count and a maximum over those rows, and the
+/// all-databases cell is the same over the rows merged by hash, because the maximum of maximums is the maximum.</para>
+///
+/// <para><b>The job and its ledger.</b> It is <see cref="QueryStatsHostHourly"/>'s: an hour is closed once it has ended and
+/// <see cref="Grace"/> has passed, built in one repeatable-read transaction that clears it, fills it and records its
+/// <c>raw_rows</c> (the rows the hour ledger counts, those with <c>sample_interval_seconds</c> other than 0) and the ledger's count, and is
+/// built again when the ledger no longer equals that count, which a late batch does. The newest hours go first, bounded by
+/// <see cref="QueryStatsHostHourly.MaxHoursPerTick"/> and <see cref="QueryStatsHostHourly.MaxTickDuration"/>. The table is pruned to
+/// the horizon raw <c>query_stats</c> is held to (<see cref="QueryStatsHostHourly.HorizonDaysAsync"/>), so it holds the span raw holds.</para>
+///
+/// <para><b>The contract for a reader.</b> An hour is whole when <see cref="IncompleteHoursAsync"/> does not list it. A whole hour holds
+/// the rows in <c>[bucket, bucket + 1 hour)</c>, where the heatmap's raw window is <c>(start, end]</c>: a reader that mixes the two reads
+/// the hours it takes from the table as <c>[midStart, midEnd)</c> and its raw edges as <c>(start, midStart)</c> and <c>[midEnd, end]</c>.</para>
+/// </summary>
+public static class QueryHeatmapHourly
+{
+    /// <summary>The migration that creates the two tables.</summary>
+    public const int Version = 325;
+
+    /// <summary>The cell table.</summary>
+    public const string Table = "collect.query_heatmap_hourly";
+
+    /// <summary>The table that says which (server, hour) the cell table holds and what each build counted.</summary>
+    public const string BuiltTable = "collect.query_heatmap_hourly_built";
+
+    /// <summary>The probe's mark that the rung ran: the built table, which is never dropped.</summary>
+    public const string ProbeSentinelSql = "to_regclass('" + BuiltTable + "') IS NOT NULL";
+
+    /// <summary>An hour is closed once it has ended and this has passed.</summary>
+    public static readonly TimeSpan Grace = QueryStatsHostHourly.Grace;
+
+    /// <summary>The metrics, in the order of the heatmap's <c>HeatmapMetric</c> enum: the value stored in <c>metric</c> is the ordinal.</summary>
+    public static readonly string[] MetricNames = ["Duration", "Cpu", "LogicalReads", "LogicalWrites", "ExecutionCount"];
+
+    /// <summary>
+    /// The per-execution figure each metric buckets rows by, byte for byte what the heatmap statement uses
+    /// (<c>ViewerDataService.HeatmapMetricExpr</c>), in the type it uses: Duration and Cpu are numeric, the rest double precision.
+    /// </summary>
+    public static readonly string[] MetricExpressions =
+    [
+        "(delta_elapsed_time / 1000.0) / NULLIF(delta_execution_count, 0)",
+        "(delta_worker_time / 1000.0) / NULLIF(delta_execution_count, 0)",
+        "CAST(delta_logical_reads AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)",
+        "CAST(delta_logical_writes AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)",
+        "CAST(delta_execution_count AS DOUBLE PRECISION)",
+    ];
+
+    /// <summary>The server-side <c>statement_timeout</c> each hour's transaction runs under.</summary>
+    public const int BuildStatementTimeoutSeconds = QueryStatsHostHourly.BuildStatementTimeoutSeconds;
+
+    private const int CommandTimeoutSeconds = BuildStatementTimeoutSeconds + 30;
+
+    private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BuildStatementTimeoutSeconds}s'";
+
+    /// <summary>The <c>work_mem</c> an hour's build runs under, local to its transaction, so the hour's grouping stays in memory as the host rollup's build does (#9799).</summary>
+    private const string BuildWorkMem = "256MB";
+
+    private static readonly string BuildWorkMemSql = $"SET LOCAL work_mem = '{BuildWorkMem}'";
+
+    /// <summary>V325: the two tables, created empty. The service's tick fills them; no data moves in the migration.</summary>
+    public const string CreateSql = @"
+/* #9993: the Query Heatmap's cells, one row per (server, UTC hour, metric, database, 5-minute bin, magnitude bucket). A NULL database is the
+   all-databases set. */
+CREATE TABLE IF NOT EXISTS collect.query_heatmap_hourly
+(
+    server_id integer NOT NULL,
+    bucket timestamp NOT NULL,
+    metric smallint NOT NULL,
+    database_name text,
+    time_bin timestamp NOT NULL,
+    bucket_index smallint NOT NULL,
+    query_count bigint NOT NULL,
+    top_query_hash text,
+    top_query_text text
+);
+
+/* Leads with the read's equality columns and then the hour, so a read of one metric and one database over a range of hours is one range of the
+   index. NULLS NOT DISTINCT: the all-databases set has a NULL database, and two NULLs are one set. */
+CREATE UNIQUE INDEX IF NOT EXISTS ux_query_heatmap_hourly
+ON collect.query_heatmap_hourly (server_id, metric, database_name, bucket, time_bin, bucket_index)
+NULLS NOT DISTINCT;
+
+/* The delete of one hour and the prune read by hour. */
+CREATE INDEX IF NOT EXISTS idx_query_heatmap_hourly_hour
+ON collect.query_heatmap_hourly (server_id, bucket);
+
+/* Which (server, hour) the cell table holds. raw_rows: the rows the hour ledger counts that the build read. ledger_rows: what
+   collect.query_stats_hour_ledger held for the hour in the same snapshot. The hour is whole when raw_rows equals the ledger now; the tick
+   builds the hour again when the ledger is no longer ledger_rows. */
+CREATE TABLE IF NOT EXISTS collect.query_heatmap_hourly_built
+(
+    server_id integer NOT NULL,
+    bucket timestamp NOT NULL,
+    built_at timestamp NOT NULL,
+    raw_rows bigint NOT NULL,
+    ledger_rows bigint NOT NULL,
+    CONSTRAINT pk_query_heatmap_hourly_built PRIMARY KEY (server_id, bucket)
+);";
+
+    /// <summary>Clears one hour of the cell table for a set of servers. $1 server ids, $2 hour.</summary>
+    public const string DeleteHourSql = @"
+DELETE FROM collect.query_heatmap_hourly
+WHERE server_id = ANY($1::integer[])
+  AND bucket = $2::timestamp;";
+
+    private static string MetricBranch(int metric)
+    {
+        var expr = MetricExpressions[metric];
+        return $@"
+    SELECT server_id, {metric} AS metric, database_name, time_bin, query_hash, query_text, query_text_digest, delta_execution_count,
+           CASE
+               WHEN {expr} < 1 THEN 0
+               WHEN {expr} < 10 THEN 1
+               WHEN {expr} < 100 THEN 2
+               WHEN {expr} < 1000 THEN 3
+               WHEN {expr} < 10000 THEN 4
+               WHEN {expr} < 100000 THEN 5
+               ELSE 6
+           END AS bucket_index
+    FROM base
+    WHERE {expr} IS NOT NULL";
+    }
+
+    /// <summary>
+    /// Fills one hour of the cell table for a set of servers, in one read of the hour. $1 server ids, $2 hour. The rows are the heatmap
+    /// statement's: <c>delta_execution_count &gt; 0</c> and the metric not NULL, binned to 5 minutes, bucketed by the metric's own
+    /// per-execution figure. <c>per_hash</c> keeps each (database, cell, hash)'s most-executed row as the byte array the heatmap statement
+    /// builds (the count's bytes lead, so the largest array is the most-executed row), a NULL hash one group. The database sets count and
+    /// take the maximum of those rows. The all-databases set merges them by hash first, then counts and takes the maximum.
+    /// </summary>
+    public static readonly string BuildHourSql = $@"
+INSERT INTO collect.query_heatmap_hourly (server_id, bucket, metric, database_name, time_bin, bucket_index, query_count, top_query_hash, top_query_text)
+WITH base AS MATERIALIZED
+(
+    SELECT
+        server_id,
+        database_name,
+        date_bin(INTERVAL '5 minutes', collection_time, TIMESTAMP '1970-01-01 00:00:00') AS time_bin,
+        query_hash,
+        LEFT(query_text, 120) AS query_text,
+        query_text_digest,
+        delta_execution_count,
+        delta_elapsed_time, delta_worker_time, delta_logical_reads, delta_logical_writes
+    FROM
+    (
+        SELECT *
+        FROM collect.query_stats
+        WHERE server_id = ANY($1::integer[])
+          AND collection_time >= $2::timestamp
+          AND collection_time < $2::timestamp + interval '1 hour'
+        OFFSET 0
+    ) AS r
+    WHERE delta_execution_count > 0
+),
+binned AS
+({string.Join("\n    UNION ALL", Enumerable.Range(0, MetricExpressions.Length).Select(MetricBranch))}
+),
+per_hash AS
+(
+    SELECT
+        server_id, metric, database_name, time_bin, bucket_index,
+        query_hash COLLATE ""C"" AS query_hash,
+        MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(query_text, 'UTF8'), query_text_digest]) AS top_row
+    FROM binned
+    GROUP BY server_id, metric, database_name, time_bin, bucket_index, query_hash COLLATE ""C""
+),
+db_cells AS
+(
+    SELECT server_id, metric, database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
+    FROM per_hash
+    WHERE database_name IS NOT NULL
+    GROUP BY server_id, metric, database_name, time_bin, bucket_index
+),
+merged AS
+(
+    SELECT server_id, metric, time_bin, bucket_index, query_hash, MAX(top_row) AS top_row
+    FROM per_hash
+    GROUP BY server_id, metric, time_bin, bucket_index, query_hash
+),
+all_cells AS
+(
+    SELECT server_id, metric, CAST(NULL AS text) AS database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
+    FROM merged
+    GROUP BY server_id, metric, time_bin, bucket_index
+),
+cells AS
+(
+    SELECT * FROM db_cells
+    UNION ALL
+    SELECT * FROM all_cells
+)
+SELECT
+    server_id, $2::timestamp, metric, database_name, time_bin, bucket_index, query_count,
+    convert_from(top_row[2], 'UTF8'),
+    LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM collect.query_text_dim AS d WHERE d.digest = cells.top_row[4])), 120)
+FROM cells;";
+
+    /// <summary>
+    /// Records the build of one hour for a set of servers, in the build's own snapshot. <c>raw_rows</c> is the rows the hour ledger counts
+    /// (<c>sample_interval_seconds</c> other than 0) that the hour holds in raw. A server with none gets a row of zero, a built hour with
+    /// nothing in it. $1 server ids, $2 hour, $3 built_at.
+    /// </summary>
+    public const string RecordBuiltSql = @"
+INSERT INTO collect.query_heatmap_hourly_built AS b (server_id, bucket, built_at, raw_rows, ledger_rows)
+SELECT
+    s.server_id, $2::timestamp, $3::timestamp,
+    (SELECT COUNT(*) FROM collect.query_stats AS q
+      WHERE q.server_id = s.server_id AND q.collection_time >= $2::timestamp AND q.collection_time < $2::timestamp + interval '1 hour'
+        AND q.sample_interval_seconds IS DISTINCT FROM 0),
+    COALESCE((SELECT SUM(l.n) FROM collect.query_stats_hour_ledger AS l WHERE l.server_id = s.server_id AND l.bucket = $2::timestamp), 0)
+FROM unnest($1::integer[]) AS s(server_id)
+ON CONFLICT (server_id, bucket) DO UPDATE
+SET built_at = EXCLUDED.built_at,
+    raw_rows = EXCLUDED.raw_rows,
+    ledger_rows = EXCLUDED.ledger_rows;";
+
+    /// <summary>
+    /// The hours due now, newest first, each with the servers due in it. $1 now, $2 the horizon in days, $3 <see cref="Grace"/>, $4
+    /// <see cref="QueryStatsHostHourly.SettleAfter"/>, $5 the cap on hours. The span and the due rule are
+    /// <see cref="QueryStatsHostHourly.PlanSql"/>'s, over this table's built rows.
+    /// </summary>
+    public const string PlanSql = @"
+WITH span AS
+(
+    SELECT
+        GREATEST(date_trunc('hour', $1::timestamp - make_interval(days => $2)) + interval '1 hour',
+                 (SELECT t.counted_since FROM collect.query_stats_hour_ledger_state AS t WHERE t.id = 1)) AS first_hour,
+        date_trunc('hour', $1::timestamp - $3::interval - interval '1 hour') AS last_hour
+)
+SELECT d.bucket, array_agg(s.server_id ORDER BY s.server_id)
+FROM collect.servers AS s
+CROSS JOIN span
+CROSS JOIN LATERAL generate_series(span.first_hour, span.last_hour, interval '1 hour') AS d(bucket)
+LEFT JOIN collect.query_heatmap_hourly_built AS b
+  ON b.server_id = s.server_id AND b.bucket = d.bucket
+WHERE s.is_enabled
+  AND (b.server_id IS NULL
+       OR (b.built_at < d.bucket + interval '1 hour' + $4::interval AND b.raw_rows <> b.ledger_rows)
+       OR b.ledger_rows <> COALESCE((SELECT SUM(l.n) FROM collect.query_stats_hour_ledger AS l WHERE l.server_id = s.server_id AND l.bucket = d.bucket), 0))
+GROUP BY d.bucket
+ORDER BY d.bucket DESC
+LIMIT $5;";
+
+    /// <summary>Removes the cells of the hours before the first whole hour inside the horizon. $1 now, $2 the horizon in days.</summary>
+    public const string PruneSql = @"
+DELETE FROM collect.query_heatmap_hourly
+WHERE bucket < date_trunc('hour', $1::timestamp - make_interval(days => $2)) + interval '1 hour';";
+
+    /// <summary>Removes the built rows of the same hours. $1 now, $2 the horizon in days.</summary>
+    public const string PruneBuiltSql = @"
+DELETE FROM collect.query_heatmap_hourly_built
+WHERE bucket < date_trunc('hour', $1::timestamp - make_interval(days => $2)) + interval '1 hour';";
+
+    /// <summary>
+    /// The whole hours of <c>[$2, $3)</c> that the table does not hold for server $1: before the ledger's <c>counted_since</c>, with no build,
+    /// or built from a different number of raw rows than the ledger holds now (a late row). $2 and $3 are whole hours.
+    /// </summary>
+    public const string IncompleteHoursSql = @"
+SELECT h.bucket, b.server_id IS NOT NULL AS built
+FROM generate_series($2::timestamp, $3::timestamp - interval '1 hour', interval '1 hour') AS h(bucket)
+LEFT JOIN collect.query_heatmap_hourly_built AS b
+  ON b.server_id = $1 AND b.bucket = h.bucket
+WHERE NOT (
+    h.bucket >= COALESCE((SELECT t.counted_since FROM collect.query_stats_hour_ledger_state AS t WHERE t.id = 1), 'infinity'::timestamp)
+    AND b.server_id IS NOT NULL
+    AND b.raw_rows = COALESCE((SELECT SUM(l.n) FROM collect.query_stats_hour_ledger AS l WHERE l.server_id = $1 AND l.bucket = h.bucket), 0))
+ORDER BY h.bucket;";
+
+    private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// The whole hours of <c>[from, to)</c> (both on the hour, naive UTC) that the table does not hold whole for <paramref name="serverId"/>,
+    /// oldest first. Run it on the read's own connection and transaction, on a store at <see cref="Version"/> or above, and take every hour
+    /// of the range that is not listed from the table and every listed hour from raw.
+    /// </summary>
+    public static async Task<IReadOnlyList<DateTime>> IncompleteHoursAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime from, DateTime to, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var hours = new List<DateTime>();
+        await using var command = new NpgsqlCommand(IncompleteHoursSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(from) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(to) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            hours.Add(reader.GetDateTime(0));
+        }
+
+        return hours;
+    }
+
+    /// <summary>The hours due at <paramref name="nowUtc"/>, newest first, at most <see cref="QueryStatsHostHourly.MaxHoursPerTick"/>.</summary>
+    public static async Task<IReadOnlyList<QueryStatsHostHourly.Build>> PlanBuildsAsync(
+        NpgsqlConnection connection, DateTime nowUtc, int horizonDays, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var builds = new List<QueryStatsHostHourly.Build>();
+        await using var command = new NpgsqlCommand(PlanSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = horizonDays });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = Grace });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryStatsHostHourly.SettleAfter });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = QueryStatsHostHourly.MaxHoursPerTick });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            builds.Add(new QueryStatsHostHourly.Build(reader.GetDateTime(0), reader.GetFieldValue<int[]>(1)));
+        }
+
+        return builds;
+    }
+
+    /// <summary>
+    /// Removes the hours before the first whole hour inside <paramref name="horizonDays"/> from both tables in one transaction, so the built
+    /// table never names an hour whose cells are gone, and returns the cell rows removed. The cell table holds a few thousand rows an hour
+    /// for all five metrics, so one transaction is a small delete.
+    /// </summary>
+    public static async Task<long> PruneAsync(NpgsqlConnection connection, DateTime nowUtc, int horizonDays, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await timeout.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        long removed;
+        await using (var cells = new NpgsqlCommand(PruneSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            AddPruneParameters(cells, nowUtc, horizonDays);
+            removed = await cells.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var built = new NpgsqlCommand(PruneBuiltSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            AddPruneParameters(built, nowUtc, horizonDays);
+            await built.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return removed;
+    }
+
+    private static void AddPruneParameters(NpgsqlCommand command, DateTime nowUtc, int horizonDays)
+    {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = horizonDays });
+    }
+
+    /// <summary>
+    /// Builds one hour for the servers due in it, in one repeatable-read transaction so the raw rows the build reads and the ledger it
+    /// records are one snapshot: the hour is cleared, filled again and recorded together, and a reader sees the old hour or the new one.
+    /// </summary>
+    public static async Task BuildHourAsync(
+        NpgsqlConnection connection, int[] serverIds, DateTime bucket, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(serverIds);
+
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+
+        await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await timeout.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var workMem = new NpgsqlCommand(BuildWorkMemSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await workMem.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await RunHourStatementAsync(connection, transaction, DeleteHourSql, serverIds, bucket, null, cancellationToken);
+        await RunHourStatementAsync(connection, transaction, BuildHourSql, serverIds, bucket, null, cancellationToken);
+        await RunHourStatementAsync(connection, transaction, RecordBuiltSql, serverIds, bucket, nowUtc, cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task RunHourStatementAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, int[] serverIds, DateTime bucket, DateTime? builtAt, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(bucket) });
+        if (builtAt is { } stamp)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(stamp) });
+        }
+
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>What one tick did.</summary>
+    public readonly record struct TickResult(int HoursBuilt, int ServerHoursBuilt, int Failed, int Deferred, long RowsRemoved);
+
+    /// <summary>
+    /// One tick: resolve the horizon raw is held to, remove the hours before it, plan against the same horizon, then build each planned hour
+    /// in its own transaction, newest first. An hour that fails is logged and the loop goes on; the next tick plans it again. Once
+    /// <see cref="QueryStatsHostHourly.MaxTickDuration"/> has passed no further hour starts and the planned hours left are reported as deferred.
+    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>.
+    /// </summary>
+    public static Task<TickResult> RunTickAsync(
+        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken);
+    }
+
+    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/> with the elapsed time since the tick began supplied by <paramref name="elapsed"/>.</summary>
+    public static async Task<TickResult> RunTickAsync(
+        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(elapsed);
+
+        int hoursBuilt = 0, serverHours = 0, failed = 0, started = 0;
+        DateTime? oldestHour = null, newestHour = null;
+
+        await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryHeatmapHourly, cancellationToken);
+        var horizonDays = await QueryStatsHostHourly.HorizonDaysAsync(connection, retentionDays, cancellationToken);
+        var removed = await PruneAsync(connection, nowUtc, horizonDays, cancellationToken);
+        var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
+
+        foreach (var item in plan)
+        {
+            if (elapsed() >= QueryStatsHostHourly.MaxTickDuration)
+            {
+                break;
+            }
+
+            started++;
+            try
+            {
+                await BuildHourAsync(connection, item.ServerIds, item.Bucket, nowUtc, cancellationToken);
+                hoursBuilt++;
+                if (oldestHour is null || item.Bucket < oldestHour)
+                {
+                    oldestHour = item.Bucket;
+                }
+                if (newestHour is null || item.Bucket > newestHour)
+                {
+                    newestHour = item.Bucket;
+                }
+                serverHours += item.ServerIds.Length;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failed++;
+                logger.LogWarning(ex, "Query heatmap hourly: building hour {Hour:yyyy-MM-dd HH}:00 for {Servers} server(s) failed and is retried next tick: {Message}",
+                    item.Bucket, item.ServerIds.Length, ex.Message);
+            }
+        }
+
+        var deferred = plan.Count - started;
+        if (hoursBuilt > 0)
+        {
+            logger.LogInformation("Query heatmap hourly: built {Hours} hour(s) ({OldestHour:yyyy-MM-dd HH}:00 to {NewestHour:yyyy-MM-dd HH}:00) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, oldestHour, newestHour, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
+        else
+        {
+            logger.LogInformation("Query heatmap hourly: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
+
+        return new TickResult(hoursBuilt, serverHours, failed, deferred, removed);
+    }
+}
