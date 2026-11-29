@@ -160,12 +160,12 @@ public static class ProcedurePlanExporter
             var recordedProcedureDigests = new List<(string PlanDigest, string ShapeHash)>();
             var shapeKeys = new Dictionary<(string?, string?, string?, string?, string), ShapeKey>();
             var groupExampleContent = new Dictionary<(string?, string?, string?, string?, string), (string Content, IReadOnlyList<string> StatementPlanHashes)>();
-            // Content fetched for the batch currently being resolved, keyed by digest hex. Bounded to at
-            // most DigestBatchSize entries at a time: each entry is consumed and removed by the ordered
-            // walk immediately after the key that needed it is processed, one key per digest (the key
-            // query already groups to one row per (object, digest)). Local to this call -- ExportAsync
-            // has no shared mutable state across concurrent runs.
-            var pendingBatchContent = new Dictionary<string, (string Content, IReadOnlyList<string> StatementPlanHashes)>(StringComparer.Ordinal);
+            // Content fetched for the batches resolved so far, keyed by digest hex. The keys are sorted by object, not by
+            // digest, so a digest shared by many servers has keys far apart. Each entry stays until the last key that
+            // carries its digest has been walked, so every group that digest starts gets its example without another
+            // fetch; a digest with one key is released right after that key. Local to this call -- ExportAsync has no
+            // shared mutable state across concurrent runs.
+            var pendingBatchContent = new DigestContentHold(procedureKeys.Select(k => DimensionContent.ToHexDigest(k.ExampleDigest)).ToList());
             long keysWithoutContent = 0;
 
             var idx = 0;
@@ -219,7 +219,7 @@ public static class ProcedurePlanExporter
                         // Tentatively hold this digest's content only if it becomes an example below
                         // (checked in the same pass, immediately after this batch resolves, since the
                         // digests just fetched are exactly the ones the upcoming walk positions need).
-                        pendingBatchContent[h] = (content, statementPlanHashes);
+                        pendingBatchContent.Hold(h, content, statementPlanHashes);
                     }
 
                     continue; // re-check the current index now that its digest's shape is resolved
@@ -244,7 +244,7 @@ public static class ProcedurePlanExporter
                     };
                     shapeKeys[groupKey] = shapeKeyRow;
 
-                    if (pendingBatchContent.TryGetValue(hex, out var pending))
+                    if (pendingBatchContent.TryGet(hex, out var pending))
                     {
                         groupExampleContent[groupKey] = pending;
                     }
@@ -257,14 +257,8 @@ public static class ProcedurePlanExporter
 
                 idx++;
 
-                // Once every key that could need this batch's digests has been walked past, the
-                // pending content is no longer reachable by any later key (procedureKeys is sorted,
-                // and DistinctBy-style de-dup means each digest's keys are contiguous per object) --
-                // drop it here to keep memory bounded to groups, not digests.
-                if (idx >= procedureKeys.Count || DimensionContent.ToHexDigest(procedureKeys[idx].ExampleDigest) != hex)
-                {
-                    pendingBatchContent.Remove(hex);
-                }
+                // Released once the last key with this digest is behind the walk.
+                pendingBatchContent.Release(hex, idx - 1);
             }
 
             // Step 6: drop groups already recorded in procedure_plan_keys, one bulk filter call
@@ -326,6 +320,17 @@ public static class ProcedurePlanExporter
             // per-key) extraction.
             var featuresParsedThisRunByDigest = new HashSet<string>(StringComparer.Ordinal);
 
+            // Digests whose features an earlier run already wrote at this feature version are not parsed again. Under
+            // --ignore-state every digest counts as unknown.
+            var exampleHexes = newShapeKeys.Select(k => DimensionContent.ToHexDigest(k.ExampleDigest!)).ToHashSet(StringComparer.Ordinal);
+            var unknownFeatureDigests = options.IgnoreState
+                ? exampleHexes
+                : stateStore.FilterUnknownFeatureDigests(options.Store, exampleHexes, featureVersion);
+
+            // Content fetched below for a digest whose shape an earlier run recorded, so a digest shared by several new groups is
+            // fetched once. Cleared when it reaches FallbackContentCacheLimit entries, which bounds its memory.
+            var fallbackContent = new Dictionary<string, (string Content, IReadOnlyList<string> StatementPlanHashes)>(StringComparer.Ordinal);
+
             var writeStopwatch = new Stopwatch();
             using (var writer = new ChunkedParquetWriter(tempDbPath, table, columns))
             using (var featuresWriter = new ChunkedParquetWriter(featuresTempDbPath, PlanFeatureTables.PlanFeatures, featureColumns))
@@ -344,6 +349,11 @@ public static class ProcedurePlanExporter
                         content = cached.Content;
                         statementPlanHashes = cached.StatementPlanHashes;
                     }
+                    else if (fallbackContent.TryGetValue(hex, out var fetchedBefore))
+                    {
+                        content = fetchedBefore.Content;
+                        statementPlanHashes = fetchedBefore.StatementPlanHashes;
+                    }
                     else
                     {
                         // The example's shape was already known from a previous run's procedure_digests,
@@ -359,6 +369,12 @@ public static class ProcedurePlanExporter
                         }
                         content = resolved;
                         (_, statementPlanHashes) = timings.Parse(() => PlanShapeHasher.Compute(content));
+                        if (fallbackContent.Count >= FallbackContentCacheLimit)
+                        {
+                            fallbackContent.Clear();
+                        }
+
+                        fallbackContent[hex] = (content, statementPlanHashes);
                     }
 
                     var objectType = objectTypeByGroupKeyPrefix.GetValueOrDefault((shapeKeyRow.ServerName, shapeKeyRow.DatabaseName, shapeKeyRow.SchemaName, shapeKeyRow.ObjectName));
@@ -390,7 +406,7 @@ public static class ProcedurePlanExporter
                     }
                     writtenKeys.Add((shapeKeyRow.ServerName, shapeKeyRow.DatabaseName, shapeKeyRow.SchemaName, shapeKeyRow.ObjectName, shapeKeyRow.ShapeHash));
 
-                    if (!featuresParsedThisRunByDigest.Add(hex))
+                    if (!unknownFeatureDigests.Contains(hex) || !featuresParsedThisRunByDigest.Add(hex))
                     {
                         continue; // this digest's features were already parsed for another shape row in this run
                     }
@@ -506,6 +522,8 @@ public static class ProcedurePlanExporter
     /// (the pacer sleeps after it) and counted in <paramref name="timings"/>. Null when the store has no content.
     /// <paramref name="fetch"/> is the store call, injectable so a test can count pacer runs without a store.
     /// </summary>
+    private const int FallbackContentCacheLimit = 256;
+
     internal static async Task<string?> FetchExampleContentAsync(
         ExportTimings timings, ContentFetchPacer pacer,
         Func<List<byte[]>, Task<Dictionary<string, (string?, byte[]?)>>> fetch, byte[] digest, CancellationToken ct)
@@ -525,3 +543,41 @@ public static class ProcedurePlanExporter
     }
 
 }
+
+/// <summary>
+/// Plan content held between the batch that fetched it and the last key that can use it. <paramref name="hexByIndex"/> is the
+/// example digest of every key, in walk order. An entry is released when the walk has passed the last key with its digest, so
+/// a digest shared by several objects is fetched once, and one that appears once is gone right after its key.
+/// </summary>
+internal sealed class DigestContentHold(IReadOnlyList<string> hexByIndex)
+{
+    private readonly Dictionary<string, int> _lastIndex = BuildLastIndex(hexByIndex);
+    private readonly Dictionary<string, (string Content, IReadOnlyList<string> StatementPlanHashes)> _held = new(StringComparer.Ordinal);
+
+    public int Count => _held.Count;
+
+    public void Hold(string hex, string content, IReadOnlyList<string> statementPlanHashes) => _held[hex] = (content, statementPlanHashes);
+
+    public bool TryGet(string hex, out (string Content, IReadOnlyList<string> StatementPlanHashes) held) => _held.TryGetValue(hex, out held);
+
+    /// <summary>Called after the key at <paramref name="walkedIndex"/> is done with <paramref name="hex"/>.</summary>
+    public void Release(string hex, int walkedIndex)
+    {
+        if (!_lastIndex.TryGetValue(hex, out var last) || last <= walkedIndex)
+        {
+            _held.Remove(hex);
+        }
+    }
+
+    private static Dictionary<string, int> BuildLastIndex(IReadOnlyList<string> hexByIndex)
+    {
+        var last = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < hexByIndex.Count; i++)
+        {
+            last[hexByIndex[i]] = i;
+        }
+
+        return last;
+    }
+}
+
