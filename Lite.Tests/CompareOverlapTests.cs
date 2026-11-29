@@ -572,15 +572,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
                 if (IsBaseline(context) == inBaseline && name == FirstCollector) cancel.Cancel();
             };
 
-            try
-            {
-                return await McpAnalysisTools.CompareAnalysis(service, _serverManager, null, HoursBack, BaselineHoursBack, asOf, cancel.Token)
-                    .WaitAsync(HangGuard, TestContext.Current.CancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return "cancelled";
-            }
+            var run = McpAnalysisTools.CompareAnalysis(service, _serverManager, null, HoursBack, BaselineHoursBack, asOf, cancel.Token)
+                .WaitAsync(HangGuard, TestContext.Current.CancellationToken);
+            var thrown = await Record.ExceptionAsync(() => run);
+            return thrown is OperationCanceledException ? "cancelled" : await run;
         }
 
         var overlapped = await RunAsync(overlap: true);

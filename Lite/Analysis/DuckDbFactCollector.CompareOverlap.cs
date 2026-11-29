@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
-using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Analysis;
 
@@ -102,21 +101,15 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// Holds a compare window's plan regression collector until the two-window cost read has ended, so it takes its rows from the
     /// keep and runs no scan of its own, and holds the second window's until the first window's plan check has ended. Returns at
-    /// once for a pass that is not part of an overlapping compare. No store lock is held here. The cost read reports its own
-    /// failure and the window's own statement then runs, so only the pass's own cancellation leaves this.
+    /// once for a pass that is not part of an overlapping compare. No store lock is held here. The cost read catches and reports
+    /// every fault but the abandonment of the call's token, which both windows share, and the window's own statement then runs, so
+    /// only the pass's own cancellation leaves this.
     /// </summary>
     private async Task WaitForCompareOverlapAsync(AnalysisContext context)
     {
         if (!_compareOverlaps.TryGetValue(context, out var overlap)) return;
 
-        try
-        {
-            await overlap.PairRead.WaitAsync(context.CancellationToken);
-        }
-        catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
-        {
-            AppLogger.Debug("DuckDbFactCollector", $"The two-window plan regression cost read ended in {ex.GetType().Name}; this window reads its own rows");
-        }
+        await overlap.PairRead.WaitAsync(context.CancellationToken);
 
         if (!overlap.IsFirst(context))
         {
