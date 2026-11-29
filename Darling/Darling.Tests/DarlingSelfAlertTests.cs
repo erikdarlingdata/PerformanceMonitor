@@ -6678,6 +6678,49 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         Assert.Contains(warnings, x => x.Message.Contains("[muted]", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #10047: "Server Restored" is a recovery, fired with no severity. It was logged as
+    /// "ALERT TRIGGERED [Warning]" at Warning level, so a first start whose login began to work wrote a Warning
+    /// (and a Windows event log entry, and a count in the start's warning total) for a clear.
+    /// </summary>
+    [Fact]
+    public async Task ServerRestored_Firing_IsLoggedAsResolvedAtInformation_NotAsAWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+        h.Log.Entries.Clear();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* restored */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, line.Level);
+        Assert.StartsWith("ALERT RESOLVED Server Restored on " + Name, line.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(h.Log.Entries, x => x.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+
+        /* Delivery is untouched: the recovery still reaches the channels once. */
+        Assert.Equal("Server Restored", h.Deliverer.Outcomes[^1].MetricName);
+    }
+
+    /// <summary>
+    /// #10047: the recovery rule must not soften a real fault. "Server Unreachable" is still a TRIGGERED line at Warning.
+    /// </summary>
+    [Fact]
+    public async Task ServerUnreachable_Firing_IsStillLoggedAsTriggeredAtWarning()
+    {
+        var h = new Harness();
+        var e = h.Build();
+
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: true, error: null, Ct);   /* baseline */
+        await e.ApplyConnectionOutcomeAsync(ServerId, Name, online: false, error: "boom", Ct); /* lost */
+
+        var line = Assert.Single(h.Log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, line.Level);
+        Assert.StartsWith("ALERT TRIGGERED [Critical] Server Unreachable on " + Name, line.Message, StringComparison.Ordinal);
+    }
+
     /* ---------------- #2813 Retention Held ---------------- */
 
     /* The production shape this comes from: query_store_stats held 18 days under a 4-day policy across 19

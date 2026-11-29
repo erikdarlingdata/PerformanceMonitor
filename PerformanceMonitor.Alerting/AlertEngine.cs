@@ -5552,15 +5552,23 @@ public sealed class AlertEngine
         await SensitiveStatements.WhenWarmAsync();
         outcome = AlertStatementFilter.MarkJudged(AlertStatementFilter.Apply(outcome));
 
-        _logger?.LogWarning(
-            "{Line}",
-            AlertFiringLog.Fired(
-                outcome.ServerName,
-                outcome.MetricName,
-                outcome.Severity?.ToString() ?? "Warning",
-                outcome.ShortMessage,
-                outcome.Muted,
-                outcome.Hold is not null));
+        /* #10047: a recovery name is logged at Information as RESOLVED, every other firing at Warning as before. */
+        var entry = AlertFiringLine.For(
+            outcome.ServerName,
+            outcome.MetricName,
+            outcome.Severity?.ToString() ?? "Warning",
+            outcome.ShortMessage,
+            outcome.Muted,
+            outcome.Hold is not null,
+            recoveryMessage: outcome.ShortMessage ?? outcome.DetailText);
+        if (entry.IsRecovery)
+        {
+            _logger?.LogInformation("{Line}", entry.Line);
+        }
+        else
+        {
+            _logger?.LogWarning("{Line}", entry.Line);
+        }
 
         return await _deliverer.DeliverAndReportAsync(outcome, ct);
     }
