@@ -3413,11 +3413,13 @@ $do$";
     ///
     /// <para><b>How far one pass goes.</b> Slices run until the end of the keys or until their own run time reaches
     /// <see cref="LivenessAdoptState.Budget"/>. A pass that stops on the budget leaves the cursor where it is and the next
-    /// pass goes on from it. A pass that reaches the end clears the cursor, so the next one starts at the first key. The
-    /// worker's state also keeps the cursor in <c>collect.collector_state</c>, read once after a restart and written after
-    /// every pass whose slices moved it, so a restart goes on from where the last finished pass stopped. A pass cut short by
-    /// a service stop writes nothing, because a stop does not wait on the store: the slices it ran are run again by the next
-    /// start, at most one pass of <see cref="LivenessAdoptState.Budget"/> per table.</para>
+    /// pass goes on from it. A pass that reaches the end clears the cursor, so the next one starts at the first key, unless
+    /// the cycle that ended adopted no row in any of its passes: then the table rests for <see cref="LivenessAdoptState.DefaultRest"/>
+    /// and its passes in that time run no slice and log one Debug line. The worker's state also keeps the cursor, the rows
+    /// the cycle has adopted and the rest in <c>collect.collector_state</c>, read once after a restart and written after
+    /// every pass whose slices moved them, so a restart goes on from where the last finished pass stopped and keeps a rest.
+    /// A pass cut short by a service stop writes nothing, because a stop does not wait on the store: the slices it ran are
+    /// run again by the next start, at most one pass of <see cref="LivenessAdoptState.Budget"/> per table.</para>
     ///
     /// <para><b>A slice that times out.</b> Each statement of a slice has <see cref="LivenessAdoptState.SliceTimeoutSeconds"/>
     /// as its command timeout. A slice that runs into it is not a failure: the cursor stays, the next slice is half the
@@ -3453,7 +3455,22 @@ $do$";
         NpgsqlConnection? connection = null;
         if (state.KeepsCursorInStore && !state.CursorLoaded(tableName))
         {
-            state.NoteCursorLoaded(tableName, await ReadAdoptCursorAsync(postgres, slice, logger, cancellationToken));
+            state.NoteProgressLoaded(tableName, await ReadAdoptProgressAsync(postgres, slice, logger, cancellationToken));
+        }
+
+        if (state.RestEndsUtc(tableName) is { } restEnds)
+        {
+            logger?.LogDebug(
+                "Retention's adopt of {Table} rests until {RestEnds} UTC because its last cycle adopted no row",
+                tableName, restEnds.ToString("u", CultureInfo.InvariantCulture));
+
+            /* A rest the last pass could not write is written now, so a restart keeps it. */
+            if (state.KeepsCursorInStore && state.WritePending(tableName))
+            {
+                await WriteAdoptProgressAsync(postgres, tableName, state, logger, cancellationToken);
+            }
+
+            return true;
         }
 
         try
@@ -3482,7 +3499,7 @@ $do$";
                         slices++;
                         keysRead += keys;
                         reachedEnd = keys < sliceKeys;
-                        state.NoteSliceRan(tableName, reachedEnd ? null : upperKey, seconds);
+                        state.NoteSliceRan(tableName, reachedEnd ? null : upperKey, seconds, rows);
                     }
                     catch (Exception ex) when (IsPlanDimBatchTimeout(ex, ct))
                     {
@@ -3509,9 +3526,12 @@ $do$";
             logger?.LogInformation(
                 "Retention's adopt of {Table} read {Keys} key(s) in {Slices} slice(s) and adopted {Rows} row(s) that had no liveness row; {TimedOut} slice(s) timed out; {Place}",
                 tableName, keysRead, slices, adopted, timedOut,
-                reachedEnd
-                    ? "it reached the end of the keys, and the next pass starts at the first key"
-                    : "it stopped before the end of the keys, and the next pass goes on from there");
+                !reachedEnd
+                    ? "it stopped before the end of the keys, and the next pass goes on from there"
+                    : state.RestEndsUtc(tableName) is { } ends
+                        ? "it reached the end of the keys with no row adopted in the whole cycle, and the table rests until "
+                            + ends.ToString("u", CultureInfo.InvariantCulture) + " UTC"
+                        : "it reached the end of the keys, and the next pass starts at the first key");
 
             return true;
         }
@@ -3530,9 +3550,9 @@ $do$";
             }
 
             /* A slice that ran moved the cursor, a pass that failed part way included. */
-            if (state.KeepsCursorInStore && slices > 0)
+            if (state.KeepsCursorInStore && state.WritePending(tableName))
             {
-                await WriteAdoptCursorAsync(postgres, tableName, state.CursorOf(tableName), logger, cancellationToken);
+                await WriteAdoptProgressAsync(postgres, tableName, state, logger, cancellationToken);
             }
         }
     }
@@ -3541,11 +3561,11 @@ $do$";
     private const int AdoptCursorTimeoutSeconds = 10;
 
     /// <summary>
-    /// Reads the table's adopt cursor back from <c>collect.collector_state</c> (<see cref="LivenessAdoptState.DecodeCursor"/>).
-    /// Null, so the table starts at its first key, when there is none, it does not fit the key, or the read fails: a lost
-    /// cursor costs a pass over keys already adopted, never the table.
+    /// Reads where the table's adopt is back from <c>collect.collector_state</c> (<see cref="LivenessAdoptState.DecodeProgress"/>).
+    /// The start of a cycle, with no rest, when there is none, it does not fit the key, or the read fails: a lost cursor costs
+    /// a pass over keys already adopted, and a lost rest costs a cycle that finds nothing, never the table.
     /// </summary>
-    private static async Task<IReadOnlyList<object>?> ReadAdoptCursorAsync(
+    private static async Task<LivenessAdoptState.AdoptProgress> ReadAdoptProgressAsync(
         NpgsqlDataSource postgres, LivenessAdoptSlice slice, ILogger? logger, CancellationToken cancellationToken)
     {
         try
@@ -3558,31 +3578,40 @@ $do$";
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = LivenessAdoptState.CursorStateCollectorName });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = slice.LivenessTable });
             var text = await command.ExecuteScalarAsync(cancellationToken) as string;
-            var cursor = LivenessAdoptState.DecodeCursor(text, slice.KeyColumnCount);
-            if (cursor is null && !string.IsNullOrEmpty(text))
+            var progress = LivenessAdoptState.DecodeProgress(text, slice.KeyColumnCount);
+            if (progress == LivenessAdoptState.AdoptProgress.Start && !string.IsNullOrEmpty(text))
             {
                 logger?.LogDebug("Retention's adopt cursor of {Table} in the store does not fit its key; the adopt starts at the first key", slice.LivenessTable);
             }
 
-            return cursor;
+            return progress;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogDebug(
                 "Retention could not read the adopt cursor of {Table} from the store ({Failure}); the adopt starts at the first key",
                 slice.LivenessTable, DescribePurgeFailure(ex));
-            return null;
+            return LivenessAdoptState.AdoptProgress.Start;
         }
     }
 
     /// <summary>
-    /// Writes the table's adopt cursor to <c>collect.collector_state</c> (an empty value when the pass reached the end of the
-    /// keys). A failed write is logged and left: this state still holds the cursor, and the next pass writes it again.
+    /// Writes where the table's adopt is to <c>collect.collector_state</c> (<see cref="LivenessAdoptState.EncodeProgress"/>:
+    /// an empty value when a cycle starts at the first key, the time the cycle ended while the table rests). A failed write is
+    /// logged and left with the state marked unwritten: it still holds the cursor and the rest, and the next pass writes them
+    /// again, a resting pass included. Progress the form does not hold is not written and not retried.
     /// </summary>
-    private static async Task WriteAdoptCursorAsync(
-        NpgsqlDataSource postgres, string tableName, IReadOnlyList<object>? cursor, ILogger? logger, CancellationToken cancellationToken)
+    private static async Task WriteAdoptProgressAsync(
+        NpgsqlDataSource postgres, string tableName, LivenessAdoptState state, ILogger? logger, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested || LivenessAdoptState.EncodeCursor(cursor) is not { } text)
+        var text = LivenessAdoptState.EncodeProgress(state.ProgressOf(tableName));
+        if (text is null)
+        {
+            state.NoteWritten(tableName);
+            return;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
@@ -3606,6 +3635,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified),
             });
             await command.ExecuteNonQueryAsync(cancellationToken);
+            state.NoteWritten(tableName);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
