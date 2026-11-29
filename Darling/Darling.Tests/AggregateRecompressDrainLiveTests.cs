@@ -1,0 +1,253 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: every fact mints its own scratch database through ScratchPostgres, so none is [Collection("live-postgres")]. */
+
+/// <summary>
+/// #10007: an aggregate whose compression order changed (V279, V294, V324) keeps every chunk compressed before the change in the old order,
+/// because the change is catalog-only. The drain that serves perfmon_stats (#5574) also recompresses those chunks in the hypertable's current
+/// settings, one at a time, newest first. These facts run it on a real TimescaleDB store: chunks compressed in <c>bucket DESC</c> converge to the
+/// hypertable's order with every row kept, a second run has nothing left, and an aggregate with no <c>applied</c> history row is not touched.
+/// </summary>
+public sealed class AggregateRecompressDrainLiveTests
+{
+    private const string View = TimescaleSupport.QueryStatsIntervalDailyView;
+    private const string UntouchedView = TimescaleSupport.QueryStatsDailyView;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private const string Hash = "7e6f6c4b2f0e4d6e8f1a2b3c4d5e6f70";
+
+    [Fact]
+    public async Task ChunksCompressedInTheOldOrder_ConvergeToTheHypertablesOrder_KeepEveryRow_ASecondRunHasNothingLeft_AndAnAggregateWithNoAppliedRowIsUntouched()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
+            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+
+            /* Both plan cache dailies are put back to what a store from before V324 has: compressed in the bucket order. */
+            foreach (var view in new[] { View, UntouchedView })
+            {
+                await ExecAsync(connection, AlterSql(view, "bucket DESC"), ct);
+            }
+
+            var relations = new Dictionary<string, string>();
+            foreach (var view in new[] { View, UntouchedView })
+            {
+                var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
+                Assert.NotNull(materialization);
+                var relation = $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
+                relations[view] = relation;
+                var seed = await SeedSqlAsync(connection, materialization.Value.Schema, materialization.Value.Name, relation, ct);
+
+                /* Three daily buckets in each of two seeds, a month apart, so the rollup holds more than one chunk. */
+                await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-20), ct);
+                await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-50), ct);
+                await CompressAllAsync(connection, relation, ct);
+            }
+
+            /* V324's move: the plan cache daily gets the hash order and an applied row. The other daily keeps the old order and has no row. */
+            await ExecAsync(connection, AlterSql(View, PlanCacheDailyCompressionOrder.OrderBy), ct);
+            await ExecAsync(connection,
+                $"INSERT INTO collect.aggregate_compression_order_history (changed_at, view_name, compress_orderby, outcome) VALUES (now() AT TIME ZONE 'UTC', '{View}', '{PlanCacheDailyCompressionOrder.OrderBy}', 'applied')", ct);
+
+            var chunksBefore = await ChunkSettingsAsync(connection, View, ct);
+            Assert.True(chunksBefore.Count >= 2, "the seed has to fill more than one chunk");
+            var wanted = await HypertableSettingsAsync(connection, View, ct);
+            Assert.All(chunksBefore, chunk => Assert.NotEqual(wanted, chunk.Settings));
+            var untouchedBefore = await ChunkSettingsAsync(connection, UntouchedView, ct);
+
+            await ExecAsync(connection, $"CREATE TEMP TABLE snapshot_view AS SELECT * FROM {relations[View]}", ct);
+            await ExecAsync(connection, $"CREATE TEMP TABLE snapshot_untouched AS SELECT * FROM {relations[UntouchedView]}", ct);
+
+            var logger = new CapturingTestLogger();
+            var pauses = new List<TimeSpan>();
+            var drain = new PerfmonRegroupDrain(
+                async token =>
+                {
+                    var drainConnection = new NpgsqlConnection(scratch.ConnectionString);
+                    await drainConnection.OpenAsync(token);
+                    return drainConnection;
+                },
+                logger, TimescaleSupport.PerfmonRegroupReachDays, TimeSpan.Zero,
+                (pause, _) =>
+                {
+                    pauses.Add(pause);
+                    return Task.CompletedTask;
+                });
+
+            var first = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(chunksBefore.Count, first.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, first.End);
+
+            /* (a) every chunk carries the hypertable's settings, and they are still the hash order. */
+            var chunksAfter = await ChunkSettingsAsync(connection, View, ct);
+            Assert.Equal(chunksBefore.Select(c => c.Chunk).OrderBy(c => c, StringComparer.Ordinal), chunksAfter.Select(c => c.Chunk).OrderBy(c => c, StringComparer.Ordinal));
+            Assert.All(chunksAfter, chunk => Assert.Equal(wanted, chunk.Settings));
+            Assert.Equal(wanted, await HypertableSettingsAsync(connection, View, ct));
+            Assert.Contains("query_hash", wanted, StringComparison.Ordinal);
+
+            /* (b) the rows are the rows from before, both ways. */
+            Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM (SELECT * FROM {relations[View]} EXCEPT ALL SELECT * FROM snapshot_view) AS x", ct));
+            Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM (SELECT * FROM snapshot_view EXCEPT ALL SELECT * FROM {relations[View]}) AS x", ct));
+
+            /* (c) a second run finds nothing, and pauses only between chunks. */
+            var second = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, second.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+            Assert.Equal(chunksBefore.Count - 1, pauses.Count);
+
+            /* (d) an aggregate with no applied row keeps its chunks as they were, and its rows. */
+            Assert.Equal(untouchedBefore, await ChunkSettingsAsync(connection, UntouchedView, ct));
+            Assert.Equal(0L, await ScalarAsync(connection, $"SELECT count(*) FROM (SELECT * FROM {relations[UntouchedView]} EXCEPT ALL SELECT * FROM snapshot_untouched) AS x", ct));
+
+            /* One Information line per chunk rewritten, which names the view. */
+            Assert.Equal(chunksBefore.Count, logger.Lines.Count(line => line.StartsWith("Information:", StringComparison.Ordinal)
+                && line.Contains($"re-grouped {View} chunk", StringComparison.Ordinal)));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>Every arm of the gate closes it, and a TimescaleDB with the views and the history, or one whose version is unknown, leaves it open.</summary>
+    [Fact]
+    public void TheGateNamesWhyTheRecompressCannotRun_OrIsOpen()
+    {
+        Assert.Null(TimescaleSupport.AggregateRecompressBlockedReason(new Version(2, 14, 1), true, true, true));
+        Assert.Null(TimescaleSupport.AggregateRecompressBlockedReason(null, true, true, true));
+        var reasons = new[]
+        {
+            TimescaleSupport.AggregateRecompressBlockedReason(new Version(2, 13, 0), true, true, true),
+            TimescaleSupport.AggregateRecompressBlockedReason(new Version(2, 14, 1), false, true, true),
+            TimescaleSupport.AggregateRecompressBlockedReason(new Version(2, 14, 1), true, false, true),
+            TimescaleSupport.AggregateRecompressBlockedReason(new Version(2, 14, 1), true, true, false),
+        };
+        Assert.All(reasons, reason => Assert.False(string.IsNullOrEmpty(reason)));
+        Assert.Equal(reasons.Length, reasons.Distinct(StringComparer.Ordinal).Count() + 1);
+    }
+
+    private static string AlterSql(string view, string orderBy)
+        => $"ALTER MATERIALIZED VIEW collect.{view} SET (timescaledb.compress, timescaledb.compress_segmentby = '{TimescaleSupport.AggregateCompressionSegmentBy}', timescaledb.compress_orderby = '{orderBy}')";
+
+    /* Each compressed chunk's own settings, as the catalog spells them. */
+    private static async Task<List<(string Chunk, string Settings)>> ChunkSettingsAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        var rows = new List<(string, string)>();
+        await using var command = new NpgsqlCommand(@"
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name), coalesce(s.segmentby, '') || '|' || coalesce(s.orderby, '')
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = ca.materialization_hypertable_schema AND c.hypertable_name = ca.materialization_hypertable_name
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+WHERE ca.view_schema = 'collect' AND ca.view_name = $1 AND c.is_compressed
+ORDER BY 1", connection);
+        command.Parameters.AddWithValue(view);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return rows;
+    }
+
+    private static async Task<string> HypertableSettingsAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+        => (string)(await ScalarAsync(connection, @"
+SELECT coalesce(hs.segmentby, '') || '|' || coalesce(hs.orderby, '')
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = to_regclass(format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name))
+WHERE ca.view_schema = 'collect' AND ca.view_name = '" + view + "'", ct))!;
+
+    /* 30,000 rows over three days, 100 hashes, two servers. The INSERT names every column of the materialization, so it follows the rollup's shape:
+       the grouping columns by name, the hashes by their type, every number 1 and anything else NULL. */
+    private static async Task<string> SeedSqlAsync(NpgsqlConnection connection, string schema, string name, string relation, CancellationToken ct)
+    {
+        var columns = new List<string>();
+        var values = new List<string>();
+        await using (var command = new NpgsqlCommand(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position", connection))
+        {
+            command.Parameters.AddWithValue(schema);
+            command.Parameters.AddWithValue(name);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var column = reader.GetString(0);
+                var type = reader.GetString(1);
+                columns.Add("\"" + column + "\"");
+                values.Add(column switch
+                {
+                    "server_id" => "1 + g % 2",
+                    "server_name" => "'recompress-10007-' || (1 + g % 2)",
+                    "database_name" => "'db'",
+                    "bucket" => "$1::timestamp + make_interval(days => g / 10000)",
+                    "query_hash" => Hex(type, "CASE WHEN g % 100 < 2 THEN $2 ELSE md5((g % 100)::text) END"),
+                    "sql_handle" => Hex(type, "md5('handle' || (g % 100)::text)"),
+                    _ when type is "integer" or "bigint" or "smallint" or "numeric" or "double precision" or "real" => "1",
+                    _ => "NULL",
+                });
+            }
+        }
+
+        Assert.Contains("\"query_hash\"", columns);
+        return $"INSERT INTO {relation} ({string.Join(", ", columns)}) SELECT {string.Join(", ", values)} FROM generate_series(0, 29999) AS g";
+
+        static string Hex(string type, string hex) => type == "bytea" ? $"decode({hex}, 'hex')" : hex;
+    }
+
+    private static async Task ExecSeedAsync(NpgsqlConnection connection, string sql, DateTime firstDay, CancellationToken ct)
+    {
+        await using var seed = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
+        seed.Parameters.AddWithValue(firstDay);
+        seed.Parameters.AddWithValue(Hash);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task CompressAllAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+        => Assert.True((long)(await ScalarAsync(connection,
+            $"SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('{relation}'::regclass) AS c", ct))! > 0);
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
+        return await command.ExecuteScalarAsync(ct);
+    }
+}

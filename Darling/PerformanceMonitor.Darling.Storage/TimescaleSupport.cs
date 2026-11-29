@@ -15633,8 +15633,11 @@ ORDER BY c.range_start DESC";
     /// <summary>The wait between two tries of the compress half (see <see cref="PerfmonRegroupCompressAttempts"/>).</summary>
     internal static readonly TimeSpan PerfmonRegroupCompressRetryDelay = TimeSpan.FromSeconds(5);
 
-    /// <summary>A compressed perfmon_stats chunk inside the reach that was compressed with another grouping.</summary>
-    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy);
+    /// <summary>A compressed chunk inside the reach that was compressed with other settings than its hypertable now has: a perfmon_stats
+    /// chunk compressed with another grouping (#5574), or (#10007) an aggregate's chunk compressed in its old order, whose
+    /// <paramref name="Table"/> is the aggregate's view name and whose <paramref name="Wanted"/> is the hypertable's settings. A null
+    /// <paramref name="Wanted"/> is perfmon_stats's wanted grouping, <see cref="PerfmonStatsChunkSegmentBy"/>.</summary>
+    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy, string Table = PerfmonStatsTable, string? Wanted = null);
 
     /// <summary>What <see cref="RegroupPerfmonChunkAsync"/> did to one chunk.</summary>
     internal enum PerfmonRegroupChunkResult
@@ -15820,7 +15823,7 @@ ORDER BY c.range_start DESC";
                 decompress.Parameters.AddWithValue(chunk);
                 await decompress.ExecuteNonQueryAsync(cancellationToken);
             },
-            logger, $"re-grouping perfmon_stats chunk {chunk} (decompress)", cancellationToken,
+            logger, $"re-grouping {candidate.Table} chunk {chunk} (decompress)", cancellationToken,
             distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
         if (decompressed != BoundedDdlOutcome.Applied)
@@ -15830,7 +15833,7 @@ ORDER BY c.range_start DESC";
                 {
                     BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
                     BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
-                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken),
+                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken, candidate.Table),
                     _ => PerfmonRegroupChunkResult.Failed,
                 },
                 0, clock.Elapsed);
@@ -15845,15 +15848,15 @@ ORDER BY c.range_start DESC";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not count the rows of perfmon_stats chunk {Chunk} before compressing it again: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not count the rows of {Table} chunk {Chunk} before compressing it again: {Message}", candidate.Table, chunk, ex.Message);
         }
 
-        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride);
+        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride, candidate.Table, candidate.Wanted);
         if (compressResult == PerfmonRegroupChunkResult.Regrouped)
         {
             logger?.LogInformation(
-                "TimescaleDB: re-grouped perfmon_stats chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574)",
-                chunk, rows, candidate.OldSegmentBy ?? "(none)", PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
+                "TimescaleDB: re-grouped {Table} chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574, #10007)",
+                candidate.Table, chunk, rows, candidate.OldSegmentBy ?? "(none)", candidate.Wanted ?? PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
         }
 
         return new PerfmonRegroupChunkOutcome(compressResult, rows, clock.Elapsed);
@@ -15868,34 +15871,33 @@ ORDER BY c.range_start DESC";
     /// anything and counts as Failed too.
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> ResolveMissingRelationAsync(
-        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken, string table = PerfmonStatsTable)
     {
         bool? listed;
         try
         {
             using var read = new NpgsqlCommand(
                 @"SELECT EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c
-WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = 'perfmon_stats'
-AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
+WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             read.Parameters.AddWithValue(chunk);
             listed = (bool?)await read.ExecuteScalarAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for perfmon_stats chunk {Chunk}: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for {Table} chunk {Chunk}: {Message}", table, chunk, ex.Message);
             listed = null;
         }
 
         if (listed == false)
         {
-            logger?.LogDebug("TimescaleDB: perfmon_stats chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", chunk, half);
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", table, chunk, half);
             return PerfmonRegroupChunkResult.Gone;
         }
 
         logger?.LogWarning(
-            "TimescaleDB: the {Half} of perfmon_stats chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
-            half, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
+            "TimescaleDB: the {Half} of {Table} chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
+            half, table, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
         return PerfmonRegroupChunkResult.Failed;
     }
 
@@ -15916,8 +15918,10 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        string table = PerfmonStatsTable, string? wanted = null)
     {
+        wanted ??= PerfmonStatsChunkSegmentBy;
         try
         {
             for (var attempt = 1; attempt <= attempts; attempt++)
@@ -15930,7 +15934,7 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                         compress.Parameters.AddWithValue(chunk);
                         await compress.ExecuteNonQueryAsync(cancellationToken);
                     },
-                    logger, $"re-grouping perfmon_stats chunk {chunk} (compress)", cancellationToken,
+                    logger, $"re-grouping {table} chunk {chunk} (compress)", cancellationToken,
                     recordBusyStreak: false, distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
                 if (compressed == BoundedDdlOutcome.Applied)
@@ -15939,7 +15943,7 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 }
 
                 if (compressed == BoundedDdlOutcome.RelationMissing
-                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken) == PerfmonRegroupChunkResult.Gone)
+                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken, table) == PerfmonRegroupChunkResult.Gone)
                 {
                     /* Retention dropped the chunk between the two halves: there is nothing for the policy to compress, and
                        nothing failed (a chunk the catalog still lists is the Warning above, and stays uncompressed). */
@@ -15951,8 +15955,8 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                     /* Not a busy lock (an error, the cap, a relation error on a chunk that still exists): the line above says
                        why, and the chunk is the compression policy's. */
                     logger?.LogInformation(
-                        "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574)",
-                        chunk, compressed, PerfmonStatsChunkSegmentBy);
+                        "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574)",
+                        table, chunk, compressed, wanted);
                     return PerfmonRegroupChunkResult.LeftUncompressed;
                 }
 
@@ -15965,15 +15969,174 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
         catch (OperationCanceledException)
         {
             logger?.LogInformation(
-                "TimescaleDB: the service is stopping with perfmon_stats chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
-                chunk, PerfmonStatsChunkSegmentBy);
+                "TimescaleDB: the service is stopping with {Table} chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
+                table, chunk, wanted);
             throw;
         }
 
         logger?.LogWarning(
-            "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
-            chunk, attempts, PerfmonStatsChunkSegmentBy);
+            "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
+            table, chunk, attempts, wanted);
         return PerfmonRegroupChunkResult.LeftUncompressed;
+    }
+
+    /* ---------------- aggregate chunk recompress (#10007) ---------------- */
+
+    /// <summary>
+    /// How many days back the aggregate recompress reaches (#10007): the rollup trend reads' reach
+    /// (<c>WebReadReach.RollupTrendHours</c>, 90 days), so a daily chunk older than the oldest window any read asks for is left as it is.
+    /// An aggregate with a retention policy reaches one day less than its <c>drop_after</c> when that is shorter (a chunk retention is
+    /// about to drop is not worth a rewrite, the rule <see cref="PerfmonRegroupReachDays"/> gives).
+    /// </summary>
+    public const int AggregateRecompressReachDays = 90;
+
+    /// <summary>The version, whether the aggregate order history, the per-chunk settings view and the per-hypertable settings view
+    /// exist, in one round trip. <c>to_regclass</c> answers NULL rather than raising on a store without them.</summary>
+    private const string AggregateRecompressStateSql = @"
+SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaledb'),
+       to_regclass('collect.aggregate_compression_order_history') IS NOT NULL,
+       to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL,
+       to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL";
+
+    /// <summary>
+    /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
+    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
+    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days. Each chunk's OWN settings are read, as
+    /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
+    /// it. The catalog is the whole record: a chunk recompressed in the hypertable's settings equals them and is no candidate. A compressed
+    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and one day
+    /// less than the aggregate's retention policy (a hypertable with no policy has only $1).
+    /// </summary>
+    private const string AggregateRecompressCandidatesSql = @"
+WITH applied AS (
+    SELECT DISTINCT h.view_name
+    FROM collect.aggregate_compression_order_history AS h
+    WHERE h.outcome = 'applied'
+),
+mat AS (
+    SELECT a.view_name,
+           ca.materialization_hypertable_schema AS mat_schema,
+           ca.materialization_hypertable_name AS mat_name,
+           to_regclass(format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)) AS relid
+    FROM applied AS a
+    JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = a.view_name
+)
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
+       m.view_name,
+       CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)')
+FROM mat AS m
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = m.relid
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = m.mat_schema AND c.hypertable_name = m.mat_name
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+LEFT JOIN LATERAL (
+    SELECT (j.config->>'drop_after')::interval AS drop_after
+    FROM timescaledb_information.jobs AS j
+    WHERE j.proc_name = 'policy_retention'
+    AND   j.hypertable_schema = m.mat_schema
+    AND   j.hypertable_name = m.mat_name
+    LIMIT 1
+) AS r ON true
+WHERE c.is_compressed
+AND   c.range_end > now() - LEAST(make_interval(days => $1), r.drop_after - INTERVAL '1 day')
+AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+ORDER BY c.range_start DESC";
+
+    /// <summary>
+    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In this order: a TimescaleDB below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed with compressed chunks, so there is nothing to
+    /// recompress to), no order history (a store before V279 has no aggregate whose order was changed), and no per-chunk or no per-hypertable
+    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>: without them an old chunk cannot be told from a new one). An unknown
+    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives. There is no "hypertable not yet in the wanted
+    /// settings" reason as perfmon has: a candidate is a chunk that differs from the hypertable's own current settings, so a recompress can only
+    /// write what the hypertable has, and an aggregate whose ALTER never applied has no <c>applied</c> row.
+    /// </summary>
+    internal static string? AggregateRecompressBlockedReason(Version? timescaleVersion, bool hasHistory, bool hasPerChunkSettingsView, bool hasPerHypertableSettingsView)
+    {
+        if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
+        {
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so no aggregate chunk was compressed in an older order";
+        }
+
+        if (!hasHistory)
+        {
+            return "this store has no collect.aggregate_compression_order_history, so no aggregate's compression order was changed";
+        }
+
+        if (!hasPerChunkSettingsView || !hasPerHypertableSettingsView)
+        {
+            return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings or hypertable_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's settings cannot be compared with its hypertable's";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The compressed chunks of every aggregate whose compression order was changed that still carry their old settings, newest first
+    /// (#10007), in the shape of <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means converged), the gate
+    /// (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without TimescaleDB is blocked, never read.
+    /// </summary>
+    internal static async Task<PerfmonRegroupRead> ReadAggregateRecompressCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var candidates = new List<PerfmonRegroupCandidate>();
+        try
+        {
+            Version? version;
+            bool hasHistory;
+            bool hasChunkView;
+            bool hasHypertableView;
+            using (var state = new NpgsqlCommand(AggregateRecompressStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
+            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, candidates, "the state query returned no row");
+                }
+
+                if (reader.IsDBNull(0))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, "TimescaleDB is not installed");
+                }
+
+                version = ParseTimescaleVersion(reader.GetString(0));
+                hasHistory = !reader.IsDBNull(1) && reader.GetBoolean(1);
+                hasChunkView = !reader.IsDBNull(2) && reader.GetBoolean(2);
+                hasHypertableView = !reader.IsDBNull(3) && reader.GetBoolean(3);
+            }
+
+            var blocked = AggregateRecompressBlockedReason(version, hasHistory, hasChunkView, hasHypertableView);
+            if (blocked is not null)
+            {
+                logger?.LogDebug("TimescaleDB: aggregate chunks are not recompressed now: {Reason} (#10007)", blocked);
+                return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
+            }
+
+            using var find = new NpgsqlCommand(AggregateRecompressCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            find.Parameters.AddWithValue(reachDays);
+            await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                candidates.Add(new PerfmonRegroupCandidate(
+                    chunks.GetString(0), chunks.IsDBNull(2) ? null : chunks.GetString(2), chunks.GetString(1), chunks.IsDBNull(3) ? null : chunks.GetString(3)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The drain logs this one (a Warning the first time in the process, then Debug), so it is not logged here. */
+            return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
+        }
+
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
     }
 
     /* ---------------- compression-job self-heal (#1581) ---------------- */
