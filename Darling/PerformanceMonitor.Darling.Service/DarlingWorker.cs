@@ -1323,6 +1323,22 @@ public sealed partial class DarlingWorker : BackgroundService
 
     /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
     private Task? _moduleMapRecentTick;
+
+    /* #9993: the gate and the behind state of the query_stats hourly builders (the host rollup and the heatmap cells), and their catch-up run
+       in flight. Only the launch loop writes the task. */
+    private readonly HourlyBuilderCatchUp _queryStatsCatchUp = new();
+    private Task? _queryStatsCatchUpTick;
+
+    /// <summary>
+    /// #9993: how long before the hourly store-maintenance tick's next due time the catch-up run of the query_stats hourly builders starts its
+    /// last tick. Three times a tick's own time cap: a tick that starts just inside the budget ends within its cap plus the hour it has in
+    /// flight and any wait its WAL pacer asks for, and the rest of the reserve stands between that and the hourly tick's own tick of the builder.
+    /// </summary>
+    internal static readonly TimeSpan QueryStatsCatchUpReserve = QueryStatsHostHourly.MaxTickDuration * 3;
+
+    /// <summary>Test-only: the catch-up run in flight, null before the first, and the gate it shares with the hourly tick.</summary>
+    internal Task? QueryStatsCatchUpTickForTests => _queryStatsCatchUpTick;
+    internal HourlyBuilderCatchUp QueryStatsCatchUpForTests => _queryStatsCatchUp;
     /// <summary>Test-only: the tracked tick tasks, null before each tick's first launch. A tracked task completes once the tick's
     /// body has finished and any failure is logged, which is when the launcher accepts the next tick; a test awaits it instead of waiting out a delay.</summary>
     internal Task? StoreMaintenanceTickForTests => _storeMaintenanceTick;

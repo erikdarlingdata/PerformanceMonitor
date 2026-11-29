@@ -1783,6 +1783,12 @@ public sealed partial class DarlingWorker
                 TryStartStoreMaintenanceTick(token => RunStoreMaintenanceTickAsync(token), stoppingToken);
             }
 
+            /* #9993: the catch-up of the query_stats hourly builders. An hourly tick whose host rollup or heatmap tick left work behind is
+               followed by further ticks of that builder on a tracked task of its own, started on the first pass after the hourly tick has ended
+               and never while it runs. The run starts no tick later than QueryStatsCatchUpReserve before the hourly tick's next due time, which
+               is the stamp the block above has just advanced. */
+            TryStartQueryStatsCatchUp(_nextCompressionCheckUtc, RunQueryStatsCatchUpAsync, stoppingToken);
+
             /* #7762: the Query Store compose rollup's own timer, every 15 minutes, on a fixed grid from the first pass. A tracked tick, one at a
                time; the due stamp advances at the launch, so a tick that outlasts its slot skips the next one and never doubles up.
                #4732: NextGridStamp writes at most one interval ahead, and s_composeStampInterval is the one it uses. */
@@ -1946,6 +1952,12 @@ public sealed partial class DarlingWorker
         if (_moduleMapRecentTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_moduleMapRecentTick);
+        }
+
+        /* #9993: and so is the catch-up run of the query_stats hourly builders. */
+        if (_queryStatsCatchUpTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_queryStatsCatchUpTick);
         }
 
         /* #5479: the self-alert pass is tracked like the ticks above, and ends on the same cancellation. */
