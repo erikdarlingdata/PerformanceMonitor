@@ -36,7 +36,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>Hygiene.</b> The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, and the function is
 /// STABLE. The predicate is the export's own <c>StragglerGuard.Sql</c>: the same database, not the caller's own backend, a client backend,
 /// not idle, a transaction ID assigned, started before <c>p_collection_to</c>, and an application name other than
-/// <c>p_exclude_application_name</c>. <c>pg_backend_pid()</c> inside the function is the caller's backend.</para>
+/// <c>p_exclude_application_name</c>. <c>pg_backend_pid()</c> inside the function is the caller's backend. The exporter cannot reference
+/// this assembly, so the predicate is kept twice: change this body and <c>StragglerGuard.Sql</c> together.</para>
 /// </summary>
 public static class ExportStragglerCountFunction
 {

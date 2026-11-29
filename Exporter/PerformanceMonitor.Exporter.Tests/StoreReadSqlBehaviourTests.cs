@@ -910,17 +910,6 @@ public sealed class StoreReadSqlBehaviourTests : IClassFixture<StoreReadSqlBehav
         return (connection, transaction);
     }
 
-    [Fact]
-    public void The_exporters_count_function_signature_is_the_one_Darling_creates()
-    {
-        Assert.Equal("collect." + PerformanceMonitor.Darling.Storage.ExportStragglerCountFunction.FunctionName + "(timestamptz,text)", StragglerGuard.CountFunctionSignature);
-        Assert.Equal("timestamp with time zone, text", PerformanceMonitor.Darling.Storage.ExportStragglerCountFunction.ArgumentTypes);
-        Assert.Contains($"to_regprocedure('{StragglerGuard.CountFunctionSignature}')", StragglerGuard.ProbeSql, StringComparison.Ordinal);
-        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.ProbeSql, StringComparison.Ordinal);
-        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.FunctionSql, StringComparison.Ordinal);
-        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.Sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The bug: the export login counts the owner's open write as 0 from pg_stat_activity, because the view hides
     /// state, backend_xid and xact_start of another role's session. Through the granted function the guard counts it,

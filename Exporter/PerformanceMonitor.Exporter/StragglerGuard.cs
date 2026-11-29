@@ -31,6 +31,7 @@ public static class StragglerGuard
     /// have actually written something (assigned a transaction ID), so Darling's own long
     /// MCP reads never count, and `application_name IS DISTINCT FROM @application_name`
     /// (the exporter's own `application_name`) excludes the exporter's own connections.
+    /// Darling's `ExportStragglerCountFunction` runs this same predicate: change both together.
     /// </summary>
     public const string Sql = """
         /* darling-export:straggler_guard */ SELECT count(*) FROM pg_stat_activity
@@ -40,21 +41,27 @@ public static class StragglerGuard
           AND backend_xid IS NOT NULL AND xact_start < @collection_to
         """;
 
-    /// <summary>The Darling store's count function, as `to_regprocedure` reads it. It must match Darling's `ExportStragglerCountFunction`.</summary>
-    public const string CountFunctionSignature = "collect.export_straggler_count(timestamptz,text)";
+    /// <summary>The Darling store's count function (Darling's `ExportStragglerCountFunction`), schema-qualified.</summary>
+    public const string CountFunctionName = "collect.export_straggler_count";
+
+    /// <summary>
+    /// <see cref="CountFunctionName"/> with its argument types, as `to_regprocedure` reads it. A drift from the function
+    /// Darling creates makes the probe read false, which the live function-path tests catch.
+    /// </summary>
+    public const string CountFunctionSignature = $"{CountFunctionName}(timestamptz,text)";
 
     /// <summary>
     /// True only when the count function exists and this login may EXECUTE it. `to_regprocedure` returns NULL for a
     /// missing function or schema instead of raising, and `NULL AND ...` here is false.
     /// </summary>
-    public const string ProbeSql = """
+    public const string ProbeSql = $"""
         /* darling-export:straggler_guard */ SELECT COALESCE(p.fn IS NOT NULL AND has_function_privilege(p.fn, 'EXECUTE'), false)
-        FROM (SELECT to_regprocedure('collect.export_straggler_count(timestamptz,text)')::oid AS fn) AS p
+        FROM (SELECT to_regprocedure('{CountFunctionSignature}')::oid AS fn) AS p
         """;
 
     /// <summary>The count through the function: the same predicate as <see cref="Sql"/>, run as the store owner.</summary>
-    public const string FunctionSql = """
-        /* darling-export:straggler_guard */ SELECT collect.export_straggler_count(@collection_to, @application_name)
+    public const string FunctionSql = $"""
+        /* darling-export:straggler_guard */ SELECT {CountFunctionName}(@collection_to, @application_name)
         """;
 
     /// <summary>The one line a run prints when it counts from `pg_stat_activity` itself.</summary>
