@@ -112,8 +112,8 @@ RUN_STARTED=""
 RUN_TOOL_VERSION=""
 RUN_STOP_CHECK=""
 RUN_ROLLBACK_FOLDER=""
-# What a --rollback read of the run it steps back from (#9940): the run id, and the state, end time and exit code as
-# the JSON values that run's record held. read_stepped_back_run sets them, and only a --rollback calls it.
+# What a --rollback or an upgrade read of the run it steps back from or past (#9940, #10057): the run id, and the
+# state, end time and exit code as the JSON values that run's record held. read_stepped_back_run sets them.
 STEPPED_BACK_RUN_ID=""
 STEPPED_BACK_STATE=null
 STEPPED_BACK_ENDED=null
@@ -122,8 +122,9 @@ write_upgrade_run() {
     local folder="$1" state="$2" exit_code="${3:-null}" first_error="${4:-}" ended=null temp stepped_back=""
     [ -n "${RUN_ID}" ] && [ -d "${folder}" ] && root_only_writable "${folder}" || return 0
     [ "${state}" = in_progress ] || ended="\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
-    # The record of a --rollback names the run it steps back from, after the fields every record has. An upgrade's
-    # record has no such fields, and a build that does not know them reads the rest of the record as it is (#9940).
+    # The record of a --rollback, and of an upgrade that found a record in ${INSTALL_ROOT}, names the run it steps back
+    # from or past, after the fields every record has. A build that does not know the fields reads the rest of the
+    # record as it is (#9940, #10057).
     [ -z "${STEPPED_BACK_RUN_ID}" ] || stepped_back="$(printf ',\n  "stepped_back_run_id": "%s",\n  "stepped_back_state": %s,\n  "stepped_back_ended_utc": %s,\n  "stepped_back_exit_code": %s' \
         "${STEPPED_BACK_RUN_ID}" "${STEPPED_BACK_STATE}" "${STEPPED_BACK_ENDED}" "${STEPPED_BACK_EXIT}")"
     if temp="$(mktemp "${folder}/${RUN_RECORD_NAME}.XXXXXXXX" 2>/dev/null)"; then
@@ -150,10 +151,12 @@ record_field() {
     printf '%s\n' "$1" | sed -n "s/^[[:space:]]*\"$2\":[[:space:]]*\\(.*[^,[:space:]]\\),\\{0,1\\}[[:space:]]*\$/\\1/p" | sed -n 1p
 }
 
-# Reads what the build in ${INSTALL_ROOT} last recorded of its own run, the run this --rollback steps back from (#9940).
-# That build moves to ${FAILED_ROOT} with its record, where no service reads it again, so a run that is taken back
-# before the service's next store pass would stay in_progress in the store for good. The rollback's record names that
-# run and what its record last said, and the build that goes back closes the run's row with it. A value is taken only
+# Reads what the build in ${INSTALL_ROOT} last recorded of its own run, the run this --rollback steps back from (#9940),
+# or the run an upgrade steps past (#10057). That build moves to ${FAILED_ROOT} or ${PREVIOUS_ROOT} with its record,
+# where no service reads it again, so a run that is taken back or replaced before the service's next store pass would
+# stay in_progress in the store for good: an upgrade that follows a --rollback by less than 5 minutes leaves the
+# rollback's row so. This run's record names that run and what its record last said, and the build that starts closes
+# the run's row with it. A value is taken only
 # in the exact form write_upgrade_run gives it, so the rollback's record is valid JSON whatever the file holds. The
 # file is read only when it is a plain file in a folder that only root can write, and 64 KB of it at most. With no
 # file, or no run id in it, the rollback's record names no run and the store's rows stay as they are.
@@ -361,6 +364,9 @@ if ! stop_and_confirm; then
 ${LEFT_RUNNING:-}"
 fi
 RUN_STOP_CHECK=clear
+# The build in ${INSTALL_ROOT} moves to ${PREVIOUS_ROOT} with its record below, so the record of this upgrade names that
+# run first (#10057), as a --rollback does. With no record to read, it names no run, as before.
+read_stepped_back_run
 
 # ---- 3. the rollback copy and the new build ----
 # -T on each move of a whole folder: when the target is still there, the move fails, where a plain mv would put the

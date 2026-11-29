@@ -44,7 +44,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="UpgradeRunPickup.FileName"/>, so no pass reads that file again. The rollback's file names that run (<c>stepped_back_run_id</c>) and
 /// what its file last said (<c>stepped_back_state</c>, <c>stepped_back_ended_utc</c>, <c>stepped_back_exit_code</c>). The build that stores the
 /// rollback's row closes the named row when it is still <c>in_progress</c>: with <c>succeeded</c> or <c>failed</c> and the file's end time, or
-/// with <see cref="SteppedBack"/> and the rollback's start time when the file never said how the run ended. A row in any other state stays as it is.</para>
+/// with <see cref="SteppedBack"/> and the rollback's start time when the file never said how the run ended. A row in any other state stays as it is.
+/// An upgrade's file does the same for the run whose file it found in the install folder (#10057): an upgrade less than 5 minutes after a rollback,
+/// or after an earlier upgrade, moves that folder before any pass read how the run ended. The fields and the close are the same.</para>
 /// </summary>
 public static class UpgradeRuns
 {
@@ -611,7 +613,7 @@ public sealed class UpgradeRunPickup
         if (await close.ExecuteNonQueryAsync(cancellationToken) > 0)
         {
             _logger.LogInformation(
-                "Upgrade run {RunId} closed in the store as {State}: the rollback {RollbackRunId} stepped back from it before its end was recorded",
+                "Upgrade run {RunId} closed in the store as {State}: the run {NextRunId} replaced its build before its end was recorded",
                 steppedBack.RunId, state, rollback.RunId);
         }
     }

@@ -109,6 +109,98 @@ public sealed class UpgradeRunPickupTests
         }
     }
 
+    /* #10057: an upgrade that ran less than 5 minutes after a rollback. The rollback's file moved away with its build before any pass read how it
+       ended, so the upgrade's file names the rollback. The pickup that stores the upgrade's row closes the rollback's row the way #9940 closes an
+       upgrade's: with the file's state, end and exit code when the file said succeeded or failed, and as stepped_back at the upgrade's start
+       when it did not. The passes after that write nothing to either row. */
+    [Theory]
+    [InlineData("succeeded", 0, "succeeded")]
+    [InlineData("failed", 1, "failed")]
+    [InlineData("in_progress", null, "stepped_back")]
+    [InlineData(null, null, "stepped_back")]
+    public async Task AnUpgradeThatNamesARollbackStillInProgress_ClosesItsRow_AndTheNextPassesChangeNothing(string? fileState, int? fileExit, string expectedState)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var folder = Directory.CreateTempSubdirectory("darling-10057-").FullName;
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            var logger = new CountingLogger();
+            var pickup = new UpgradeRunPickup(logger);
+            var file = Path.Combine(folder, UpgradeRunPickup.FileName);
+            var rollback = Guid.NewGuid();
+            var upgrade = Guid.NewGuid();
+            var now = new DateTime(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc);
+            var upgradeStarted = now.AddMinutes(-2);
+            var final = fileState is "succeeded" or "failed";
+            DateTime? fileEnded = final ? now.AddMinutes(-3) : null;
+
+            File.WriteAllText(file, RollbackRunJson(rollback, "in_progress", now.AddMinutes(-4)));
+            Assert.Equal(UpgradeRunPickupOutcome.Recorded, (await pickup.PickUpAsync(connection, folder, now.AddMinutes(-4), ct)).Outcome);
+            Assert.Equal((1L, "in_progress"), await RowAsync(connection, rollback));
+
+            File.WriteAllText(file, SteppingPastRunJson(upgrade, "in_progress", upgradeStarted, rollback.ToString(), fileState, fileEnded, fileExit));
+            Assert.Equal(UpgradeRunPickupOutcome.Recorded, (await pickup.PickUpAsync(connection, folder, now, ct)).Outcome);
+            Assert.Equal((2L, "in_progress"), await RowAsync(connection, upgrade));
+            var closed = await RunRowAsync(connection, rollback);
+            Assert.Equal(expectedState, closed.State);
+            Assert.Equal(DateTime.SpecifyKind(fileEnded ?? upgradeStarted, DateTimeKind.Unspecified), closed.EndedAt);
+            Assert.Equal(final ? fileExit : null, closed.ExitCode);
+            Assert.Single(logger.Informations, line => line.Contains("closed in the store as " + expectedState, StringComparison.Ordinal));
+
+            File.WriteAllText(file, SteppingPastRunJson(upgrade, "succeeded", upgradeStarted, rollback.ToString(), fileState, fileEnded, fileExit));
+            await pickup.PickUpAsync(connection, folder, now.AddMinutes(5), ct);
+            Assert.Equal((2L, "succeeded"), await RowAsync(connection, upgrade));
+            Assert.Equal(closed, await RunRowAsync(connection, rollback));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* #10057: an earlier run whose row already has its end keeps it, whatever the upgrade's file says of that run. */
+    [Fact]
+    public async Task AnUpgradeThatNamesAnEarlierRunWhoseRowHasItsEnd_LeavesThatRowAsItIs()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var folder = Directory.CreateTempSubdirectory("darling-10057-").FullName;
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            var pickup = new UpgradeRunPickup(new CountingLogger());
+            var file = Path.Combine(folder, UpgradeRunPickup.FileName);
+            var now = new DateTime(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc);
+
+            var earlier = Guid.NewGuid();
+            File.WriteAllText(file, RunJson(earlier, "succeeded", started: now.AddMinutes(-9)));
+            await pickup.PickUpAsync(connection, folder, now.AddMinutes(-8), ct);
+            var before = await RunRowAsync(connection, earlier);
+
+            File.WriteAllText(file, SteppingPastRunJson(Guid.NewGuid(), "in_progress", now.AddMinutes(-2), earlier.ToString(), "failed", now.AddMinutes(-3), 1));
+            await pickup.PickUpAsync(connection, folder, now, ct);
+            Assert.Equal(before, await RunRowAsync(connection, earlier));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     /* #9821: the file upgrade-darling.sh --rollback writes, in the script's own layout. target_build is the build that is back and
        rollback_folder is the folder that holds the build the rollback replaced. */
     private static string RollbackRunJson(Guid id, string state, DateTime started) =>
@@ -699,8 +791,18 @@ public sealed class UpgradeRunPickupTests
        own layout: the rollback's run, then the four fields that name the other run. A null argument writes JSON null. */
     private static string SteppingBackRunJson(
         Guid id, string state, DateTime started, string steppedBackId, string? steppedBackState, DateTime? steppedBackEnded, int? steppedBackExit)
+        => NamingSteppedBack(RollbackRunJson(id, state, started), steppedBackId, steppedBackState, steppedBackEnded, steppedBackExit);
+
+    /* #10057: the file upgrade-darling.sh writes for an upgrade that found the record of an earlier run in /opt/darling, in the script's own
+       layout: the upgrade's run, whose rollback_folder is the folder that holds the build it replaced, then the four fields that name the earlier run. */
+    private static string SteppingPastRunJson(
+        Guid id, string state, DateTime started, string steppedBackId, string? steppedBackState, DateTime? steppedBackEnded, int? steppedBackExit)
+        => NamingSteppedBack(
+            RollbackRunJson(id, state, started).Replace("/opt/darling.failed", "/opt/darling.previous", StringComparison.Ordinal),
+            steppedBackId, steppedBackState, steppedBackEnded, steppedBackExit);
+
+    private static string NamingSteppedBack(string record, string steppedBackId, string? steppedBackState, DateTime? steppedBackEnded, int? steppedBackExit)
     {
-        var record = RollbackRunJson(id, state, started);
         return record[..record.LastIndexOf("\n}", StringComparison.Ordinal)]
             + ",\n  \"stepped_back_run_id\": \"" + steppedBackId + "\",\n  \"stepped_back_state\": " + (steppedBackState is null ? "null" : "\"" + steppedBackState + "\"")
             + ",\n  \"stepped_back_ended_utc\": " + (steppedBackEnded is null ? "null" : "\"" + steppedBackEnded.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\"")
