@@ -580,6 +580,13 @@ public sealed class MigrationDataMovingRungCensusPins
             + "plpgsql function body of the new three argument set_web_access_advanced, which runs only when an administrator flips the switch later. The rung "
             + "itself executes none of it, so it reads and rewrites no row at migration time. What it does run is catalog work: two function definitions and the "
             + "hardening function's grant and revoke statements, all under the lock_timeout the rung opens with. Does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            324,
+            SetsTheFloor: false,
+            "#10007: CREATE INDEX on collect.aggregate_compression_order_history (created V279), the rung's sentinel. V294's case on the same table, "
+            + "which holds a handful of rows on any store, so the build is instant. The rung's other statements are catalog-only ALTERs of the plan "
+            + "cache daily rollups' compression settings (no chunk is rewritten) and an INSERT of one history row each. Far inside one command timeout, "
+            + "so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>

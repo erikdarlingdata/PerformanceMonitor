@@ -72,7 +72,8 @@ public sealed class IntervalHourlySampleCountsLiveTests
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(1, applied);
+            /* V323 and every rung above it run again. */
+            Assert.Equal(StorageVersion.SchemaVersion - IntervalHourlySampleCounts.Version + 1, applied);
             foreach (var view in new[] { IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.ProcedureStatsView })
             {
                 Assert.True(await RelationExistsAsync(connection, view, ct), view);
