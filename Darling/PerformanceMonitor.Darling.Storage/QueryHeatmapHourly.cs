@@ -551,17 +551,35 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     /// returns the cell rows removed. A slice's cells and built rows go in one transaction, so the built table never names an hour whose cells are
     /// gone. No slice starts once <paramref name="elapsed"/> reaches <see cref="QueryStatsHostHourly.MaxPruneDuration"/>: the hours left wait for
     /// the next tick (the way <see cref="QueryStatsHostHourly.PruneAsync"/> bounds the host rollup's prune, #9684). A field store holds about 50
-    /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout.
+    /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout. With <paramref name="pacerFactory"/> the WAL
+    /// each slice wrote goes to the pacer it builds after the slice commits, the way <see cref="QueryStatsHostHourly.PruneAsync"/> paces its slices:
+    /// the pacer is built when the first slice is found, so a prune with no slice to remove builds none, and the one pacer serves every slice. Null
+    /// removes the slices unpaced.
     /// </summary>
-    public static async Task<long> PruneBeforeAsync(NpgsqlConnection connection, DateTime cutoff, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
+    public static async Task<long> PruneBeforeAsync(
+        NpgsqlConnection connection, DateTime cutoff, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(elapsed);
 
         long removed = 0;
+        IBatchWalPacer? pacer = null;
+        var pacerBuilt = false;
         while (elapsed() < QueryStatsHostHourly.MaxPruneDuration && await NextPruneSliceAsync(connection, cutoff, PruneSliceHours, cancellationToken) is { } slice)
         {
+            if (!pacerBuilt && pacerFactory is not null)
+            {
+                pacer = await pacerFactory(cancellationToken);
+                pacerBuilt = true;
+            }
+
+            var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, cancellationToken);
             removed += await PruneSliceAsync(connection, slice, cancellationToken);
+            if (pacer is not null)
+            {
+                await pacer.AfterBatchAsync(connection, walBefore, cancellationToken);
+            }
         }
 
         return removed;
@@ -693,8 +711,10 @@ WHERE bucket < $1 AND raw_rows <> -1;";
     /// in its own transaction, newest first. An hour that fails is logged and the loop goes on; the next tick plans it again. Once
     /// <see cref="QueryStatsHostHourly.MaxTickDuration"/> has passed no further hour starts and the planned hours left are reported as deferred.
     /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>. With <paramref name="buildPacerFactory"/> the WAL
-    /// the store wrote across each built hour goes to the pacer it builds after the hour commits, so ticks that run one after another hold the
-    /// retention purge's share of the checkpoint budget. Null builds unpaced, which is how the hourly tick runs its one tick.
+    /// the store wrote across each prune slice and each built hour goes to the pacer it builds after the slice or the hour commits, so ticks that
+    /// run one after another hold the retention purge's share of the checkpoint budget. The prune and the builds ask the factory separately, so a
+    /// factory that returns one shared pacer (the catch-up run's does) paces both under it. Null prunes and builds unpaced, which is how the hourly
+    /// tick runs its one tick.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,
@@ -721,7 +741,7 @@ WHERE bucket < $1 AND raw_rows <> -1;";
         long removed = 0;
         try
         {
-            removed = await PruneBeforeAsync(connection, HorizonCutoff(nowUtc, horizonDays), elapsed, cancellationToken);
+            removed = await PruneBeforeAsync(connection, HorizonCutoff(nowUtc, horizonDays), elapsed, cancellationToken, buildPacerFactory);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -237,6 +237,217 @@ ORDER BY time_bin, bucket_index", connection);
     });
 
     /// <summary>
+    /// Hands out an increasing WAL position before each batch, keeps the positions it is given back, and runs <paramref name="afterBatch"/> each time
+    /// a batch (a prune slice or a built hour) is handed to it.
+    /// </summary>
+    private sealed class BatchRecorder(Func<Task> afterBatch) : IBatchWalPacer
+    {
+        private long _reads;
+
+        public List<long?> Returned { get; } = [];
+
+        public Task<long?> ReadWalPositionAsync(NpgsqlConnection connection, CancellationToken cancellationToken) => Task.FromResult<long?>(++_reads);
+
+        public async Task AfterBatchAsync(NpgsqlConnection connection, long? before, CancellationToken cancellationToken)
+        {
+            Returned.Add(before);
+            await afterBatch();
+        }
+    }
+
+    /// <summary>Seven hours before the horizon's cutoff at <see cref="TickNow"/>: three prune slices of three, three and one hours.</summary>
+    private const int OldHours = 7;
+
+    private const int OldCellRowsPerHour = 40;
+    private const long OldCellRows = (long)OldHours * OldCellRowsPerHour;
+    private static readonly DateTime OldFirst = new(2026, 8, 1, 0, 0, 0, DateTimeKind.Unspecified);
+
+    /// <summary>Cell rows and built rows for <see cref="OldHours"/> consecutive hours from <see cref="OldFirst"/>, as a first backlog leaves them.</summary>
+    private static async Task SeedOldHoursAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO collect.query_heatmap_hourly (server_id, bucket, metric, database_name, time_bin, bucket_index, query_count, top_query_hash, top_query_text)
+            SELECT $1, h, (n % 5)::smallint, 'db' || (n / 5), h, 0::smallint, 1, '0xOLD', 'SELECT 1'
+            FROM generate_series($2::timestamp, $2::timestamp + make_interval(hours => $4::int - 1), interval '1 hour') AS h, generate_series(0, $3::int - 1) AS n
+            """, ServerId, OldFirst, OldCellRowsPerHour, OldHours);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO collect.query_heatmap_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows)
+            SELECT $1, h, $2::timestamp, 0, 0 FROM generate_series($2::timestamp, $2::timestamp + make_interval(hours => $3::int - 1), interval '1 hour') AS h
+            """, ServerId, OldFirst, OldHours);
+        Assert.Equal(OldCellRows, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
+    }
+
+    private const string OldCellRowsSql = "SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket < '2026-09-01'";
+    private const string OldBuiltRowsSql = "SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket < '2026-09-01'";
+    private const string NewBuiltRowsSql = "SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket >= '2026-09-01'";
+
+    /// <summary>
+    /// #9993: a prune given a pacer factory builds one pacer for all its slices and hands it each slice after that slice has committed. The prune runs
+    /// on a connection of its own, so the counts the pacer reads on the test's connection see a slice's rows gone only once its transaction has
+    /// committed. Each slice is paced under the WAL position read just before it.
+    /// </summary>
+    [Fact]
+    public Task ThePrune_WithAPacerFactory_BuildsOnePacer_AndHandsItEachSliceAfterTheCommit() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedOldHoursAsync(connection, ct);
+
+        var cellsLeft = new List<long>();
+        var builtLeft = new List<long>();
+        var pacer = new BatchRecorder(async () =>
+        {
+            cellsLeft.Add(await CountAsync(connection, OldCellRowsSql, ct));
+            builtLeft.Add(await CountAsync(connection, OldBuiltRowsSql, ct));
+        });
+        var factoryCalls = 0;
+        await using var pruneConnection = await dataSource.OpenConnectionAsync(ct);
+        var removed = await QueryHeatmapHourly.PruneBeforeAsync(pruneConnection, QueryHeatmapHourly.HorizonCutoff(TickNow, RetentionDays), () => TimeSpan.Zero, ct,
+            _ =>
+            {
+                factoryCalls++;
+                return Task.FromResult<IBatchWalPacer?>(pacer);
+            });
+
+        Assert.Equal(OldCellRows, removed);
+        Assert.Equal(1, factoryCalls);
+        Assert.Equal(new long[] { OldCellRows - 3 * OldCellRowsPerHour, OldCellRowsPerHour, 0 }, cellsLeft);
+        Assert.Equal(new long[] { 4, 1, 0 }, builtLeft);
+        Assert.Equal(new long?[] { 1, 2, 3 }, pacer.Returned);
+    });
+
+    /// <summary>
+    /// A prune with no slice to remove builds no pacer: the store holds no old hour, or the prune's time bound has passed before its first slice.
+    /// </summary>
+    [Fact]
+    public Task ThePrune_WithAPacerFactory_BuildsNoPacer_WhenNoSliceRuns() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        var cutoff = QueryHeatmapHourly.HorizonCutoff(TickNow, RetentionDays);
+        var factoryCalls = 0;
+        Task<IBatchWalPacer?> Factory(CancellationToken _)
+        {
+            factoryCalls++;
+            return Task.FromResult<IBatchWalPacer?>(new BatchRecorder(() => Task.CompletedTask));
+        }
+
+        Assert.Equal(0L, await QueryHeatmapHourly.PruneBeforeAsync(connection, cutoff, () => TimeSpan.Zero, ct, Factory));
+
+        await SeedOldHoursAsync(connection, ct);
+        Assert.Equal(0L, await QueryHeatmapHourly.PruneBeforeAsync(connection, cutoff, () => QueryStatsHostHourly.MaxPruneDuration, ct, Factory));
+
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(OldCellRows, await CountAsync(connection, OldCellRowsSql, ct));
+    });
+
+    /// <summary>A factory that answers no pacer is asked once, however many slices follow, and the prune runs unpaced.</summary>
+    [Fact]
+    public Task ThePrune_WithAFactoryThatAnswersNoPacer_AsksOnce_AndRunsUnpaced() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedOldHoursAsync(connection, ct);
+
+        var factoryCalls = 0;
+        var removed = await QueryHeatmapHourly.PruneBeforeAsync(connection, QueryHeatmapHourly.HorizonCutoff(TickNow, RetentionDays), () => TimeSpan.Zero, ct,
+            _ =>
+            {
+                factoryCalls++;
+                return Task.FromResult<IBatchWalPacer?>(null);
+            });
+
+        Assert.Equal(OldCellRows, removed);
+        Assert.Equal(1, factoryCalls);
+        Assert.Equal(0L, await CountAsync(connection, OldBuiltRowsSql, ct));
+    });
+
+    /// <summary>
+    /// #9993: a tick given a build pacer hands it each prune slice after the slice commits, and then each built hour after the hour commits, all
+    /// to the one pacer the catch-up run's memoized factory returns. The tick removes the old cells and builds the same cells as an unpaced tick.
+    /// </summary>
+    [Fact]
+    public Task ATickWithABuildPacer_HandsItEachPruneSliceAfterTheCommit_AndThenEachBuiltHour() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedOldHoursAsync(connection, ct);
+        await SeedHourAsync(connection, H9, HourRows, ct);
+        await SeedHourAsync(connection, H10, HourRows.Take(3), ct);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H9.AddHours(-1), H10.AddHours(3), ct);
+
+        /* At each charge: the old cells left, and the built hours the table holds from the build's own range. */
+        var oldCellsLeft = new List<long>();
+        var builtHours = new List<long>();
+        var pacer = new BatchRecorder(async () =>
+        {
+            oldCellsLeft.Add(await CountAsync(connection, OldCellRowsSql, ct));
+            builtHours.Add(await CountAsync(connection, NewBuiltRowsSql, ct));
+        });
+        var pacersBuilt = 0;
+        Task<IBatchWalPacer?>? shared = null;
+        var result = await QueryHeatmapHourly.RunTickAsync(dataSource, TickNow, RetentionDays, NullLogger.Instance, ct,
+            _ => shared ??= NewPacer());
+        Task<IBatchWalPacer?> NewPacer()
+        {
+            pacersBuilt++;
+            return Task.FromResult<IBatchWalPacer?>(pacer);
+        }
+
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(OldCellRows, result.RowsRemoved);
+        Assert.True(result.HoursBuilt >= 2, $"the tick built {result.HoursBuilt} hour(s)");
+        Assert.Equal(1, pacersBuilt);
+
+        /* Three prune slices come first, each with its rows already gone and no hour built yet; one charge for each built hour follows. */
+        const int slices = 3;
+        Assert.Equal(slices + result.HoursBuilt, pacer.Returned.Count);
+        Assert.Equal(new long[] { OldCellRows - 3 * OldCellRowsPerHour, OldCellRowsPerHour, 0 }, oldCellsLeft.Take(slices));
+        Assert.Equal(new long[] { 0, 0, 0 }, builtHours.Take(slices));
+        Assert.All(oldCellsLeft.Skip(slices), left => Assert.Equal(0L, left));
+        Assert.True(builtHours[slices] > 0);
+        Assert.All(builtHours.Skip(slices).Zip(builtHours.Skip(slices + 1)), pair => Assert.True(pair.Second > pair.First));
+
+        /* Every slice and every hour is charged under the position read just before it. */
+        Assert.Equal(Enumerable.Range(1, slices + result.HoursBuilt).Select(i => (long?)i), pacer.Returned);
+        Assert.Equal(0L, await CountAsync(connection, OldBuiltRowsSql, ct));
+        await AssertBuiltEqualsRawAsync(connection, new[] { H9, H10 }, ct);
+    });
+
+    /// <summary>The hourly tick passes no factory: it prunes the old hours and builds the closed ones with no pacer, and the cells equal the statement's.</summary>
+    [Fact]
+    public Task ATickWithNoPacerFactory_PrunesAndBuildsUnpaced() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedOldHoursAsync(connection, ct);
+        await SeedHourAsync(connection, H9, HourRows, ct);
+        await SeedHourAsync(connection, H10, HourRows.Take(3), ct);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H9.AddHours(-1), H10.AddHours(3), ct);
+
+        var result = await QueryHeatmapHourly.RunTickAsync(dataSource, TickNow, RetentionDays, NullLogger.Instance, ct);
+
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(OldCellRows, result.RowsRemoved);
+        Assert.True(result.HoursBuilt >= 2, $"the tick built {result.HoursBuilt} hour(s)");
+        Assert.Equal(0L, await CountAsync(connection, OldCellRowsSql, ct));
+        Assert.Equal(0L, await CountAsync(connection, OldBuiltRowsSql, ct));
+        await AssertBuiltEqualsRawAsync(connection, new[] { H9, H10 }, ct);
+    });
+
+    /// <summary>A tick with nothing to prune and nothing to build (no server is enabled, so no hour is planned, and the tables hold no old hour) asks its factory for no pacer.</summary>
+    [Fact]
+    public Task ATickWithAPacerFactory_BuildsNoPacer_WhenThereIsNothingToPruneOrBuild() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedHourAsync(connection, H9, HourRows, ct);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H9.AddHours(-1), H10.AddHours(3), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET is_enabled = FALSE");
+
+        var factoryCalls = 0;
+        var result = await QueryHeatmapHourly.RunTickAsync(dataSource, TickNow, RetentionDays, NullLogger.Instance, ct, _ =>
+        {
+            factoryCalls++;
+            return Task.FromResult<IBatchWalPacer?>(new BatchRecorder(() => Task.CompletedTask));
+        });
+
+        Assert.Equal(0, result.HoursBuilt);
+        Assert.Equal(0L, result.RowsRemoved);
+        Assert.Equal(0, factoryCalls);
+    });
+
+    /// <summary>
     /// One tick builds the two closed hours, and every built cell equals the cell the heatmap statement answers over that hour's raw rows, for all
     /// five metrics, for all databases and for each database. The hour that closed five minutes ago is left alone. The seed spreads over many bins
     /// and buckets so an equal answer is not two empty ones.
