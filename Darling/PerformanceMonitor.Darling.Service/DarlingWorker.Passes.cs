@@ -520,8 +520,9 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The catch-up run's body (#9993): the two builders' further ticks through <see cref="HourlyBuilderCatchUp.RunCatchUpAsync"/>, each writing its
     /// step row as the hourly tick's own does. Ticks that run one after another are a longer burst of writes than the hourly tick's one, so
-    /// every hour a catch-up tick builds, and every slice its prune removes, goes to one retention WAL pacer for the whole run. The pacer is
-    /// built on first use and shared, so its bucket carries from one tick to the next and from one builder to the other.
+    /// every hour a catch-up tick builds, and every slice its prune removes (the host rollup's and the heatmap's), goes to one retention WAL pacer
+    /// for the whole run. The pacer is built on first use and shared, so its bucket carries from one tick to the next, from one builder to the
+    /// other, and from a builder's prune to its builds.
     /// </summary>
     private async Task RunQueryStatsCatchUpAsync(DateTime deadlineUtc, CancellationToken stoppingToken)
     {
@@ -561,7 +562,8 @@ public sealed partial class DarlingWorker
         });
 
     /// <summary>#9993: one tick of the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon and caps as the
-    /// host rollup, as the hourly tick and the catch-up run it.</summary>
+    /// host rollup, as the hourly tick and the catch-up run it. With <paramref name="buildPacerFactory"/> (a catch-up tick) the prune's slices
+    /// and the builds share that pacer; the hourly tick passes null and prunes and builds unpaced.</summary>
     private HourlyBuilderCatchUp.Builder HeatmapHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
         new("query_heatmap_hourly", async token =>
         {
