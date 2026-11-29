@@ -181,6 +181,13 @@ public static class ComposeCompiler
     /// was measured to dominate the cold read of this source: its restart rows sit on scattered heap pages, one random read each, so
     /// dropping it is the point of the route here. A line panel drops NULL points before it draws (charts.js), so a missing bucket and a NULL
     /// bucket draw the same line.</para>
+    ///
+    /// <para><b>The raw arms cast each SUM measure to numeric (#9960).</b> The rollup's <c>&lt;base&gt;_sum</c> is numeric (the sum of a
+    /// bigint), so UNION ALL coerces the raw arms' bigint deltas to numeric anyway. An implicit coercion inside a UNION arm stops the planner
+    /// from building a Partial Aggregate over the Append, and the panel's aggregate then runs serially in one HashAggregate. The same cast
+    /// written out in the arm leaves the union's column types as they were and lets the planner choose Partial HashAggregate under Gather
+    /// Merge. MAX and MIN of a bigint are bigint in the rollup, so those arms already match and carry no cast. The other way round, casting
+    /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.</para>
     /// </summary>
     internal static string HourlyRawEdgesRelation(
         string sourceTable, string successorRelation, ComposeAggregate aggregate,
@@ -198,8 +205,11 @@ public static class ComposeCompiler
             + $", {mid}.bucket AS collection_time, "
             + string.Join(", ", ComposeHybridColumns.Measures.Select(kv => $"{mid}.{kv.Value}_{suffix} AS {kv.Key}"))
             + ", 1 AS sample_interval_seconds";
+        var rawMeasures = suffix == "sum"
+            ? ComposeHybridColumns.Measures.Keys.Select(c => $"CAST({c} AS numeric) AS {c}")
+            : ComposeHybridColumns.Measures.Keys;
         var rawCols = string.Join(", ", groups) + ", collection_time, "
-            + string.Join(", ", ComposeHybridColumns.Measures.Keys) + ", sample_interval_seconds";
+            + string.Join(", ", rawMeasures) + ", sample_interval_seconds";
         var restartArm = ComposeHybridColumns.ReadsRestartRows(sourceTable)
             ? $"UNION ALL SELECT {rawCols} FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
                 + $"WHERE collection_time >= {edgeStartParam} AND collection_time < {edgeEndParam} AND sample_interval_seconds = 0 "
