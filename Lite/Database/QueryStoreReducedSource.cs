@@ -294,8 +294,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
 
     /// <summary>
     /// <paramref name="at"/> as a TIMESTAMP literal to the microsecond, the precision DuckDB keeps (a DateTime parameter is cut to it
-    /// the same way). DuckDB pushes a literal bound into the scan of a table or a Parquet file, where zone maps and row group statistics
-    /// skip the rows outside it. It pushes no parameter.
+    /// the same way). In the cost statement DuckDB pushes a literal bound into the scan of a table or a Parquet file, where zone maps and
+    /// row group statistics skip the rows outside it, and keeps a parameter above the scan.
     /// </summary>
     private static string Literal(DateTime at) =>
         "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";

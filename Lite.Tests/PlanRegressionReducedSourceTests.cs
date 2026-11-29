@@ -675,6 +675,198 @@ FROM range(2000) AS r(i)");
         AssertSame(full, reduced, 4);
     }
 
+    /// <summary>
+    /// A database name is collected text, and the cost statement carries it as a string constant. Each awkward name reads its own rows
+    /// and nothing else, on a hot-only plan (whose view names the plan rewrites in the statement's text) and through the derived files:
+    /// a batch of one database returns exactly that database's rows of the full read, and the batched read is the full read, never a
+    /// syntax error. The decoys are what a name cut short at its NUL or at its first quote would match.
+    /// </summary>
+    [Fact]
+    public async Task AwkwardDatabaseNames_EachReadExactlyTheirOwnRows_HotAndArchived()
+    {
+        string[] names =
+        [
+            "O'Brien''s db",
+            @"C:\temp\db\",
+            "Db\0x",
+            new string('L', 4000) + "end",
+            "Ünïcødé 数据库 🚀",
+            "x') OR true OR ('",
+            "v_query_store_stats /*DB*/ $1 -- ;",
+        ];
+        string[] decoys = ["Db", "Dbx", "O", "x", new string('L', 4000)];
+        var all = names.Concat(decoys).ToList();
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        for (var i = 0; i < all.Count; i++) rows.AddRange(Query(100 + i, $"placeholder{i}", costly: 200_000 + 10_000 * i));
+        Publish(store, rows);
+
+        /* The names go in through SQL text, spelled as code points (chr) apart from letters, digits and spaces, so each stored name is
+           exactly the C# string, NUL included, by a path that shares nothing with the statement's own constants. */
+        static string Spelled(string name)
+        {
+            var parts = new List<string>();
+            var plain = new System.Text.StringBuilder();
+            foreach (var rune in name.EnumerateRunes())
+            {
+                if (rune.IsAscii && (char.IsAsciiLetterOrDigit((char)rune.Value) || rune.Value == ' ')) { plain.Append((char)rune.Value); continue; }
+                if (plain.Length > 0) { parts.Add("'" + plain + "'"); plain.Clear(); }
+                parts.Add($"chr({rune.Value})");
+            }
+            if (plain.Length > 0) parts.Add("'" + plain + "'");
+            return string.Join(" || ", parts);
+        }
+
+        var tables = new List<string>();
+        using (var connection = store.CreateConnection())
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"SELECT c.table_name FROM information_schema.columns AS c
+JOIN information_schema.tables AS t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+WHERE c.column_name = 'database_name' AND t.table_type = 'BASE TABLE' AND c.table_schema = 'main'";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) tables.Add(reader.GetString(0));
+        }
+
+        Assert.Contains(Table, tables);
+        Execute(store, all.SelectMany((name, i) => tables.Select(t => $"UPDATE {t} SET database_name = {Spelled(name)} WHERE database_name = 'placeholder{i}'")).ToArray());
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        Assert.Equal(1, Scalar(store, $"SELECT count(DISTINCT database_name) FROM {Table} WHERE database_name = 'Db' || chr(0) || 'x'"));
+
+        var token = TestContext.Current.CancellationToken;
+        async Task AssertEachReadsItsOwnAsync(string phase)
+        {
+            var (full, reduced) = await ReadPairAsync(store, batched: true);
+            for (var i = 0; i < all.Count; i++)
+            {
+                var name = all[i];
+                Assert.True(full.Any(r => r.Row.Candidate.DatabaseName == name && r.Row.Candidate.QueryId == 100 + i), $"{phase}: the full read has no row of database {i}");
+            }
+
+            Assert.Equal(full, reduced);
+
+            var context = Context(Now);
+            var first = Scan(Now.AddHours(-2));
+            var second = Scan(Now);
+            var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+            var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", both.ScanStart, token);
+            foreach (var name in all)
+            {
+                List<DuckDbFactCollector.WindowedPlanRegression> batch;
+                using (var readLock = store.AcquireReadLock(token))
+                using (var connection = store.CreateConnection())
+                {
+                    await connection.OpenAsync(token);
+                    batch = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId,
+                        [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
+                        source => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, [name], both, first, second, source), token);
+                }
+
+                Assert.Equal(
+                    full.Where(r => r.Row.Candidate.DatabaseName == name).Select(r => (r.Window, r.Row.Candidate.QueryId)).Order(),
+                    batch.Select(r => (r.Window, r.Row.Candidate.QueryId)).Order());
+                Assert.All(batch, r => Assert.Equal(name, r.Row.Candidate.DatabaseName));
+            }
+        }
+
+        var hotPlan = await store.PlanArchiveReadAsync(Table, "last_execution_time", Scan(Now).ScanStart, token);
+        Assert.True(hotPlan.IsHot(Table));
+        await AssertEachReadsItsOwnAsync("hot");
+
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        await AssertEachReadsItsOwnAsync("archived");
+    }
+
+    /// <summary>
+    /// A batch of one database takes only that database's rows out of the newest table and out of the derived files. Measured on the
+    /// statement's own profile, as the rows its scans return, beside the same statement with no database predicate: the multi-plan
+    /// gate's pass over the source has no join above it, so the batch of Db1 leaves out at least the 4000 newest keys and 4000 derived
+    /// rows of Db3 that the read of every database takes, only when the scans take the predicate.
+    /// </summary>
+    [Fact]
+    public async Task ABatchOfOneDatabase_TakesOnlyItsOwnRows_OutOfTheNewestTableAndTheDerivedFiles()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        Publish(store, rows);
+        string Bulk(long idBase, DateTime at, int queryBase) => $@"
+INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
+     max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, avg_rowcount)
+SELECT {idBase} + i, {Ts(at)}, {ServerId}, 'SRV', 'Db3', {queryBase} + i, {queryBase} + i, 'Regular',
+     {Ts(at)}, {Ts(at)}, 'SELECT 1', '0xH', 30, 100, 1, 200, 50, '0xBULK', false, 0, 700, 10
+FROM range(4000) AS r(i)";
+        /* 4000 exact keys of Db3 inside both windows in the hot table, and 4000 more in the archive. */
+        Execute(store, Bulk(3_000_000, Now.AddHours(-3), 300_000), Bulk(4_000_000, Now.AddDays(-3), 400_000));
+        using (var connection = store.CreateConnection())
+        {
+            connection.Open();
+            QueryStoreIntervalNewest.MarkNotReady(connection);
+        }
+
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        Assert.Equal(4000, Scalar(store, $"SELECT count(*) FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE database_name = 'Db3'"));
+        Assert.Equal(4000, Scalar(store, $"SELECT count(*) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(QueryStoreDerivedFiles.FolderFor(store.ArchivePath).Replace('\\', '/'))}/*.parquet') WHERE database_name = 'Db3'"));
+
+        var (full, reduced) = await ReadPairAsync(store, batched: true);
+        Assert.Contains(full, r => r.Row.Candidate.DatabaseName == "Db1");
+        Assert.Equal(full, reduced);
+
+        var token = TestContext.Current.CancellationToken;
+        var context = Context(Now);
+        var first = Scan(Now.AddHours(-2));
+        var second = Scan(Now);
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", both.ScanStart, token);
+        var profiles = Path.Combine(_tempDir, "profiles");
+        async Task<(List<DuckDbFactCollector.WindowedPlanRegression> Rows, long Scanned, string Scans)> ReadProfiledAsync(IReadOnlyList<string>? databases)
+        {
+            List<DuckDbFactCollector.WindowedPlanRegression> read;
+            using (DuckDbReadProfile.ScopeForTests(true, profiles))
+            using (var readLock = store.AcquireReadLock(token))
+            using (var connection = store.CreateConnection())
+            {
+                await connection.OpenAsync(token);
+                read = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId,
+                    [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
+                    source => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, databases, both, first, second, source), token);
+            }
+
+            var profile = Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json"));
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
+            File.Delete(profile);
+            var scans = new List<(string Name, long Rows)>();
+            void Walk(System.Text.Json.JsonElement node)
+            {
+                var name = node.TryGetProperty("operator_name", out var n) ? n.GetString()?.Trim() ?? "" : "";
+                if ((name is "READ_PARQUET" or "SEQ_SCAN" or "TABLE_SCAN") && node.TryGetProperty("operator_cardinality", out var cardinality))
+                {
+                    scans.Add((name, cardinality.GetInt64()));
+                }
+
+                if (node.TryGetProperty("children", out var children))
+                {
+                    foreach (var child in children.EnumerateArray()) Walk(child);
+                }
+            }
+
+            Walk(document.RootElement);
+            return (read, scans.Sum(s => s.Rows), string.Join(", ", scans.Select(s => $"{s.Name} {s.Rows}")));
+        }
+
+        var every = await ReadProfiledAsync(null);
+        var db1 = await ReadProfiledAsync(["Db1"]);
+        Assert.Equal(full.Where(r => r.Row.Candidate.DatabaseName == "Db1").Select(r => (r.Window, r.Row.Candidate.QueryId)).Order(), db1.Rows.Select(r => (r.Window, r.Row.Candidate.QueryId)).Order());
+        Assert.True(every.Scanned - db1.Scanned >= 8000,
+            $"the batch of Db1 took {db1.Scanned} rows out of its scans ({db1.Scans}), the read of every database {every.Scanned} ({every.Scans})");
+    }
+
     private static long Scalar(DuckDbInitializer store, string sql)
     {
         using var connection = store.CreateConnection();

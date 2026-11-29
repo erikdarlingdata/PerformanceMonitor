@@ -375,7 +375,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            primary stay in the window, so the read skips those databases. */
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -431,7 +431,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
         while (await reader.ReadAsync(context.CancellationToken))
@@ -455,10 +455,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? ReplicaRole);
 
     /// <summary>
-    /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string literals, quotes
-    /// doubled. A literal, not a parameter (#9994): DuckDB pushes a literal predicate into the scans of the tables and Parquet files the
-    /// statement reads, where it drops the other databases' rows. It pushes no parameter, so a parameter would carry every database's
-    /// rows through the scans of every batch.
+    /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string constants
+    /// (<see cref="SqlStringConstant"/>). A constant, not a parameter (#9994): in these statements DuckDB pushes a constant predicate into
+    /// the scans of the tables and Parquet files the source reads, where it drops the other databases' rows, and keeps a parameter above
+    /// those scans, so a parameter carries every database's rows out of them in every batch. The names are collected text, so the callers write the
+    /// predicate after every other rewrite of the statement's text: <see cref="ArchiveReadPlan.Apply"/> replaces view names wherever they
+    /// appear, inside a constant too.
     /// No databases: no predicate, every database. A NULL database_name cannot reach the Query Store table (its column is NOT NULL), and a
     /// row with one would not reach a result anyway, because the statements pair a plan with the best plan of the same database
     /// (<c>b.database_name = l.database_name</c>), which a NULL never matches. So the rows never depend on how many databases the store has.
@@ -466,7 +468,18 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal static string DatabaseFilter(IReadOnlyList<string>? databases)
     {
         if (databases is null) return "";
-        return $"AND database_name IN ({string.Join(", ", databases.Select(d => "'" + d.Replace("'", "''", StringComparison.Ordinal) + "'"))})";
+        return $"AND database_name IN ({string.Join(", ", databases.Select(SqlStringConstant))})";
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> as a DuckDB string constant: between single quotes, each single quote doubled. Every other character
+    /// stands for itself there, a backslash included. A NUL is written as <c>chr(0)</c> joined to the quoted parts with <c>||</c>, because
+    /// the statement's text reaches DuckDB as a NUL-terminated string, where a NUL would end the text inside the quotes.
+    /// </summary>
+    internal static string SqlStringConstant(string value)
+    {
+        var parts = value.Split('\0').Select(p => "'" + p.Replace("'", "''", StringComparison.Ordinal) + "'").ToList();
+        return parts.Count == 1 ? parts[0] : "(" + string.Join(" || chr(0) || ", parts) + ")";
     }
 
     /// <summary>A database of the plan regression window and the rows it holds there, the measure of how long its read takes.</summary>
