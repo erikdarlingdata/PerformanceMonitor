@@ -88,6 +88,68 @@ public class StallWaitProbeLiveTests
     }
 
     /// <summary>
+    /// Every wait type that matches <c>%SP_SERVER_DIAGNOSTICS%</c> is idle, not ranked (#10021). The health-check
+    /// session also waits in <c>PREEMPTIVE_SP_SERVER_DIAGNOSTICS</c>, which cannot be planted on demand, so the
+    /// probe query runs against a temp table of waiting tasks in place of <c>sys.dm_os_waiting_tasks</c>. The
+    /// preemptive wait is the oldest in the fixture and must still not rank. The unfiltered totals keep it.
+    /// </summary>
+    [Fact]
+    public async Task TheProbe_DoesNotRankAnySpServerDiagnosticsWait_ButStillCountsItInTheTotals()
+    {
+        var sqlHost = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
+        Assert.SkipWhen(string.IsNullOrEmpty(sqlHost),
+            "Set DARLING_TEST_SQL to run the live stall probe test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var sqlUser = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var config = new MonitoredServer
+        {
+            Name = "darling-stall-probe-spdiag-e2e",
+            Host = sqlHost!,
+            Auth = string.IsNullOrEmpty(sqlUser) ? "integrated" : "sql",
+            Username = sqlUser,
+            Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD"),
+            TrustServerCertificate = true,
+        };
+
+        var runtime = await DarlingServerConnector.ConnectAsync(config, logger: null, ct);
+
+        await using var probe = new SqlConnection(runtime.ConnectionString);
+        await probe.OpenAsync(ct);
+
+        /* Session ids no real session holds, so the session join finds none and the tasks count as user tasks. */
+        await using (var fixture = new SqlCommand(
+            "CREATE TABLE #owt (session_id smallint NULL, wait_type nvarchar(120) NULL, wait_duration_ms bigint NULL);"
+            + " INSERT #owt (session_id, wait_type, wait_duration_ms) VALUES"
+            + " (32001, N'PREEMPTIVE_SP_SERVER_DIAGNOSTICS', 9000000),"
+            + " (32002, N'SP_SERVER_DIAGNOSTICS_SLEEP', 8000000),"
+            + " (32003, N'LCK_M_X', 5000),"
+            + " (32004, N'ASYNC_NETWORK_IO', 400);", probe))
+        {
+            await fixture.ExecuteNonQueryAsync(ct);
+        }
+
+        var sql = StallWaitProbePolicy.QueryText.Replace(
+            "FROM sys.dm_os_waiting_tasks AS owt", "FROM #owt AS owt", StringComparison.Ordinal);
+        Assert.NotEqual(StallWaitProbePolicy.QueryText, sql);
+
+        await using var command = new SqlCommand(sql, probe) { CommandTimeout = 10 };
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var sample = await StallWaitProbePolicy.ReadAsync(reader, ct);
+
+        Assert.NotNull(sample);
+        Assert.Equal("LCK_M_X", sample!.TopWaitType);
+        Assert.NotNull(sample.WaitSummary);
+        Assert.DoesNotContain("SP_SERVER_DIAGNOSTICS", sample.WaitSummary, StringComparison.Ordinal);
+        Assert.Contains("ASYNC_NETWORK_IO:", sample.WaitSummary, StringComparison.Ordinal);
+        Assert.Matches(@"idle 2 tasks/2 types", sample.WaitSummary);
+
+        /* The totals stay unfiltered: all four tasks and all four wait types are counted. */
+        Assert.Equal(4, sample.WaitingTaskCount);
+        Assert.Equal(4, sample.DistinctWaitTypes);
+    }
+
+    /// <summary>
     /// An idle wait does not rank as the top user-task wait (#5267). One connection runs
     /// <c>sp_server_diagnostics</c>, which repeats and sits in <c>SP_SERVER_DIAGNOSTICS_SLEEP</c> on an
     /// <c>is_user_process = 1</c> session, exactly as the availability-group health check does. A second
