@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-push.sh: a local copy of the gates CI runs first on a pull request, in three stages. Run it from the worktree
+# pre-push.sh: a local copy of the gates CI runs first on a pull request, in three stages (a documentation-only diff runs fewer, below). Run it from the worktree
 # root BEFORE EVERY PUSH (bash .github/scripts/pre-push.sh). It prints result lines only ([FAIL], Total:) and ends
 # with one GATE GREEN / GATE RED / GATE STOP line. GATE GREEN means these three stages passed; CI decides the rest (#5833).
 #   1. Debug build of both test projects (Darling.Tests, Lite.Tests).
@@ -16,7 +16,10 @@
 #   Stage 2 already ran every Stage=Guard class, so stage 3 leaves them out: map-select gets --guard-stage-separate and
 #   the symbol set drops the classes of `-list classes/json -trait Stage=Guard` (#5894). A diff of documentation files
 #   only selects just the classes that read a changed document as text (CI's docs fast path runs no test for it) and
-#   the gate prints why; its Guard stage still runs. A map older than the newest nightly's is named in the `map:` header line with both run ids.
+#   the gate prints why (#10035). The gate decides that FIRST: with no such class it ends in GATE GREEN with no build and no
+#   Guard stage; with some it skips the Guard stage (and so leaves no Guard class out of the selection), builds only the
+#   project that holds a selected class and runs them. With no map it asks ci-select's decide() (guard_run false) the same.
+#   A map older than the newest nightly's is named in the `map:` header line with both run ids.
 #   The map and the symbol scan both name a class by its simple name; the runner's -class filter matches only the
 #   full name and runs nothing for any other (Total: 0, exit 0), so every name is resolved against the build's own
 #   class listing (-list classes/json), exactly as CI's shard scripts do, and run in batches under the command-line
@@ -63,25 +66,8 @@ run_suite() { # run_suite <label> <what> <project> <args...>: prints result line
   fi
 }
 
-# 1. build
-if [ $DRY -eq 0 ] && [ $BUILD -eq 1 ]; then
-  for p in "$DARLING" "$LITE"; do
-    if ! dotnet build "$p" -c Debug --nologo -v q > "$SCRATCH/build.log" 2>&1; then
-      grep -E 'error [A-Z]+[0-9]+' "$SCRATCH/build.log" | sort -u | head -n 10 | cut -c1-200
-      echo "GATE RED: build of $p failed (log $SCRATCH/build.log)"; exit 1
-    fi
-  done
-  echo "build: both test projects built (Debug)"
-fi
-
-# 2. the whole Guard stage of both suites, as CI's guard-tests job runs it
-if [ $DRY -eq 0 ]; then
-  echo "guard: Stage=Guard of both suites"
-  run_suite guard-darling "Stage=Guard" "$DARLING" -trait Stage=Guard -failSkips
-  run_suite guard-lite "Stage=Guard" "$LITE" -trait Stage=Guard -failSkips
-fi
-
-# 3. the classes this diff needs
+# 3. the classes this diff needs. The diff and the selection come first, since a documentation-only diff decides what
+# the build and the Guard stage do (#10035).
 git fetch -q origin dev 2>/dev/null
 base=$(git merge-base origin/dev HEAD) || { echo "GATE RED: no merge base with origin/dev"; exit 1; }
 git diff --no-renames --name-only "$base" HEAD > "$SCRATCH/changed.txt"
@@ -126,11 +112,17 @@ except Exception:
     fi
     if [ -f "$SCRATCH/selection.json" ] && python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("docs_only") is True else 1)' "$SCRATCH/selection.json"; then
       echo "map: $(python -c 'import json, sys; print(json.load(open(sys.argv[1])).get("reason", ""))' "$SCRATCH/selection.json")"
+      # #10035: the Guard stage does not run for this diff, so a Guard class that reads a changed document as text is not
+      # left out of the selection as "run in the guard stage": ask again without --guard-stage-separate
+      if [ -z "${PRE_PUSH_SELECTION:-}" ] && timeout 120 python .github/scripts/ci-select.py map-select --map "$mapfile" --event pull_request --base-ref dev           --base "$base" --files-from "$SCRATCH/changed.txt" --out "$SCRATCH/selection-docs.json" > "$SCRATCH/map-select-docs.log" 2>&1; then
+        mv "$SCRATCH/selection-docs.json" "$SCRATCH/selection.json"
+      fi
     fi
     for suite in darling lite; do
       python .github/scripts/ci-select.py map-keep --selection "$SCRATCH/selection.json" --suite $suite > "$SCRATCH/keep-$suite.txt" 2>&1
       if head -n1 "$SCRATCH/keep-$suite.txt" | grep -qE '^SELECTED [0-9]+$'; then
-        while read -r c; do [ -n "$c" ] && { if [ $suite = darling ]; then want_d["$c"]=map; else want_l["$c"]=map; fi; }; done < <(tail -n +2 "$SCRATCH/keep-$suite.txt")
+        # python prints CRLF on Windows: an empty selection is a lone CR line, which is no class name
+        while read -r c; do c=${c%$'\r'}; [ -n "$c" ] && { if [ $suite = darling ]; then want_d["$c"]=map; else want_l["$c"]=map; fi; }; done < <(tail -n +2 "$SCRATCH/keep-$suite.txt")
         echo "map: $(basename "$(dirname "$mapfile")"), $suite $(head -n1 "$SCRATCH/keep-$suite.txt")"
       elif head -n1 "$SCRATCH/keep-$suite.txt" | grep -q '^FULL'; then
         # #6336: FULL is CI's own answer (a keep-full file changed): CI runs the whole suite, so this is a whole-suite
@@ -142,6 +134,18 @@ except Exception:
       fi
     done
   fi
+fi
+
+# #10035: a diff of documentation files only. CI's docs fast path runs no test for it (decide(): guard_run is false), so the
+# Guard stage and the build wait on what the selection holds. The map's own answer says docs_only; with no map (none could be
+# fetched, map-select failed, --no-map) ci-select's decide() says it from the changed files, by the same rule CI applies.
+docs_only=0
+if [ -f "$SCRATCH/selection.json" ]; then
+  python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("docs_only") is True else 1)' "$SCRATCH/selection.json" && docs_only=1
+elif [ -s "$SCRATCH/changed.txt" ]; then
+  mapfile -t changed_files < "$SCRATCH/changed.txt"
+  timeout 120 python .github/scripts/ci-select.py decide --event pull_request "${changed_files[@]}" > "$SCRATCH/decide.json" 2>/dev/null     && python -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("guard_run") is False else 1)' "$SCRATCH/decide.json" && docs_only=1
+  [ $docs_only -eq 1 ] && echo "map: documentation-only diff by CI's own file rules (no selection to name a class that reads a document as text)"
 fi
 
 # the changed symbols: declarations on +/- lines and hunk headers of the diff, plus added files' type names
@@ -191,6 +195,35 @@ if [ -n "$files" ]; then
     case "$f" in Lite.Tests/*) want_l["${full##*[.+/]}"]=sym;; *) want_d["${full##*[.+/]}"]=sym;; esac
   done < "$SCRATCH/classes.txt"
 fi
+# #10035: a documentation-only diff with no class reading a changed file as text needs no build and no test: CI's docs fast path runs none.
+if [ $docs_only -eq 1 ] && [ ${#want_d[@]} -eq 0 ] && [ ${#want_l[@]} -eq 0 ]; then
+  docs_green="documentation-only diff, no class reads a changed file as text (CI's docs fast path runs no test)"
+  if [ $DRY -eq 1 ]; then echo "GATE DRY-RUN: $docs_green: the gate ends GATE GREEN with no build"; exit 0; fi
+  echo "GATE GREEN: $docs_green"; exit 0
+fi
+# 1. build
+# A documentation-only diff (#10035) builds only the project that holds a selected class, and runs no Guard stage.
+if [ $DRY -eq 0 ] && [ $BUILD -eq 1 ]; then
+  projs=("$DARLING" "$LITE")
+  if [ $docs_only -eq 1 ]; then projs=(); [ ${#want_d[@]} -gt 0 ] && projs+=("$DARLING"); [ ${#want_l[@]} -gt 0 ] && projs+=("$LITE"); fi
+  for p in "${projs[@]}"; do
+    if ! dotnet build "$p" -c Debug --nologo -v q > "$SCRATCH/build.log" 2>&1; then
+      grep -E 'error [A-Z]+[0-9]+' "$SCRATCH/build.log" | sort -u | head -n 10 | cut -c1-200
+      echo "GATE RED: build of $p failed (log $SCRATCH/build.log)"; exit 1
+    fi
+  done
+  echo "build: ${#projs[@]} test project(s) built (Debug)"
+fi
+
+# 2. the whole Guard stage of both suites, as CI's guard-tests job runs it
+if [ $docs_only -eq 1 ]; then
+  echo "guard: skipped, documentation-only diff (CI's docs fast path runs no Guard stage)"
+elif [ $DRY -eq 0 ]; then
+  echo "guard: Stage=Guard of both suites"
+  run_suite guard-darling "Stage=Guard" "$DARLING" -trait Stage=Guard -failSkips
+  run_suite guard-lite "Stage=Guard" "$LITE" -trait Stage=Guard -failSkips
+fi
+
 # #5868: the runner's -class filter takes a full name, and a simple name matches nothing (Total: 0, exit 0), so every
 # selected name is resolved against the build's own class listing, keyed by the simple name split on [.+/] as
 # test-map.py, ci-select.py and run-darling-pg-shard.ps1 key it. A name with no test class in the listing (a helper
@@ -228,7 +261,7 @@ for suite in darling lite; do
       | sort -u > "$SCRATCH/selected-$suite.txt"
     # #5894: stage 2 ran every Stage=Guard class of the suite, so one named by a changed symbol must not run again
     : > "$SCRATCH/guardlist-$suite.txt"
-    if list_classes "$proj" "$SCRATCH/guardlist-$suite.txt" -trait Stage=Guard && [ -s "$SCRATCH/guardlist-$suite.txt" ]; then
+    if [ $docs_only -eq 0 ] && list_classes "$proj" "$SCRATCH/guardlist-$suite.txt" -trait Stage=Guard && [ -s "$SCRATCH/guardlist-$suite.txt" ]; then
       grep -vxFf "$SCRATCH/guardlist-$suite.txt" "$SCRATCH/selected-$suite.txt" > "$SCRATCH/selected-$suite.nog" || true
       guard_out="$guard_out $suite $(( $(wc -l < "$SCRATCH/selected-$suite.txt") - $(wc -l < "$SCRATCH/selected-$suite.nog") ))"
       mv "$SCRATCH/selected-$suite.nog" "$SCRATCH/selected-$suite.txt"
@@ -293,4 +326,5 @@ fi
 
 if [ ${#red[@]} -gt 0 ]; then echo "GATE RED: ${red[*]}"; exit 1; fi
 if [ $stop -eq 1 ]; then echo "$stopline ($stop_why; no selected class ran; logs $SCRATCH)"; exit 3; fi
+if [ $docs_only -eq 1 ]; then echo "GATE GREEN: documentation-only diff, no Guard stage, and ${sel_n[darling]}+${sel_n[lite]} classes that read a changed file as text in $nbatch batches passed (logs $SCRATCH)"; exit 0; fi
 echo "GATE GREEN: guard stage of both suites and ${sel_n[darling]}+${sel_n[lite]} selected classes in $nbatch batches passed (logs $SCRATCH)"; exit 0
