@@ -141,7 +141,7 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
             /* The window reaches the compressed chunk, and its compressed table is read through its index, never scanned whole. */
             Assert.Contains(scans, s => IsCompressedTable(s.Relation));
             Assert.DoesNotContain(scans, s => s.Node == "Seq Scan" && IsCompressedTable(s.Relation));
-            Assert.Contains(scans, s => s.Node == "Bitmap Index Scan" && s.Index is not null && s.Index.StartsWith("compress_", StringComparison.Ordinal));
+            Assert.Contains(scans, s => s.Node == "Bitmap Index Scan" && IsCompressedTableIndex(s.Index));
             bodySucceeded = true;
         }
         finally
@@ -150,11 +150,18 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
         }
     }
 
+    /* A chunk's rows live in _hyper_<n>_<m>_chunk. Its compressed table is _hyper_<n>_<m>_chunk_compressed on TimescaleDB
+       2.22 and later and compress_hyper_<n>_<m>_chunk before, and each version names the table's indexes after it. */
     private static bool IsRowChunk(string? relation) =>
-        relation is not null && relation.StartsWith("_hyper_", StringComparison.Ordinal);
+        relation is not null && relation.StartsWith("_hyper_", StringComparison.Ordinal) && !IsCompressedTable(relation);
 
     private static bool IsCompressedTable(string? relation) =>
-        relation is not null && relation.StartsWith("compress_hyper_", StringComparison.Ordinal);
+        relation is not null
+        && (relation.StartsWith("compress_hyper_", StringComparison.Ordinal) || relation.EndsWith("_chunk_compressed", StringComparison.Ordinal));
+
+    private static bool IsCompressedTableIndex(string? index) =>
+        index is not null
+        && (index.StartsWith("compress_hyper_", StringComparison.Ordinal) || index.Contains("_chunk_compressed_", StringComparison.Ordinal));
 
     private sealed record ScanNode(string Node, string? Relation, string? Index);
 
@@ -201,6 +208,10 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
         Assert.SkipWhen(!timescaleEnabled, "The plan pin needs TimescaleDB: the compressed chunk exists only on a hypertable.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await ExecAsync(connection, ct, TimescaleSupport.EnableCompressionSql("collect.query_stats"));
+        /* The index the read seeks is created by the service at start (PgTableTuning.ApplyAsync), not by a migration, so the
+           scratch store gets it here, with the tuning pass's own text. */
+        await ExecAsync(connection, ct,
+            "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)");
 
         await ExecAsync(connection, ct, @"
 INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
