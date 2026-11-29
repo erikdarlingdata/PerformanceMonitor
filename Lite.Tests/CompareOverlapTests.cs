@@ -139,11 +139,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     };
 
     /// <summary>The two windows' facts of one compare, read as <c>compare_analysis</c> reads them.</summary>
-    private async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts)> CompareAsync(AnalysisService service, CancellationToken? token = null)
+    private async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts)> CompareAsync(AnalysisService service)
     {
         var compared = await service.ComparePeriodsAsync(
             _serverId, ServerName, BaselineStart, BaselineEnd, ComparisonStart, Anchor,
-            token ?? TestContext.Current.CancellationToken, interactive: true);
+            TestContext.Current.CancellationToken, interactive: true);
         return (compared.BaselineFacts, compared.ComparisonFacts);
     }
 
@@ -155,6 +155,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
 
     private static int? Offenders(IEnumerable<Fact> facts) =>
         (int?)facts.FirstOrDefault(f => f.Key == "PLAN_REGRESSION")?.Metadata["offender_count"];
+
+    /// <summary>
+    /// Waits for the work a test started on a thread of its own, so a test that failed while it held a step does not leave that work
+    /// reading a store the fixture is disposing. What the work threw is not the test's result: the test's own assertion is.
+    /// </summary>
+    private static async Task EndAsync(Task running)
+    {
+        try { await running.WaitAsync(HangGuard); } catch { /* the assertion that failed first is the test's result */ }
+    }
 
     /// <summary>Both caches of the store emptied, so two compares a test holds against each other start from the same state.</summary>
     private void ForgetEarlierReads()
@@ -236,25 +245,32 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         };
 
         var compare = Task.Run(() => CompareAsync(service), token);
+        try
+        {
+            /* Both windows reach their last collector while the pair read is held inside its first statement. */
+            await Task.WhenAll(lastOfBaseline.Task, lastOfComparison.Task).WaitAsync(HangGuard, token);
+            Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never reached its statement");
+            Assert.False(compare.IsCompleted);
+            Assert.DoesNotContain(finished, f => f.Name == PlanRegressionCollector);
+            Assert.Contains((true, CollectorAfterPlanRegression), finished);
+            Assert.Contains((false, CollectorAfterPlanRegression), finished);
 
-        /* Both windows reach their last collector while the pair read is held inside its first statement. */
-        await Task.WhenAll(lastOfBaseline.Task, lastOfComparison.Task).WaitAsync(HangGuard, token);
-        Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never reached its statement");
-        Assert.False(compare.IsCompleted);
-        Assert.DoesNotContain(finished, f => f.Name == PlanRegressionCollector);
-        Assert.Contains((true, CollectorAfterPlanRegression), finished);
-        Assert.Contains((false, CollectorAfterPlanRegression), finished);
+            open.Set();
+            var (baselineFacts, comparisonFacts) = await compare.WaitAsync(HangGuard, token);
 
-        open.Set();
-        var (baselineFacts, comparisonFacts) = await compare.WaitAsync(HangGuard, token);
-
-        /* One scan served both windows: neither ran a statement of its own while the pair read was in flight or after it. */
-        Assert.Equal(6, Offenders(baselineFacts));
-        Assert.Equal(6, Offenders(comparisonFacts));
-        Assert.Equal(1, service.PlanRegressionCostStatementRunsForTests);
-        Assert.Equal(1, keep.StatementRuns);
-        Assert.Contains((true, PlanRegressionCollector), finished);
-        Assert.Contains((false, PlanRegressionCollector), finished);
+            /* One scan served both windows: neither ran a statement of its own while the pair read was in flight or after it. */
+            Assert.Equal(6, Offenders(baselineFacts));
+            Assert.Equal(6, Offenders(comparisonFacts));
+            Assert.Equal(1, service.PlanRegressionCostStatementRunsForTests);
+            Assert.Equal(1, keep.StatementRuns);
+            Assert.Contains((true, PlanRegressionCollector), finished);
+            Assert.Contains((false, PlanRegressionCollector), finished);
+        }
+        finally
+        {
+            open.Set();
+            await EndAsync(compare);
+        }
     }
 
     [Fact]
@@ -281,16 +297,24 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         };
 
         var compare = Task.Run(() => CompareAsync(service), token);
+        (List<Fact> BaselineFacts, List<Fact> ComparisonFacts) overlapped;
+        try
+        {
+            await lastOfComparison.Task.WaitAsync(HangGuard, token);
+            Assert.True(baselineHeld.Wait(HangGuard, token), "the baseline window never started");
+            Assert.False(compare.IsCompleted);
+            Assert.Single(finished, f => f.Baseline);
+            /* The comparison window's plan check is the one collector that waits: it follows the baseline window's. */
+            Assert.DoesNotContain((false, PlanRegressionCollector), finished);
 
-        await lastOfComparison.Task.WaitAsync(HangGuard, token);
-        Assert.True(baselineHeld.Wait(HangGuard, token), "the baseline window never started");
-        Assert.False(compare.IsCompleted);
-        Assert.Equal(1, finished.Count(f => f.Baseline));
-        /* The comparison window's plan check is the one collector that waits: it follows the baseline window's. */
-        Assert.DoesNotContain((false, PlanRegressionCollector), finished);
-
-        open.Set();
-        var overlapped = await compare.WaitAsync(HangGuard, token);
+            open.Set();
+            overlapped = await compare.WaitAsync(HangGuard, token);
+        }
+        finally
+        {
+            open.Set();
+            await EndAsync(compare);
+        }
 
         ForgetEarlierReads();
         var inTurn = await CompareAsync(new AnalysisService(_duckDb) { OverlapsCompareSteps = false });
@@ -311,13 +335,20 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var allowance = new InteractivePlanFetchAllowance();
         var facts = new List<Fact>();
         var pass = Task.Run(() => together.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts), token);
-
-        /* The first pair's second fetch starts while its first is held. The next pair waits for this one, so two is all that started. */
-        await plans.WhenStarted(2).WaitAsync(HangGuard, token);
-        Assert.False(pass.IsCompleted);
-        Assert.Equal(2, plans.Starts);
-        release.SetResult();
-        await pass.WaitAsync(HangGuard, token);
+        try
+        {
+            /* The first pair's second fetch starts while its first is held. The next pair waits for this one, so two is all that started. */
+            await plans.WhenStarted(2).WaitAsync(HangGuard, token);
+            Assert.False(pass.IsCompleted);
+            Assert.Equal(2, plans.Starts);
+            release.TrySetResult();
+            await pass.WaitAsync(HangGuard, token);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await EndAsync(pass);
+        }
 
         var plansInTurn = new GatedPlans();
         var inTurn = new DuckDbFactCollector(_duckDb, null, plansInTurn, new PlanInputOutcomeCache())
@@ -380,14 +411,23 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         service.CollectorForTests.SecondWindowWaitsForFirstPlanCheckForTests = () => secondWaits.TrySetResult();
 
         var compare = Task.Run(() => CompareAsync(service), token);
+        (List<Fact> BaselineFacts, List<Fact> ComparisonFacts) overlapped;
+        try
+        {
+            var first = await Task.WhenAny(secondWaits.Task, plans.WhenStarted(3)).WaitAsync(HangGuard, token);
+            Assert.Same(secondWaits.Task, first);
+            await plans.WhenStarted(2).WaitAsync(HangGuard, token);
+            Assert.Equal(2, plans.Starts);
 
-        var first = await Task.WhenAny(secondWaits.Task, plans.WhenStarted(3)).WaitAsync(HangGuard, token);
-        Assert.Same(secondWaits.Task, first);
-        await plans.WhenStarted(2).WaitAsync(HangGuard, token);
-        Assert.Equal(2, plans.Starts);
+            release.TrySetResult();
+            overlapped = await compare.WaitAsync(HangGuard, token);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await EndAsync(compare);
+        }
 
-        release.SetResult();
-        var overlapped = await compare.WaitAsync(HangGuard, token);
         var fetched = plans.Started.ToArray();
         Assert.Equal(3, fetched.Length);
         Assert.Equal(fetched.Length, fetched.Distinct().Count());
