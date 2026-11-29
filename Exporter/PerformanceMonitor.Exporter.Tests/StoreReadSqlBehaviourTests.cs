@@ -854,6 +854,198 @@ public sealed class StoreReadSqlBehaviourTests : IClassFixture<StoreReadSqlBehav
         }
     }
 
+    // ---- the straggler guard's count function (collect.export_straggler_count) ------------------------------
+
+    private const string StragglerRolePassword = "sg-test-password";
+
+    /// <summary>
+    /// A store laid out the way a Darling store runs: an owner role (not a superuser) that owns the count function and
+    /// writes, and an export login that is neither the owner nor a member of pg_read_all_stats. Drops both in the end.
+    /// </summary>
+    private async Task WithStragglerRolesAsync(bool createFunction, bool grantExecute, Func<string, string, Task> body)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var owner = $"sg_owner_{suffix}";
+        var export = $"sg_export_{suffix}";
+        var setup = new System.Text.StringBuilder();
+        setup.AppendLine($"CREATE ROLE {owner} LOGIN NOSUPERUSER PASSWORD '{StragglerRolePassword}';");
+        setup.AppendLine($"CREATE ROLE {export} LOGIN NOSUPERUSER PASSWORD '{StragglerRolePassword}';");
+        setup.AppendLine($"GRANT USAGE ON SCHEMA collect TO {export};");
+        if (createFunction)
+        {
+            setup.AppendLine(PerformanceMonitor.Darling.Storage.ExportStragglerCountFunction.BuildFunctionSql("collect"));
+            setup.AppendLine($"ALTER FUNCTION collect.export_straggler_count(timestamptz, text) OWNER TO {owner};");
+        }
+
+        if (grantExecute)
+        {
+            setup.AppendLine($"GRANT EXECUTE ON FUNCTION collect.export_straggler_count(timestamptz, text) TO {export};");
+        }
+
+        var created = _store.Pg.Psql(setup.ToString());
+        Assert.True(created.code == 0, created.output);
+        try
+        {
+            await body(owner, export);
+        }
+        finally
+        {
+            var dropped = _store.Pg.Psql(
+                $"DROP FUNCTION IF EXISTS collect.export_straggler_count(timestamptz, text); DROP OWNED BY {owner}, {export}; DROP ROLE {owner}; DROP ROLE {export};");
+            Assert.True(dropped.code == 0, dropped.output);
+        }
+    }
+
+    private NpgsqlConnectionStringBuilder AsRole(string role, string applicationName) =>
+        new(Builder!.ConnectionString) { Username = role, Password = StragglerRolePassword, ApplicationName = applicationName };
+
+    /// <summary>Opens a connection as <paramref name="builder"/> and leaves a transaction open that has written.</summary>
+    private static async Task<(NpgsqlConnection Connection, NpgsqlTransaction Transaction)> OpenWritingTransactionAsync(NpgsqlConnectionStringBuilder builder)
+    {
+        var connection = new NpgsqlConnection(builder.ConnectionString);
+        await connection.OpenAsync();
+        var transaction = await connection.BeginTransactionAsync();
+        await using var write = new NpgsqlCommand("SELECT txid_current()", connection, transaction); // assigns backend_xid
+        await write.ExecuteScalarAsync();
+        return (connection, transaction);
+    }
+
+    [Fact]
+    public void The_exporters_count_function_signature_is_the_one_Darling_creates()
+    {
+        Assert.Equal("collect." + PerformanceMonitor.Darling.Storage.ExportStragglerCountFunction.FunctionName + "(timestamptz,text)", StragglerGuard.CountFunctionSignature);
+        Assert.Equal("timestamp with time zone, text", PerformanceMonitor.Darling.Storage.ExportStragglerCountFunction.ArgumentTypes);
+        Assert.Contains($"to_regprocedure('{StragglerGuard.CountFunctionSignature}')", StragglerGuard.ProbeSql, StringComparison.Ordinal);
+        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.ProbeSql, StringComparison.Ordinal);
+        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.FunctionSql, StringComparison.Ordinal);
+        Assert.StartsWith("/* darling-export:straggler_guard */", StragglerGuard.Sql, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The bug: the export login counts the owner's open write as 0 from pg_stat_activity, because the view hides
+    /// state, backend_xid and xact_start of another role's session. Through the granted function the guard counts it,
+    /// and prints no fallback line.
+    /// </summary>
+    [Fact]
+    public async Task Straggler_guard_counts_the_owners_open_write_through_the_granted_function_that_the_export_login_cannot_see_itself()
+    {
+        if (Builder is null) { return; }
+        await WithStragglerRolesAsync(createFunction: true, grantExecute: true, async (owner, export) =>
+        {
+            var guard = AsRole(export, "darling-export-guard-test");
+            var cutoff = DateTime.UtcNow.AddMinutes(10);
+
+            var (writer, writerTx) = await OpenWritingTransactionAsync(AsRole(owner, "a-collector"));
+            try
+            {
+                Assert.Equal(0, await StragglerGuard.CountStragglersAsync(guard, cutoff, useFunction: false, default));
+                Assert.True(await StragglerGuard.CountFunctionAvailableAsync(guard, default));
+                Assert.Equal(1, await StragglerGuard.CountStragglersAsync(guard, cutoff, useFunction: true, default));
+
+                var output = new StringWriter();
+                var result = await StragglerGuard.CheckAsync(guard, cutoff, default, NoWait, output);
+                Assert.Equal(1, result.LastCount);
+                Assert.Equal(StragglerGuard.MaxRetries * StragglerGuard.RetryDelay.TotalSeconds, result.WaitSeconds);
+                Assert.DoesNotContain(StragglerGuard.FallbackLine, output.ToString(), StringComparison.Ordinal);
+
+                // The function still excludes the export's own application name and ignores a write after the cutoff.
+                Assert.Equal(0, await StragglerGuard.CountStragglersAsync(AsRole(export, "a-collector"), cutoff, useFunction: true, default));
+                Assert.Equal(0, await StragglerGuard.CountStragglersAsync(guard, DateTime.UtcNow.AddHours(-1), useFunction: true, default));
+            }
+            finally
+            {
+                await writerTx.RollbackAsync();
+                await writer.DisposeAsync();
+            }
+
+            var quiet = await StragglerGuard.CheckAsync(guard, cutoff, default, NoWait);
+            Assert.Equal(0, quiet.LastCount);
+        });
+    }
+
+    /// <summary>With no function, or a function the login may not EXECUTE, the guard counts from pg_stat_activity as before and says so once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Straggler_guard_falls_back_to_pg_stat_activity_with_one_line_when_the_function_is_absent_or_not_granted(bool createFunction)
+    {
+        if (Builder is null) { return; }
+        await WithStragglerRolesAsync(createFunction, grantExecute: false, async (owner, export) =>
+        {
+            var guard = AsRole(export, "darling-export-guard-test");
+            Assert.False(await StragglerGuard.CountFunctionAvailableAsync(guard, default));
+
+            // The old statement is what runs: with no function, a superuser guard sees the owner's write in pg_stat_activity.
+            var superGuard = WithApplicationName("darling-export-guard-test");
+
+            var cutoff = DateTime.UtcNow.AddMinutes(10);
+            var (writer, writerTx) = await OpenWritingTransactionAsync(AsRole(owner, "a-collector"));
+            try
+            {
+                var output = new StringWriter();
+                var hidden = await StragglerGuard.CheckAsync(guard, cutoff, default, NoWait, output);
+                Assert.Equal(0, hidden.LastCount);
+                var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToArray();
+                Assert.Equal(new[] { StragglerGuard.FallbackLine }, lines);
+
+                if (!createFunction)
+                {
+                    var superOutput = new StringWriter();
+                    Assert.False(await StragglerGuard.CountFunctionAvailableAsync(superGuard, default));
+                    var seen = await StragglerGuard.CheckAsync(superGuard, cutoff, default, NoWait, superOutput);
+                    Assert.Equal(1, seen.LastCount);
+                    Assert.Contains(StragglerGuard.FallbackLine, superOutput.ToString(), StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                await writerTx.RollbackAsync();
+                await writer.DisposeAsync();
+            }
+        });
+    }
+
+    /// <summary>A probe that cannot even connect falls back with the same line instead of failing the run.</summary>
+    [Fact]
+    public async Task Straggler_guard_probe_failure_reads_as_not_available()
+    {
+        if (Builder is null) { return; }
+        var broken = new NpgsqlConnectionStringBuilder(Builder.ConnectionString) { Password = "not-the-password", Timeout = 5 };
+        Assert.False(await StragglerGuard.CountFunctionAvailableAsync(broken, default));
+    }
+
+    /// <summary>
+    /// The cutoff is bound as a timestamptz holding the UTC instant, so a session in a zone ahead of UTC counts the
+    /// same as a UTC one. Bound zone-less (the old binding), Asia/Tokyo read now + 10 min as 9 hours earlier and counted 0.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Straggler_guard_counts_the_same_in_a_non_utc_session_time_zone(bool useFunction)
+    {
+        if (Builder is null) { return; }
+        await WithStragglerRolesAsync(createFunction: true, grantExecute: true, async (owner, export) =>
+        {
+            // The fallback statement can only see the writer as a superuser; the function path runs as the export login.
+            var utc = useFunction ? AsRole(export, "darling-export-guard-test") : WithApplicationName("darling-export-guard-test");
+            utc.Timezone = "UTC";
+            var tokyo = new NpgsqlConnectionStringBuilder(utc.ConnectionString) { Timezone = "Asia/Tokyo" };
+            var cutoff = DateTime.UtcNow.AddMinutes(10);
+
+            var (writer, writerTx) = await OpenWritingTransactionAsync(AsRole(owner, "a-collector"));
+            try
+            {
+                Assert.Equal(1, await StragglerGuard.CountStragglersAsync(utc, cutoff, useFunction, default));
+                Assert.Equal(1, await StragglerGuard.CountStragglersAsync(tokyo, cutoff, useFunction, default));
+            }
+            finally
+            {
+                await writerTx.RollbackAsync();
+                await writer.DisposeAsync();
+            }
+        });
+    }
+
     // ---- the EXPLAIN gate script, run for real ------------------------------------------------------------
 
     private static readonly DateTime GateFrom = new(2026, 9, 27, 23, 0, 0, DateTimeKind.Utc);

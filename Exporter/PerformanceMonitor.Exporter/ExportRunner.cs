@@ -520,12 +520,7 @@ public sealed class ExportRunner
             waitAsync = (_, token) => Task.Delay(TimeSpan.FromMilliseconds(waitMs), token);
         }
 
-        var result = waitAsync is null
-            ? await StragglerGuard.CheckAsync(connectionStringBuilder, collectionTo, ct).ConfigureAwait(false)
-            : await StragglerGuard.CheckAsync(
-                innerCt => StragglerGuard.CountStragglersAsync(connectionStringBuilder, collectionTo, innerCt),
-                ct,
-                waitAsync).ConfigureAwait(false);
+        var result = await StragglerGuard.CheckAsync(connectionStringBuilder, collectionTo, ct, waitAsync, output).ConfigureAwait(false);
 
         if (result.LastCount > 0)
         {
