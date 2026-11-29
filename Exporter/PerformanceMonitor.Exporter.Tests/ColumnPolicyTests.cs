@@ -91,6 +91,8 @@ public class ColumnPolicyTests
     [InlineData("query_snapshots", 2, new[] { "query_plan", "live_query_plan", "login_name", "host_name" })]
     [InlineData("default_trace_events", 1, new[] { "default_trace_event_id", "login_name", "session_login_name", "host_name" })]
     [InlineData("attention_events", 1, new[] { "attention_event_id" })]
+    [InlineData("long_query_completions", 1, new[] { "long_query_completion_id", "nt_username", "server_principal_name" })]
+    [InlineData("schema_objects", 1, new[] { "change_login", "change_host" })]
     [InlineData("pg_server_config", 1, new[] { "role_name" })]
     public void People_secret_and_surrogate_id_columns_are_dropped_with_the_policy_version_that_says_so(string table, int version, string[] dropped)
     {

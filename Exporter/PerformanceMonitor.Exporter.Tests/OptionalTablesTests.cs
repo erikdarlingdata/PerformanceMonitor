@@ -65,15 +65,18 @@ public class OptionalTablesTests
     }
 
     [Fact]
-    public void ByGroup_7a_has_the_44_tables_from_the_registry_table()
+    public void ByGroup_7a_has_the_53_tables_from_the_registry_table()
     {
         // 27 original 7a entries plus incident_occurrences (docs/optional-grains.md §1.1, lane G1), then attention_events,
         // column_stats and column_stats_runs (31), then 13 more: query_store_hints, query_store_forced_plans,
         // object_inventory, object_dependencies, identity_capacity, database_protection, object_usage_snapshots,
-        // object_usage_deltas, query_tag_sightings, and the four query tag config tables.
-        Assert.Equal(44, OptionalTables.ByGroup("7a").Count);
+        // object_usage_deltas, query_tag_sightings, and the four query tag config tables (44), then 9 more: long_query_completions,
+        // agent_alerts, the six schema history tables (schema_capture_passes, schema_objects, schema_columns, schema_indexes,
+        // schema_constraints, schema_triggers) and object_usage_runs. Four 7c entries (pg_wait_sampling, pg_kernel_stats,
+        // pg_predicate_stats, pg_plan_capture) bring the total from 71 to 84.
+        Assert.Equal(53, OptionalTables.ByGroup("7a").Count);
         Assert.Single(OptionalTables.ByGroup("7b"));
-        Assert.Equal(71, OptionalTables.All.Count);
+        Assert.Equal(84, OptionalTables.All.Count);
     }
 
     // ---- the owner-approved 2026-11-26 tables ---------------------------------------------------
@@ -94,6 +97,12 @@ public class OptionalTablesTests
         ["identity_capacity", "7a", "collection_time", "collect", 224],
         ["database_protection", "7a", "collection_time", "collect", 278],
         ["query_tag_sightings", "7a", "last_seen", "collect", 192],
+        ["long_query_completions", "7a", "collection_time", "collect", 29],
+        ["agent_alerts", "7a", "collection_time", "collect", 222],
+        ["schema_capture_passes", "7a", "collection_time", "collect", 256],
+        ["pg_wait_sampling", "7c", "collection_time", "collect", 96],
+        ["pg_kernel_stats", "7c", "collection_time", "collect", 97],
+        ["pg_predicate_stats", "7c", "collection_time", "collect", 98],
         ["pg_session_states", "7c", "collection_time", "collect", 86],
         ["pg_blocking_edges", "7c", "collection_time", "collect", 71],
         ["pg_extension_availability", "7c", "collection_time", "collect", 95],
@@ -215,14 +224,63 @@ public class OptionalTablesTests
         "pg_plan_capture_readiness", "pg_replication_slot_stats", "pg_replication_stats",
         "pg_server_config", "pg_session_states", "pg_statement_stats", "pg_table_bloat_stats",
         "pg_wait_stats", "pg_wraparound_stats", "pg_write_stats", "pg_xmin_horizon",
+        "pg_wait_sampling", "pg_kernel_stats", "pg_predicate_stats", "pg_plan_capture",
     ];
 
     [Fact]
-    public void ByGroup_7c_has_25_window_entries_plus_the_blocked_dimension()
+    public void ByGroup_7c_has_29_window_entries_plus_the_dimension()
     {
         var group7c = OptionalTables.ByGroup("7c");
-        Assert.Equal(26, group7c.Count);
-        Assert.Equal(25, group7c.Count(t => t.Kind == OptionalTableKind.Window));
+        Assert.Equal(30, group7c.Count);
+        Assert.Equal(29, group7c.Count(t => t.Kind == OptionalTableKind.Window));
+    }
+
+    // name, status, time column (null = no time column), group
+    public static IEnumerable<object?[]> CoverageEntries() =>
+    [
+        ["long_query_completions", OptionalTableStatus.Candidate, "collection_time", "7a"],
+        ["agent_alerts", OptionalTableStatus.Candidate, "collection_time", "7a"],
+        ["schema_capture_passes", OptionalTableStatus.Candidate, "collection_time", "7a"],
+        ["schema_objects", OptionalTableStatus.Blocked, "valid_from", "7a"],
+        ["schema_columns", OptionalTableStatus.Blocked, null, "7a"],
+        ["schema_indexes", OptionalTableStatus.Blocked, null, "7a"],
+        ["schema_constraints", OptionalTableStatus.Blocked, null, "7a"],
+        ["schema_triggers", OptionalTableStatus.Blocked, null, "7a"],
+        ["object_usage_runs", OptionalTableStatus.Blocked, "first_time", "7a"],
+        ["incident_occurrences", OptionalTableStatus.Blocked, null, "7a"],
+        ["pg_wait_sampling", OptionalTableStatus.Candidate, "collection_time", "7c"],
+        ["pg_kernel_stats", OptionalTableStatus.Candidate, "collection_time", "7c"],
+        ["pg_predicate_stats", OptionalTableStatus.Candidate, "collection_time", "7c"],
+        ["pg_plan_capture", OptionalTableStatus.Blocked, "collection_time", "7c"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(CoverageEntries))]
+    public void The_coverage_entries_have_the_status_time_column_and_group_the_store_schema_allows(string name, OptionalTableStatus status, string? timeColumn, string group)
+    {
+        var table = OptionalTables.TryGet(name);
+
+        Assert.NotNull(table);
+        Assert.Equal(status, table!.Status);
+        Assert.Equal(timeColumn, table.TimeColumn);
+        Assert.Equal(group, table.Group);
+        Assert.Equal(timeColumn is null ? OptionalTableKind.Snapshot : OptionalTableKind.Window, table.Kind);
+    }
+
+    [Fact]
+    public void Incident_occurrences_is_blocked_as_a_state_table_and_names_no_column_the_store_lacks()
+    {
+        var table = OptionalTables.TryGet("incident_occurrences")!;
+
+        Assert.Equal(OptionalTableStatus.Blocked, table.Status);
+        Assert.Contains("state table", table.Note);
+    }
+
+    [Fact]
+    public void Plan_force_actions_is_left_out_because_it_is_the_force_plan_bot_ledger()
+    {
+        // The bot's audit trail (and its actor column) is Darling workflow state, not monitoring history.
+        Assert.Null(OptionalTables.TryGet("plan_force_actions"));
     }
 
     [Fact]
