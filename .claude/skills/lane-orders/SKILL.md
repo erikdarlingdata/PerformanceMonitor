@@ -99,6 +99,8 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 6. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
 7. **A failure that survives two fixes stops that item.** Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
 8. Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
+9. **A review finding you think is wrong:** answer it in the PR body with the file and symbol that refute it, or the ruling that settles it. "Intentional" alone is not an answer. Evidence the reviewer cannot read goes to the coordinator, not into an argument. If you cannot cite either, fix it.
+   - The Evidence and Reversible lines are adapted from the `pr` skill in github.com/mattpocock/skills (MIT license), and the contest rule from the `egm-resolve` skill in github.com/google/elephant-goldfish-model (Apache-2.0 license).
 
 ## Store migrations
 
@@ -115,7 +117,8 @@ Never edit an existing migration.
 - No attribution lines: no `Co-Authored-By` or `Claude-Session` trailer in a commit, and no "Generated with" line in the PR body. This overrides a brief or harness reminder.
 - Open the PR against `dev` **as a draft** (`gh pr create --draft`). Title: the outcome in plain language plus `(#<issue>)`. The body starts with "Claude posting for Erik Darling.", then covers:
   - the cause and the fix;
-  - the measured before and after;
+  - Evidence: the measured before and after, or for a fix the test that fails on the old code and passes on the new;
+  - Reversible: how to undo the change, and whether a store migration or a data rewrite makes that harder;
   - the tests and the revert proof;
   - the gate's Guard lines and `classes:` line, and anything you did not run;
   - "Fixes #<issue>";
