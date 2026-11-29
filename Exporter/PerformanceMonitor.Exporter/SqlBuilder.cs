@@ -825,6 +825,12 @@ public static class SqlBuilder
 
             if (rule.Action == ColumnAction.Drop)
             {
+                // A key-only change column is still read: it is hashed into the change key and left out of the Parquet file.
+                if (table.Change?.KeyOnly?.Contains(column.Name, StringComparer.Ordinal) == true)
+                {
+                    projections.Add(QuoteIdentifier(column.Name));
+                }
+
                 continue;
             }
 

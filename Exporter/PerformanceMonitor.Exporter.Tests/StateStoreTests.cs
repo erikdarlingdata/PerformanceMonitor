@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Exporter;
 using Xunit;
 
@@ -335,5 +336,98 @@ public class StateStoreTests
         // Idempotent: pruning again deletes nothing more.
         var deletedAgain = reopened.PruneOldProcedureDigests(DateTime.UtcNow, retentionDays: 14);
         Assert.Equal(0, deletedAgain);
+    }
+
+    // ---- Corruption recovery, the shared DuckDB settings and duplicate keys (#1129) ----
+
+    private static long CountRows(string stateDir, string table)
+    {
+        using var connection = new DuckDBConnection($"Data Source={Path.Combine(stateDir, "exported_keys.duckdb")}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT count(*) FROM {table}";
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public void Open_moves_a_corrupt_state_file_aside_and_starts_a_fresh_one()
+    {
+        var dir = NewStateDir();
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "exported_keys.duckdb");
+        File.WriteAllBytes(path, Enumerable.Range(0, 4096).Select(i => (byte)(i * 31)).ToArray());
+
+        using (var store = StateStore.Open(dir))
+        {
+            Assert.Equal(new[] { "abc" }.ToHashSet(), store.FilterUnknownFeatureDigests("store_b", ["abc"], featureVersion: 1));
+            store.RecordExportedKeys("store_b", [], [], [("abc", 1)]);
+        }
+
+        Assert.Single(Directory.GetFiles(dir, "exported_keys.duckdb.corrupt-*"));
+        using var reopened = StateStore.Open(dir);
+        Assert.Empty(reopened.FilterUnknownFeatureDigests("store_b", ["abc"], featureVersion: 1));
+    }
+
+    [Theory]
+    [InlineData("IO Error: Could not set lock on file \"/x/exported_keys.duckdb\": Conflicting lock is held in /usr/bin/other (PID 7)", false)]
+    [InlineData("IO Error: Cannot open file: permission denied", false)]
+    [InlineData("Invalid Input Error: The file \"x\" exists, but it is not a valid DuckDB database file!", true)]
+    [InlineData("IO Error: Corrupt database file: computed checksum does not match", true)]
+    [InlineData("Failure while replaying WAL file \"x.wal\": Catalog Error", true)]
+    public void Only_a_corruption_message_is_treated_as_corruption(string message, bool expected)
+    {
+        Assert.Equal(expected, StateStore.IsCorruptionMessage(message));
+    }
+
+    [Fact]
+    public void Open_uses_the_shared_DuckDB_session_so_the_spill_folder_sits_beside_the_state_file()
+    {
+        var dir = NewStateDir();
+        using var store = StateStore.Open(dir);
+
+        Assert.True(Directory.Exists(Path.Combine(dir, "exported_keys.duckdb.spill")));
+    }
+
+    [Fact]
+    public void Recording_the_same_keys_twice_stores_each_key_once()
+    {
+        var dir = NewStateDir();
+        (string?, string)[] plans = [("srv", "0xAAA"), ("srv", "0xBBB"), (null, "0xAAA")];
+        (string?, string?, string?)[] texts = [("srv", "db", "0x1"), (null, null, null)];
+        (string, int)[] features = [("d1", 1), ("d2", 1)];
+        (string?, string?, string?, string?, string)[] procKeys = [("srv", "db", "dbo", "p", "shape1")];
+        (string, string)[] procDigests = [("d1", "shape1")];
+        (string?, long)[] pgText = [("srv", 1L), (null, 2L)];
+
+        using (var store = StateStore.Open(dir))
+        {
+            for (var run = 0; run < 2; run++)
+            {
+                // The second run is what --ignore-state does: it records keys that are already there. The first also
+                // repeats a key inside one call.
+                store.RecordExportedKeys("store_b", plans.Concat(plans), texts.Concat(texts), features.Concat(features), procKeys, procDigests.Concat(procDigests));
+                store.RecordPgTextKeys("store_b", pgText.Concat(pgText));
+            }
+        }
+
+        Assert.Equal(3, CountRows(dir, "plan_keys"));
+        Assert.Equal(2, CountRows(dir, "text_keys"));
+        Assert.Equal(2, CountRows(dir, "feature_digests"));
+        Assert.Equal(1, CountRows(dir, "procedure_plan_keys"));
+        Assert.Equal(1, CountRows(dir, "procedure_digests"));
+        Assert.Equal(2, CountRows(dir, "pg_text_keys"));
+    }
+
+    [Fact]
+    public void Recording_a_key_under_a_new_feature_version_adds_a_row_for_that_version()
+    {
+        var dir = NewStateDir();
+        using (var store = StateStore.Open(dir))
+        {
+            store.RecordExportedKeys("store_b", [], [], [("d1", 1)]);
+            store.RecordExportedKeys("store_b", [], [], [("d1", 2)]);
+        }
+
+        Assert.Equal(2, CountRows(dir, "feature_digests"));
     }
 }

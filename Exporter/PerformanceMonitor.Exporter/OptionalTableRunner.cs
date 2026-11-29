@@ -494,6 +494,9 @@ public static class OptionalTableRunner
             return;
         }
 
+        // Both DuckDB instances spill under these folders; they are removed in the finally below, after the instances are disposed.
+        var keySetSpillDirectory = Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-{Guid.NewGuid():N}");
+        var writeSpillDirectory = Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-write-{Guid.NewGuid():N}");
         try
         {
             var storeStopwatch = Stopwatch.StartNew();
@@ -503,7 +506,7 @@ public static class OptionalTableRunner
             // Key set: read the already-written pg_statement_stats Parquet parts into DuckDB and compute the distinct
             // (server_name, queryid) pairs there -- never a second store read.
             var globs = string.Join(", ", pgStatementStatsPartPaths.Select(p => $"'{p.Replace("'", "''")}'"));
-            using var duckDb = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-{Guid.NewGuid():N}"));
+            using var duckDb = DuckDbSession.OpenInMemory(keySetSpillDirectory);
             using (var createCommand = duckDb.CreateCommand())
             {
                 createCommand.CommandText = $"CREATE TABLE pg_statement_stats_run AS SELECT * FROM read_parquet([{globs}])";
@@ -591,7 +594,7 @@ public static class OptionalTableRunner
             var relativePath = OutputPaths.RelativeParquetPath(options.Store, table.Name, options.FromUtc, options.ToUtc);
             var absolutePath = Path.Combine(options.OutDir, options.Store, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
-            using var writeDb = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-pgtext-write-{Guid.NewGuid():N}"));
+            using var writeDb = DuckDbSession.OpenInMemory(writeSpillDirectory);
             using (var createCommand = writeDb.CreateCommand())
             {
                 var columnDefs = string.Join(", ", columns.Select(c => $"\"{c.Name}\" {c.DuckDbType}"));
@@ -651,6 +654,11 @@ public static class OptionalTableRunner
         {
             failed.Add(new FailedOptionalTable { Table = table.Name, Error = ex.Message });
             output.WriteLine($"  FAILED: {ex.Message}");
+        }
+        finally
+        {
+            DuckDbSession.DeleteSpillDirectory(keySetSpillDirectory);
+            DuckDbSession.DeleteSpillDirectory(writeSpillDirectory);
         }
     }
 

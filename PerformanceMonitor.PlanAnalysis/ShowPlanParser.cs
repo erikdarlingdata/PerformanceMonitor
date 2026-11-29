@@ -140,7 +140,18 @@ public static class ShowPlanParser
         XDocument doc;
         try
         {
-            doc = XDocument.Parse(xml);
+            // The same reader settings XDocument.Parse builds, except that a DOCTYPE is refused: XDocument.Parse allows
+            // internal entities, so a few hundred bytes of nested entity definitions expand to millions of characters
+            // before the parse is done. A showplan never has a DOCTYPE.
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreWhitespace = true,
+            };
+            using var stringReader = new System.IO.StringReader(xml);
+            using var reader = XmlReader.Create(stringReader, settings);
+            doc = XDocument.Load(reader);
         }
         catch (XmlException ex)
         {

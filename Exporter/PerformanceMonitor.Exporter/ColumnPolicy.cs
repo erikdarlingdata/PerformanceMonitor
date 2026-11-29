@@ -105,24 +105,31 @@ public static class ColumnPolicies
                 Rules: new[] { new ColumnRule("send_error", ColumnAction.Drop) },
                 Version: 1),
 
+            // job_history_id is the store's own surrogate key: it means nothing outside this store, and the same
+            // reasoning drops analysis_findings.finding_id below. Version 2 added the drop.
             "job_history" => new TablePolicy(
                 Rules: new[]
                 {
+                    new ColumnRule("job_history_id", ColumnAction.Drop),
                     new ColumnRule("message", ColumnAction.KeepWhen, PredicateSql: "\"run_status\" <> 1", TruncateChars: 2000),
                 },
-                Version: 1),
+                Version: 2),
 
             // The plan XML reaches the export through plan_shape and the plan_* feature tables, which QuerySnapshotsExporter
             // builds from query_plan. It is never exported inline, so both plan columns are out of the fact row.
             // QuerySnapshotsExporter reads this list for its fact columns; query_plan is read separately, last, to
             // build those plan tables.
+            // login_name and host_name name people and client machines (owner decision 2026-11-29): the table is kept,
+            // those two columns are not exported. Version 2 added the two drops.
             "query_snapshots" => new TablePolicy(
                 Rules: new[]
                 {
                     new ColumnRule("query_plan", ColumnAction.Drop),
                     new ColumnRule("live_query_plan", ColumnAction.Drop),
+                    new ColumnRule("login_name", ColumnAction.Drop),
+                    new ColumnRule("host_name", ColumnAction.Drop),
                 },
-                Version: 1),
+                Version: 2),
 
             // text_sample is up to 4,000 characters of query text kept per sighting; the sighting's key, caller fields
             // and counts are what the export needs.
@@ -132,6 +139,29 @@ public static class ColumnPolicies
 
             "analysis_findings" => new TablePolicy(
                 Rules: new[] { new ColumnRule("finding_id", ColumnAction.Drop) },
+                Version: 1),
+
+            // Login and client-machine names are people columns (owner decision 2026-11-29), and the *_id is the store's own
+            // surrogate key, dropped for the same reason as finding_id. text_data stays, in clear (see the registry entry).
+            "default_trace_events" => new TablePolicy(
+                Rules: new[]
+                {
+                    new ColumnRule("default_trace_event_id", ColumnAction.Drop),
+                    new ColumnRule("login_name", ColumnAction.Drop),
+                    new ColumnRule("session_login_name", ColumnAction.Drop),
+                    new ColumnRule("host_name", ColumnAction.Drop),
+                },
+                Version: 1),
+
+            // attention_event_id is the store's own surrogate key, dropped for the same reason as finding_id.
+            "attention_events" => new TablePolicy(
+                Rules: new[] { new ColumnRule("attention_event_id", ColumnAction.Drop) },
+                Version: 1),
+
+            // role_name is a database role name (a person or service account), owner decision 2026-11-29. The rows stay:
+            // the setting, its database scope and its value are what the export needs.
+            "pg_server_config" => new TablePolicy(
+                Rules: new[] { new ColumnRule("role_name", ColumnAction.Drop) },
                 Version: 1),
 
             "pg_log_events" => new TablePolicy(
