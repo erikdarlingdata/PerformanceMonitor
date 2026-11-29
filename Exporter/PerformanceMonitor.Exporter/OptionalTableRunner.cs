@@ -149,7 +149,8 @@ public static class OptionalTableRunner
 
                     var result = await DailySnapshotExporter.ExportAsync(
                         table, options, options.Store, options.OutDir,
-                        (readFrom, readTo, innerCt) => OpenRangeReaderAsync(connectionStringBuilder, sql, readFrom, readTo, options, table, innerCt),
+                        (readFrom, readTo, innerCt) => OpenRangeReaderAsync(
+                            connectionStringBuilder, sql, readFrom, readTo, options, table, innerCt, allowCompressed: AllowsCompressedDailyRead(table)),
                         ct, dayAlreadyExported).ConfigureAwait(false);
 
                     if (result.SkippedReason is not null)
@@ -843,19 +844,31 @@ public static class OptionalTableRunner
     }
 
     /// <summary>
+    /// True for the daily-snapshot read of a Daily-grain, Window-kind table: its range is the lookback before the
+    /// window's own 00:00Z (at most a day), whichever window of the day runs it. After a long export outage a later
+    /// day's window reads the day before, which Timescale compresses roughly a day after it closes; refusing that read
+    /// loses the day for good (the scheduler treats the resulting exit 3 as a success). These tables are low-rate
+    /// (one snapshot cycle per server per day), so decompressing one day of one is cheap and the guard's reason, a large
+    /// hypertable window, does not apply. A manual `--allow-compressed` keeps working for every other table.
+    /// </summary>
+    internal static bool AllowsCompressedDailyRead(OptionalTable table) =>
+        table.Grain == ExportGrain.Daily && table.Kind == OptionalTableKind.Window && table.DailyLookbackHours is > 0 and <= 24;
+
+    /// <summary>
     /// Opens a reader for a table's own read range rather than the caller's window: a Daily-grain table's lookback
     /// range, or an Hourly-grain table's window plus its counter bridge lookback. The chunk guard and the @from/@to
     /// parameters are both bound to <paramref name="readFrom"/>/ <paramref name="readTo"/>.
+    /// <paramref name="allowCompressed"/> lets this one read pass the compressed-chunk guard, as `--allow-compressed` does.
     /// </summary>
     private static async Task<System.Data.Common.DbDataReader> OpenRangeReaderAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, string sql, DateTime readFrom, DateTime readTo,
-        ExportOptions options, OptionalTable table, CancellationToken ct)
+        ExportOptions options, OptionalTable table, CancellationToken ct, bool allowCompressed = false)
     {
         var connection = await StoreConnectionFactory.OpenAsync(connectionStringBuilder, ct).ConfigureAwait(false);
         var command = new NpgsqlCommand(sql, connection);
 
         await StoreCapabilities.GuardAgainstCompressedChunksAsync(
-            connection, table.Schema, table.Name, readFrom, readTo, options.AllowCompressed, ct)
+            connection, table.Schema, table.Name, readFrom, readTo, options.AllowCompressed || allowCompressed, ct)
             .ConfigureAwait(false);
 
         command.Parameters.Add(new NpgsqlParameter("from", NpgsqlTypes.NpgsqlDbType.Timestamp)
