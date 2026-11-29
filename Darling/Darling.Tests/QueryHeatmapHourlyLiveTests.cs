@@ -697,7 +697,8 @@ FROM generate_series(1, $2) AS s, generate_series(0::bigint, $3::bigint - 1) AS 
 
         var oneStatement = new List<string>();
         var perServer = new List<string>();
-        for (var i = 0; i < 3; i++)
+        var runs = int.TryParse(Environment.GetEnvironmentVariable("DARLING_9993_TIMING"), out var requested) && requested > 1 ? requested : 3;
+        for (var i = 0; i < runs; i++)
         {
             var clock = Stopwatch.StartNew();
             await BuildHourWithOneStatementAsync(connection, serverIds, H9, ct);
@@ -716,6 +717,11 @@ FROM generate_series(1, $2) AS s, generate_series(0::bigint, $3::bigint - 1) AS 
         foreach (var (label, ids) in new[] { ("all servers", serverIds), ("one server", new[] { 1 }) })
         {
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await using (var workMem = new NpgsqlCommand("SET LOCAL work_mem = '256MB'", connection, transaction))
+            {
+                await workMem.ExecuteNonQueryAsync(ct);
+            }
+
             await using (var clear = new NpgsqlCommand(QueryHeatmapHourly.DeleteHourSql, connection, transaction))
             {
                 clear.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
