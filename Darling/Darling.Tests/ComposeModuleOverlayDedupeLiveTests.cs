@@ -90,7 +90,7 @@ public sealed class ComposeModuleOverlayDedupeLiveTests
             await SeedAsync(connection, ct);
 
             var compiled = Compile(Anchor.AddMinutes(-30));
-            var newCte = compiled.Sql[..(compiled.Sql.IndexOf("\n),\n", StringComparison.Ordinal) + 3)];
+            var newCte = compiled.Sql[..(compiled.Sql.IndexOf("\n),\n", StringComparison.Ordinal) + 2)] + "\n";
             Assert.StartsWith("WITH m_last AS MATERIALIZED (", newCte, StringComparison.Ordinal);
             Assert.NotEqual(OldMLast, newCte, StringComparer.Ordinal);
 
