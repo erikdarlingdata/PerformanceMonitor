@@ -52,6 +52,7 @@ public sealed class AggregateRecompressTimingTemp
             var hash = (await AggregateRecompressDrainLiveTests.ScalarAsync(connection, $"SELECT query_hash FROM {relation} WHERE query_hash::text LIKE '%7e6f6c4b2f0e4d6e8f1a2b3c4d5e6f70%' LIMIT 1", ct))!;
             var chunkCount = (long)(await AggregateRecompressDrainLiveTests.ScalarAsync(connection, $"SELECT count(*) FROM show_chunks('{relation}'::regclass)", ct))!;
             report.Append($"chunks={chunkCount} ");
+            await AggregateRecompressDrainLiveTests.ExecAsync(connection, "INSERT INTO servers (server_id, server_name) VALUES (1, 'recompress-10007-1'), (2, 'recompress-10007-2') ON CONFLICT DO NOTHING", ct);
 
             var sql = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + DarlingMcpQueryFleetSummaryTools.BuildMidSql("collect.query_stats_interval_hourly AS f", "collect." + View + " AS d");
             var dStart = first.AddDays(1);
