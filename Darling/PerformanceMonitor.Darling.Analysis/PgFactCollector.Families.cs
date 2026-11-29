@@ -26,6 +26,23 @@ public sealed partial class PgFactCollector
     internal const int MaxFamilyParallelism = 4;
 
     /// <summary>
+    /// #9879: the families an on-demand pass queues for the gate after every other family. Each reads a large history
+    /// relation (the query, procedure, plan-cache and performance-counter history, and the three the busiest stores
+    /// measured holding a slot past the family deadline), so under the deadline one of them can hold a slot until the
+    /// instant. When they queued in list order ahead of the cheap families, the three free slots went to them and every
+    /// family listed after them never started, the cheap ones included. Queued last, they take a slot only once the
+    /// cheap families have had theirs. Only the start order moves: the reply keeps list order.
+    /// </summary>
+    internal static bool StartsLate(Func<AnalysisContext, List<Fact>, Task> family) =>
+        family.Method.Name is nameof(CollectQueryStatsFactsAsync)
+            or nameof(CollectParameterSensitivityFactsAsync)
+            or nameof(CollectBadActorFactsAsync)
+            or nameof(CollectPlanAdvisoryFactsAsync)
+            or nameof(CollectProcedureStatsFactsAsync)
+            or nameof(CollectPlanCacheFactsAsync)
+            or nameof(CollectPerfmonFactsAsync);
+
+    /// <summary>
     /// Runs the family reads after the coverage stamp, and appends their facts to <paramref name="facts"/> in the order
     /// the families are listed, whatever order they finish in (#9149). <c>analyze_server</c> with an anchor ran about 146
     /// statements one after another, none of them slow alone, so against a store a network away the wait was the sum of
@@ -46,6 +63,15 @@ public sealed partial class PgFactCollector
     /// <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order. A family the predicate does not name runs to
     /// its end. A stop from the pass's own token is still rethrown.</para>
     ///
+    /// <para>#9879: under a family deadline with parallelism above 1, the families <paramref name="startsLate"/> names
+    /// (by default <see cref="StartsLate"/>) queue for the gate after every other family, each group in list order. The
+    /// gate's async waiters release in the order they queued (<c>SemaphoreSlim.WaitAsync</c> appends a waiter to its queue
+    /// and <c>Release</c> completes the head), and a slot that is free is taken at the call, so the cheap families take the
+    /// slots first and a slow one cannot keep them from starting. Without a deadline every family queues in list order.
+    /// The merge below is by index, so the reply's facts, failures and left-out names keep list order. A failure still
+    /// rethrows the earliest failed family in list order, and a family the start order had not yet released when one
+    /// failed adds nothing, because the pass rethrows and builds no reply from it.</para>
+    ///
     /// <para>#9879: when the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/>, the families
     /// overlap and the coverage stamp found observed time in the window, the anomaly read runs beside the families. It
     /// starts ahead of the first family, so it holds one of the gate's slots from the start. The stage hands it the gate
@@ -62,7 +88,8 @@ public sealed partial class PgFactCollector
         AnalysisContext context,
         List<Fact> facts,
         IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> families,
-        Predicate<Func<AnalysisContext, List<Fact>, Task>>? underDeadline = null)
+        Predicate<Func<AnalysisContext, List<Fact>, Task>>? underDeadline = null,
+        Predicate<Func<AnalysisContext, List<Fact>, Task>>? startsLate = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(facts);
@@ -70,6 +97,7 @@ public sealed partial class PgFactCollector
 
         var deadline = context.FamilyDeadline;
         underDeadline ??= static _ => true;
+        startsLate ??= StartsLate;
         var leftOut = new bool[families.Count];
 
         var parallelism = Math.Clamp(context.FamilyParallelism, 1, MaxFamilyParallelism);
@@ -119,8 +147,23 @@ public sealed partial class PgFactCollector
            read queued behind the families would start only as the last of them finished. */
         Task anomalyRead = (Task?)StageDeadline.StartAnomalyReadBeside(context, gate) ?? Task.CompletedTask;
 
-        for (var i = 0; i < families.Count; i++)
-            tasks[i] = RunOne(i);
+        /* #9879: RunOne reaches gate.WaitAsync before its first await, so the order of these calls is the order the gate
+           hands out slots. Under a deadline the late families are called after the rest. */
+        if (deadline.CanBeCanceled)
+        {
+            for (var i = 0; i < families.Count; i++)
+                if (!startsLate(families[i]))
+                    tasks[i] = RunOne(i);
+
+            for (var i = 0; i < families.Count; i++)
+                if (startsLate(families[i]))
+                    tasks[i] = RunOne(i);
+        }
+        else
+        {
+            for (var i = 0; i < families.Count; i++)
+                tasks[i] = RunOne(i);
+        }
 
         /* Waits for every family and the anomaly read to settle, failed or not. The earliest failure in family order is
            rethrown below, once the failures of the families before it are kept. The anomaly read's own failure stays in its

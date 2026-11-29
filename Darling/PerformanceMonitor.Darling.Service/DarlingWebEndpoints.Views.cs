@@ -523,7 +523,7 @@ public static partial class DarlingWebEndpoints
     private static void OfferWebSlowRead(ReadLatencyRecorder recorder, ReadScope scope, string name, ReadOutcome outcome, long elapsedMs, HttpContext context, string? errorClass,
         long? replyBytes = null)
     {
-        if (recorder.SlowReads is null || !recorder.SlowReads.ShouldRecord(outcome, elapsedMs))
+        if (recorder.SlowReads is null || !recorder.SlowReads.ShouldRecord(outcome, elapsedMs, scope))
         {
             return;
         }
@@ -576,7 +576,7 @@ public static partial class DarlingWebEndpoints
                 scope?.InFlightAtStart ?? 0, scope?.WaitMs ?? 0, caller);
 
             /* #5097: a slow or failed run also becomes a slow-read row. The panel body is the arguments. */
-            if (scope is not null && recorder?.SlowReads is { } slowReads && slowReads.ShouldRecord(resolved, elapsedMs))
+            if (scope is not null && recorder?.SlowReads is { } slowReads && slowReads.ShouldRecord(resolved, elapsedMs, scope))
             {
                 var errorClass = outcome.Fault is not null ? SlowReadLog.ErrorClassOf(outcome.Fault)
                     : outcome.AuthorSqlState is { Length: > 0 } sqlState ? sqlState

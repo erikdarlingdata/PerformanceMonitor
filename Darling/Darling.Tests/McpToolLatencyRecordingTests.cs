@@ -55,6 +55,13 @@ public sealed class McpToolLatencyRecordingTests
         [McpServerTool(Name = "latency_probe_ok"), Description("Test-only: always answers Ok.")]
         public static string ProbeOk() => "probe-ok";
 
+        [McpServerTool(Name = "latency_probe_left_out_for_time"), Description("Test-only: answers Ok after noting that it left something out for time.")]
+        public static string ProbeLeftOutForTime()
+        {
+            ReadScope.NoteLeftOutForTime();
+            return "probe-ok";
+        }
+
         [McpServerTool(Name = "latency_probe_identity"), Description("Test-only: answers who the write log would name for this call.")]
         public static string ProbeIdentity() => ReadCaller.WriteIdentity();
 
@@ -386,6 +393,31 @@ public sealed class McpToolLatencyRecordingTests
         Assert.True(slowReads.TryRead(out var record));
         Assert.Equal("latency_probe_wide", record!.Route);
         Assert.Equal(bytes, record.ReplyBytes);
+    }
+
+    /// <summary>#9879: a quick call that noted it left something out for time (an on-demand analysis pass the family budget cut) is kept by the
+    /// real threshold, as an ok read with the time_budget reason, and is counted as ok in the latency histogram, not as a limit or a timeout.
+    /// The same quick call that noted nothing writes no row.</summary>
+    [Fact]
+    public async Task AQuickToolCall_ThatNotedItLeftSomethingOutForTime_IsKeptAsOk_AndOneThatNotedNothingIsNot()
+    {
+        var readLatency = new ReadLatencyAccumulator();
+        var slowReads = new SlowReadLog();
+        using var server = await BuildServer(readLatency, slowReads);
+
+        await ToolsCallAsync(server, "/", "latency_probe_ok", "{}");
+        Assert.False(slowReads.TryRead(out _));
+
+        await ToolsCallAsync(server, "/", "latency_probe_left_out_for_time", "{}");
+
+        Assert.True(slowReads.TryRead(out var record));
+        Assert.Equal("latency_probe_left_out_for_time", record!.Route);
+        Assert.Equal("ok", record.Outcome);
+        Assert.True(record.TotalMs < slowReads.ThresholdMs);
+        Assert.Equal(PerformanceMonitor.Analysis.FamilyTimeBudget.Reason, record.SourceReason);
+        Assert.False(slowReads.TryRead(out _));
+        var sample = Assert.Single(readLatency.Drain(), d => d.Route == "latency_probe_left_out_for_time");
+        Assert.Equal(ReadOutcome.Ok, sample.Outcome);
     }
 
     [Fact]
