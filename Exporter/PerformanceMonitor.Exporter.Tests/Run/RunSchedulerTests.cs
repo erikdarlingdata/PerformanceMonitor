@@ -599,7 +599,7 @@ public class RunSchedulerTests
     }
 
     [Fact]
-    public async Task R14_exit_3_advances_last_to_and_records_failed_optional_from_the_optional_manifest()
+    public async Task R14_exit_3_leaves_the_window_pending_and_records_failed_optional_from_the_optional_manifest()
     {
         using var r = new RunRoot(); r.SeedState();
         var s = r.Settings(tweak: x => x with { Families = x.Families with { OptionalTables = ["plan_correction", "job_history"] } });
@@ -616,13 +616,36 @@ public class RunSchedulerTests
         var (exit, output) = await Runs.Go(s, child, Utc(2026, 9, 28, 13, 20));
         var st = r.ReadState();
         Assert.Equal(0, exit);
-        Assert.Equal("2026-09-28T13:00:00.0000000Z", st["fresh"]!["last_to"]!.GetValue<string>());
-        Assert.Null(st["fresh"]!["last_error"]);
+        Assert.Equal("2026-09-28T12:00:00.0000000Z", st["fresh"]!["last_to"]!.GetValue<string>());
+        Assert.NotNull(st["fresh"]!["last_error"]);
         var of = st["optional_failures"]!.AsArray();
         Assert.Equal(new[] { "plan_correction", "job_history" }, of.Select(e => e!["table"]!.GetValue<string>()));
         Assert.Equal(new[] { "store timeout", "connection reset" }, of.Select(e => e!["error"]!.GetValue<string>()));
         Assert.All(of, e => { Assert.Equal("2026-09-28T12:00:00Z", e!["window_from"]!.GetValue<string>()); Assert.Equal("2026-09-28T13:00:00Z", e["window_to"]!.GetValue<string>()); Assert.NotNull(e["recorded_utc"]); });
         Assert.Contains("optional table(s) failed for fresh", output);
+    }
+
+    [Fact]
+    public async Task R14_a_window_that_exited_3_is_retried_on_the_next_tick_and_advances_once_it_exits_0()
+    {
+        using var r = new RunRoot(); r.SeedState();
+        var s = r.Settings(tweak: x => x with { Families = x.Families with { OptionalTables = ["plan_correction"] } });
+        var failing = new FakeChild { ExitFor = c => FakeChild.Arg(c, "--dimension-origin") == "query_stats" ? 3 : 0 };
+
+        var (firstExit, _) = await Runs.Go(s, failing, Utc(2026, 9, 28, 13, 20));
+        Assert.Equal(0, firstExit);
+        Assert.Equal("2026-09-28T12:00:00.0000000Z", r.ReadState()["fresh"]!["last_to"]!.GetValue<string>());
+
+        var healthy = new FakeChild();
+        var (secondExit, _) = await Runs.Go(s, healthy, Utc(2026, 9, 28, 13, 20));
+        Assert.Equal(0, secondExit);
+        var st = r.ReadState();
+        Assert.Equal("2026-09-28T13:00:00.0000000Z", st["fresh"]!["last_to"]!.GetValue<string>());
+        Assert.Null(st["fresh"]!["last_error"]);
+        // The retry asked for the same window the failed run did.
+        var failedCall = failing.Calls.Single(c => FakeChild.Arg(c, "--dimension-origin") == "query_stats");
+        var retryCall = healthy.Calls.Single(c => FakeChild.Arg(c, "--dimension-origin") == "query_stats");
+        Assert.Equal((FakeChild.Arg(failedCall, "--from"), FakeChild.Arg(failedCall, "--to")), (FakeChild.Arg(retryCall, "--from"), FakeChild.Arg(retryCall, "--to")));
     }
 
     [Fact]

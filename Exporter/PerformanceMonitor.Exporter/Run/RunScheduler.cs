@@ -205,9 +205,19 @@ public sealed class RunScheduler(
                 }
 
                 var exit = result is { NotStarted: null } ? result.ExitCode : (int?)null;
-                if (exit == 3) RecordOptionalFailures(state, call, plan, result!);
+                if (exit == 3)
+                {
+                    // Exit 3 is "core exported, an optional table did not". The window stays pending: last_to is a single
+                    // pointer, so the next tick retries this same window, and the windows after it wait behind it. A
+                    // window that still fails after MaxWindowAgeHours becomes a recorded gap, which alerts.
+                    RecordOptionalFailures(state, call, plan, result!);
+                    block["last_failure_utc"] = ScheduleState.Stamp(clock());
+                    block["last_error"] = "optional table(s) failed; the window stays pending and is retried on the next tick";
+                    state.Save(settings.StatePath);
+                    break;
+                }
 
-                if (exit is 0 or 3)
+                if (exit == 0)
                 {
                     block["last_to"] = ScheduleState.Stamp(w.To);
                     block["last_success_utc"] = ScheduleState.Stamp(clock());
@@ -305,7 +315,7 @@ public sealed class RunScheduler(
             });
         }
         while (list.Count > 200) list.RemoveAt(0);
-        output.WriteLine($"optional table(s) failed for {plan.Name} {call.FromArg} .. {call.ToArg}; core export still advances");
+        output.WriteLine($"optional table(s) failed for {plan.Name} {call.FromArg} .. {call.ToArg}; the window stays pending");
     }
 
     internal IReadOnlyList<(string Table, string Error)> ReadFailedOptional(PlannedCall call, FamilyPlan plan)
