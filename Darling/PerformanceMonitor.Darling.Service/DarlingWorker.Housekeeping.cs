@@ -1223,7 +1223,8 @@ AND   j.hypertable_name = '{relation}'", connection))
                nothing here (no database work, and nothing when a run is already going); a converged store's run is two
                catalog reads and it ends. Hourly pass only: the start path does not call it, so a restart is not held; the
                first hourly pass, about 30 s after a start (its stamp seeds at MinValue, #3812/#3817), starts it, and
-               every hourly pass after. TimescaleDB-gated like the steps that need it. */
+               every hourly pass after. TimescaleDB-gated like the steps that need it. The same loop then recompresses the aggregate
+               chunks compressed before their compression-order change (#10007). */
             if (timescaleAvailable)
             {
                 StartPerfmonRegroupDrain(cancellationToken);
