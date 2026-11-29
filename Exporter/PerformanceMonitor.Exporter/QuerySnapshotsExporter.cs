@@ -145,6 +145,16 @@ public static class QuerySnapshotsExporter
         var newPlanKeys = new List<(string? ServerName, string QueryPlanHash)>();
         var newFeatureDigests = new List<(string PlanDigest, int FeatureVersion)>();
 
+        // Keys and digests the core phase of this same run wrote but has not recorded yet (it records only after the
+        // optional phase and the uploads succeed). They count as already exported: core plan_shape and query_snapshots
+        // share one key space, and the file contract writes a key once.
+        var pendingPlanKeys = options.IgnoreState
+            ? new HashSet<(string?, string)>()
+            : PendingKeyRecorder.PendingPlanKeySet(options.Store);
+        var pendingFeatureDigests = options.IgnoreState
+            ? new HashSet<(string, int)>()
+            : PendingKeyRecorder.PendingFeatureDigestSet(options.Store);
+
         try
         {
             using var factWriter = new ChunkedParquetWriter(factTempDbPath, "query_snapshots", factColumnShapes);
@@ -219,9 +229,9 @@ public static class QuerySnapshotsExporter
                 var known = options.IgnoreState
                     ? new HashSet<(string?, string)>()
                     : stateStore.FilterUnknownPlanKeys(options.Store, [key]);
-                if (!options.IgnoreState && known.Count == 0)
+                if (!options.IgnoreState && (known.Count == 0 || pendingPlanKeys.Contains(key)))
                 {
-                    continue; // StateStore already has this (server_name, query_plan_hash)
+                    continue; // StateStore, or the core phase of this run, already has this (server_name, query_plan_hash)
                 }
 
                 var planXmlBytes = (long)Encoding.UTF8.GetByteCount(queryPlanText);
@@ -244,7 +254,8 @@ public static class QuerySnapshotsExporter
 
                 var featureVersion = PlanFeatureExtractor.FeatureVersion;
                 var alreadyParsed = !options.IgnoreState &&
-                    stateStore.FilterUnknownFeatureDigests(options.Store, [digestHex!], featureVersion).Count == 0;
+                    (pendingFeatureDigests.Contains((digestHex!, featureVersion)) ||
+                     stateStore.FilterUnknownFeatureDigests(options.Store, [digestHex!], featureVersion).Count == 0);
                 if (!alreadyParsed)
                 {
                     var result = PlanFeatureExtractor.Extract(digestHex!, queryPlanText);
