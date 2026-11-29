@@ -335,6 +335,15 @@ FROM (SELECT d.day + interval '23 hours 30 minutes 0.05 seconds' + g * interval 
         Assert.True(HeapFetches(before) > 0, $"the seed's unvacuumed rows must show as heap fetches on the covering index's scans (it is the shape the step fixes):\n{before}");
         Assert.True(await InsertsSinceVacuumAsync(connection, Leaf(ClosedDays[0]), ct) > 0);
 
+        /* VACUUM leaves a page it cannot take the cleanup lock of as it was, not all-visible, and a checkpoint pins each dirty page while it
+           writes it out. A checkpoint another test asks for while the step vacuums these leaves walks their new pages in the same order as the
+           vacuum, so it can leave a run of them behind (#10066). Written out first, the leaves have no dirty page for a checkpoint to pin. */
+        await using (var admin = new NpgsqlConnection(baseCs))
+        {
+            await admin.OpenAsync(ct);
+            await ExecAsync(admin, "CHECKPOINT", ct);
+        }
+
         await BuildAllAsync(connection, Now, logger, ct);
         await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
 
@@ -354,11 +363,7 @@ FROM (SELECT d.day + interval '23 hours 30 minutes 0.05 seconds' + g * interval 
                 Assert.Contains($"Index Only Scan using {QueryStoreIntervalWideCoverIndex.ShortIndexName(Leaf(day))}", plan, StringComparison.Ordinal);
             }
 
-            /* VACUUM leaves a page it cannot take the cleanup lock of (another backend's pin, a checkpoint writing the page out) as it
-               was, and the step does not vacuum a closed leaf again once its counter is reset: a couple of heap fetches on one page
-               are that, not a vacuum that did not run. A leaf the step did not vacuum shows its whole unvacuumed tail (the thousands
-               of fetches asserted above), so the bound is a fiftieth of that. */
-            Assert.True(HeapFetches(plan) <= HeapFetches(before) / 50, $"the {name} read of a closed leaf the step has vacuumed must not visit the heap (before the step: {HeapFetches(before)} heap fetches):\n{plan}");
+            Assert.True(HeapFetches(plan) == 0, $"the {name} read of a closed leaf the step has vacuumed must not visit the heap (before the step: {HeapFetches(before)} heap fetches):\n{plan}");
         }
 
         /* A leaf the upsert can still reach is not the step's to vacuum: it is written all day and autovacuum owns it. */
