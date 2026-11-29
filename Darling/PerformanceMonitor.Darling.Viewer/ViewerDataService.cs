@@ -1993,8 +1993,9 @@ SELECT
            sentinel, newest-first, and the top rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion and shows no upgrade banner. The arm
            also needs V322's marks, as V323's does, so a store whose V322 index was put back by hand reads as V321 until the next start drops it again. */
         /* V325 (#9993): the Query Heatmap's hourly built table, created on every store and never dropped. Table-existence sentinel, newest-first, and the top rung, so a
-           fully migrated store maps to exactly StorageVersion.SchemaVersion and shows no upgrade banner. */
-        if (hasQueryHeatmapHourly)
+           fully migrated store maps to exactly StorageVersion.SchemaVersion and shows no upgrade banner. The arm also needs V322's marks, as V323's and V324's do, so a store whose V322
+           index was put back by hand reads as V321 until the next start drops it again. */
+        if (hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return QueryHeatmapHourly.Version;
         }

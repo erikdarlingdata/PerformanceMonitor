@@ -759,6 +759,12 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.Equal("hasQueryHeatmapHourly", map.GetParameters()[^1].Name);
         Assert.Equal(324, (int)map.Invoke(null, allButV325)!);
 
+        /* #9993: the V325 arm also needs V322's marks, so a store with the V325 sentinel whose V322 index was put back by hand maps to 321. */
+        var v325WithoutV322 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v325WithoutV322[^4] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^4].Name);
+        Assert.Equal(321, (int)map.Invoke(null, v325WithoutV322)!);
+
         var allButV324 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         allButV324[^1] = false;
         allButV324[^2] = false;
