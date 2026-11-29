@@ -191,6 +191,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         /// <summary>When set, each fetch waits for the task it returns for the fetch's number (1 for the first to start).</summary>
         public Func<int, Task>? Hold { get; set; }
 
+        /// <summary>When set, the source has no plan for a fetch whose number it returns true for.</summary>
+        public Func<int, bool>? NoPlan { get; set; }
+
         /// <summary>Ends when the fetch with this number has started.</summary>
         public Task WhenStarted(int number) => _started[number - 1].Task;
 
@@ -208,6 +211,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             if (number <= Watched) _started[number - 1].TrySetResult();
             await Task.Yield();
             if (Hold is not null) await Hold(number).WaitAsync(cancellationToken);
+            if (NoPlan?.Invoke(number) == true) return null;
             return "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\" Build=\"16.0.1000.6\">"
                 + "<BatchSequence><Batch><Statements><StmtSimple StatementText=\"SELECT 1\" StatementType=\"SELECT\"><QueryPlan CachedPlanSize=\"16\">"
                 + "<OptimizerStatsUsage><StatisticsInfo Database=\"[Db]\" Schema=\"[dbo]\" Table=\"[t]\" Statistics=\"[ix]\" ModificationCount=\"5\" SamplingPercent=\"100\" LastUpdate=\"2026-01-01T00:00:00.00\" /></OptimizerStatsUsage>"
@@ -367,6 +371,32 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         Assert.Equal(plansInTurn.Started.ToArray(), plans.Started.ToArray());
         Assert.Equal(Describe(factsInTurn), Describe(facts));
         Assert.Equal(6, Offenders(facts));
+    }
+
+    [Fact]
+    public async Task APairWhoseLatestPlanTheSourceDoesNotHave_HasSpentItsBestPlansTurnToo_AndTheCallStillMakesThreeFetches()
+    {
+        Seed(queries: 6);
+
+        async Task<(int Fetches, int Left, int Asked, double Unverified)> RunAsync(bool inTurn)
+        {
+            var plans = new GatedPlans { NoPlan = number => number == 1 };
+            var collector = new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache())
+            {
+                CostKeep = new PlanRegressionCostKeep(),
+                FetchesPlanPairsInTurnForTests = inTurn,
+            };
+            var allowance = new InteractivePlanFetchAllowance();
+            var facts = new List<Fact>();
+            await collector.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts);
+            return (allowance.Fetches, allowance.Left, plans.Starts, facts.Single(f => f.Key == "PLAN_REGRESSION").Metadata["inputs_unverified_count"]);
+        }
+
+        /* In turn the first pair asks for one plan, so the second pair has two turns and is judged: five of six stay unverified.
+           Together the first pair has asked for both of its plans when the source answers, so the second pair has one turn and
+           stays unverified on this call: six of six. Either way the call makes its three fetches and no more. */
+        Assert.Equal((3, 0, 3, 5d), await RunAsync(inTurn: true));
+        Assert.Equal((3, 0, 3, 6d), await RunAsync(inTurn: false));
     }
 
     [Fact]

@@ -308,7 +308,9 @@ public partial class DuckDbFactCollector
         /* #9994: the pair's two fetches run at the same time, so a pair waits for the slower of its plans and not for both in
            turn. Each fetch takes its turn from the allowance or the budget as it starts, the latest plan first, under the
            same per-fetch and total limits. A latest fetch that has already ended when it returns (a refused turn, or a source
-           that answers at once) leaves the best fetch to start after it, and not at all when it brought no plan. */
+           that answers at once) leaves the best fetch to start after it, and not at all when it brought no plan. A latest fetch
+           that brings no plan after the best fetch has started has spent the best plan's turn as well: that fetch was made, so
+           it counts, and a pass or a call makes no more fetches than its budget or its allowance. */
         using var bestNotNeeded = new CancellationTokenSource();
         var latestFetch = FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken, default);
         PlanFetch latest;
@@ -373,16 +375,16 @@ public partial class DuckDbFactCollector
     /// </summary>
     private static async Task<PlanFetch> CancelWhenNoPlanAsync(Task<PlanFetch> latestFetch, CancellationTokenSource bestNotNeeded)
     {
+        var broughtAPlan = false;
         try
         {
             var latest = await latestFetch;
-            if (latest.Xml is null) bestNotNeeded.Cancel();
+            broughtAPlan = latest.Xml is not null;
             return latest;
         }
-        catch
+        finally
         {
-            bestNotNeeded.Cancel();
-            throw;
+            if (!broughtAPlan) bestNotNeeded.Cancel();
         }
     }
 
