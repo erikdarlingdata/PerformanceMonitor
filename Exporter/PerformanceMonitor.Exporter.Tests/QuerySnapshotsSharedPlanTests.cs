@@ -30,7 +30,7 @@ public sealed class QuerySnapshotsSharedPlanTests : IClassFixture<GenericRawTabl
 
     private static ExportOptions Options(string store, string root) => ExportOptions.Validate(
         store, "2026-10-22T11:00:00Z", "2026-10-22T12:00:00Z", Path.Combine(root, "out"), null,
-        "127.0.0.1", 5641, "darling", "darling", null, 600, false, false, new DateTime(2026, 10, 22, 14, 0, 0, DateTimeKind.Utc),
+        "127.0.0.1", 5641, "darling", "darling", null, 600, false, false, new DateTime(2026, 10, 22, 15, 0, 0, DateTimeKind.Utc),
         stateDir: Path.Combine(root, "state"), alsoCsv: "query_snapshots");
 
     private async Task<QuerySnapshotsExportResult> RunAsync(string store)
