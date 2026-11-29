@@ -1063,6 +1063,10 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
         // V324 (#10007): the outcome index on the compression order history. It is the probe's newest sentinel. The rewind drops it, so a re-run of V324 makes it again
         // and re-applies the plan cache daily order, which is idempotent. Safe on a store that never had it.
         new(324, "hasPlanCacheDailyHashOrder", "DROP INDEX IF EXISTS collect.ix_aggregate_compression_order_history_outcome;"),
+        // V325 (#9993): the Query Heatmap's hourly cell table and its built table. The built table is the probe's newest sentinel. The rewind drops both, so a re-run of V325 creates them
+        // empty and the service builds the hours again. Safe on a store that never had them.
+        new(325, "hasQueryHeatmapHourly", @"DROP TABLE IF EXISTS collect.query_heatmap_hourly;
+DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
     ];
 
     /// <summary>

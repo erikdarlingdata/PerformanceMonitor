@@ -521,6 +521,34 @@ public static class DarlingRetention
 
         try
         {
+            var queryStatsSummaryDays = EffectivePurgeRetentionDays(
+                "query_stats",
+                retentionDaysFor?.Invoke("query_stats")
+                    ?? (CollectorScheduleDefaults.All.TryGetValue("query_stats", out var queryStatsSchedule) ? queryStatsSchedule.RetentionDays : DataRetentionBaseDays));
+            /* #10030: the Query Heatmap's built hours that start before this pass's raw query_stats cutoff are marked not whole BEFORE the loop reaches
+               raw query_stats and again right AFTER its delete (a build that committed while the delete ran). The purge's raw DELETE never touches the
+               hour ledger (ninety days), so a built hour left standing would read as whole over raw rows that are gone, and the prune below is gated on the
+               wall budget and time-bounded, so it may not run. The marks are direct statements outside that gate, kept out of the table counts, and run
+               only where raw query_stats is a plain table (the condition of the prune). Failure-isolated like every sibling. */
+            async Task MarkHeatmapHoursPurgedAsync()
+            {
+                if (gatedRawRelations.Contains("query_stats"))
+                {
+                    return;
+                }
+
+                try
+                {
+                    await QueryHeatmapHourly.MarkPurgedAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "Retention purge: marking the query heatmap's purged hours failed: {Message}", ex.Message);
+                    tablesFailed++;
+                }
+            }
+
+            await MarkHeatmapHoursPurgedAsync();
             foreach (var definition in CollectorCatalog.All)
             {
                 if (!CollectorScheduleDefaults.All.TryGetValue(definition.Name, out var schedule))
@@ -641,6 +669,11 @@ public static class DarlingRetention
                     postgres, definition.TargetTable, DeleteSqlFor(definition),
                     utcNow.AddDays(-retentionDays), logger, cancellationToken,
                     pacer: walPacer);
+                if (string.Equals(definition.TargetTable, "query_stats", StringComparison.Ordinal))
+                {
+                    await MarkHeatmapHoursPurgedAsync();
+                }
+
                 if (deleted is not null)
                 {
                     tablesPurged++;
@@ -1316,10 +1349,6 @@ public static class DarlingRetention
                raw holds a chunk past that cutoff when a purge gate holds it, which only leaves raw with MORE than the summary, and a window the
                summary no longer covers reads raw. A plain table with a plain time-sliced DELETE on both store kinds; about one row per database per
                collection, so a slice is a small fraction of a raw slice. Failure-isolated like every sibling. */
-            var queryStatsSummaryDays = EffectivePurgeRetentionDays(
-                "query_stats",
-                retentionDaysFor?.Invoke("query_stats")
-                    ?? (CollectorScheduleDefaults.All.TryGetValue("query_stats", out var queryStatsSchedule) ? queryStatsSchedule.RetentionDays : DataRetentionBaseDays));
             var queryStatsSummaryDeleted = await PurgeOneAsync(
                 postgres, QueryStatsCollectionSummary.Table,
                 TimeSlicedDeleteSql(QueryStatsCollectionSummary.Table, "collection_time"),
@@ -1333,6 +1362,35 @@ public static class DarlingRetention
             else
             {
                 tablesFailed++;
+            }
+            /* collect.query_heatmap_hourly and its built table (#9993, V325): the Query Heatmap's cells, one per closed hour, built from raw query_stats.
+               NOT in CollectorCatalog.All (the heatmap tick writes them), so the loop above skips them. The tick prunes them to the horizon raw is held
+               to, but this sweep also deletes raw at a retention the caller names (purge_now with custom days), and an hour whose raw rows are gone
+               would still read as whole from the table, so the sweep removes the hours that start before its own raw cutoff too, at the same resolved
+               days as query_stats. Where raw query_stats is a hypertable (gatedRawRelations) the sweep drops none of it, so it prunes none of these.
+               Sliced by hour and bounded in time inside PruneForPurgeAsync. Failure-isolated like every sibling. */
+            if (!gatedRawRelations.Contains("query_stats"))
+            {
+                /* The same wall-budget gate every PurgeOneAsync has (#5592, #10030): a spent budget starts nothing and records the table as not
+                   reached. tablesPurged counts it as its siblings do (they return 0 and the caller counts), and the summary takes it back out. */
+                if (walPacer?.Yield is { } heatmapGate && heatmapGate.SkipTableOnBudget(QueryHeatmapHourly.Table))
+                {
+                    tablesPurged++;
+                }
+                else
+                {
+                    try
+                    {
+                        var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
+                        tablesPurged++;
+                        totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
+                        tablesFailed++;
+                    }
+                }
             }
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
