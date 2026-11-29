@@ -72,8 +72,9 @@ public static class QueryHeatmapHourly
     public static readonly string[] MetricNames = ["Duration", "Cpu", "LogicalReads", "LogicalWrites", "ExecutionCount"];
 
     /// <summary>
-    /// The per-execution figure each metric buckets rows by, byte for byte what the heatmap statement uses
-    /// (<c>ViewerDataService.HeatmapMetricExpr</c>), in the type it uses: Duration and Cpu are numeric, the rest double precision.
+    /// The per-execution figure each metric buckets rows by, in the type the heatmap uses: Duration and Cpu are numeric, the rest double
+    /// precision. The one definition (#9993): this build and the Viewer's heatmap statement (<c>ViewerDataService.HeatmapMetricExpr</c>) both
+    /// read it, so a boundary value lands in the same bucket in both.
     /// </summary>
     public static readonly string[] MetricExpressions =
     [
@@ -83,6 +84,23 @@ public static class QueryHeatmapHourly
         "CAST(delta_logical_writes AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)",
         "CAST(delta_execution_count AS DOUBLE PRECISION)",
     ];
+
+    /// <summary>The width, in characters, of the query text preview a cell carries.</summary>
+    public const int PreviewWidth = 120;
+
+    /// <summary>
+    /// The magnitude CASE: the bucket index (0 to 6) of <paramref name="valueExpression"/>, a per-execution figure. The one definition
+    /// (#9993), read by this build and by the Viewer's heatmap statement, so the two cannot bucket a value differently.
+    /// </summary>
+    public static string MagnitudeCase(string valueExpression) => $@"CASE
+                WHEN {valueExpression} < 1 THEN 0
+                WHEN {valueExpression} < 10 THEN 1
+                WHEN {valueExpression} < 100 THEN 2
+                WHEN {valueExpression} < 1000 THEN 3
+                WHEN {valueExpression} < 10000 THEN 4
+                WHEN {valueExpression} < 100000 THEN 5
+                ELSE 6
+            END";
 
     /// <summary>The server-side <c>statement_timeout</c> each hour's transaction runs under.</summary>
     public const int BuildStatementTimeoutSeconds = QueryStatsHostHourly.BuildStatementTimeoutSeconds;
@@ -147,15 +165,7 @@ WHERE server_id = ANY($1::integer[])
         var expr = MetricExpressions[metric];
         return $@"
     SELECT server_id, {metric} AS metric, database_name, time_bin, query_hash, query_text, query_text_digest, delta_execution_count,
-           CASE
-               WHEN {expr} < 1 THEN 0
-               WHEN {expr} < 10 THEN 1
-               WHEN {expr} < 100 THEN 2
-               WHEN {expr} < 1000 THEN 3
-               WHEN {expr} < 10000 THEN 4
-               WHEN {expr} < 100000 THEN 5
-               ELSE 6
-           END AS bucket_index
+           {MagnitudeCase(expr)} AS bucket_index
     FROM base
     WHERE {expr} IS NOT NULL";
     }
@@ -176,7 +186,7 @@ WITH base AS MATERIALIZED
         database_name,
         date_bin(INTERVAL '5 minutes', collection_time, TIMESTAMP '1970-01-01 00:00:00') AS time_bin,
         query_hash,
-        LEFT(query_text, 120) AS query_text,
+        LEFT(query_text, {PreviewWidth}) AS query_text,
         query_text_digest,
         delta_execution_count,
         delta_elapsed_time, delta_worker_time, delta_logical_reads, delta_logical_writes
@@ -231,7 +241,7 @@ cells AS
 SELECT
     server_id, $2::timestamp, metric, database_name, time_bin, bucket_index, query_count,
     convert_from(top_row[2], 'UTF8'),
-    LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM collect.query_text_dim AS d WHERE d.digest = cells.top_row[4])), 120)
+    LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM collect.query_text_dim AS d WHERE d.digest = cells.top_row[4])), {PreviewWidth})
 FROM cells;";
 
     /// <summary>
@@ -280,19 +290,53 @@ GROUP BY d.bucket
 ORDER BY d.bucket DESC
 LIMIT $5;";
 
-    /// <summary>Removes the cells of the hours before the first whole hour inside the horizon. $1 now, $2 the horizon in days.</summary>
+    /// <summary>
+    /// The next slice of hours to prune, or no row when no built hour is older than the cutoff. $1 the cutoff, $2 the hours per slice. <c>lo</c> is the
+    /// oldest built hour and <c>hi</c> is the lower of the cutoff and <c>lo</c> plus the slice. <c>servers</c> is every server the built table holds an
+    /// hour for: the cell table's index leads with <c>server_id</c>, so a delete that names them reads a range of the index and does not scan the table.
+    /// The build writes an hour's cells and its built row in one transaction, so the oldest built hour is the cell table's.
+    /// </summary>
+    public const string NextPruneSliceSql = @"
+SELECT o.lo,
+       LEAST($1::timestamp, o.lo + make_interval(hours => $2)) AS hi,
+       (SELECT array_agg(DISTINCT b.server_id) FROM collect.query_heatmap_hourly_built AS b) AS servers
+FROM (SELECT min(b.bucket) AS lo FROM collect.query_heatmap_hourly_built AS b) AS o
+WHERE o.lo < $1::timestamp;";
+
+    /// <summary>Removes one slice of the cell table's hours. $1 server ids, $2 first hour, $3 the hour the slice stops before.</summary>
     public const string PruneSql = @"
 DELETE FROM collect.query_heatmap_hourly
-WHERE bucket < date_trunc('hour', $1::timestamp - make_interval(days => $2)) + interval '1 hour';";
+WHERE server_id = ANY($1::integer[])
+  AND bucket >= $2::timestamp
+  AND bucket < $3::timestamp;";
 
-    /// <summary>Removes the built rows of the same hours. $1 now, $2 the horizon in days.</summary>
+    /// <summary>Removes the built rows of the same slice. $1 first hour, $2 the hour the slice stops before.</summary>
     public const string PruneBuiltSql = @"
 DELETE FROM collect.query_heatmap_hourly_built
-WHERE bucket < date_trunc('hour', $1::timestamp - make_interval(days => $2)) + interval '1 hour';";
+WHERE bucket >= $1::timestamp
+  AND bucket < $2::timestamp;";
+
+    /// <summary>The hours one prune transaction removes from both tables. A field hour holds tens of thousands of cell rows, so a few hours is a small delete well inside <see cref="BuildStatementTimeoutSeconds"/>, and a backlog drains over ticks (#9993).</summary>
+    public const int PruneSliceHours = 3;
+
+    /// <summary>One slice of hours to prune: <c>[From, To)</c> for the servers the built table holds.</summary>
+    public readonly record struct PruneSlice(DateTime From, DateTime To, int[] ServerIds);
+
+    /// <summary>
+    /// The first hour the horizon keeps: the hours before it are pruned. The first whole hour inside <paramref name="horizonDays"/> of
+    /// <paramref name="nowUtc"/>.
+    /// </summary>
+    public static DateTime HorizonCutoff(DateTime nowUtc, int horizonDays)
+    {
+        var edge = nowUtc.AddDays(-horizonDays);
+        return new DateTime(edge.Year, edge.Month, edge.Day, edge.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+    }
 
     /// <summary>
     /// The whole hours of <c>[$2, $3)</c> that the table does not hold for server $1: before the ledger's <c>counted_since</c>, with no build,
-    /// or built from a different number of raw rows than the ledger holds now (a late row). $2 and $3 are whole hours.
+    /// or built from a different number of raw rows than the ledger holds now (a late row), or built when the ledger and the raw rows it counted
+    /// already differed (<c>ledger_rows</c> and <c>raw_rows</c>: rows the ledger counts that raw does not hold, as after a purge of raw). $2 and $3 are
+    /// whole hours.
     /// </summary>
     public const string IncompleteHoursSql = @"
 SELECT h.bucket, b.server_id IS NOT NULL AS built
@@ -302,6 +346,7 @@ LEFT JOIN collect.query_heatmap_hourly_built AS b
 WHERE NOT (
     h.bucket >= COALESCE((SELECT t.counted_since FROM collect.query_stats_hour_ledger_state AS t WHERE t.id = 1), 'infinity'::timestamp)
     AND b.server_id IS NOT NULL
+    AND b.ledger_rows = b.raw_rows
     AND b.raw_rows = COALESCE((SELECT SUM(l.n) FROM collect.query_stats_hour_ledger AS l WHERE l.server_id = $1 AND l.bucket = h.bucket), 0))
 ORDER BY h.bucket;";
 
@@ -488,15 +533,40 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         return builds;
     }
 
+    private static async Task<PruneSlice?> NextPruneSliceAsync(NpgsqlConnection connection, DateTime cutoff, int sliceHours, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(NextPruneSliceSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(cutoff) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = sliceHours });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new PruneSlice(reader.GetDateTime(0), reader.GetDateTime(1), reader.GetFieldValue<int[]>(2))
+            : null;
+    }
+
     /// <summary>
-    /// Removes the hours before the first whole hour inside <paramref name="horizonDays"/> from both tables in one transaction, so the built
-    /// table never names an hour whose cells are gone, and returns the cell rows removed. The cell table holds a few thousand rows an hour
-    /// for all five metrics, so one transaction is a small delete.
+    /// Removes the hours before <paramref name="cutoff"/> from both tables, oldest first, <see cref="PruneSliceHours"/> hours per transaction, and
+    /// returns the cell rows removed. A slice's cells and built rows go in one transaction, so the built table never names an hour whose cells are
+    /// gone. No slice starts once <paramref name="elapsed"/> reaches <see cref="QueryStatsHostHourly.MaxPruneDuration"/>: the hours left wait for
+    /// the next tick (the way <see cref="QueryStatsHostHourly.PruneAsync"/> bounds the host rollup's prune, #9684). A field store holds about 50
+    /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout.
     /// </summary>
-    public static async Task<long> PruneAsync(NpgsqlConnection connection, DateTime nowUtc, int horizonDays, CancellationToken cancellationToken)
+    public static async Task<long> PruneBeforeAsync(NpgsqlConnection connection, DateTime cutoff, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(elapsed);
 
+        long removed = 0;
+        while (elapsed() < QueryStatsHostHourly.MaxPruneDuration && await NextPruneSliceAsync(connection, cutoff, PruneSliceHours, cancellationToken) is { } slice)
+        {
+            removed += await PruneSliceAsync(connection, slice, cancellationToken);
+        }
+
+        return removed;
+    }
+
+    private static async Task<long> PruneSliceAsync(NpgsqlConnection connection, PruneSlice slice, CancellationToken cancellationToken)
+    {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
@@ -506,13 +576,16 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         long removed;
         await using (var cells = new NpgsqlCommand(PruneSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
-            AddPruneParameters(cells, nowUtc, horizonDays);
+            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = slice.ServerIds });
+            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
+            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
             removed = await cells.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using (var built = new NpgsqlCommand(PruneBuiltSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
-            AddPruneParameters(built, nowUtc, horizonDays);
+            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
+            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
             await built.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -520,10 +593,18 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         return removed;
     }
 
-    private static void AddPruneParameters(NpgsqlCommand command, DateTime nowUtc, int horizonDays)
+    /// <summary>
+    /// The retention purge's prune (#9993): removes the hours that start before <paramref name="cutoff"/> from both tables, on a connection of its
+    /// own. An hour that starts before the cutoff has lost raw rows when the purge deleted <c>collection_time</c> below it, so it must not read as
+    /// whole from the table. The hours left over a tick's time bound go to the build tick's own prune.
+    /// </summary>
+    public static async Task<long> PruneForPurgeAsync(NpgsqlDataSource dataSource, DateTime cutoff, CancellationToken cancellationToken)
     {
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = horizonDays });
+        ArgumentNullException.ThrowIfNull(dataSource);
+
+        await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryHeatmapHourly, cancellationToken);
+        var clock = Stopwatch.StartNew();
+        return await PruneBeforeAsync(connection, cutoff, () => clock.Elapsed, cancellationToken);
     }
 
     /// <summary>
@@ -549,7 +630,14 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         }
 
         await RunHourStatementAsync(connection, transaction, DeleteHourSql, serverIds, bucket, null, cancellationToken);
-        await RunHourStatementAsync(connection, transaction, BuildHourSql, serverIds, bucket, null, cancellationToken);
+        /* One statement per server: the hour's grouping for one server is a fraction of the all-servers grouping, so it fits its work_mem and
+           spills nothing to temp, where one statement for every server due spilled hundreds of megabytes an hour on a large store (#9993). All of
+           them run in this one repeatable-read transaction, so the hour is still cleared, filled and recorded as one snapshot. */
+        foreach (var serverId in serverIds)
+        {
+            await RunHourStatementAsync(connection, transaction, BuildHourSql, [serverId], bucket, null, cancellationToken);
+        }
+
         await RunHourStatementAsync(connection, transaction, RecordBuiltSql, serverIds, bucket, nowUtc, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
@@ -598,7 +686,16 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryHeatmapHourly, cancellationToken);
         var horizonDays = await QueryStatsHostHourly.HorizonDaysAsync(connection, retentionDays, cancellationToken);
-        var removed = await PruneAsync(connection, nowUtc, horizonDays, cancellationToken);
+        long removed = 0;
+        try
+        {
+            removed = await PruneBeforeAsync(connection, HorizonCutoff(nowUtc, horizonDays), elapsed, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Query heatmap hourly: pruning the hours before the horizon failed and is retried next tick: {Message}", ex.Message);
+        }
+
         var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
 
         foreach (var item in plan)

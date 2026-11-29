@@ -23,6 +23,7 @@ namespace Lite.Tests;
 /// #9993: the timing of Lite's Query Heatmap read over a seeded DuckDB week of 168 hours at 20,000 rows each. It is a measurement and never runs in
 /// CI (set <c>DARLING_9993_TIMING</c>): it prints three times and asserts only that the read answered cells. Lite's read is unchanged by #9993.
 /// </summary>
+[Collection("timing")]
 public sealed class QueryHeatmapWeekTimingTests : IDisposable
 {
     private const int ServerId = 9993;

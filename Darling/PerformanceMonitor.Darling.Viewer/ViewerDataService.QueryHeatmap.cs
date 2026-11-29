@@ -63,18 +63,11 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The per-execution metric expression Lite's <c>GetMetricColumn</c> uses — byte-identical, and all
     /// native Postgres (the <c>/ 1000.0</c> µs→ms scaling, <c>NULLIF(delta_execution_count, 0)</c>
-    /// per-execution average, <c>CAST(… AS DOUBLE PRECISION)</c>). Internal constants only (no user
+    /// per-execution average, <c>CAST(… AS DOUBLE PRECISION)</c>), defined once in <see cref="QueryHeatmapHourly.MetricExpressions"/>
+    /// (#9993), which the hourly build also reads. Internal constants only (no user
     /// input), so string-composed into the heatmap SQL is injection-safe.
     /// </summary>
-    internal static string HeatmapMetricExpr(HeatmapMetric metric) => metric switch
-    {
-        HeatmapMetric.Duration => "(delta_elapsed_time / 1000.0) / NULLIF(delta_execution_count, 0)",
-        HeatmapMetric.Cpu => "(delta_worker_time / 1000.0) / NULLIF(delta_execution_count, 0)",
-        HeatmapMetric.LogicalReads => "CAST(delta_logical_reads AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)",
-        HeatmapMetric.LogicalWrites => "CAST(delta_logical_writes AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)",
-        HeatmapMetric.ExecutionCount => "CAST(delta_execution_count AS DOUBLE PRECISION)",
-        _ => "(delta_elapsed_time / 1000.0) / NULLIF(delta_execution_count, 0)",
-    };
+    internal static string HeatmapMetricExpr(HeatmapMetric metric) => QueryHeatmapHourly.MetricExpressions[Enum.IsDefined(metric) ? (int)metric : 0];
 
     /// <summary>
     /// Builds the Query-Heatmap SQL for one metric — Lite's <c>GetQueryHeatmapAsync</c> query ported
@@ -141,15 +134,7 @@ public sealed partial class ViewerDataService
             binned AS (
                 SELECT
                     time_bin,
-                    CASE
-                        WHEN metric_value < 1 THEN 0
-                        WHEN metric_value < 10 THEN 1
-                        WHEN metric_value < 100 THEN 2
-                        WHEN metric_value < 1000 THEN 3
-                        WHEN metric_value < 10000 THEN 4
-                        WHEN metric_value < 100000 THEN 5
-                        ELSE 6
-                    END AS bucket_index,
+                    {QueryHeatmapHourly.MagnitudeCase("metric_value")} AS bucket_index,
                     query_hash,
                     query_text,
                     query_text_digest,
@@ -164,7 +149,7 @@ public sealed partial class ViewerDataService
                 SELECT
                     time_bin,
                     bucket_index,
-                    MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]) AS top_row
+                    MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, {QueryHeatmapHourly.PreviewWidth}), 'UTF8'), query_text_digest]) AS top_row
                 FROM binned
                 GROUP BY time_bin, bucket_index, query_hash COLLATE "C"
             ),
@@ -194,7 +179,7 @@ public sealed partial class ViewerDataService
                 bucket_index,
                 query_count,
                 query_hash AS top_query_hash,
-                LEFT(COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)), 120) AS top_query_text
+                LEFT(COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)), {QueryHeatmapHourly.PreviewWidth}) AS top_query_text
             FROM ranked
             ORDER BY time_bin, bucket_index
             """;
@@ -217,14 +202,11 @@ public sealed partial class ViewerDataService
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// The Query Heatmap grid for one metric over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]:
-    /// query counts per (5-minute bin × log-magnitude bucket), with the hottest query per cell for hover.
-    /// The row read is the PG rewrite (<see cref="BuildQueryHeatmapSql"/>); the grid assembly (distinct
-    /// time axis, clamp into the 7 buckets, empty <see cref="HeatmapResult"/> on no rows) is Lite's
-    /// post-processing verbatim.
+    /// The cells of the heatmap window, in no order, before the grid is assembled. Internal so a test can compare the cell list itself with the
+    /// raw statement's: the grid keeps one cell per (bin, bucket), so a cell read twice would not show in it.
     /// </summary>
-    public async Task<HeatmapResult> GetQueryHeatmapAsync(
-        int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    internal async Task<List<HeatmapCell>> ReadQueryHeatmapCellsAsync(
+        int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
         var rawCells = new List<HeatmapCell>();
 
@@ -244,6 +226,22 @@ public sealed partial class ViewerDataService
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
             await ReadHeatmapCellsAsync(command, rawCells, cancellationToken);
         }
+
+        return rawCells;
+    }
+
+    /// <summary>
+    /// The Query Heatmap grid for one metric over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]:
+    /// query counts per (5-minute bin × log-magnitude bucket), with the hottest query per cell for hover.
+    /// The cells come from the hourly cell table for the whole hours it holds and from the PG rewrite
+    /// (<see cref="BuildQueryHeatmapSql"/>) for the rest (<see cref="ReadQueryHeatmapCellsAsync"/>); the grid assembly (distinct
+    /// time axis, clamp into the 7 buckets, empty <see cref="HeatmapResult"/> on no rows) is Lite's
+    /// post-processing verbatim.
+    /// </summary>
+    public async Task<HeatmapResult> GetQueryHeatmapAsync(
+        int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    {
+        var rawCells = await ReadQueryHeatmapCellsAsync(serverId, metric, startUtc, endUtc, databaseNames, cancellationToken);
 
         if (rawCells.Count == 0)
         {
@@ -308,7 +306,9 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
         var timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        /* The plan, the table read and every raw range run under the read's effective token, the scope's when the caller passed none (#9993). */
+        cancellationToken = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         var plan = await QueryHeatmapHourly.PlanReadAsync(connection, transaction, serverId, startUtc, endUtc, timeout, cancellationToken);
 

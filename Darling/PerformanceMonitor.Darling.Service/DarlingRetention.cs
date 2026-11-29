@@ -1334,6 +1334,26 @@ public static class DarlingRetention
             {
                 tablesFailed++;
             }
+            /* collect.query_heatmap_hourly and its built table (#9993, V325): the Query Heatmap's cells, one per closed hour, built from raw query_stats.
+               NOT in CollectorCatalog.All (the heatmap tick writes them), so the loop above skips them. The tick prunes them to the horizon raw is held
+               to, but this sweep also deletes raw at a retention the caller names (purge_now with custom days), and an hour whose raw rows are gone
+               would still read as whole from the table, so the sweep removes the hours that start before its own raw cutoff too, at the same resolved
+               days as query_stats. Where raw query_stats is a hypertable (gatedRawRelations) the sweep drops none of it, so it prunes none of these.
+               Sliced by hour and bounded in time inside PruneForPurgeAsync. Failure-isolated like every sibling. */
+            if (!gatedRawRelations.Contains("query_stats"))
+            {
+                try
+                {
+                    var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
+                    tablesPurged++;
+                    totalRowsDeleted += heatmapDeleted;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
+                    tablesFailed++;
+                }
+            }
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
                OversizedPlanBacklogRetentionDays. NOT in CollectorCatalog.All (it is written by the collector
                runner's post-write hook and by the backlog sweep, not by a collector definition), so the loop

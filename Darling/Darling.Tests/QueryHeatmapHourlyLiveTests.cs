@@ -18,6 +18,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -404,13 +405,16 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
     }
 
     /// <summary>The heatmap statement over the whole window, the oracle the Viewer's mixed read is held to.</summary>
-    private static async Task<List<Cell>> RawWindowCellsAsync(NpgsqlConnection connection, HeatmapMetric metric, string[]? databases, CancellationToken ct)
+    private static Task<List<Cell>> RawWindowCellsAsync(NpgsqlConnection connection, HeatmapMetric metric, string[]? databases, CancellationToken ct) =>
+        RawWindowCellsAsync(connection, metric, databases, ReadStart, ReadEnd, ct);
+
+    private static async Task<List<Cell>> RawWindowCellsAsync(NpgsqlConnection connection, HeatmapMetric metric, string[]? databases, DateTime start, DateTime end, CancellationToken ct)
     {
         var cells = new List<Cell>();
         await using var command = new NpgsqlCommand(ViewerDataService.BuildQueryHeatmapSql(metric), connection);
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = ReadStart });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = ReadEnd });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = start });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases is null ? DBNull.Value : databases });
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -418,25 +422,21 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             cells.Add(new Cell(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt64(2), reader.IsDBNull(3) ? "" : reader.GetString(3), reader.IsDBNull(4) ? "" : reader.GetString(4)));
         }
 
-        return cells.OrderBy(c => c.TimeBin).ThenBy(c => c.BucketIndex).ToList();
+        return cells.OrderBy(c => c.TimeBin).ThenBy(c => c.BucketIndex).ThenBy(c => c.Hash, StringComparer.Ordinal).ThenBy(c => c.Text, StringComparer.Ordinal).ToList();
     }
 
-    private static async Task<List<Cell>> ViewerCellsAsync(ViewerDataService viewer, HeatmapMetric metric, string[]? databases, CancellationToken ct)
-    {
-        var result = await viewer.GetQueryHeatmapAsync(ServerId, metric, ReadStart, ReadEnd, databases, ct);
-        var cells = new List<Cell>();
-        for (var row = 0; row < result.CellDetails.GetLength(0); row++)
-        {
-            for (var col = 0; col < result.CellDetails.GetLength(1); col++)
-            {
-                if (result.CellDetails[row, col] is { } cell)
-                {
-                    cells.Add(new Cell(cell.TimeBucket, cell.BucketIndex, cell.Count, cell.TopQueryHash, cell.TopQueryText));
-                }
-            }
-        }
+    private static Task<List<Cell>> ViewerCellsAsync(ViewerDataService viewer, HeatmapMetric metric, string[]? databases, CancellationToken ct) =>
+        ViewerCellsAsync(viewer, metric, databases, ReadStart, ReadEnd, ct);
 
-        return cells.OrderBy(c => c.TimeBin).ThenBy(c => c.BucketIndex).ToList();
+    /// <summary>
+    /// The cells the Viewer's read answers, as the list itself, sorted by bin, bucket, hash and text: not the grid, which keeps one cell per
+    /// (bin, bucket) and so would hide a cell read from both the table and raw.
+    /// </summary>
+    private static async Task<List<Cell>> ViewerCellsAsync(ViewerDataService viewer, HeatmapMetric metric, string[]? databases, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var read = await viewer.ReadQueryHeatmapCellsAsync(ServerId, metric, start, end, databases, ct);
+        return read.Select(cell => new Cell(cell.TimeBucket, cell.BucketIndex, cell.Count, cell.TopQueryHash, cell.TopQueryText))
+            .OrderBy(c => c.TimeBin).ThenBy(c => c.BucketIndex).ThenBy(c => c.Hash, StringComparer.Ordinal).ThenBy(c => c.Text, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>The Viewer's heatmap read answers the raw statement's cells over the window, for every metric, with no database filter, one database and two (which stays on raw).</summary>
@@ -525,6 +525,143 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         await AssertViewerEqualsRawAsync(scratch, connection, ct);
     });
 
+    /// <summary>
+    /// The window's ends on the hour and one microsecond either side of it, for every metric and for no filter and each database: the Viewer's cell list
+    /// (not its grid) equals the raw statement's. The window is (start, end], so a row at exactly the start is out and a row at exactly the end is in, and
+    /// an hour is whole only when it starts after the start and ends by the end. A cell taken from both the table and raw, or from neither, fails here.
+    /// </summary>
+    [Fact]
+    public Task TheViewersMixedRead_EqualsTheRawRead_WhenTheWindowEndsOnTheHourAndAMicrosecondEitherSide() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedReadStoreAsync(connection, Enumerable.Range(0, 7).Select(h => H8.AddHours(h)), ct);
+        var microsecond = TimeSpan.FromTicks(10);
+        var starts = new[] { H9 - microsecond, H9, H9 + microsecond };
+        var ends = new[] { H9.AddHours(5) - microsecond, H9.AddHours(5), H9.AddHours(5) + microsecond };
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        foreach (var start in starts)
+        {
+            foreach (var end in ends)
+            {
+                foreach (var metric in AllMetrics)
+                {
+                    foreach (var databases in new string[]?[] { null, new[] { "Alpha" }, new[] { "Beta" } })
+                    {
+                        var raw = await RawWindowCellsAsync(connection, metric, databases, start, end, ct);
+                        var viewed = await ViewerCellsAsync(viewer, metric, databases, start, end, ct);
+                        Assert.True(raw.Count > 0, $"{metric} over ({start:HH:mm:ss.ffffff}, {end:HH:mm:ss.ffffff}] answered no cells");
+                        Assert.True(raw.SequenceEqual(viewed),
+                            $"{metric} {(databases is null ? "all" : databases[0])} over ({start:HH:mm:ss.ffffff}, {end:HH:mm:ss.ffffff}]: raw {raw.Count} cells, the Viewer {viewed.Count}");
+                    }
+                }
+            }
+        }
+    });
+
+    /// <summary>
+    /// The retention purge (purge_now with custom days) deletes raw <c>query_stats</c> rows below its cutoff. The hours of the cell table that start before
+    /// that cutoff must go with them: an hour whose raw rows are gone still has the ledger's count, so without the prune it reads as whole and the Viewer
+    /// draws cells raw no longer holds. The Viewer's cell list equals the raw statement's before the purge and after it, and the table keeps the hours
+    /// from the cutoff on.
+    /// </summary>
+    [Fact]
+    public Task ThePurge_PrunesTheCellTable_ToItsOwnCutoff_SoAnHourWithoutRawRowsIsNotReadAsWhole() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        /* Hours around a cutoff the purge computes from the clock: ten days back, so the hour containing it is T0 and the hour before it holds no raw row after the purge. */
+        const int purgeDays = 10;
+        var now = DateTime.UtcNow;
+        var t0 = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified).AddDays(-purgeDays);
+        var hours = Enumerable.Range(-1, 6).Select(h => t0.AddHours(h)).ToArray();
+        foreach (var hour in hours)
+        {
+            await SeedHourAsync(connection, hour, HourRows, ct);
+        }
+
+        await QueryStatsLedgerSeed.SeedAsync(connection, hours[0], hours[^1].AddHours(1), ct);
+        foreach (var hour in hours)
+        {
+            await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, hour, TickNow, ct);
+        }
+
+        var start = hours[0].AddMinutes(-30);
+        var end = hours[^1].AddMinutes(20);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var rawBefore = await RawWindowCellsAsync(connection, HeatmapMetric.Duration, null, start, end, ct);
+        Assert.True(rawBefore.SequenceEqual(await ViewerCellsAsync(viewer, HeatmapMetric.Duration, null, start, end, ct)));
+
+        await DarlingRetention.PurgeAsync(dataSource, timescaleAvailable: false, NullLogger.Instance, ct, retentionDaysFor: _ => purgeDays);
+
+        var rawAfter = await RawWindowCellsAsync(connection, HeatmapMetric.Duration, null, start, end, ct);
+        Assert.True(rawAfter.Count < rawBefore.Count, "the purge deleted no raw rows of the window");
+        Assert.True(rawAfter.SequenceEqual(await ViewerCellsAsync(viewer, HeatmapMetric.Duration, null, start, end, ct)),
+            $"raw answers {rawAfter.Count} cells and the Viewer a different list");
+        Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket < '{t0.AddHours(1):yyyy-MM-dd HH:mm:ss}'", ct));
+        Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket < '{t0.AddHours(1):yyyy-MM-dd HH:mm:ss}'", ct));
+        Assert.True(await CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket >= '{t0.AddHours(2):yyyy-MM-dd HH:mm:ss}'", ct) > 0);
+    });
+
+    /// <summary>
+    /// A first prune of a backlog at the field's shape (about 50 thousand cell rows an hour) removes the oldest hours first, a few hours per transaction, and
+    /// stops when its time bound passes: with the bound passed after two slices it has removed the oldest six hours and left the newest two, and the next
+    /// call finishes. The built rows go with their cells, hour for hour.
+    /// </summary>
+    [Fact]
+    public Task ThePrune_RemovesTheOldestHoursFirst_InSlices_AndStopsAtItsTimeBound() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        const int cellRowsPerHour = 50_000;
+        var first = H9;
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO collect.query_heatmap_hourly (server_id, bucket, metric, database_name, time_bin, bucket_index, query_count, top_query_hash, top_query_text)
+            SELECT $1, h, (n % 5)::smallint, 'db' || ((n / 5) % 100), h + ((n / 500) % 12) * interval '5 minutes', ((n / 500) / 12)::smallint, 1, '0xFIELD', 'SELECT 1'
+            FROM generate_series($2::timestamp, $2::timestamp + interval '7 hours', interval '1 hour') AS h, generate_series(0, $3 - 1) AS n
+            """, ServerId, first, cellRowsPerHour);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO collect.query_heatmap_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows)
+            SELECT $1, h, $2::timestamp, 0, 0 FROM generate_series($2::timestamp, $2::timestamp + interval '7 hours', interval '1 hour') AS h
+            """, ServerId, first);
+        Assert.Equal(8L * cellRowsPerHour, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
+
+        /* The cutoff is past every hour. The clock reads inside the bound for two slices, then past it. */
+        var cutoff = first.AddDays(1);
+        var reads = 0;
+        var removed = await QueryHeatmapHourly.PruneBeforeAsync(connection, cutoff,
+            () => ++reads <= 2 ? TimeSpan.Zero : QueryStatsHostHourly.MaxPruneDuration, ct);
+
+        Assert.Equal((long)QueryHeatmapHourly.PruneSliceHours * 2 * cellRowsPerHour, removed);
+        var firstKept = first.AddHours(QueryHeatmapHourly.PruneSliceHours * 2);
+        Assert.Equal(8L * cellRowsPerHour - removed, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
+        Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly WHERE bucket < '{firstKept:yyyy-MM-dd HH:mm:ss}'", ct));
+        Assert.Equal(8L - QueryHeatmapHourly.PruneSliceHours * 2, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly_built", ct));
+        Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket < '{firstKept:yyyy-MM-dd HH:mm:ss}'", ct));
+
+        var rest = await QueryHeatmapHourly.PruneBeforeAsync(connection, cutoff, () => TimeSpan.Zero, ct);
+        Assert.Equal(8L * cellRowsPerHour - removed, rest);
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly_built", ct));
+    });
+
+    /// <summary>
+    /// An hour the build recorded while the ledger already held rows raw did not (the ledger counted more than the build read) is not whole, even
+    /// when the ledger has not moved since: the table cannot hold what the build never read.
+    /// </summary>
+    [Fact]
+    public Task AnHourBuiltWithFewerRawRowsThanTheLedgerCounted_IsNotWhole() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedHourAsync(connection, H9, HourRows, ct);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H9, H10, ct);
+        await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, H9, TickNow, ct);
+        Assert.Empty(await QueryHeatmapHourly.IncompleteHoursAsync(connection, null, ServerId, H9, H10, 30, ct));
+
+        /* The hour was built when the ledger held more rows than raw: raw_rows and the ledger now agree with each other, but ledger_rows (the
+           ledger at the build) does not agree with raw_rows (what the build read). */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.query_heatmap_hourly_built SET ledger_rows = ledger_rows + 5 WHERE server_id = $1 AND bucket = $2", ServerId, H9);
+
+        Assert.Equal(new[] { H9 }, await QueryHeatmapHourly.IncompleteHoursAsync(connection, null, ServerId, H9, H10, 30, ct));
+    });
+
     /// <summary>A store without the table (below V325) answers from raw alone, with no plan.</summary>
     [Fact]
     public Task AStoreWithoutTheCellTable_ReadsRawAlone_AndAnswersTheRawCells() => RunAsync(async (scratch, connection, dataSource, ct) =>
@@ -535,6 +672,91 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         Assert.Null(await PlanAsync(connection, ct));
         await AssertViewerEqualsRawAsync(scratch, connection, ct);
     });
+
+    /// <summary>
+    /// The build of one store-hour at the field's shape (many servers, about 0.9 million raw rows in the hour), never in CI (set <c>DARLING_9993_TIMING</c>):
+    /// one statement for every server (how the build ran before it ran one per server) against <see cref="QueryHeatmapHourly.BuildHourAsync"/>, run in
+    /// turn three times each on the same store, with the plan's temp lines. It asserts only that both builds wrote the same cells.
+    /// </summary>
+    [Fact]
+    public Task Timing_TheBuildOfOneStoreHour_AtTheFieldShape_OneStatementAgainstOnePerServer() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_9993_TIMING")), "Set DARLING_9993_TIMING to run the #9993 timing.");
+        const int servers = 40;
+        const int rowsPerServer = 22_500;
+        var serverIds = Enumerable.Range(1, servers).ToArray();
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds,
+     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
+SELECT 3000000000 + s * 100000 + g, $1::timestamp + ((g * 3600.0 / $3) * interval '1 second'), s, 'a9993-field-' || s,
+       'db' || (g % 7), 'hash' || (g % 2500), 60,
+       1 + (g * 7919) % 400, 1000 * (1 + (g * 31) % 90000), 1000 * (1 + (g * 17) % 900000), (g * 13) % 50000, (g * 3) % 500, 'SELECT ' || (g % 2500)
+FROM generate_series(1, $2) AS s, generate_series(0::bigint, $3::bigint - 1) AS g", H9, servers, (long)rowsPerServer);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_stats");
+
+        var oneStatement = new List<string>();
+        var perServer = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            var clock = Stopwatch.StartNew();
+            await BuildHourWithOneStatementAsync(connection, serverIds, H9, ct);
+            oneStatement.Add($"{clock.ElapsedMilliseconds} ms");
+            var cellsOne = await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct);
+
+            clock.Restart();
+            await QueryHeatmapHourly.BuildHourAsync(connection, serverIds, H9, TickNow, ct);
+            perServer.Add($"{clock.ElapsedMilliseconds} ms");
+            Assert.Equal(cellsOne, await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct));
+        }
+
+        Console.WriteLine($"9993 store-hour timing ({servers} servers, {servers * rowsPerServer} raw rows, {await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct)} cell rows): "
+            + $"one statement for all servers: {string.Join("; ", oneStatement)}. one statement per server: {string.Join("; ", perServer)}.");
+
+        foreach (var (label, ids) in new[] { ("all servers", serverIds), ("one server", new[] { 1 }) })
+        {
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + QueryHeatmapHourly.BuildHourSql, connection, transaction);
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = H9 });
+            var lines = new List<string>();
+            await using (var reader = await explain.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    lines.Add(reader.GetString(0));
+                }
+            }
+
+            await transaction.RollbackAsync(ct);
+            Console.WriteLine($"9993 EXPLAIN ({label}): " + string.Join(" | ", lines.Where(l => l.Contains("temp", StringComparison.Ordinal) || l.Contains("Execution Time", StringComparison.Ordinal) || l.Contains("Disk:", StringComparison.Ordinal)).Select(l => l.Trim())));
+        }
+    });
+
+    /// <summary>The build as it ran before it ran one statement per server: the hour cleared, filled by one statement for every server and recorded in one repeatable-read transaction.</summary>
+    private static async Task BuildHourWithOneStatementAsync(NpgsqlConnection connection, int[] serverIds, DateTime bucket, CancellationToken ct)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await using (var workMem = new NpgsqlCommand("SET LOCAL work_mem = '256MB'", connection, transaction))
+        {
+            await workMem.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var (sql, builtAt) in new[] { (QueryHeatmapHourly.DeleteHourSql, false), (QueryHeatmapHourly.BuildHourSql, false), (QueryHeatmapHourly.RecordBuiltSql, true) })
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 600 };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = bucket });
+            if (builtAt)
+            {
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = TickNow });
+            }
+
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        await transaction.CommitAsync(ct);
+    }
 
     /// <summary>
     /// The timing of #9993, run on a loaded test store and never in CI (set <c>DARLING_9993_TIMING</c>): the heatmap statement over a seeded week of
