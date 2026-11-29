@@ -158,6 +158,14 @@ public static class OptionalTables
     /// </summary>
     public const int PgLogEventsMinSchema = 239;
 
+    /// <summary>
+    /// The oldest store schema whose <c>pg_server_config</c> rows went through <c>PgSettingRedactor</c> (#4348). The redactor,
+    /// the collector wiring and the one-time background scrub of older rows shipped together in a build whose schema was 145
+    /// and added no rung of its own; 146 is the first schema version only a build that has them can stamp. A store below it
+    /// can hold plaintext passwords in setting, boot_val and reset_val, so the export skips it.
+    /// </summary>
+    public const int PgServerConfigMinSchema = 146;
+
     public static readonly IReadOnlyList<OptionalTable> All =
     [
         new("plan_correction", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
@@ -168,7 +176,7 @@ public static class OptionalTables
                 ["last_refresh", "score", "estimated_gain_seconds"]),
         },
         new("default_trace_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
-            "Text-heavy: every column is exported, including text_data, in clear (owner approval 2026-11-26). " +
+            "Text-heavy: every column is exported, including text_data, in clear (owner approval 2026-11-26), except login_name, session_login_name, host_name and the store's surrogate id, which the column policy drops (2026-11-29). " +
             "Index idx_default_trace_events_time (server_id, collection_time) serves the window read.")
         {
             MinDarlingSchemaVersion = 21,
@@ -304,7 +312,7 @@ public static class OptionalTables
         new("servers", Collect, null, OptionalTableKind.Snapshot, [], Group7a, OptionalTableStatus.Candidate,
             "Daily snapshot: the exporter stamps snapshot_time and exports it only in the 00:00Z fresh window."),
         new("attention_events", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
-            "Client-timeout events. All columns are exported, including statement_text and client_hostname, in clear: the owner ruled on 2026-11-19 to keep them, the same as the deadlock and blocked-process reports. " +
+            "Client-timeout events. All columns are exported, including statement_text and client_hostname, in clear: the owner ruled on 2026-11-19 to keep them, the same as the deadlock and blocked-process reports. Only the store's surrogate id is dropped by column policy. " +
             "Index (server_id, collection_time) serves the window read. #8967 makes it a hypertable on a store with the extension, outside the compression grid (CompressionOffGrid), with a compression policy of its own (#9216), so a window read of an older day decompresses only the batches whose collection_time range overlaps the window, not the whole chunk. " +
             "The swapped-out attention_events_legacy and attention_events_legacy_copy tables are never read.")
         {
@@ -498,10 +506,12 @@ public static class OptionalTables
             RollupName = "pg_replication_stats_hourly",
         },
         new("pg_server_config", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
-            "Captured GUC state; mildly text-heavy (short_desc); sizeable.")
+            "Captured GUC state; mildly text-heavy (short_desc); sizeable. role_name is dropped by column policy, so it is not in the change key. " +
+            "Gated on the schema version that first shipped PgSettingRedactor and its one-time scrub (#4348): a store below it can hold plaintext secrets in setting, boot_val and reset_val.")
         {
+            MinDarlingSchemaVersion = PgServerConfigMinSchema,
             Grain = ExportGrain.Change,
-            Change = new ChangeSpec(["server_name", "name", "database_name", "role_name"], ["short_desc"]),
+            Change = new ChangeSpec(["server_name", "name", "database_name"], ["short_desc"]),
         },
         new("pg_session_states", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
             "Session snapshot rows; every column is exported, including username and client_addr (owner approval 2026-11-26). No query text is carried, only ids and state. " +

@@ -181,6 +181,16 @@ public class OptionalTablesTests
     }
 
     [Fact]
+    public void Pg_server_config_is_gated_on_the_schema_that_first_redacted_settings_and_keys_without_role_name()
+    {
+        var table = OptionalTables.TryGet("pg_server_config");
+        Assert.NotNull(table);
+        Assert.Equal(146, table!.MinDarlingSchemaVersion);
+        Assert.Equal(OptionalTables.PgServerConfigMinSchema, table.MinDarlingSchemaVersion);
+        Assert.DoesNotContain("role_name", table.Change!.Key);
+    }
+
+    [Fact]
     public void Column_stats_runs_is_a_candidate_event_window_gated_on_its_rung()
     {
         var table = OptionalTables.TryGet("column_stats_runs");
