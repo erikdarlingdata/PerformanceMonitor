@@ -130,6 +130,14 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
            returns true and still covers the path. */
         _ = await DarlingModuleMap.EnsureTableAsync(connection, null, cancellationToken);
 
+        /* #9974: collect.wait_stats_cadence_baseline is a relation migration creates (V255) on every store, so it belongs in the
+           baseline too. A live class that drops it in its own cleanup leaves a reused store without it, and MigrateAsync above finds
+           the store at the newest rung and runs nothing. A rung test that rewinds the version below V255 and climbs again then
+           replays V255, which creates the relation, and the residue check below read it as that test's debris. Which class
+           fired depended on which classes shared a run with one that drops it (CI runs a shard's chunks one after another against
+           one store). V255's own body puts it back here, so the baseline holds it whatever ran before. */
+        await EnsureCadenceWaitBaselineAsync(connection, cancellationToken);
+
         /* AFTER establishing: the baseline has to describe the store the tests will actually see, and
            migration plus the runtime setup above is what creates everything in it. */
         _baselineRelations = await RelationsAsync(connection, cancellationToken);
@@ -238,6 +246,26 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         }
 
         return report.ToString();
+    }
+
+    /// <summary>
+    /// Runs V255's body when <c>collect.wait_stats_cadence_baseline</c> is absent: the continuous aggregate <c>WITH NO DATA</c> where
+    /// <c>collect.wait_stats</c> is already a hypertable, else the plain fallback view. A store that holds the relation in either
+    /// shape is left as it is.
+    /// </summary>
+    private static async Task EnsureCadenceWaitBaselineAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using (var probe = new NpgsqlCommand(
+            $"SELECT to_regclass('collect.{TimescaleSupport.WaitStatsCadenceBaselineView}') IS NOT NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                return;
+            }
+        }
+
+        using var create = new NpgsqlCommand(PgMigrations.Scripts.Single(m => m.Version == 255).Sql, connection);
+        await create.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task<string[]> RelationsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
