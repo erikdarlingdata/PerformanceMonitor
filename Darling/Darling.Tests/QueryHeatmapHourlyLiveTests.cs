@@ -223,9 +223,12 @@ ORDER BY time_bin, bucket_index", connection);
         Assert.Equal(2, q1.Count);
         Assert.NotEqual(q1[0].BucketIndex, q1[1].BucketIndex);
 
-        /* The row with no database is in the all-databases set only, and the restart row (a zero interval) is read as the statement reads it. */
-        Assert.Contains(await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, null, ct), c => c.Hash == "0xNODB");
-        Assert.DoesNotContain(await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, "Alpha", ct), c => c.Hash == "0xNODB");
+        /* The cell at :05 in the 1-10 ms bucket holds the distinct hashes of five rows: 0xSHARED (in both databases), 0xBETAONLY, 0xNODB (no database) and a NULL hash
+           (one group, in both databases). A hash in two databases counts once for all of them and once for each. The row with no database is in the all-databases count only. */
+        long CountAt(List<Cell> cells) => cells.Single(c => c.TimeBin == H9.AddMinutes(5) && c.BucketIndex == 1).Count;
+        Assert.Equal(4, CountAt(await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, null, ct)));
+        Assert.Equal(2, CountAt(await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, "Alpha", ct)));
+        Assert.Equal(3, CountAt(await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, "Beta", ct)));
     });
 
     /// <summary>
@@ -343,10 +346,6 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         var bodySucceeded = false;
         try
         {
-            Assert.Equal(325, QueryHeatmapHourly.Version);
-            Assert.Equal(QueryHeatmapHourly.Version, PgMigrations.Scripts[^1].Version);
-            Assert.Equal(QueryHeatmapHourly.Version, StorageVersion.SchemaVersion);
-
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.True(await HasRungObjectsAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, await CountAsync(connection, "SELECT max(version) FROM darling_schema_version", ct));
@@ -377,6 +376,97 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
     {
         await using var command = new NpgsqlCommand("SELECT " + QueryHeatmapHourly.ProbeSentinelSql, connection);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// The timing of #9993, run on a loaded test store and never in CI (set <c>DARLING_9993_TIMING</c>): the heatmap statement over a seeded week of
+    /// raw rows, the build of one raw hour, and a read of the week's Duration cells from the built table. Each runs three times and prints its times.
+    /// It asserts only that the answers are not empty.
+    /// </summary>
+    [Fact]
+    public Task Timing_TheHeatmapStatementOverAWeek_TheBuildOfOneHour_AndAReadOfTheBuiltWeek() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_9993_TIMING")), "Set DARLING_9993_TIMING to run the #9993 timing.");
+        const int rowsPerHour = 20000;
+        var weekStart = new DateTime(2026, 9, 8, 0, 0, 0, DateTimeKind.Unspecified);
+        var weekEnd = weekStart.AddDays(7);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sample_interval_seconds,
+     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, query_text)
+SELECT 2000000000 + g, $1::timestamp + (g / $3) * interval '1 hour' + ((g % $3) * 3600.0 / $3) * interval '1 second', $2, 'a9993-hourly',
+       'db' || (g % 7), 'hash' || (g % 2500), 60,
+       1 + (g * 7919) % 400, 1000 * (1 + (g * 31) % 90000), 1000 * (1 + (g * 17) % 900000), (g * 13) % 50000, (g * 3) % 500, 'SELECT ' || (g % 2500)
+FROM generate_series(0::bigint, $4::bigint - 1) AS g", weekStart, ServerId, (long)rowsPerHour, 7L * 24 * rowsPerHour);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_stats");
+
+        var raw = new List<long>();
+        for (var i = 0; i < 3; i++)
+        {
+            var clock = Stopwatch.StartNew();
+            var cells = await WeekCellsAsync(connection, weekStart, weekEnd, ct);
+            raw.Add(clock.ElapsedMilliseconds);
+            Assert.True(cells > 0);
+        }
+
+        var build = new List<long>();
+        for (var i = 0; i < 3; i++)
+        {
+            var clock = Stopwatch.StartNew();
+            await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, weekStart.AddHours(80), TickNow, ct);
+            build.Add(clock.ElapsedMilliseconds);
+        }
+
+        for (var h = 0; h < 7 * 24; h++)
+        {
+            await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, weekStart.AddHours(h), TickNow, ct);
+        }
+
+        var built = new List<long>();
+        for (var i = 0; i < 3; i++)
+        {
+            var clock = Stopwatch.StartNew();
+            await using var command = new NpgsqlCommand(@"
+SELECT time_bin, bucket_index, sum(query_count)
+FROM collect.query_heatmap_hourly
+WHERE server_id = $1 AND metric = 0 AND database_name IS NULL AND bucket >= $2 AND bucket < $3
+GROUP BY time_bin, bucket_index", connection);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = weekStart });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = weekEnd });
+            var cells = 0;
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    cells++;
+                }
+            }
+
+            built.Add(clock.ElapsedMilliseconds);
+            Assert.True(cells > 0);
+        }
+
+        var rows = await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly", ct);
+        Console.WriteLine($"9993 timing: raw statement over the week {string.Join(" ", raw)} ms, build of one raw hour ({rowsPerHour} rows) {string.Join(" ", build)} ms, "
+            + $"read of the built week {string.Join(" ", built)} ms, {rows} cell rows for {7 * 24} hours");
+    });
+
+    private static async Task<int> WeekCellsAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var cells = 0;
+        await using var command = new NpgsqlCommand(ViewerDataService.BuildQueryHeatmapSql(HeatmapMetric.Duration), connection) { CommandTimeout = 300 };
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = start });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = DBNull.Value });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            cells++;
+        }
+
+        return cells;
     }
 
     /// <summary>

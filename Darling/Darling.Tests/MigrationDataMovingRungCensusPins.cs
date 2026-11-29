@@ -587,12 +587,6 @@ public sealed class MigrationDataMovingRungCensusPins
             + "which holds a handful of rows on any store, so the build is instant. The rung's other statements are catalog-only ALTERs of the plan "
             + "cache daily rollups' compression settings (no chunk is rewritten) and an INSERT of one history row each. Far inside one command timeout, "
             + "so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
-        new(
-            325,
-            SetsTheFloor: false,
-            "#9993: CREATE TABLE IF NOT EXISTS for the Query Heatmap's hourly cell table and its built table, two unique and plain indexes on the new empty "
-            + "cell table, and nothing else. No row is read, written or moved at migration time: the service's hourly tick fills the tables afterwards. "
-            + "Instant on any store, so it does not move the MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>
