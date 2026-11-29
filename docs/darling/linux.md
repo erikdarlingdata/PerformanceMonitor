@@ -135,6 +135,7 @@ timescaledb.max_background_workers = 128
 max_worker_processes = 139
 timescaledb.telemetry_level = off
 pg_stat_statements.track_utility = off
+log_lock_waits = on
 ```
 
 Restart PostgreSQL, because the preload list and the worker settings are read only at a start:
@@ -154,6 +155,7 @@ This table says what each setting is for, and what the service does or logs with
 | `timescaledb.max_background_workers` and `max_worker_processes` | `128` and `139` | The stock `max_worker_processes = 8` cannot run the compression, retention and refresh policies. This pair is a safe start for a new install. Re-size it after the first start, as [Size the workers after the first start](#size-the-workers-after-the-first-start) says. |
 | `timescaledb.telemetry_level` | `off` | Stops TimescaleDB's own telemetry job. The managed store sets it. |
 | `pg_stat_statements.track_utility` | `off` | With it on, utility statements are recorded with their literals, a password in a role statement among them. The service warns about it. |
+| `log_lock_waits` | `on` | A store session that waits on a lock for longer than `deadlock_timeout` (one second by default) leaves a line in the store log, so a slow store write can be told apart as a lock wait or as I/O. `get_store_lock_waits` reads those lines, and with the setting off it answers `precondition`. The service does not warn about it at start. A reload is enough. The managed store sets it. |
 | `timescaledb.enable_job_execution_logging` | `on` (optional) | Records successful policy runs in `timescaledb_information.job_history`. Without it only failed runs are recorded. |
 | `logging_collector` and `log_directory` | leave as packaged | See [Store log capture](#store-log-capture). |
 
@@ -563,7 +565,7 @@ This section is for the systemd shape. For Docker Compose, see [Compose upgrade]
    (umask 077; sudo -u postgres pg_dump --format=custom --no-owner --no-acl darling > darling-store.dump)
    ```
 
-3. Compare the store settings with the block in [Settings](#settings), because a release can add a setting. The file is `/etc/postgresql/18/main/conf.d/darling.conf` on a Debian or Ubuntu package install. A store set up from an earlier quick start can lack `pg_stat_statements.track_utility = off` and `timescaledb.telemetry_level = off`, and the service then warns about `track_utility` at every start. Add what is missing and reload PostgreSQL. A reload is enough for these two. A change to the preload list or the worker settings needs a restart, as [Settings](#settings) says.
+3. Compare the store settings with the block in [Settings](#settings), because a release can add a setting. The file is `/etc/postgresql/18/main/conf.d/darling.conf` on a Debian or Ubuntu package install. A store set up from an earlier quick start can lack `pg_stat_statements.track_utility = off`, `timescaledb.telemetry_level = off` and `log_lock_waits = on`. The service warns about `track_utility` at every start, and `get_store_lock_waits` answers `precondition` without `log_lock_waits`. Add what is missing and reload PostgreSQL. A reload is enough for these three. A change to the preload list or the worker settings needs a restart, as [Settings](#settings) says.
 
    ```bash
    sudo systemctl reload postgresql@18-main
