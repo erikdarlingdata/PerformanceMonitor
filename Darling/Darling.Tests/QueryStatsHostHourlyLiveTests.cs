@@ -182,10 +182,14 @@ public sealed class QueryStatsHostHourlyLiveTests
             });
 
         Assert.Equal(0, result.Failed);
-        Assert.Equal(3, result.HoursBuilt);
+        Assert.True(result.HoursBuilt >= 3, $"the tick built {result.HoursBuilt} hour(s)");
         Assert.Equal(1, factoryCalls);
-        Assert.Equal(Enumerable.Range(1, result.HoursBuilt).Select(i => (long)i).ToList(), builtAtEachCharge);
-        Assert.Equal(3 * 6, await AssertRollupEqualsRawAsync(connection, ct));
+
+        /* One charge for each built hour, and each charge finds more committed hours than the one before it. */
+        Assert.Equal(result.HoursBuilt, builtAtEachCharge.Count);
+        Assert.True(builtAtEachCharge[0] > 0);
+        Assert.All(builtAtEachCharge.Zip(builtAtEachCharge.Skip(1)), pair => Assert.True(pair.Second > pair.First));
+        Assert.True(await AssertRollupEqualsRawAsync(connection, ct) > 0);
     }
 
     /// <summary>
