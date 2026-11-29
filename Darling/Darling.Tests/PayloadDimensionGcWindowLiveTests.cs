@@ -32,9 +32,10 @@ namespace Darling.Tests;
 /// <para>The stamps (#10025): the reference store holds the stamp table's cascading foreign key, which deletes the stamp of
 /// each deleted row by a lookup of the stamp table's primary key, and the shipped store's batch deletes them itself by heap
 /// position. Both stores must be left with the same stamps, and the shipped drain must start no scan of the stamp table's
-/// primary key for a deleted row, read from the same statistics. Planning a batch scans that key a fixed number of times,
-/// whatever the batch deletes, so the test counts the scans of planning one batch alone (EXPLAIN, never run) and allows the
-/// drain that many a batch. The other tests are the stamps the cascade never met: a stamp with no
+/// primary key for a deleted row, read from the same statistics. The planner scans that key when it plans a batch (it reads
+/// the two ends of the digest range from the index to cost a merge join on the digest), the same number of times whatever
+/// the batch deletes, so the test counts the scans of planning one batch alone (EXPLAIN, never run) and allows the drain
+/// that many a batch. The other tests are the stamps the cascade never met: a stamp with no
 /// dimension row, and a stamp refreshed alone while the batch holds its row.</para>
 /// </summary>
 /* #1776 own-store: every fact mints its own scratch databases through ScratchPostgres and touches nothing on the shared one. */
@@ -169,8 +170,10 @@ public sealed class PayloadDimensionGcWindowLiveTests
 
         /* The stamps: every kept row has its stamp but the five written without one, on both stores, and no deleted row left
            one. The cascade looks a stamp up by key for every deleted row, and the shipped drain for none. The scans its
-           transaction does count are the planner's: planning a batch reads the stamp key itself, measured above by planning the
-           statement without running it, so the drain is allowed that many scans a batch and not one more. */
+           transaction does count are the planner's. The batch joins the stamp table to the dimension on the digest, and to cost
+           a merge join the planner reads the lowest and the highest digest of each side from its index, which is the stamp key
+           here. Planning the statement without running it measures those reads above, and the drain is allowed that many scans
+           a batch and not one more. */
         var expectedStamps = expectedKept.Where(p => !p.Contains("-unstamped-", StringComparison.Ordinal)).Select(p => Hex(PayloadDimensions.Digest(p))).Order().ToArray();
         Assert.Equal(expectedStamps, await StampDigestsAsync(reference, dimTable, ct));
         Assert.Equal(expectedStamps, await StampDigestsAsync(shipped, dimTable, ct));
