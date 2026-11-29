@@ -470,4 +470,105 @@ public sealed class DarlingUpgradeRunRecordTests
             Cleanup(folder);
         }
     }
+
+    /// <summary>
+    /// #10057: a run's first record is written over the file the service has not necessarily read. A second upgrade within the service's
+    /// five-minute store pass would leave the first run in_progress in the store for good, so the new record names the run it replaced, with the
+    /// state and end the old record last held, and the service closes that run's row from them.
+    /// </summary>
+    private const string SteppedPastBody =
+        "$a = New-DarlingUpgradeRun 'a' 'b' ([datetime]::UtcNow); Write-DarlingUpgradeRunFile $root $a | Out-Null; "
+        + "if ($closeA) { Close-DarlingUpgradeRun $root $a $true 'clear' '' '' | Out-Null }; "
+        + "'a=' + $a['run_id']; "
+        + "$b = New-DarlingUpgradeRun 'a' 'c' ([datetime]::UtcNow) (Read-DarlingUpgradeRunFile $root); "
+        + "$w = Write-DarlingUpgradeRunFile $root $b; if (-not $w.Ok) { throw $w.Reason }; 'b=' + $b['run_id']; ";
+
+    private static string OutputValue(string output, string key) =>
+        output.Split('\n').Select(l => l.Trim()).Single(l => l.StartsWith(key + "=", StringComparison.Ordinal))[(key.Length + 1)..];
+
+    [Fact]
+    public void ARecordWrittenOverAnEndedRun_NamesThatRun_WithItsStateEndAndExitCode()
+    {
+        var folder = NewFolder();
+        try
+        {
+            var output = Run(folder, "$closeA = $true; " + SteppedPastBody);
+            var file = ReadFile(folder);
+            Assert.Equal(OutputValue(output, "b"), file.GetProperty("run_id").GetString());
+            Assert.Equal("in_progress", file.GetProperty("state").GetString());
+            Assert.Equal(OutputValue(output, "a"), file.GetProperty("stepped_back_run_id").GetString());
+            Assert.Equal("succeeded", file.GetProperty("stepped_back_state").GetString());
+            Assert.True(DateTime.TryParse(file.GetProperty("stepped_back_ended_utc").GetString(), out var ended));
+            Assert.True(Math.Abs((DateTime.UtcNow - ended.ToUniversalTime()).TotalMinutes) < 5);
+            Assert.Equal(0, file.GetProperty("stepped_back_exit_code").GetInt32());
+        }
+        finally { Cleanup(folder); }
+    }
+
+    [Fact]
+    public void ARecordWrittenOverAnUnfinishedRun_NamesThatRun_WithNoEndAndNoExitCode()
+    {
+        var folder = NewFolder();
+        try
+        {
+            var output = Run(folder, "$closeA = $false; " + SteppedPastBody);
+            var file = ReadFile(folder);
+            Assert.Equal(OutputValue(output, "a"), file.GetProperty("stepped_back_run_id").GetString());
+            Assert.Equal("in_progress", file.GetProperty("stepped_back_state").GetString());
+            Assert.Equal(JsonValueKind.Null, file.GetProperty("stepped_back_ended_utc").ValueKind);
+            Assert.Equal(JsonValueKind.Null, file.GetProperty("stepped_back_exit_code").ValueKind);
+        }
+        finally { Cleanup(folder); }
+    }
+
+    [Fact]
+    public void TheEndRewriteAndMarkVerified_KeepTheRunItSteppedPast()
+    {
+        var folder = NewFolder();
+        try
+        {
+            var output = Run(folder,
+                "$closeA = $true; " + SteppedPastBody
+                + "Close-DarlingUpgradeRun $root $b $true 'clear' '' '' | Out-Null; ");
+            var ended = ReadFile(folder);
+            Assert.Equal("succeeded", ended.GetProperty("state").GetString());
+            Assert.Equal(OutputValue(output, "a"), ended.GetProperty("stepped_back_run_id").GetString());
+            Assert.Equal("succeeded", ended.GetProperty("stepped_back_state").GetString());
+            Assert.Equal(0, ended.GetProperty("stepped_back_exit_code").GetInt32());
+
+            Run(folder, "$v = Set-DarlingUpgradeRunVerified $root ([datetime]::UtcNow); if (-not $v.Ok) { throw $v.Message }");
+            var verified = ReadFile(folder);
+            Assert.Equal("verified", verified.GetProperty("state").GetString());
+            Assert.Equal(OutputValue(output, "a"), verified.GetProperty("stepped_back_run_id").GetString());
+            Assert.Equal("succeeded", verified.GetProperty("stepped_back_state").GetString());
+            Assert.True(DateTime.TryParse(verified.GetProperty("stepped_back_ended_utc").GetString(), out _));
+            Assert.Equal(0, verified.GetProperty("stepped_back_exit_code").GetInt32());
+        }
+        finally { Cleanup(folder); }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{ this is not json")]
+    [InlineData("{\"state\":\"succeeded\"}")]
+    [InlineData("{\"run_id\":\"not-a-guid\",\"state\":\"succeeded\"}")]
+    public void ARecordWrittenWithNoReadableEarlierRecord_NamesNoRun(string? earlier)
+    {
+        var folder = NewFolder();
+        try
+        {
+            if (earlier is not null) { File.WriteAllText(Path.Combine(folder, "upgrade-run.json"), earlier); }
+            Run(folder,
+                "$b = New-DarlingUpgradeRun 'a' 'c' ([datetime]::UtcNow) (Read-DarlingUpgradeRunFile $root); "
+                + "$w = Write-DarlingUpgradeRunFile $root $b; if (-not $w.Ok) { throw $w.Reason }; "
+                + "Close-DarlingUpgradeRun $root $b $true 'clear' '' '' | Out-Null");
+            var file = ReadFile(folder);
+            Assert.Equal("succeeded", file.GetProperty("state").GetString());
+            Assert.False(file.TryGetProperty("stepped_back_run_id", out _));
+            Assert.False(file.TryGetProperty("stepped_back_state", out _));
+            Assert.False(file.TryGetProperty("stepped_back_ended_utc", out _));
+            Assert.False(file.TryGetProperty("stepped_back_exit_code", out _));
+        }
+        finally { Cleanup(folder); }
+    }
 }
