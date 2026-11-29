@@ -42,14 +42,16 @@ public sealed class StoreReadSqlBehaviourTests : IClassFixture<StoreReadSqlBehav
             foreach (var t in OptionalTables.All.Where(t => t.Kind != OptionalTableKind.Dimension))
             {
                 var name = $"{t.Schema}.{SqlBuilder.QuoteIdentifier(t.Name)}";
+                // A table that resolves its server name from server_id has that column (the gate's and the read's name lookup use it).
+                var serverId = t.ResolveServerName ? ", server_id int" : string.Empty;
                 if (t.Kind == OptionalTableKind.Snapshot)
                 {
-                    sql.AppendLine($"CREATE TABLE {name} (server_name text);");
+                    sql.AppendLine($"CREATE TABLE {name} (server_name text{serverId});");
                     sql.AppendLine($"INSERT INTO {name} VALUES ('before'), ('at_from'), ('last_in'), ('at_to');");
                     continue;
                 }
 
-                sql.AppendLine($"CREATE TABLE {name} (server_name text, {t.TimeColumn} {(t.TimeColumnHasTimeZone ? "timestamptz" : "timestamp")});");
+                sql.AppendLine($"CREATE TABLE {name} (server_name text{serverId}, {t.TimeColumn} {(t.TimeColumnHasTimeZone ? "timestamptz" : "timestamp")});");
                 sql.AppendLine($"CREATE INDEX ON {name} ({t.TimeColumn});");
                 sql.AppendLine(Seed(name, t.TimeColumn!));
             }
@@ -892,6 +894,9 @@ public sealed class StoreReadSqlBehaviourTests : IClassFixture<StoreReadSqlBehav
         var run = _store.Pg.Psql(OptionalGateScript.Build(OptionalTables.All, GateFrom, GateFrom.AddHours(1), "all"));
 
         Assert.True(run.code == 0, run.output);
-        Assert.Equal(OptionalTables.All.Count(t => t.Kind != OptionalTableKind.Dimension), PlanRoot.Matches(run.output).Count);
+        // A Dimension has no window read and a Blocked table is never read: the gate plans neither.
+        Assert.Equal(
+            OptionalTables.All.Count(t => t.Kind != OptionalTableKind.Dimension && t.Status != OptionalTableStatus.Blocked),
+            PlanRoot.Matches(run.output).Count);
     }
 }

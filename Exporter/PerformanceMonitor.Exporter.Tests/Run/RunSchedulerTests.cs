@@ -956,6 +956,31 @@ public class RunSchedulerTests
         Assert.DoesNotContain("another run holds the lock", output);
     }
 
+    /// <summary>A restart detector that runs a callback when read, standing in for another run that finishes between this run's first read of the state and the lock.</summary>
+    private sealed class RestartThatRuns(Action onRead) : IRestartDetector
+    {
+        public DateTime? RestartUtc() { onRead(); return null; }
+    }
+
+    [Fact]
+    public async Task R26_the_state_a_run_works_on_is_read_after_the_lock_so_a_change_made_meanwhile_survives()
+    {
+        using var r = new RunRoot(); r.SeedState();
+        var s = r.Settings(tweak: x => x with { Restart = x.Restart with { DelayMinutes = 30 } });
+        // Between the first read of the state and the lock, "another run" adds a key to the state file.
+        var detector = new RestartThatRuns(() =>
+        {
+            var state = r.ReadState();
+            state["written_by_the_other_run"] = "kept";
+            File.WriteAllText(r.StatePath, state.ToJsonString());
+        });
+
+        var (exit, _) = await Runs.Go(s, new FakeChild(), Pin, restart: detector);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("kept", (string?)r.ReadState()["written_by_the_other_run"]);
+    }
+
     [Fact]
     public async Task R17_restart_40_minutes_ago_runs_normally_and_writes_no_skip_log()
     {
