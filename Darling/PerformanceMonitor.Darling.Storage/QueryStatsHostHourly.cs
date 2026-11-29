@@ -691,6 +691,7 @@ ORDER BY h.bucket;";
         ArgumentNullException.ThrowIfNull(elapsed);
 
         int hoursBuilt = 0, serverHours = 0, failed = 0, started = 0;
+        DateTime? oldestHour = null, newestHour = null;
         string? pruneFailure = null;
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryStatsHostHourly, cancellationToken);
@@ -716,6 +717,14 @@ ORDER BY h.bucket;";
             {
                 await BuildHourAsync(connection, item.ServerIds, item.Bucket, nowUtc, cancellationToken);
                 hoursBuilt++;
+                if (oldestHour is null || item.Bucket < oldestHour)
+                {
+                    oldestHour = item.Bucket;
+                }
+                if (newestHour is null || item.Bucket > newestHour)
+                {
+                    newestHour = item.Bucket;
+                }
                 serverHours += item.ServerIds.Length;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -727,8 +736,16 @@ ORDER BY h.bucket;";
         }
 
         var deferred = plan.Count - started;
-        logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
-            hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        if (hoursBuilt > 0)
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) ({OldestHour:yyyy-MM-dd HH}:00 to {NewestHour:yyyy-MM-dd HH}:00) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, oldestHour, newestHour, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
+        else
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
         return new TickResult(hoursBuilt, serverHours, failed, deferred, removed, pruneFailure);
     }
 }
