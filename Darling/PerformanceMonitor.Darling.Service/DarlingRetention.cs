@@ -1346,7 +1346,7 @@ public static class DarlingRetention
                 {
                     var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
                     tablesPurged++;
-                    totalRowsDeleted += heatmapDeleted;
+                    totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
