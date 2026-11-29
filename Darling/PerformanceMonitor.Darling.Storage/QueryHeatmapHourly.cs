@@ -331,6 +331,141 @@ ORDER BY h.bucket;";
         return hours;
     }
 
+    /// <summary>True when the store has the cell table, its build ledger and the hour ledger the coverage check reads (a store below V325 has no cell table).</summary>
+    public const string TablesExistSql =
+        "SELECT to_regclass('collect.query_heatmap_hourly') IS NOT NULL AND to_regclass('collect.query_heatmap_hourly_built') IS NOT NULL " +
+        "AND to_regclass('collect.query_stats_hour_ledger') IS NOT NULL AND to_regclass('collect.query_stats_hour_ledger_state') IS NOT NULL";
+
+    /// <summary>The fewest whole hours worth reading from the table. A shorter mid saves little.</summary>
+    public static readonly TimeSpan MinMid = TimeSpan.FromHours(2);
+
+    /// <summary>One microsecond, the resolution of a PostgreSQL timestamp.</summary>
+    private const long MicrosecondTicks = 10;
+
+    /// <summary>One cell as a reader gets it: the heatmap statement's five columns.</summary>
+    public sealed record Cell(DateTime TimeBin, int BucketIndex, long Count, string? TopQueryHash, string? TopQueryText);
+
+    /// <summary>
+    /// How a read of the heatmap window <c>(start, end]</c> splits between the table and raw: the whole hours <c>[MidStart, MidEnd)</c> minus
+    /// <see cref="Excluded"/> come from the table, and each of <see cref="RawRanges"/> is read raw as <c>collection_time &gt; After AND
+    /// collection_time &lt;= Through</c> (the heatmap statement's own window shape, with a whole hour's edges one microsecond below the hour).
+    /// </summary>
+    public sealed record ReadPlan(DateTime MidStart, DateTime MidEnd, IReadOnlyList<DateTime> Excluded, IReadOnlyList<(DateTime After, DateTime Through)> RawRanges);
+
+    /// <summary>
+    /// The whole hours <c>[MidStart, MidEnd)</c> of a heatmap window <c>(startUtc, endUtc]</c>, or null when fewer than <see cref="MinMid"/>
+    /// fit. The window is (start, end] on <c>collection_time</c>, so an hour <c>[h, h + 1h)</c> is whole only when <c>h &gt; start</c> and
+    /// <c>h + 1h &lt;= end</c>: the mid starts at the first hour boundary after <paramref name="startUtc"/> and ends at the last one at or before
+    /// <paramref name="endUtc"/>.
+    /// </summary>
+    public static (DateTime MidStart, DateTime MidEnd)? MidOf(DateTime startUtc, DateTime endUtc)
+    {
+        var midStart = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+        var midEnd = new DateTime(endUtc.Year, endUtc.Month, endUtc.Day, endUtc.Hour, 0, 0, DateTimeKind.Unspecified);
+        return midEnd - midStart < MinMid ? null : (midStart, midEnd);
+    }
+
+    /// <summary>
+    /// Plans a read of <c>(startUtc, endUtc]</c>, or null when the whole window reads raw: a window with fewer than <see cref="MinMid"/> whole hours,
+    /// a store below V325, or fewer whole hours than that in the table. Hours of the mid that <see cref="IncompleteHoursAsync"/> lists (hours the
+    /// build has not reached, stale hours, hours before the ledger's start) move to raw, so the answer is the raw answer cell for cell. Run it on
+    /// the read's own repeatable-read transaction and run the table read and the raw statements on the same one, so a build or a late row between
+    /// them cannot change what the plan answered.
+    /// </summary>
+    public static async Task<ReadPlan?> PlanReadAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        if (MidOf(startUtc, endUtc) is not var (midStart, midEnd))
+        {
+            return null;
+        }
+
+        await using (var probe = new NpgsqlCommand(TablesExistSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            if (!(bool)(await probe.ExecuteScalarAsync(cancellationToken))!)
+            {
+                return null;
+            }
+        }
+
+        var excluded = await IncompleteHoursAsync(connection, transaction, serverId, midStart, midEnd, commandTimeoutSeconds, cancellationToken);
+        if ((midEnd - midStart) - TimeSpan.FromHours(excluded.Count) < MinMid)
+        {
+            return null;
+        }
+
+        /* The raw ranges, in order: the start edge, each run of excluded hours, the end edge. A range's After is one microsecond below its first
+           instant and its Through one microsecond below its end, so (After, Through] is [first, end). Ranges that touch are one range. */
+        var ranges = new List<(DateTime After, DateTime Through)> { (startUtc, midStart.AddTicks(-MicrosecondTicks)) };
+        foreach (var hour in excluded)
+        {
+            var after = hour.AddTicks(-MicrosecondTicks);
+            var through = hour.AddHours(1).AddTicks(-MicrosecondTicks);
+            if (ranges[^1].Through == after)
+            {
+                ranges[^1] = (ranges[^1].After, through);
+            }
+            else
+            {
+                ranges.Add((after, through));
+            }
+        }
+
+        var lastAfter = midEnd.AddTicks(-MicrosecondTicks);
+        if (ranges[^1].Through == lastAfter)
+        {
+            ranges[^1] = (ranges[^1].After, endUtc);
+        }
+        else
+        {
+            ranges.Add((lastAfter, endUtc));
+        }
+
+        return new ReadPlan(midStart, midEnd, excluded, ranges);
+    }
+
+    private const string ReadCellsSqlHead = @"
+SELECT time_bin, bucket_index, query_count, top_query_hash, top_query_text
+FROM collect.query_heatmap_hourly
+WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (bucket = ANY($5::timestamp[]))
+  AND database_name ";
+
+    /// <summary>
+    /// The table's cells for a <see cref="ReadPlan"/>: one metric (its <c>HeatmapMetric</c> ordinal) and one database, or the all-databases set
+    /// when <paramref name="databaseName"/> is null. Cells of different hours never share a bin, so the caller adds these to the raw ranges' cells
+    /// and sums nothing.
+    /// </summary>
+    public static async Task<List<Cell>> ReadCellsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int metric, string? databaseName, ReadPlan plan, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(plan);
+
+        var cells = new List<Cell>();
+        await using var command = new NpgsqlCommand(ReadCellsSqlHead + (databaseName is null ? "IS NULL" : "= $6"), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (short)metric });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(plan.MidStart) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(plan.MidEnd) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = plan.Excluded.Select(Unspecified).ToArray() });
+        if (databaseName is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = databaseName });
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            cells.Add(new Cell(
+                reader.GetDateTime(0), reader.GetInt16(1), reader.GetInt64(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
+        }
+
+        return cells;
+    }
+
     /// <summary>The hours due at <paramref name="nowUtc"/>, newest first, at most <see cref="QueryStatsHostHourly.MaxHoursPerTick"/>.</summary>
     public static async Task<IReadOnlyList<QueryStatsHostHourly.Build>> PlanBuildsAsync(
         NpgsqlConnection connection, DateTime nowUtc, int horizonDays, CancellationToken cancellationToken)

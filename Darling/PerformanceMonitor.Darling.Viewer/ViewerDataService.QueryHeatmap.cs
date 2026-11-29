@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -204,7 +205,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Where this server's query_stats coverage starts for the window (#4966), through the shared probe
     /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's edge, or its first row in the window if
-    /// that is earlier. The heatmap reads the raw table only (<see cref="BuildQueryHeatmapSql"/> has no rollup route), so the
+    /// that is earlier. The heatmap's cells come from the raw table and from the hourly cell table built from it (#9993), which holds no hour raw does not, so the
     /// probe is the raw table's; a rollup route added to the read must move the probe to that rollup's floor
     /// (<see cref="DataWindowFloor.Source.TryForRollup"/>). The chart draws one column per 5-minute bin that holds a row, in order,
     /// so a stretch with no row has no column and the chart cannot tell a server that did not exist yet from a quiet one: the
@@ -227,21 +228,21 @@ public sealed partial class ViewerDataService
     {
         var rawCells = new List<HeatmapCell>();
 
-        await using var command = _dataSource.CreateCommand(BuildQueryHeatmapSql(metric));
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        AddServerWindowParameters(command, serverId, startUtc, endUtc);
-        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        while (await reader.ReadAsync(cancellationToken))
+        /* #9993: a window with whole hours the hourly cell table holds reads them from it and reads raw for the rest (the edges, and any hour the
+           table does not hold whole). One database or none has a set there; two or more do not (a distinct count of hashes does not add across
+           databases), so that read stays on raw whole. The answer is the raw answer, cell for cell. */
+        var names = databaseNames is { Count: > 0 } ? databaseNames.Distinct().ToArray() : Array.Empty<string>();
+        if (names.Length <= 1 && QueryHeatmapHourly.MidOf(startUtc, endUtc) is not null)
         {
-            rawCells.Add(new HeatmapCell
-            {
-                TimeBucket = reader.GetDateTime(0),
-                BucketIndex = reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
-                Count = reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
-                TopQueryHash = reader.IsDBNull(3) ? "" : reader.GetString(3),
-                TopQueryText = reader.IsDBNull(4) ? "" : reader.GetString(4),
-            });
+            await ReadHeatmapMixedAsync(rawCells, serverId, metric, startUtc, endUtc, names.Length == 0 ? null : names[0], databaseNames, cancellationToken);
+        }
+        else
+        {
+            await using var command = _dataSource.CreateCommand(BuildQueryHeatmapSql(metric));
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddServerWindowParameters(command, serverId, startUtc, endUtc);
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            await ReadHeatmapCellsAsync(command, rawCells, cancellationToken);
         }
 
         if (rawCells.Count == 0)
@@ -278,5 +279,61 @@ public sealed partial class ViewerDataService
             BucketLabels = HeatmapBucketLabels[metric],
             CellDetails = cellDetails,
         };
+    }
+
+    private static async Task ReadHeatmapCellsAsync(NpgsqlCommand command, List<HeatmapCell> cells, CancellationToken cancellationToken)
+    {
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            cells.Add(new HeatmapCell
+            {
+                TimeBucket = reader.GetDateTime(0),
+                BucketIndex = reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+                Count = reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
+                TopQueryHash = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                TopQueryText = reader.IsDBNull(4) ? "" : reader.GetString(4),
+            });
+        }
+    }
+
+    /// <summary>
+    /// #9993: the heatmap cells of <c>(startUtc, endUtc]</c> from the hourly cell table for the hours it holds whole, and from raw for the others.
+    /// The plan, the table read and each raw range run on one repeatable-read transaction, so a build or a late row between them cannot change what
+    /// the plan answered. A store below V325, or a window with too few whole hours in the table, plans nothing and the one raw statement runs over
+    /// the whole window. Cells of different hours never share a 5-minute bin, so the table's cells and each raw range's are concatenated, never summed.
+    /// </summary>
+    private async Task ReadHeatmapMixedAsync(
+        List<HeatmapCell> cells, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, string? database,
+        IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
+    {
+        var timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        var plan = await QueryHeatmapHourly.PlanReadAsync(connection, transaction, serverId, startUtc, endUtc, timeout, cancellationToken);
+
+        var sql = BuildQueryHeatmapSql(metric);
+        foreach (var (after, through) in plan?.RawRanges ?? new[] { (startUtc, endUtc) })
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = timeout };
+            AddServerWindowParameters(command, serverId, after, through);
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            await ReadHeatmapCellsAsync(command, cells, cancellationToken);
+        }
+
+        if (plan is not null)
+        {
+            foreach (var cell in await QueryHeatmapHourly.ReadCellsAsync(connection, transaction, serverId, (int)metric, database, plan, timeout, cancellationToken))
+            {
+                cells.Add(new HeatmapCell
+                {
+                    TimeBucket = cell.TimeBin,
+                    BucketIndex = cell.BucketIndex,
+                    Count = cell.Count,
+                    TopQueryHash = cell.TopQueryHash ?? "",
+                    TopQueryText = cell.TopQueryText ?? "",
+                });
+            }
+        }
     }
 }
