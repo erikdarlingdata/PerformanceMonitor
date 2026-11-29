@@ -1342,16 +1342,25 @@ public static class DarlingRetention
                Sliced by hour and bounded in time inside PruneForPurgeAsync. Failure-isolated like every sibling. */
             if (!gatedRawRelations.Contains("query_stats"))
             {
-                try
+                /* The same wall-budget gate every PurgeOneAsync has (#5592, #10030): a spent budget starts nothing and records the table as not
+                   reached. tablesPurged counts it as its siblings do (they return 0 and the caller counts), and the summary takes it back out. */
+                if (walPacer?.Yield is { } heatmapGate && heatmapGate.SkipTableOnBudget(QueryHeatmapHourly.Table))
                 {
-                    var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
                     tablesPurged++;
-                    totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                else
                 {
-                    logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
-                    tablesFailed++;
+                    try
+                    {
+                        var heatmapDeleted = await QueryHeatmapHourly.PruneForPurgeAsync(postgres, utcNow.AddDays(-queryStatsSummaryDays), cancellationToken);
+                        tablesPurged++;
+                        totalRowsDeleted += (int)Math.Min(heatmapDeleted, int.MaxValue);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger?.LogWarning(ex, "Retention purge: pruning the query heatmap's hourly cells failed: {Message}", ex.Message);
+                        tablesFailed++;
+                    }
                 }
             }
             /* collect.oversized_plan_backlog (#3392) purges on last_seen_at at
