@@ -66,3 +66,42 @@ public class PlanXmlDtdTests
         Assert.NotNull(plan.BuildVersion);
     }
 }
+
+/// <summary>
+/// A statement's text can hold control characters (SQL Server writes them as &amp;#x01;-style references). The shape hash
+/// must cover every statement of such a plan, not only the ones before the first control character.
+/// </summary>
+public class PlanShapeHasherControlCharacterTests
+{
+    private static string Plan(string firstStatementText) =>
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>" +
+        "<StmtSimple StatementText=\"" + firstStatementText + "\" QueryPlanHash=\"0xAAAAAAAAAAAAAAAA\" />" +
+        "<StmtSimple StatementText=\"select 2\" QueryPlanHash=\"0xBBBBBBBBBBBBBBBB\" />" +
+        "</Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    [Fact]
+    public void Statements_after_a_control_character_in_an_earlier_statement_text_are_hashed()
+    {
+        var (shapeHash, statementHashes) = PlanShapeHasher.Compute(Plan("select &#x01; 1"));
+
+        Assert.Equal(["0xAAAAAAAAAAAAAAAA", "0xBBBBBBBBBBBBBBBB"], statementHashes);
+        Assert.Equal(PlanShapeHasher.Compute(Plan("select 1")).ShapeHash, shapeHash);
+    }
+
+    [Fact]
+    public void A_NUL_reference_in_statement_text_does_not_stop_the_hash()
+    {
+        var (_, statementHashes) = PlanShapeHasher.Compute(Plan("select &#x00; 1"));
+
+        Assert.Equal(2, statementHashes.Count);
+    }
+
+    [Fact]
+    public void Two_plans_that_differ_only_after_a_control_character_get_different_shape_hashes()
+    {
+        var a = Plan("select &#x01; 1").Replace("0xBBBBBBBBBBBBBBBB", "0xCCCCCCCCCCCCCCCC");
+        var b = Plan("select &#x01; 1");
+
+        Assert.NotEqual(PlanShapeHasher.Compute(a).ShapeHash, PlanShapeHasher.Compute(b).ShapeHash);
+    }
+}
