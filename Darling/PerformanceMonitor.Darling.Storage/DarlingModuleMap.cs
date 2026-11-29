@@ -353,10 +353,10 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
     }
 
     /// <summary>
-    /// The hourly incremental refresh: upserts the map from procedure_stats at or after <see cref="SinceFor"/>
+    /// The recent incremental refresh (every 15 minutes since #9960, hourly before): upserts the map from procedure_stats at or after <see cref="SinceFor"/>
     /// and advances the watermark, in one statement. Returns the number of map rows written (new or changed; see
     /// <see cref="UpsertAndAdvanceTail"/>); a failure warns and the
-    /// existing map keeps serving (never throws), and the next hour reads from the same watermark, so nothing is
+    /// existing map keeps serving (never throws), and the next refresh reads from the same watermark, so nothing is
     /// skipped.
     /// </summary>
     public static Task<int> RefreshRecentAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>

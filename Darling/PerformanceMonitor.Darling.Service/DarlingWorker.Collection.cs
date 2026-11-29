@@ -610,8 +610,8 @@ public sealed partial class DarlingWorker
                (55.6 s at start on a large store, and a flat two days when there is no watermark) and used to be
                awaited here, which held every collector back by that much on every restart. No collector reads the
                map, and the map keeps every name it has, so a map a little behind costs nothing. The refresh runs
-               AFTER the collectors start, from the sweep loop's first pass: the hourly store-maintenance tick
-               (RefreshModuleMapRecentAsync) and the daily purge (RefreshAsync) both fire in that first pass and both
+               AFTER the collectors start, from the sweep loop's first pass: the recent refresh's own 15-minute
+               timer (RefreshModuleMapRecentAsync, #9960) and the daily purge (RefreshAsync) both fire in that first pass and both
                are launched fire-and-track, so neither can delay a collector. */
             /* NOT a convergence-list step (#3817): the table ensure is a cheap idempotent DDL, and the map's data
                refresh is not a store object at all. */
@@ -1792,6 +1792,16 @@ public sealed partial class DarlingWorker
                 TryStartComposeStampTick(token => BuildQueryStoreComposeStampAsync(token), stoppingToken);
             }
 
+            /* #9960: the recent module-map refresh's own timer, every 15 minutes on a fixed grid from the first pass, same contract as the compose
+               rollup's above: a tracked tick, one at a time, the due stamp advances at the launch, so a refresh that outlasts its slot skips the next
+               and never doubles up. It is its own task, so the daily repair, the hourly tick and a refresh that runs long never wait on one another.
+               #4732: NextGridStamp writes at most one interval ahead, and s_moduleMapRecentInterval is the one it uses. */
+            if (StampIsDue(_nextModuleMapRecentUtc, s_moduleMapRecentInterval, DateTime.UtcNow))
+            {
+                _nextModuleMapRecentUtc = NextGridStamp(_nextModuleMapRecentUtc, DateTime.UtcNow, s_moduleMapRecentInterval);
+                TryStartModuleMapRecentTick(token => RefreshModuleMapRecentAsync(token), stoppingToken);
+            }
+
             /* #2068: the store self-metrics sweep. Capacity forecasting previously required ad-hoc
                archaeology over the TimescaleDB chunk catalog, whose raw window is 4 days — a measured 3x
                daily-ingest jump was only visible because the catalog still held both eras. This persists
@@ -1931,6 +1941,11 @@ public sealed partial class DarlingWorker
         if (_composeStampTick is { IsCompleted: false })
         {
             inFlightSweeps.Add(_composeStampTick);
+        }
+
+        if (_moduleMapRecentTick is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_moduleMapRecentTick);
         }
 
         /* #5479: the self-alert pass is tracked like the ticks above, and ends on the same cancellation. */

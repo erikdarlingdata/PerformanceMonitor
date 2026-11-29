@@ -483,6 +483,23 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The recent module-map refresh timer's launcher (#9960): one tracked background tick at a time, every 15 minutes
+    /// (<see cref="s_moduleMapRecentInterval"/>). When the previous refresh is still running at the next due time this one is skipped with a
+    /// Debug line: the caller has already advanced the due stamp, so a refresh that outlasts 15 minutes has the next one at the following slot.
+    /// </summary>
+    internal bool TryStartModuleMapRecentTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
+    {
+        if (_moduleMapRecentTick is { IsCompleted: false })
+        {
+            _logger.LogDebug("the previous recent module-map refresh was still running at this tick's due time — skipping this slot");
+            return false;
+        }
+
+        _moduleMapRecentTick = RunTrackedTickAsync("recent module-map refresh tick", runTick, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
     /// The hourly store self-metrics tick's launcher (#4970). The sweep and the self-alert evaluators that judge
     /// its rows used to be awaited inline in the collection launch loop; they now run as one tracked background
     /// task, one at a time. While the store-maintenance tick still runs this returns false WITHOUT advancing the
@@ -1105,21 +1122,18 @@ public sealed partial class DarlingWorker
 
         /* #5495: the eighth tenant, same contract — its own method, its own catch-all, one awaited statement. The hourly
            PostgreSQL I/O rollup needs no TimescaleDB (its tables are plain), so it sits outside the gate and runs on every
-           store shape. It sits BEFORE the module-map refresh and the PLAN_REGRESSION builder, not after them: the pins keep
-           the plan-regression builder, which can run up to a 10-minute tick, as the last await, with the refresh directly
-           before it, so the rollup (budget-bounded to 2 minutes) goes ahead of both and a fault in it skips nothing. */
+           store shape. It sits BEFORE the PLAN_REGRESSION builder, not after it: the pins keep the plan-regression builder,
+           which can run up to a 10-minute tick, as the last await, so the rollup (budget-bounded to 2 minutes) goes ahead of it
+           and a fault in it skips nothing. */
         await BuildPgIoStatsHourlyAsync(stoppingToken);
 
-        /* #4605: the sixth tenant, same contract — its own method, its own catch-all, one awaited statement.
-           It sits AFTER the gate rather than inside it because it needs no TimescaleDB: procedure_stats and
-           module_map are plain tables on every store shape, and the daily refresh already runs on all of them.
-           It comes after the gate and the I/O rollup so a store still being converged, or a summary builder that ran
-           out its budget, is never made to wait behind it, and a fault here skips nothing above. */
-        await RefreshModuleMapRecentAsync(stoppingToken);
+        /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
+           (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
+           from the watermark on was 10 to 70 minutes wide. */
 
         /* #5448: the seventh tenant, same contract — its own method, its own catch-all, one awaited statement, LAST.
            The PLAN_REGRESSION per-day totals builder needs no TimescaleDB either (collect.plan_regression_daily and
-           its built table are plain tables), so it sits outside the gate, directly after the module-map refresh: a builder
+           its built table are plain tables), so it sits outside the gate, directly after the I/O rollup: a builder
            that runs out its budget never makes the cheaper tenants above it wait, and a fault here skips nothing. */
         await BuildPlanRegressionDailyAsync(stoppingToken);
     }
@@ -1150,16 +1164,18 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly store-maintenance tick's sixth tenant (#4605): the incremental module-map refresh, which keeps
-    /// the <c>collect.module_map</c> watermark within about an hour of procedure_stats so a reader can trust the
+    /// The recent module-map refresh's tick body (#4605, on its own 15-minute timer since #9960): the incremental refresh, which keeps
+    /// the <c>collect.module_map</c> watermark within about 15 minutes of procedure_stats so a reader can trust the
     /// map up to it. Reads only the rows since the last watermark (<see cref="DarlingModuleMap.RefreshRecentAsync"/>),
-    /// failure-isolated inside that method and again here. Its own catch-all: nothing here can fail the tick.
+    /// failure-isolated inside that method and again here. Its own catch-all: nothing here can fail anything else.
+    /// It can overlap the daily repair (<c>RefreshAsync</c>) as it could when it rode the hourly tick, since the two were always separate tracked
+    /// ticks: the statement is safe to run concurrently (ordered upsert, a watermark that only moves forward, unchanged rows left alone).
     /// </summary>
     private async Task RefreshModuleMapRecentAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "module_map_refresh", async () =>
+            await PassSteps.StepAsync(StorePassSteps.ModuleMapRecentPass, "module_map_refresh", async () =>
             {
                 await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.ModuleMap, stoppingToken);
                 var rows = await DarlingModuleMap.RefreshRecentAsync(connection, _logger, stoppingToken);
@@ -1168,7 +1184,7 @@ public sealed partial class DarlingWorker
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning("module_map hourly refresh could not run; the next hourly tick retries: {Message}", ex.Message);
+            _logger.LogWarning("module_map recent refresh could not run; the next 15-minute tick retries: {Message}", ex.Message);
         }
     }
 
