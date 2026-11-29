@@ -187,7 +187,9 @@ public static class ComposeCompiler
     /// from building a Partial Aggregate over the Append, and the panel's aggregate then runs serially in one HashAggregate. The same cast
     /// written out in the arm leaves the union's column types as they were and lets the planner choose Partial HashAggregate under Gather
     /// Merge. MAX and MIN of a bigint are bigint in the rollup, so those arms already match and carry no cast. The other way round, casting
-    /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.</para>
+    /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.
+    /// A panel whose pre-join aggregate keys on the module CTE (the object_name group) stays serial, because a CTE scan is
+    /// parallel-restricted.</para>
     /// </summary>
     internal static string HourlyRawEdgesRelation(
         string sourceTable, string successorRelation, ComposeAggregate aggregate,
