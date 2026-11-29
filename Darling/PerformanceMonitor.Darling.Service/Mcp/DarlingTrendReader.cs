@@ -1780,7 +1780,8 @@ internal static class DarlingTrendReader
        apart all over the chunk. The bitmap plan reads the same pages in block order, with read-ahead, for the
        same rows. SET LOCAL lasts to the end of the transaction, and that transaction holds this one SELECT, so no other
        statement on the pooled connection inherits it. A compressed chunk keeps its seek on the compressed table's segmentby
-       index (as a bitmap scan of that index), and index-only and bitmap scans stay on. */
+       index (as a bitmap scan of that index). The setting turns index-only scans off too, and the read has none to lose:
+       it reads columns the index does not hold. */
     internal const string QueryHistoryRawScanSettingSql = "SET LOCAL enable_indexscan = off";
 
     /// <summary>
