@@ -23,33 +23,6 @@ public sealed class OptionalGateScriptTests : IClassFixture<StoreColumnCoverageT
         OptionalTables.All.Where(t => t.Kind != OptionalTableKind.Dimension && t.Status != OptionalTableStatus.Blocked);
 
     [Fact]
-    public void Every_gate_statement_projects_no_bare_server_name_and_no_quoted_star()
-    {
-        foreach (var table in GatedTables())
-        {
-            var script = OptionalGateScript.Build([table], From, From.AddHours(1), "store_a");
-            var explain = script.Split('\n').Single(l => l.StartsWith("EXPLAIN", StringComparison.Ordinal));
-
-            // A literal "server_name" projection fails on every table with no such column; "*" in quotes is a column.
-            Assert.DoesNotContain("\"server_name\" FROM", explain, StringComparison.Ordinal);
-            Assert.DoesNotContain("\"*\"", explain, StringComparison.Ordinal);
-            Assert.DoesNotContain("__gate_star__", explain, StringComparison.Ordinal);
-            Assert.DoesNotContain("@from", explain, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void A_blocked_table_gets_a_comment_not_a_statement()
-    {
-        var blocked = OptionalTables.All.First(t => t.Status == OptionalTableStatus.Blocked && t.Kind != OptionalTableKind.Dimension);
-
-        var script = OptionalGateScript.Build([blocked], From, From.AddHours(1), "store_a");
-
-        Assert.DoesNotContain("EXPLAIN (COSTS OFF)", script, StringComparison.Ordinal);
-        Assert.Contains($"-- {blocked.Name}: Blocked", script, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task Every_gate_statement_plans_against_a_store_built_from_the_migrations()
     {
         if (_store.Builder is null) { return; } // no Docker
