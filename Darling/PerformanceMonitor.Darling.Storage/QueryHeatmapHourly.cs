@@ -604,7 +604,7 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     public const string MarkPurgedSql = @"
 UPDATE collect.query_heatmap_hourly_built
 SET raw_rows = -1
-WHERE bucket < $1 AND raw_rows <> -1 AND FALSE;";
+WHERE bucket < $1 AND raw_rows <> -1;";
 
     /// <summary>
     /// Runs <see cref="MarkPurgedSql"/> on a connection of its own. The retention purge calls it outside its wall-budget gate, before and after its
