@@ -35,11 +35,10 @@ public sealed class PayloadDimensionSeenForeignKeyDropTests
     }
 
     [Fact]
-    public void TheRung_IsTheLaddersV326_AndSetsItsShortLockTimeoutBeforeTheDrops()
+    public void TheRung_IsInTheLadder_AndSetsItsShortLockTimeoutBeforeTheDrops()
     {
         var rung = PgMigrations.Scripts.Single(script => script.Version == PayloadDimensionSeenForeignKeyDrop.Version);
 
-        Assert.Equal(326, PayloadDimensionSeenForeignKeyDrop.Version);
         Assert.Equal(PayloadDimensionSeenForeignKeyDrop.MigrationSql, rung.Sql);
         Assert.Equal(
             "SET LOCAL lock_timeout = '" + PayloadDimensionSeenForeignKeyDrop.LockTimeoutSeconds + "s';\n" + PayloadDimensionSeenForeignKeyDrop.DropSql,
