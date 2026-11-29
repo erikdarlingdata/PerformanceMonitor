@@ -113,8 +113,8 @@ public sealed class QueryHeatmapPurgeLiveTests
         var rawBefore = await QueryHeatmapHourlyLiveTests.RawWindowCellsAsync(connection, HeatmapMetric.Duration, null, start, end, ct);
         Assert.True(rawBefore.SequenceEqual(await QueryHeatmapHourlyLiveTests.ViewerCellsAsync(viewer, HeatmapMetric.Duration, null, start, end, ct)));
 
-        /* Spent once the raw rows below the purge's cutoff are gone. The clock is read synchronously inside the purge, on the test's own idle connection. */
-        var cutoff = t0.AddHours(1);
+        /* Spent once the raw rows of the hour before t0 (all below the purge's cutoff, which falls inside t0's hour) are gone. The clock is read synchronously inside the purge, on the test's own idle connection. */
+        var cutoff = t0;
         double Clock()
         {
             using var command = new NpgsqlCommand("SELECT count(*) FROM query_stats WHERE collection_time < $1", connection);
