@@ -17,6 +17,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -191,6 +192,59 @@ public sealed class AnalyzeServerFamilyBudgetLiveTests
 
             /* A budget cut is not a failed read. */
             Assert.Empty(service.LastCollectionFailures);
+        });
+    }
+
+    /// <summary>
+    /// #9879: a pass the family budget cut answers in well under the slow-read threshold, and its read is still kept, as an ok read with
+    /// the time_budget reason and the statements the pass ran. A pass that left nothing out is not marked and is not kept. The cut pass is
+    /// held by a read that never finishes, so only the budget can end it.
+    /// </summary>
+    [Fact]
+    public async Task APassTheBudgetCut_IsKeptByTheSlowReadRecord_AsOk_WithItsStatements_AndAWholePassIsNot()
+    {
+        await OnAnUnobservedWindowAsync(async (postgres, ct) =>
+        {
+            ReadStatementCapture.Register();
+            var log = new SlowReadLog();
+
+            var cutService = new DarlingAnalysisService(postgres, sqlServerCollectorWrapper: _ => new UnobservedWindowCollector(withHeldFamily: true))
+            {
+                OnDemandFamilyBudget = TimeSpan.FromMilliseconds(100)
+            };
+            using (var opened = ReadScope.Open(null))
+            {
+                opened.Scope.CaptureStatements = true;
+                await DarlingMcpTools.AnalyzeServer(cutService, postgres, ServerName).WaitAsync(Limit, ct);
+
+                Assert.NotEmpty(cutService.LastFamiliesLeftOutForTime);
+                Assert.True(opened.Scope.LeftOutForTime);
+                Assert.True(opened.Scope.StatementTotal > 0, "the pass's own statements reached its scope");
+                Assert.True(log.ShouldRecord(ReadOutcome.Ok, 40, opened.Scope));
+
+                log.Offer(opened.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+                Assert.True(log.TryRead(out var record));
+                Assert.Equal("ok", record!.Outcome);
+                Assert.Equal(FamilyTimeBudget.Reason, record.SourceReason);
+                Assert.NotEqual("[]", record.StatementsJson);
+                Assert.True(record.StatementCount > 0);
+            }
+
+            var wholeService = new DarlingAnalysisService(postgres, sqlServerCollectorWrapper: _ => new UnobservedWindowCollector(withHeldFamily: false))
+            {
+                OnDemandFamilyBudget = TimeSpan.FromSeconds(30)
+            };
+            using (var opened = ReadScope.Open(null))
+            {
+                opened.Scope.CaptureStatements = true;
+                await DarlingMcpTools.AnalyzeServer(wholeService, postgres, ServerName).WaitAsync(Limit, ct);
+
+                Assert.Empty(wholeService.LastFamiliesLeftOutForTime);
+                Assert.False(opened.Scope.LeftOutForTime);
+                Assert.False(log.ShouldRecord(ReadOutcome.Ok, 40, opened.Scope));
+                log.Offer(opened.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+                Assert.False(log.TryRead(out _));
+            }
         });
     }
 

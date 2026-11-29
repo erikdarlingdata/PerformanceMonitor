@@ -105,6 +105,14 @@ public sealed class DarlingMcpTools
                whole pass. The reply says so in persisted and persistence_note, and once more after the sentences that name
                what was left out. */
             var leftOutForTime = analysisService.LastPassLeftOutForTime;
+            if (leftOutForTime)
+            {
+                /* #9879: this is the one place a reply says a pass left something out for time (a family, a detector, a compare, a
+                   drill-down, a read no stage owns, or no answer at all). The call ends under the slow-read threshold by design, so the
+                   scope is marked and the record keeps it, with its statements. The web read of this tool runs this method too. */
+                ReadScope.NoteLeftOutForTime();
+            }
+
             var storedFindings = anchor is null && !leftOutForTime;
             var persistenceNote = anchor is null
                 ? leftOutForTime ? StageTimeBudget.NotStored : null

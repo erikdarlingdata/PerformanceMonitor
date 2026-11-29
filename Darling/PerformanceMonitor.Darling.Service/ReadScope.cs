@@ -244,6 +244,26 @@ internal sealed class ReadScope
         }
     }
 
+    private int _leftOutForTime;
+
+    /// <summary>True when the read noted that its answer left something out for time (#9879); see <see cref="NoteLeftOutForTime"/>.</summary>
+    internal bool LeftOutForTime => Volatile.Read(ref _leftOutForTime) == 1;
+
+    /// <summary>
+    /// Notes that the read answered with something left out for time (#9879): an on-demand analysis pass whose family, detector,
+    /// drill-down, compare or pass-end budget stopped a stage. The read is a normal answer, so its outcome stays ok, and it can be
+    /// quick (each stage ends at its budget, a few seconds), so the slow-read record keeps a marked read whatever its length
+    /// (<see cref="SlowReadLog.ShouldRecord(ReadOutcome, long, ReadScope?)"/>), with its statements, to show what the pass spent its time on.
+    /// Reaches the scope of the calling async flow, the way <see cref="NoteServer"/> does, and is ignored outside a scope.
+    /// </summary>
+    internal static void NoteLeftOutForTime()
+    {
+        if (s_current.Value is { } scope)
+        {
+            Volatile.Write(ref scope._leftOutForTime, 1);
+        }
+    }
+
     /// <summary>The start of the window the read ran with (#5814), UTC, or null when the read noted none.</summary>
     internal DateTime? WindowStartUtc { get { lock (_gate) { return _windowStart; } } }
 
