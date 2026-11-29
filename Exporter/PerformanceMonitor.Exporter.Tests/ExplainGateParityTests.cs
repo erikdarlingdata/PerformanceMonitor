@@ -19,12 +19,11 @@ public class ExplainGateParityTests
 
         var script = OptionalGateScript.Build([table!], From, From.AddHours(1), "store_a");
 
-        // The runner projects the discovered columns through the table's policy; for the two columns the gate
-        // projects (both on pg_log_events' keep-only list) that is the gate's statement with the window as literals.
+        // The runner projects the discovered columns through the table's policy; for the one column the gate
+        // projects (the time column, on pg_log_events' keep-only list) that is the gate's statement with the window as literals.
         var discovered = new List<DiscoveredColumn>
         {
             new("collection_time", "timestamp without time zone", "timestamp"),
-            new("server_name", "text", "text"),
         };
         var runnerStatement = SqlBuilder.BuildOptionalSelect(table!, discovered, ColumnPolicies.For(table!.Name))
             .Replace("@from", "'2026-10-22T11:00:00Z'", StringComparison.Ordinal)

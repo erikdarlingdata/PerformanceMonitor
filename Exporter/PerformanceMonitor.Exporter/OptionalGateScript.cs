@@ -9,6 +9,8 @@ namespace PerformanceMonitor.Exporter;
 /// </summary>
 public static class OptionalGateScript
 {
+    private const string SnapshotStarPlaceholder = "__gate_star__";
+
     public static string Build(IEnumerable<OptionalTable> tables, DateTime fromUtc, DateTime toUtc, string store)
     {
         var list = tables.ToList();
@@ -30,12 +32,24 @@ public static class OptionalGateScript
                 continue;
             }
 
-            // A snapshot table has no time column, so name a real column. BuildOptionalSelect quotes every name,
-            // and a quoted "*" is a column that does not exist (the gate failed on servers that way).
+            // The runner never reads a Blocked table, and its registry entry can name columns the store lacks.
+            if (table.Status == OptionalTableStatus.Blocked)
+            {
+                sb.AppendLine($"-- {table.Name}: Blocked, the runner skips it; no EXPLAIN");
+                continue;
+            }
+
+            // The projection must name only columns every table has. `server_name` is not one: about a third of the
+            // registry has no such column (the name is looked up from server_id, or there is no server at all), and a
+            // missing column fails the whole script. A window table projects its time column, which the window read
+            // needs anyway. A snapshot table has no time column and no other column every table shares, so it reads
+            // `*`: BuildOptionalSelect quotes every name (a quoted "*" is a column that does not exist), so a
+            // placeholder name is swapped for the star afterwards.
             var columns = table.Kind == OptionalTableKind.Snapshot
-                ? new[] { "server_name" }
-                : new[] { table.TimeColumn!, "server_name" };
+                ? new[] { SnapshotStarPlaceholder }
+                : new[] { table.TimeColumn! };
             var sql = SqlBuilder.BuildOptionalSelect(table, columns)
+                .Replace($"\"{SnapshotStarPlaceholder}\"", "*", StringComparison.Ordinal)
                 .Replace("@from", $"'{from}'").Replace("@to", $"'{to}'");
             sb.AppendLine($"EXPLAIN (COSTS OFF) {sql};");
         }
