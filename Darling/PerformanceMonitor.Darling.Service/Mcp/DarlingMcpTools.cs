@@ -109,7 +109,8 @@ public sealed class DarlingMcpTools
             {
                 /* #9879: this is the one place a reply says a pass left something out for time (a family, a detector, a compare, a
                    drill-down, a read no stage owns, or no answer at all). The call ends under the slow-read threshold by design, so the
-                   scope is marked and the record keeps it, with its statements. The web read of this tool runs this method too. */
+                   scope is marked and the record keeps it, with its statements. analyze_server has no web read
+                   (DarlingWebEndpoints.ExcludedToolNames), so this is the one reply path. */
                 ReadScope.NoteLeftOutForTime();
             }
 
