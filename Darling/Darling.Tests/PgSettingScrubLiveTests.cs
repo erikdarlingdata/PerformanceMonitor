@@ -620,6 +620,67 @@ public sealed class PgSettingScrubLiveTests
     }
 
     /// <summary>
+    /// A store written before rules version 4 holds <c>app.jwt</c> and <c>tls.pem</c> in plain text. Only the
+    /// extension NAME says they are secrets (the values match no value term), so this proves the coarse filter
+    /// selects them by name, the scrub masks them and the marker reads the current version. A harmless
+    /// dotted setting is left byte-identical.
+    /// </summary>
+    [Fact]
+    public async Task TheScrubMasksStoredRowsThatOnlyTheVersion4NameTokensIdentify()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the version 4 name-token scrub test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var generousTimeout = GenerousRedactorTimeout.Begin(); // #4663: see class remarks.
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        const int serverId = -444461;
+        const string jwt = "eyJhbGciOiJIUzI1NiJ9.e30.Kept4348sig";
+        const string pem = "-----BEGIN CERTIFICATE-----MIIKept4348-----END CERTIFICATE-----";
+        const string control = "60";
+
+        await InsertRowAsync(connection, serverId, OldTime, "app.jwt", jwt, databaseName: null, roleName: null, ct);
+        await InsertRowAsync(connection, serverId, OldTime.AddMinutes(1), "tls.pem", pem, databaseName: null, roleName: null, ct);
+        await InsertRowAsync(connection, serverId, OldTime.AddMinutes(2), "app.authentication_timeout", control, databaseName: null, roleName: null, ct);
+
+        /* A store the version 3 scrub finished: the marker names the previous version, so only a rules version bump runs it again. */
+        await ExecAsync(connection,
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) " +
+            "VALUES (0, 'pg_setting_scrub', 'rules_version', '3', now())", ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var summary = await PgSettingScrub.RunAsync(postgres, logger: null, ct);
+        Assert.False(summary.AlreadyDone);
+        Assert.Equal(2, summary.RowsUpdated);
+
+        Assert.False(await ContainsSecretAsync(connection, "Kept4348", ct), "a jwt or pem value is still readable after the scrub");
+
+        async Task<string?> SettingAsync(string name)
+        {
+            await using var cmd = new NpgsqlCommand("SELECT setting FROM collect.pg_server_config WHERE server_id = $1 AND name = $2", connection) { CommandTimeout = 60 };
+            cmd.Parameters.AddWithValue(serverId);
+            cmd.Parameters.AddWithValue(name);
+            return (await cmd.ExecuteScalarAsync(ct)) as string;
+        }
+
+        Assert.Equal(Mask, await SettingAsync("app.jwt"));
+        Assert.Equal(Mask, await SettingAsync("tls.pem"));
+        Assert.Equal(control, await SettingAsync("app.authentication_timeout"));
+
+        var markerValue = await ScalarTextAsync(connection,
+            "SELECT state_value FROM collect.collector_state WHERE collector_name = 'pg_setting_scrub' AND state_key = 'rules_version'",
+            0, DateTime.MinValue, ct);
+        Assert.Equal("4", markerValue);
+    }
+
+    /// <summary>
     /// A client-side command timeout on one target, with the other target unaffected: two servers, a
     /// pre-update <c>pg_sleep</c> scoped to ONE server id via
     /// <see cref="PgSettingScrub.TestOnlyPreUpdateDelayServerId"/>, and the UPDATE's command timeout forced

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -203,7 +204,7 @@ public static class PgSettingRedactor
     /// test would mask harmless names: <c>auth</c> is inside <c>authentication_timeout</c> and <c>private</c> inside
     /// <c>private_network</c>-style names. <c>key</c> and the others in <see cref="WholeValueNameMarkers"/> keep their
     /// substring test (rules version 4 added these).</summary>
-    private static readonly HashSet<string> WholeValueNameTokens = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly string[] WholeValueNameTokenList =
     {
         "auth",
         "authorization",
@@ -216,6 +217,15 @@ public static class PgSettingRedactor
         "hmac",
         "dsn",
     };
+
+    private static readonly HashSet<string> WholeValueNameTokens =
+        new(WholeValueNameTokenList, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Every word <see cref="IsWholeValueMasked"/> looks for in a dotted setting name: the substring markers
+    /// plus the whole-token markers. The stored-row scrub's coarse name filter (<c>PgSettingScrub.CandidateNameTerms</c>)
+    /// is built from THIS list, not from a copy, so a marker added here is selected there (#3684). A substring
+    /// match is a superset of a whole-token match, which is what a coarse prefilter wants: the redactor decides.</summary>
+    internal static IEnumerable<string> NameMarkerWords => WholeValueNameMarkers.Concat(WholeValueNameTokenList);
 
     /// <summary>A libpq <c>password</c>/<c>sslpassword</c> keyword inside a conninfo-shaped value. The keyword
     /// must sit at the start of the string or after whitespace, exactly like every other libpq keyword=value
