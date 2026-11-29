@@ -716,7 +716,7 @@ FROM generate_series(1, $2) AS s, generate_series(0::bigint, $3::bigint - 1) AS 
         foreach (var (label, ids) in new[] { ("all servers", serverIds), ("one server", new[] { 1 }) })
         {
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + QueryHeatmapHourly.BuildHourSql, connection, transaction);
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + QueryHeatmapHourly.BuildHourSql, connection, transaction) { CommandTimeout = 600 };
             explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = ids });
             explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = H9 });
             var lines = new List<string>();
