@@ -163,11 +163,11 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
     private static DuckDbFactCollector.PlanRegressionCostWindow Scan(DateTime end) => DuckDbFactCollector.PlanRegressionCostWindow.Exact(Context(end));
 
     private static async Task<(DuckDbFactCollector.RankedPlanRegression[] Full, DuckDbFactCollector.RankedPlanRegression[] Reduced)> ReadSingleAsync(
-        DuckDbInitializer store, bool batched, ArchiveReadPlan? plan = null)
+        DuckDbInitializer store, bool batched, ArchiveReadPlan? plan = null, DateTime? end = null)
     {
         var token = TestContext.Current.CancellationToken;
-        var context = Context(Now);
-        var scan = Scan(Now);
+        var context = Context(end ?? Now);
+        var scan = Scan(end ?? Now);
         plan ??= await store.PlanArchiveReadAsync(Table, "last_execution_time", scan.ScanStart, token);
 
         List<DuckDbFactCollector.RankedPlanRegression> full;
@@ -190,14 +190,17 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
         return (Cut(full), Cut(reduced));
     }
 
+    private static Task<(List<DuckDbFactCollector.WindowedPlanRegression> Full, List<DuckDbFactCollector.WindowedPlanRegression> Reduced)> ReadPairAsync(
+        DuckDbInitializer store, bool batched) => ReadPairAsync(store, batched, Now.AddHours(-2), Now);
+
+    /// <summary>The pair read of the windows ending at <paramref name="firstEnd"/> and <paramref name="secondEnd"/>, full and reduced.</summary>
     private static async Task<(List<DuckDbFactCollector.WindowedPlanRegression> Full, List<DuckDbFactCollector.WindowedPlanRegression> Reduced)> ReadPairAsync(
-        DuckDbInitializer store, bool batched)
+        DuckDbInitializer store, bool batched, DateTime firstEnd, DateTime secondEnd)
     {
         var token = TestContext.Current.CancellationToken;
-        var firstEnd = Now.AddHours(-2);
-        var context = Context(Now);
+        var context = Context(secondEnd);
         var first = Scan(firstEnd);
-        var second = Scan(Now);
+        var second = Scan(secondEnd);
         var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
         var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", both.ScanStart, token);
 
@@ -415,6 +418,144 @@ VALUES ($1, $2, {ServerId}, 'SRV', $3, $4, $5, 'Regular', $6, $7, 'SELECT 1', '0
 
         var (singleFull, singleReduced) = await ReadSingleAsync(store, batched: false);
         AssertSame(singleFull, singleReduced, 2);
+    }
+
+    [Fact]
+    public async Task APastAsOf_InsideIntervalsWithLaterRows_MergedAndPending_ReadsTheSame()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        /* Both windows end in the past, half way through an interval that holds rows after the end, as a compare with an as_of does. The
+           later window ends at secondEnd: query 1's interval 11 has a merged snapshot after it, and query 2's interval 12 gets a pending one
+           below. The earlier window ends at firstEnd, inside query 5's interval 12. Query 7's archived interval sits across the later
+           window's start. Each later snapshot would change the answer if the read took it. */
+        var secondEnd = Now.AddMinutes(-30);
+        var firstEnd = secondEnd.AddHours(-2);
+        rows.Add(Snapshot(1, 11, Now.AddMinutes(-20), Now.AddMinutes(-25), 20_000, 90));
+        rows.AddRange(Query(5, "Db2", latest: firstEnd.AddMinutes(-15)));
+        rows.Add(Snapshot(5, 12, firstEnd.AddMinutes(10), firstEnd.AddMinutes(5), 20_000, 90, "Db2"));
+        var windowStart = Scan(secondEnd).ScanStart;
+        rows.AddRange(Query(7));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(30), windowStart.AddHours(1), 600_000, 40));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(40), windowStart.AddHours(-1), 20_000, 50));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        Publish(store, [Snapshot(2, 12, Now.AddMinutes(-10), Now.AddMinutes(-15), 20_000, 120)]);
+
+        Assert.True(Scalar(store, $"SELECT count(*) FROM {QueryStoreIntervalNewestSql.PendingTable}") > 0);
+        var (full, reduced) = await ReadPairAsync(store, batched: false, firstEnd, secondEnd);
+        Assert.Contains(full, r => r.Window == 0);
+        Assert.Contains(full, r => r.Window == 1 && r.Row.Candidate.QueryId == 1);
+        Assert.Equal(full, reduced);
+        (full, reduced) = await ReadPairAsync(store, batched: true, firstEnd, secondEnd);
+        Assert.Equal(full, reduced);
+
+        var (singleFull, singleReduced) = await ReadSingleAsync(store, batched: true, end: secondEnd);
+        AssertSame(singleFull, singleReduced, 4);
+    }
+
+    [Fact]
+    public async Task AStraddlingArchiveInterval_TakesItsKeysFromItsOwnDerivedFile_NotFromEveryDerivedFile()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        /* Query 7's archived interval sits across the later window's start, so its file straddles. An older file of 3000 exact keys
+           does not: its derived rows are read as the newest rows, and never again to find straddling keys. */
+        var windowStart = Scan(Now).ScanStart;
+        rows.AddRange(Query(7));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(30), windowStart.AddHours(1), 600_000, 40));
+        rows.Add(Snapshot(7, 21, Old.AddMinutes(40), windowStart.AddHours(-1), 20_000, 50));
+        Publish(store, rows);
+        var older = Now.AddDays(-10);
+        Execute(store, $@"
+INSERT INTO {Table} (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_duration_us, min_duration_us,
+     max_duration_us, avg_cpu_time_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, avg_rowcount)
+SELECT 1000000 + i, {Ts(older)} + to_seconds(i), {ServerId}, 'SRV', 'Db3', 100000 + i, 100000 + i, 'Regular',
+     {Ts(older)}, {Ts(older)} + to_seconds(i), 'SELECT 1', '0xH', 30, 100, 1, 200, 50, '0xOLD', false, 0, 500, 10
+FROM range(3000) AS r(i)");
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-9), "20260101_000000_query_store_stats.parquet");
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260102_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        var derivedRows = Scalar(store, $"SELECT count(*) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(QueryStoreDerivedFiles.FolderFor(store.ArchivePath).Replace('\\', '/'))}/*.parquet')");
+        Assert.True(derivedRows > 3000, $"derived rows {derivedRows}");
+
+        var (full, reduced) = await ReadPairAsync(store, batched: false);
+        Assert.Contains(full, r => r.Window == 1 && r.Row.Candidate.QueryId == 7);
+        Assert.Equal(full, reduced);
+
+        /* The reduced statement's own profile: the Parquet rows it read. The newest rows of both files are read once per use of the
+           source (the multi-plan gate and the dedup), so a statement that took the straddling keys from every derived file reads them
+           again for each window as well. */
+        var token = TestContext.Current.CancellationToken;
+        var context = Context(Now);
+        var first = Scan(Now.AddHours(-2));
+        var second = Scan(Now);
+        var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", both.ScanStart, token);
+        var profiles = Path.Combine(_tempDir, "profiles");
+        using (DuckDbReadProfile.ScopeForTests(true, profiles))
+        using (var readLock = store.AcquireReadLock(token))
+        using (var connection = store.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId,
+                [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
+                source => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, null, both, first, second, source), token);
+        }
+
+        var profile = Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json"));
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
+        var parquetRows = ParquetRowsRead(document.RootElement);
+        Assert.True(parquetRows < 3 * derivedRows, $"the reduced statement read {parquetRows} Parquet rows, {derivedRows} derived rows in the archive");
+    }
+
+    [Theory]
+    [InlineData("exact", false)]
+    [InlineData("after the end", false)]
+    [InlineData("before the start", false)]
+    [InlineData("across the start", true)]
+    [InlineData("across the end", true)]
+    [InlineData("a NULL min_let", true)]
+    [InlineData("a NULL max_let before the start", true)]
+    public void ADerivedFilesBounds_SayWhetherAnyOfItsKeysCanStraddleAWindow(string shape, bool mayStraddle)
+    {
+        var start = Now.AddDays(-14);
+        var end = Now.AddHours(-1);
+        var bounds = shape switch
+        {
+            "exact" => new QueryStoreReducedSource.DerivedBounds(start.AddHours(1), end.AddHours(-1), start.AddHours(1), false, end.AddHours(-2), false),
+            "after the end" => new QueryStoreReducedSource.DerivedBounds(end.AddMinutes(1), Now, start.AddDays(13), false, Now, false),
+            "before the start" => new QueryStoreReducedSource.DerivedBounds(start.AddDays(-2), start.AddDays(-1), start.AddDays(-2), false, start.AddMinutes(-1), false),
+            "across the start" => new QueryStoreReducedSource.DerivedBounds(start.AddHours(-1), start.AddHours(2), start.AddHours(-1), false, start.AddHours(1), false),
+            "across the end" => new QueryStoreReducedSource.DerivedBounds(end.AddMinutes(-30), end.AddMinutes(30), end.AddMinutes(-31), false, end.AddMinutes(29), false),
+            "a NULL min_let" => new QueryStoreReducedSource.DerivedBounds(start.AddHours(1), end.AddHours(-1), start.AddHours(1), true, end.AddHours(-2), false),
+            _ => new QueryStoreReducedSource.DerivedBounds(start.AddDays(-2), start.AddDays(-1), start.AddDays(-2), false, start.AddMinutes(-1), true),
+        };
+
+        Assert.Equal(mayStraddle, bounds.MayStraddle(new QueryStoreReducedSource.Window(start, end)));
+    }
+
+    private static long ParquetRowsRead(System.Text.Json.JsonElement node)
+    {
+        long rows = 0;
+        if (node.TryGetProperty("operator_name", out var name) && name.GetString() == "READ_PARQUET"
+            && node.TryGetProperty("operator_cardinality", out var cardinality))
+        {
+            rows += cardinality.GetInt64();
+        }
+
+        if (node.TryGetProperty("children", out var children))
+        {
+            foreach (var child in children.EnumerateArray()) rows += ParquetRowsRead(child);
+        }
+
+        return rows;
     }
 
     [Fact]

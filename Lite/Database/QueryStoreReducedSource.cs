@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -58,10 +59,12 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _derived;
     private readonly IReadOnlyList<string> _rawUnmatched;
     private readonly IReadOnlyList<string> _rawStraddling;
+    private readonly IReadOnlyList<string> _derivedStraddling;
 
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
-        IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling)
+        IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
+        IReadOnlyList<string> derivedStraddling)
     {
         _windows = windows;
         _ready = ready;
@@ -70,6 +73,7 @@ internal sealed class QueryStoreReducedSource
         _derived = derived;
         _rawUnmatched = rawUnmatched;
         _rawStraddling = rawStraddling;
+        _derivedStraddling = derivedStraddling;
     }
 
     /// <summary>True when the hot part is the raw table (the newest table is not ready or not kept for this store).</summary>
@@ -152,6 +156,7 @@ internal sealed class QueryStoreReducedSource
         var derived = new List<string>();
         var unmatched = new List<string>();
         var straddling = new List<string>();
+        var derivedStraddling = new List<string>();
         if (!hotOnly)
         {
             var folder = QueryStoreDerivedFiles.FolderFor(duckDb.ArchivePath);
@@ -171,7 +176,16 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
-            if (derived.Count > 0)
+            /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
+               other file show that each of its keys is exact for every window. */
+            var candidates = new List<string>();
+            foreach (var path in derived)
+            {
+                var bounds = await BoundsAsync(connection, path, cancellationToken);
+                if (windows.Any(w => bounds.MayStraddle(w))) candidates.Add(path);
+            }
+
+            if (candidates.Count > 0)
             {
                 using var cmd = connection.CreateCommand();
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -183,19 +197,67 @@ internal sealed class QueryStoreReducedSource
                     tests.Add(Straddles("$" + (2 + 2 * w), "$" + (3 + 2 * w)));
                 }
 
-                cmd.CommandText = $"SELECT DISTINCT filename FROM read_parquet({List(derived)}, filename=true, union_by_name=true) WHERE server_id = $1 AND ({string.Join(" OR ", tests)})";
+                cmd.CommandText = $"SELECT DISTINCT filename FROM read_parquet({List(candidates)}, filename=true, union_by_name=true) WHERE server_id = $1 AND ({string.Join(" OR ", tests)})";
                 using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    if (bySource.TryGetValue(Slashed(Path.GetFullPath(reader.GetString(0))), out var source))
+                    var derivedPath = Slashed(Path.GetFullPath(reader.GetString(0)));
+                    if (bySource.TryGetValue(derivedPath, out var source))
                     {
                         straddling.Add(source);
+                        derivedStraddling.Add(candidates.First(c => string.Equals(Slashed(Path.GetFullPath(c)), derivedPath, StringComparison.OrdinalIgnoreCase)));
                     }
                 }
             }
         }
 
-        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling);
+        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling);
+    }
+
+    /// <summary>
+    /// The bounds of one derived file over every key it holds, every server's: the lowest <c>first_ct</c>, the highest newest
+    /// <c>collection_time</c>, the lowest and highest <c>min_let</c> and <c>max_let</c>, and whether any key has a NULL <c>min_let</c>
+    /// or <c>max_let</c>. A file whose bounds fail <see cref="MayStraddle"/> holds no straddling key for that window.
+    /// </summary>
+    internal readonly record struct DerivedBounds(
+        DateTime? MinFirstCt, DateTime? MaxCollectionTime, DateTime? MinMinLet, bool AnyNullMinLet, DateTime? MaxMaxLet, bool AnyNullMaxLet)
+    {
+        /// <summary>
+        /// False only when no key inside these bounds can straddle <paramref name="window"/>. A key straddles when it is neither exact in
+        /// (<c>min_let &gt;= S AND collection_time &lt;= E</c>) nor exact out (<c>max_let &lt; S OR first_ct &gt; E</c>), so it needs
+        /// <c>first_ct &lt;= E</c>, a <c>max_let</c> that is NULL or at least S, and a <c>min_let</c> that is NULL or below S or a
+        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds.
+        /// </summary>
+        internal bool MayStraddle(Window window) =>
+            MinFirstCt is { } firstCt && firstCt <= window.End
+            && (AnyNullMaxLet || MaxMaxLet >= window.Start)
+            && (AnyNullMinLet || MinMinLet < window.Start || MaxCollectionTime > window.End);
+    }
+
+    /* A derived file never changes once written (a new build is a new file, or the same path with a new write time), so its bounds are
+       read once per path, length and write time. */
+    private static readonly ConcurrentDictionary<string, (long Length, DateTime Written, DerivedBounds Bounds)> s_bounds = new(StringComparer.OrdinalIgnoreCase);
+
+    private const int MaxKeptBounds = 4096;
+
+    private static async Task<DerivedBounds> BoundsAsync(DuckDBConnection connection, string path, CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(path);
+        var length = info.Length;
+        var written = info.LastWriteTimeUtc;
+        if (s_bounds.TryGetValue(path, out var kept) && kept.Length == length && kept.Written == written) return kept.Bounds;
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"SELECT min(first_ct), max(collection_time), min(min_let), coalesce(bool_or(min_let IS NULL), false),
+    max(max_let), coalesce(bool_or(max_let IS NULL), false)
+FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        DateTime? At(int i) => reader.IsDBNull(i) ? null : Convert.ToDateTime(reader.GetValue(i));
+        var bounds = new DerivedBounds(At(0), At(1), At(2), reader.GetBoolean(3), At(4), reader.GetBoolean(5));
+        if (s_bounds.Count >= MaxKeptBounds) s_bounds.Clear();
+        s_bounds[path] = (length, written, bounds);
+        return bounds;
     }
 
     /// <summary>True when the state row says the newest table plus the pending rows hold the newest row of every hot interval.</summary>
@@ -284,10 +346,12 @@ internal sealed class QueryStoreReducedSource
 
             if (_rawStraddling.Count > 0)
             {
+                /* The straddling keys come from the derived files of the straddling sources only: a key that straddles in another file
+                   has that file's raw rows read for it, and a key is exact in every file whose derived rows do not straddle. */
                 foreach (var (start, end, _) in windows)
                 {
                     branches.Add($@"SELECT {Columns} FROM {RawFiles(_rawStraddling)} AS q
-    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)}) AS k
+    SEMI JOIN (SELECT {Keys} FROM read_parquet({List(_derivedStraddling)}, union_by_name=true) WHERE server_id = $1 AND {Straddles(start, end)}) AS k
         ON {KeyJoin("q", "k")}
     WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time <= {end}");
                 }
