@@ -1,3 +1,4 @@
+using DuckDB.NET.Data;
 using PerformanceMonitor.Exporter;
 using PerformanceMonitor.Exporter.Vendor.PerformanceMonitor;
 using Xunit;
@@ -149,5 +150,79 @@ public sealed class SystemHealthTests
     public void SystemHealthTables_are_all_selectable_via_ExportOptions()
     {
         Assert.All(SystemHealthTables.All, table => Assert.Contains(table, ExportOptions.AllTables));
+    }
+
+    // ---- Size cap, NUL stripping and the <event> wrapper (#1129) ----
+
+    private static string PadPastTheCap(string xml)
+    {
+        // A comment is ignored by every parser but counts toward MaxCharactersInDocument.
+        var padding = new string('x', (int)SystemHealthXml.MaxCharactersInDocument + 1);
+        var firstTagEnd = xml.IndexOf('>');
+        return xml.Insert(firstTagEnd + 1, "<!--" + padding + "-->");
+    }
+
+    [Fact]
+    public void An_event_document_over_the_cap_is_unparseable_to_every_parser_and_does_not_throw()
+    {
+        Assert.Null(SchedulerMonitorParser.Parse(PadPastTheCap(ReadFixture("scheduler_monitor.xml"))));
+        Assert.Null(IoSubsystemParser.Parse(PadPastTheCap(ReadFixture("io_subsystem.xml"))));
+        Assert.Null(SystemHealthParser.ParseSystemHealth(PadPastTheCap(ReadFixture("system.xml"))));
+        Assert.Empty(SystemHealthParser.ParseIoIssues(PadPastTheCap(ReadFixture("io_subsystem.xml"))));
+    }
+
+    [Fact]
+    public void A_large_document_under_the_cap_still_parses()
+    {
+        var xml = ReadFixture("scheduler_monitor.xml");
+        var padded = xml.Insert(xml.IndexOf('>') + 1, "<!--" + new string('x', 2_000_000) + "-->");
+
+        Assert.NotNull(SchedulerMonitorParser.Parse(padded));
+    }
+
+    [Fact]
+    public void IoSubsystem_counters_read_the_state_of_an_event_wrapped_in_another_element()
+    {
+        var wrapped = "<events>" + ReadFixture("io_subsystem.xml") + "</events>";
+
+        var counters = IoSubsystemParser.Parse(wrapped);
+
+        Assert.NotNull(counters);
+        Assert.Equal("CLEAN", counters!.State);
+    }
+
+    [Fact]
+    public void AppendText_writes_a_parsed_string_without_NUL_and_null_as_NULL()
+    {
+        // &#x00; decodes to NUL when CheckCharacters is off, as the system_health readers have it.
+        var xml = ReadFixture("io_subsystem.xml").Replace("<text>CLEAN</text>", "<text>CL&#x00;EAN</text>");
+        var counters = IoSubsystemParser.Parse(xml);
+        Assert.Equal("CL\0EAN", counters!.State);
+
+        using var connection = new DuckDBConnection("Data Source=:memory:");
+        connection.Open();
+        using (var create = connection.CreateCommand())
+        {
+            create.CommandText = "CREATE TABLE t (s VARCHAR)";
+            create.ExecuteNonQuery();
+        }
+
+        using (var appender = connection.CreateAppender("t"))
+        {
+            var row = appender.CreateRow();
+            SystemHealthExporter.AppendText(row, counters.State);
+            row.EndRow();
+            row = appender.CreateRow();
+            SystemHealthExporter.AppendText(row, null);
+            row.EndRow();
+        }
+
+        using var read = connection.CreateCommand();
+        read.CommandText = "SELECT count(*) FILTER (WHERE s = 'CLEAN'), count(*) FILTER (WHERE s IS NULL), count(*) FILTER (WHERE s LIKE '%' || chr(0) || '%') FROM t";
+        using var reader = read.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(1L, reader.GetInt64(0));
+        Assert.Equal(1L, reader.GetInt64(1));
+        Assert.Equal(0L, reader.GetInt64(2));
     }
 }

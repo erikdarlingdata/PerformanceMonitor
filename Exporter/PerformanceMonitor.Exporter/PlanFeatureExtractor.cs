@@ -198,7 +198,7 @@ public static class PlanFeatureExtractor
         {
             var settings = new XmlReaderSettings
             {
-                DtdProcessing = DtdProcessing.Ignore,
+                DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null,
             };
             using var stringReader = new System.IO.StringReader(xml);

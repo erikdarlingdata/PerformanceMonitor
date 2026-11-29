@@ -50,7 +50,7 @@ public sealed class PgSettingRedactorTests
     [Fact]
     public void RulesVersionIsPinned()
     {
-        Assert.Equal(3, PgSettingRedactor.RulesVersion);
+        Assert.Equal(4, PgSettingRedactor.RulesVersion);
     }
 
     [Fact]
@@ -66,6 +66,31 @@ public sealed class PgSettingRedactorTests
     /// </summary>
     public static IEnumerable<object[]> RedactionCases()
     {
+        // Rules version 4: a password-family key written as JSON or YAML inside a value that is not masked whole.
+        yield return new object[] { "app.settings_json",
+            "{\"host\": \"db1\", \"password\": \"Kept4348s3cret\", \"port\": 5432}",
+            "{\"host\": \"db1\", \"password\": \"********\", \"port\": 5432}" };
+        yield return new object[] { "app.settings_json",
+            "{'db_passwd': 'Kept4348pw', 'credential': 'Kept4348cr'}",
+            "{'db_passwd': '********', 'credential': '********'}" };
+        yield return new object[] { "app.settings_yaml",
+            "host: db1\npassphrase: Kept4348yaml\nport: 5432",
+            "host: db1\npassphrase: ********\nport: 5432" };
+        // Negative control: a key that only STARTS with the word is not a header-shaped secret.
+        yield return new object[] { "app.settings_json",
+            "{\"password_encryption\": \"scram-sha-256\", \"host\": \"db1\"}",
+            "{\"password_encryption\": \"scram-sha-256\", \"host\": \"db1\"}" };
+        // Rules version 4: a percent-encoded query key that decodes to a longer password-family name.
+        yield return new object[] { "primary_conninfo",
+            "postgresql://alice@host/db?sslpass%77ord=Kept4348pw&sslmode=require",
+            "postgresql://alice@host/db?sslpass%77ord=********&sslmode=require" };
+        yield return new object[] { "primary_conninfo",
+            "postgresql://alice@host/db?api%5Fto%6Ben=Kept4348tok",
+            "postgresql://alice@host/db?api%5Fto%6Ben=********" };
+        // Negative control: encoded keys whose decoded name is harmless, including sslkey (a file path, not a secret).
+        yield return new object[] { "primary_conninfo",
+            "postgresql://alice@host/db?ssl%6Bey=/etc/ssl/client.key&app%5Fname=x",
+            "postgresql://alice@host/db?ssl%6Bey=/etc/ssl/client.key&app%5Fname=x" };
         // Rules version 3: an HTTP credential header in a command keeps its name and scheme and masks the credential.
         yield return new object[] { "archive_command",
             "curl -sf -H \"Authorization: Bearer Kept4348tok\" -T %p https://backup.example.com/wal/%f",
@@ -560,6 +585,39 @@ public sealed class PgSettingRedactorTests
     [InlineData("rds.restrict_password_commands", "on")]
     [InlineData("passwordcheck.min_password_length", "8")]
     public void AllowlistedPolicyNames_AreNotMasked(string name, string value)
+    {
+        Assert.Equal(value, RedactUnderGenerousTimeout(name, value));
+    }
+
+    // Rules version 4: an extension-scoped setting whose name has one of these as a whole token is masked whole.
+    [Theory]
+    [InlineData("app.jwt", "eyJhbGciOiJIUzI1NiJ9.e30.Kept4348sig")]
+    [InlineData("app.JWT", "eyJhbGciOiJIUzI1NiJ9.e30.Kept4348sig")]
+    [InlineData("app.auth", "Kept4348")]
+    [InlineData("web.bearer", "Kept4348")]
+    [InlineData("web.session_cookie", "Kept4348")]
+    [InlineData("web.oauth", "Kept4348")]
+    [InlineData("tls.pem", "-----BEGIN CERTIFICATE-----")]
+    [InlineData("tls.private", "Kept4348")]
+    [InlineData("sign.hmac", "Kept4348")]
+    [InlineData("sink.dsn", "https://k@o.example/1")]
+    [InlineData("app.authorization", "Bearer Kept4348")]
+    public void ExtensionSettingsNamedWithAWholeSecretTokenAreMasked(string name, string value)
+    {
+        Assert.Equal("********", RedactUnderGenerousTimeout(name, value));
+    }
+
+    // Negative control: the markers are whole tokens, so a harmless name that merely contains one is left readable, and
+    // an undotted core setting is never masked by name.
+    [Theory]
+    [InlineData("app.authentication_timeout", "60")]
+    [InlineData("app.privatelink_enabled", "on")]
+    [InlineData("app.authority_count", "3")]
+    [InlineData("app.pemission_mode", "0600")]
+    [InlineData("auth_delay.milliseconds", "500")]
+    [InlineData("authentication_timeout", "1min")]
+    [InlineData("ssl_cert_file", "server.pem")]
+    public void ExtensionSettingsThatOnlyContainASecretWordInsideAnotherWordAreNotMasked(string name, string value)
     {
         Assert.Equal(value, RedactUnderGenerousTimeout(name, value));
     }

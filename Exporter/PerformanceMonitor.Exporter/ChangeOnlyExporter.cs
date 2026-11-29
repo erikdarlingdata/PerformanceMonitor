@@ -114,6 +114,8 @@ public static class ChangeOnlyExporter
             }
         }
 
+        // Key-only columns are in the key hash but not in the output: left out of the Parquet COPY and of the manifest key list.
+        var keyOnly = (spec.KeyOnly ?? []).Where(discoveredNameSet.Contains).ToList();
         var keySet = new HashSet<string>(spec.Key, StringComparer.Ordinal);
         var ignoreSet = new HashSet<string>(spec.Ignore, StringComparer.Ordinal);
         var timeColumn = table.TimeColumn;
@@ -316,7 +318,7 @@ public static class ChangeOnlyExporter
                 }
 
                 Execute(chunkConnection,
-                    "COPY (SELECT c.* EXCLUDE (_ord, _key_hash, _value_hash), e.change_kind " +
+                    $"COPY (SELECT c.* EXCLUDE (_ord, _key_hash, _value_hash{string.Concat(keyOnly.Select(c => ", " + QuoteIdentifier(c)))}), e.change_kind " +
                     "FROM chunk c JOIN emit_here e USING (_ord) " +
                     $"ORDER BY {orderBy}) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
 
@@ -335,7 +337,7 @@ public static class ChangeOnlyExporter
                 var absolutePath = Path.Combine(outDir, store, relativePath.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(absolutePath)!);
 
-                var emptyColumnDefs = string.Join(", ", duckColumns.Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}") .Append("change_kind VARCHAR"));
+                var emptyColumnDefs = string.Join(", ", duckColumns.Where(c => !keyOnly.Contains(c.Name)).Select(c => $"{QuoteIdentifier(c.Name)} {c.DuckDbType}").Append("change_kind VARCHAR"));
                 using var emptyConnection = DuckDbSession.OpenInMemory(Path.Combine(Path.GetTempPath(), $"darling-export-change-empty-{Guid.NewGuid():N}"));
                 Execute(emptyConnection, $"CREATE TABLE empty_out ({emptyColumnDefs})");
                 Execute(emptyConnection, $"COPY (SELECT * FROM empty_out) TO '{absolutePath.Replace("'", "''")}' ({PartParquetOptions})");
@@ -413,7 +415,7 @@ public static class ChangeOnlyExporter
             WriteElapsedMs = writeStopwatch.Elapsed.TotalMilliseconds,
             Baseline = baseline,
             RowsSuppressed = Math.Max(0, rowsSuppressed),
-            ResolvedKeyColumns = resolvedKey,
+            ResolvedKeyColumns = resolvedKey.Where(c => !keyOnly.Contains(c)).ToList(),
             RollupPart = rollupPart,
             RollupRowCount = rollupRowCount,
         };

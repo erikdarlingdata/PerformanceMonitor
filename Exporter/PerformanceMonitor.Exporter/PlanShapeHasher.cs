@@ -36,6 +36,11 @@ public static class PlanShapeHasher
             {
                 DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null,
+                // A statement's StatementText can carry control characters, which SQL Server writes as &#x01;-style
+                // references. A reader that checks characters throws at the first one and the hash would cover only the
+                // statements before it, so two different plans that share that prefix would share a shape hash. Only
+                // QueryPlanHash is read here, so the characters need no check.
+                CheckCharacters = false,
             };
 
             using var stringReader = new System.IO.StringReader(xml);
@@ -46,7 +51,7 @@ public static class PlanShapeHasher
                 if (reader.NodeType != XmlNodeType.Element)
                     continue;
 
-                var value = reader.GetAttribute("QueryPlanHash");
+                var value = reader.GetAttribute("QueryPlanHash")?.Replace("\0", string.Empty, StringComparison.Ordinal);
                 if (!string.IsNullOrEmpty(value))
                     hashes.Add(Uppercase(value));
             }
