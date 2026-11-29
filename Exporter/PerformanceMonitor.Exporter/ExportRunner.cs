@@ -178,19 +178,23 @@ public sealed class ExportRunner
                 output.WriteLine($"Uploaded to {settings.Display}");
             }
 
-            // Every table the run touched has now succeeded (and, if --upload was given, the
-            // upload has too): only now is it safe to record this run's dimension keys as
-            // exported, so a run that fails partway through records nothing and a later retry
-            // still fetches the content it did not get to write.
+        }
+
+        var exitCode = optionalNames.Length == 0
+            ? 0
+            : await RunOptionalTablesAsync(connectionStringBuilder, options, optionalNames, output, darlingSchemaVersion, ct).ConfigureAwait(false);
+
+        // Every table the run touched has now succeeded (and, if --upload was given, the uploads have too, the
+        // optional phase's included): only now is it safe to record this run's dimension keys as exported. A run
+        // that throws partway records nothing, and the retry rewrites the dimension files WITH these keys instead of
+        // skipping them as already sent. An optional table that failed (exit 3) does not throw, so it does not hold
+        // the keys back: the core files they belong to are already published.
+        if (coreTables.Length > 0)
+        {
             RecordExportedDimensionKeys(options);
         }
 
-        if (optionalNames.Length == 0)
-        {
-            return 0;
-        }
-
-        return await RunOptionalTablesAsync(connectionStringBuilder, options, optionalNames, output, darlingSchemaVersion, ct).ConfigureAwait(false);
+        return exitCode;
     }
 
     /// <summary>
@@ -229,20 +233,23 @@ public sealed class ExportRunner
     {
         var (known, unknown) = OptionalTableRunner.Resolve(optionalNames, OptionalTables.TryGet);
         var runResult = await OptionalTableRunner.RunAsync(connectionStringBuilder, options, known, unknown, output, ct, darlingSchemaVersion).ConfigureAwait(false);
-        await PublishOptionalRunAsync(options, runResult, output, ct, optionalNames: optionalNames).ConfigureAwait(false);
+        await PublishOptionalRunAsync(options, runResult, output, ct, optionalNames: optionalNames, darlingSchemaVersion: darlingSchemaVersion).ConfigureAwait(false);
         return runResult.Failed.Count > 0 || runResult.DeniedCount > 0 ? 3 : 0;
     }
 
     /// <summary>
     /// Writes the optional manifest, uploads the run when `--upload` is set and at least one table produced a file, and
-    /// only then records the run's new `pg_statement_text` keys. The keys follow the upload, as the core path's dimension
-    /// keys do: a failed upload records nothing, so the next run fetches that text again instead of skipping it as known.
+    /// only then records what the run's files cover: the new `pg_statement_text` keys, the `query_snapshots` plan keys
+    /// and feature digests, and the daily-snapshot markers. They follow the upload, as the core path's dimension keys
+    /// do: a failed upload records nothing, so the next run sends that content again instead of skipping it as known.
+    /// <paramref name="darlingSchemaVersion"/> is the store's schema version, stamped on the manifest as on a core one.
     /// <paramref name="createUploader"/> exists for tests; the default is <see cref="UploaderFactory.Create"/>.
     /// <paramref name="optionalNames"/> names the manifest: the run's optional names, which default to `--also` alone.
     /// </summary>
     public static async Task PublishOptionalRunAsync(
         ExportOptions options, OptionalRunResult runResult, TextWriter output, CancellationToken ct,
-        Func<UploadSettings, IUploader>? createUploader = null, IReadOnlyCollection<string>? optionalNames = null)
+        Func<UploadSettings, IUploader>? createUploader = null, IReadOnlyCollection<string>? optionalNames = null,
+        int? darlingSchemaVersion = null)
     {
         var optionalManifest = new Manifest
         {
@@ -250,7 +257,7 @@ public sealed class ExportRunner
             FromUtc = options.FromUtc,
             ToUtc = options.ToUtc,
             ExporterVersion = ExporterVersion.Current,
-            DarlingSchemaVersion = null,
+            DarlingSchemaVersion = darlingSchemaVersion,
             Tables = runResult.Entries,
             SkippedOptional = runResult.Skipped.Count > 0 ? runResult.Skipped : null,
             FailedOptional = runResult.Failed.Count > 0 ? runResult.Failed : null,
@@ -267,10 +274,29 @@ public sealed class ExportRunner
             await RunUpload.UploadRunAsync(uploader, settings.Layout, options, optionalManifest, optionalManifestPath, output, ct).ConfigureAwait(false);
         }
 
-        if (runResult.PgTextKeys is { Count: > 0 } pgTextKeys)
+        var hasPgTextKeys = runResult.PgTextKeys is { Count: > 0 };
+        var hasDailySnapshots = runResult.DailySnapshots is { Count: > 0 };
+        var hasPlanKeys = runResult.QuerySnapshotPlanKeys is { Count: > 0 } || runResult.QuerySnapshotFeatureDigests is { Count: > 0 };
+        if (!hasPgTextKeys && !hasDailySnapshots && !hasPlanKeys)
         {
-            using var stateStore = StateStore.Open(options.StateDir);
-            stateStore.RecordPgTextKeys(options.Store, pgTextKeys);
+            return;
+        }
+
+        using var stateStore = StateStore.Open(options.StateDir);
+        if (hasPgTextKeys)
+        {
+            stateStore.RecordPgTextKeys(options.Store, runResult.PgTextKeys!);
+        }
+
+        if (hasPlanKeys)
+        {
+            stateStore.RecordExportedKeys(
+                options.Store, runResult.QuerySnapshotPlanKeys ?? [], [], runResult.QuerySnapshotFeatureDigests ?? []);
+        }
+
+        foreach (var (table, day) in runResult.DailySnapshots ?? [])
+        {
+            stateStore.RecordDailySnapshot(options.Store, table, day);
         }
     }
 

@@ -65,6 +65,10 @@ public static class OptionalTableRunner
         var failed = new List<FailedOptionalTable>();
         var entries = new List<ManifestTableEntry>();
         var pgTextKeys = new List<(string? ServerName, long QueryId)>();
+        // State that says "this was sent": recorded by the caller only after the files reach their destination.
+        var dailySnapshots = new List<(string Table, DateTime Day)>();
+        var querySnapshotPlanKeys = new List<(string? ServerName, string QueryPlanHash)>();
+        var querySnapshotFeatureDigests = new List<(string PlanDigest, int FeatureVersion)>();
 
         // Registry order, not request order. This also satisfies ordering rule for pg_statement_text: it is registered
         // after pg_statement_stats in OptionalTables.All, whatever order the caller named them in --also.
@@ -155,7 +159,10 @@ public static class OptionalTableRunner
                         continue;
                     }
 
-                    dailyState?.RecordDailySnapshot(options.Store, table.Name, day);
+                    if (dailyState is not null)
+                    {
+                        dailySnapshots.Add((table.Name, day));
+                    }
 
                     foreach (var part in result.Parts)
                     {
@@ -259,6 +266,8 @@ public static class OptionalTableRunner
                 if (table.Name == "query_snapshots")
                 {
                     var qsResult = await QuerySnapshotsExporter.ExportAsync(connectionStringBuilder, options, columns.Select(c => c.Name).ToList(), ct).ConfigureAwait(false);
+                    querySnapshotPlanKeys.AddRange(qsResult.NewPlanKeys ?? []);
+                    querySnapshotFeatureDigests.AddRange(qsResult.NewFeatureDigests ?? []);
 
                     entries.Add(BuildQuerySnapshotsEntry(
                         table, "query_snapshots", qsResult.FactOutputPath, qsResult.FactRowCount, part: null,
@@ -309,7 +318,10 @@ public static class OptionalTableRunner
                     continue;
                 }
 
-                snapshotState?.RecordDailySnapshot(options.Store, table.Name, day);
+                if (snapshotState is not null)
+                {
+                    dailySnapshots.Add((table.Name, day));
+                }
 
                 if (table.Name == "pg_statement_stats")
                 {
@@ -347,7 +359,12 @@ public static class OptionalTableRunner
         }
 
         var deniedCount = skipped.Count(s => s.Reason == "denied");
-        return new OptionalRunResult(entries, skipped, failed, deniedCount, pgTextKeys);
+        return new OptionalRunResult(entries, skipped, failed, deniedCount, pgTextKeys)
+        {
+            DailySnapshots = dailySnapshots,
+            QuerySnapshotPlanKeys = querySnapshotPlanKeys,
+            QuerySnapshotFeatureDigests = querySnapshotFeatureDigests,
+        };
     }
 
     /// <summary>
@@ -890,4 +907,14 @@ public sealed record OptionalRunResult(
     List<SkippedOptionalTable> Skipped,
     List<FailedOptionalTable> Failed,
     int DeniedCount = 0,
-    List<(string? ServerName, long QueryId)>? PgTextKeys = null);
+    List<(string? ServerName, long QueryId)>? PgTextKeys = null)
+{
+    /// <summary>The (table, UTC day) daily snapshots this run produced; recorded after the manifest is published.</summary>
+    public List<(string Table, DateTime Day)>? DailySnapshots { get; init; }
+
+    /// <summary>The `query_snapshots` plan keys written this run; recorded after the manifest is published.</summary>
+    public List<(string? ServerName, string QueryPlanHash)>? QuerySnapshotPlanKeys { get; init; }
+
+    /// <summary>The `query_snapshots` plan digests whose features were written this run; recorded after the manifest is published.</summary>
+    public List<(string PlanDigest, int FeatureVersion)>? QuerySnapshotFeatureDigests { get; init; }
+}
