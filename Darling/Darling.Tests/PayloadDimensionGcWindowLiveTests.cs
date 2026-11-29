@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// bottom of the stamp index), and rows with no stamp. The shipped drain must also probe the primary key fewer times than
 /// it deletes rows, read from the transaction's own index statistics, never from a timing.
 /// </summary>
+/* #1776 own-store: every fact mints its own scratch databases through ScratchPostgres and touches nothing on the shared one. */
 public sealed class PayloadDimensionGcWindowLiveTests
 {
     private const string Skip =
@@ -124,9 +125,13 @@ public sealed class PayloadDimensionGcWindowLiveTests
             await ExecuteAsync(connection, $"ANALYZE {PayloadDimensionSeen.TableName(dimTable)}", ct);
         }
 
+        /* The count is the difference of two reads inside one transaction: the view also holds the counts of earlier
+           transactions the backend has not reported yet (the seed's foreign key checks probe the same key), and nothing is
+           reported while a transaction is open. */
         await using var transaction = await shipped.BeginTransactionAsync(ct);
+        var keyScansBefore = await KeyScansAsync(shipped, transaction, dimTable, ct);
         var shippedBatches = await DrainAsync(shipped, transaction, dimTable, cutoff, (cap, hasCursor) => PayloadDimensions.CursoredDeleteSql(dimTable, cap, hasCursor), ct);
-        var keyProbes = await KeyScansAsync(shipped, transaction, dimTable, ct);
+        var keyProbes = await KeyScansAsync(shipped, transaction, dimTable, ct) - keyScansBefore;
         await transaction.CommitAsync(ct);
         var referenceBatches = await DrainAsync(reference, null, dimTable, cutoff, (cap, hasCursor) => ProbeOnlySql(dimTable, cap, hasCursor), ct);
 
@@ -202,7 +207,7 @@ public sealed class PayloadDimensionGcWindowLiveTests
         }
     }
 
-    /// <summary>How many index scans the transaction has started on the dimension table, whose one index is its primary key.</summary>
+    /// <summary>How many index scans the backend has started on the dimension table and not yet reported. Its one index is its primary key.</summary>
     private static async Task<long> KeyScansAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string dimTable, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
