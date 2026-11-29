@@ -139,6 +139,244 @@ public sealed class AggregateRecompressDrainLiveTests
         }
     }
 
+    /* ---------------- candidate read and busy chunks (#10007) ---------------- */
+
+    /// <summary>
+    /// The candidate read leaves out what the drain must not rewrite: a chunk past the reach, a chunk retention drops within the margin, and an
+    /// aggregate with no compression policy job. Both jobs are found by the aggregate's VIEW name, because that is where
+    /// <c>timescaledb_information.jobs</c> lists them, so a retention policy on the aggregate clamps the reach and a removed compression
+    /// policy leaves the aggregate out and names it. The expected set comes from the chunk catalog's own range_end, so the facts do not
+    /// depend on the chunk interval the store picked.
+    /// </summary>
+    [Fact]
+    public async Task TheCandidateRead_LeavesOutAChunkPastTheReach_AChunkRetentionIsAboutToDrop_AndAnAggregateWithNoCompressionPolicy()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var all = await ChunksEndingAfterAsync(connection, View, 3650, ct);
+            Assert.True(all.Count >= 2, "the seed has to fill more than one chunk");
+            Assert.Equal(1L, await ScalarAsync(connection,
+                $"SELECT count(*) FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_schema = 'collect' AND hypertable_name = '{View}'", ct));
+
+            /* A chunk outside the reach: 30 days leaves the seed from 50 days ago out and keeps the one from 20 days ago. */
+            var inReach = await ChunksEndingAfterAsync(connection, View, 30, ct);
+            Assert.NotEmpty(inReach);
+            Assert.True(inReach.Count < all.Count, "the 50-day-old seed has to fall outside a 30-day reach");
+            var outsideReach = await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, 30, ct);
+            Assert.Equal(inReach.OrderBy(c => c, StringComparer.Ordinal), outsideReach.Candidates.Select(c => c.Chunk).OrderBy(c => c, StringComparer.Ordinal));
+
+            /* A retention policy of 40 days on the aggregate leaves the reach at 40 less the 7-day margin, so the 90-day reach reads like 33 days.
+               Without the job found by the view name the clamp never applies and the 50-day chunk stays a candidate. */
+            await ExecAsync(connection, $"SELECT add_retention_policy('collect.{View}', drop_after => INTERVAL '40 days')", ct);
+            var clamped = await ChunksEndingAfterAsync(connection, View, TimescaleSupport.AggregateRecompressReachDays, ct, retentionDays: 40 - TimescaleSupport.AggregateRecompressRetentionMarginDays);
+            Assert.True(clamped.Count < all.Count);
+            var withRetention = await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct);
+            Assert.Equal(clamped.OrderBy(c => c, StringComparer.Ordinal), withRetention.Candidates.Select(c => c.Chunk).OrderBy(c => c, StringComparer.Ordinal));
+
+            /* A retention policy so short that every chunk is inside the margin leaves the aggregate with no candidate. */
+            await ExecAsync(connection, $"SELECT remove_retention_policy('collect.{View}')", ct);
+            await ExecAsync(connection, $"SELECT add_retention_policy('collect.{View}', drop_after => INTERVAL '5 days')", ct);
+            Assert.Empty((await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates);
+            await ExecAsync(connection, $"SELECT remove_retention_policy('collect.{View}')", ct);
+
+            /* No compression policy job: left out, and named. */
+            await ExecAsync(connection, $"SELECT remove_compression_policy('collect.{View}')", ct);
+            var noPolicy = await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct);
+            Assert.Empty(noPolicy.Candidates);
+            Assert.Equal(new[] { View }, noPolicy.LeftOutNoCompressionPolicy);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A chunk another connection holds (ACCESS SHARE in an open transaction, a reader) is skipped at the probe: the drain waits the 3 s lock
+    /// timeout, runs no decompress, and the chunk is untouched with its heap the size it was. The third lost rewrite ends it: one Warning,
+    /// and a fourth run does not even probe it. The chunks nobody holds are recompressed on the first run.
+    /// </summary>
+    [Fact]
+    public async Task ABusyAggregateChunk_IsSkippedAtTheProbe_WithNoDecompress_AndGivenUpAfterThreeLostRewrites()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var before = await ChunkSettingsAsync(connection, View, ct);
+            var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
+            var heapBefore = await ScalarAsync(connection, $"SELECT pg_total_relation_size('{held}'::regclass)", ct);
+            await using var reader = new NpgsqlConnection(scratch.ConnectionString);
+            await reader.OpenAsync(ct);
+            await ExecAsync(reader, "BEGIN", ct);
+            await ExecAsync(reader, $"LOCK TABLE {held} IN ACCESS SHARE MODE", ct);
+
+            var logger = new CapturingTestLogger();
+            var drain = NewDrain(scratch.ConnectionString, logger, statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, lockTimeoutOverride: null);
+            var first = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(before.Count - 1, first.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, first.End);
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("(decompress)", StringComparison.Ordinal));
+            Assert.Single(logger.Lines, line => line.Contains("(probe)", StringComparison.Ordinal) && line.Contains("not changed this pass", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            Assert.Equal(heapBefore, await ScalarAsync(connection, $"SELECT pg_total_relation_size('{held}'::regclass)", ct));
+            var afterFirst = await ChunkSettingsAsync(connection, View, ct);
+            Assert.Equal(before.Single(c => c.Chunk == held).Settings, afterFirst.Single(c => c.Chunk == held).Settings);
+            Assert.Equal(0, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
+
+            await drain.RunAggregatesDetailedAsync(ct);
+            await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Single(logger.Lines, line => line.StartsWith("Warning:", StringComparison.Ordinal) && line.Contains("lost its rewrite to a busy lock 3 times", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            Assert.DoesNotContain(logger.Lines, line => line.Contains("(decompress)", StringComparison.Ordinal));
+
+            var linesBefore = logger.Lines.Count;
+            var fourth = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, fourth.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, fourth.End);
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains("(probe)", StringComparison.Ordinal));
+
+            await ExecAsync(reader, "ROLLBACK", ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// An aggregate chunk whose decompress waits behind a held lock until its statement cap (2 s here, 30 minutes in production) is given up
+    /// for the life of the process: the other chunks are recompressed, the capped one is untouched, and a second run does not try it.
+    /// </summary>
+    [Fact]
+    public async Task AnAggregateChunkWhoseDecompressTimesOut_IsLeftAlone_AndNotTriedAgain()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the #10007 recompress pins (each mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (await PrepareOldOrderAsync(connection, scratch.ConnectionString, ct) is null)
+            {
+                Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
+            }
+
+            var before = await ChunkSettingsAsync(connection, View, ct);
+            var held = (await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(connection, null, TimescaleSupport.AggregateRecompressReachDays, ct)).Candidates[0].Chunk;
+            await using var reader = new NpgsqlConnection(scratch.ConnectionString);
+            await reader.OpenAsync(ct);
+            await ExecAsync(reader, "BEGIN", ct);
+            await ExecAsync(reader, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
+
+            var logger = new CapturingTestLogger();
+            var drain = NewDrain(scratch.ConnectionString, logger, statementTimeoutSeconds: 2, lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+            var first = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(before.Count - 1, first.Done);
+            Assert.Single(logger.Lines, line => line.Contains("could not be decompressed within 2 s", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
+            Assert.Equal(before.Single(c => c.Chunk == held).Settings, (await ChunkSettingsAsync(connection, View, ct)).Single(c => c.Chunk == held).Settings);
+
+            var linesBefore = logger.Lines.Count;
+            var second = await drain.RunAggregatesDetailedAsync(ct);
+            Assert.Equal(0, second.Done);
+            Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, second.End);
+            Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains("(decompress)", StringComparison.Ordinal));
+
+            await ExecAsync(reader, "ROLLBACK", ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static PerfmonRegroupDrain NewDrain(string connectionString, CapturingTestLogger logger, int statementTimeoutSeconds, string? lockTimeoutOverride)
+        => new(
+            async token =>
+            {
+                var drainConnection = new NpgsqlConnection(connectionString);
+                await drainConnection.OpenAsync(token);
+                return drainConnection;
+            },
+            logger, TimescaleSupport.PerfmonRegroupReachDays, TimeSpan.Zero, (_, _) => Task.CompletedTask,
+            statementTimeoutSeconds, null, null, lockTimeoutOverride);
+
+    /// <summary>Builds the plan cache daily in the old order with two seeds (20 and 50 days back), then moves it to the hash order with an applied row, as V324
+    /// does. Null when TimescaleDB is not there. Returns the materialization relation.</summary>
+    private static async Task<string?> PrepareOldOrderAsync(NpgsqlConnection connection, string connectionString, CancellationToken ct)
+    {
+        await PgMigrations.MigrateAsync(connection, ct);
+        if (!await LiveTimescaleProbe.TryEnableAsync(connectionString, ct))
+        {
+            return null;
+        }
+
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
+        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await ExecAsync(connection, AlterSql(View, "bucket DESC"), ct);
+        var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, View, ct);
+        Assert.NotNull(materialization);
+        var relation = $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
+        var seed = await SeedSqlAsync(connection, materialization.Value.Schema, materialization.Value.Name, relation, ct);
+        await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-20), ct);
+        await ExecSeedAsync(connection, seed, LiveClock.Now().Date.AddDays(-50), ct);
+        await CompressAllAsync(connection, relation, ct);
+        await ExecAsync(connection, AlterSql(View, PlanCacheDailyCompressionOrder.OrderBy), ct);
+        await ExecAsync(connection,
+            $"INSERT INTO collect.aggregate_compression_order_history (changed_at, view_name, compress_orderby, outcome) VALUES (now() AT TIME ZONE 'UTC', '{View}', '{PlanCacheDailyCompressionOrder.OrderBy}', 'applied')", ct);
+        return relation;
+    }
+
+    /* The compressed chunks of a view whose range_end is inside the last <days> days, less retentionDays when given (the clamp, computed here from the catalog's own clock). */
+    private static async Task<List<string>> ChunksEndingAfterAsync(NpgsqlConnection connection, string view, int days, CancellationToken ct, int? retentionDays = null)
+    {
+        var rows = new List<string>();
+        await using var command = new NpgsqlCommand(@"
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name)
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = ca.materialization_hypertable_schema AND c.hypertable_name = ca.materialization_hypertable_name
+WHERE ca.view_schema = 'collect' AND ca.view_name = $1 AND c.is_compressed
+AND   c.range_end > $2::timestamptz - make_interval(days => least($3::int, coalesce($4::int, $3::int)))
+ORDER BY 1", connection);
+        command.Parameters.AddWithValue(view);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+        command.Parameters.AddWithValue(days);
+        command.Parameters.AddWithValue(retentionDays ?? (object)DBNull.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
     /// <summary>Every arm of the gate closes it, and a TimescaleDB with the views and the history, or one whose version is unknown, leaves it open.</summary>
     [Fact]
     public void TheGateNamesWhyTheRecompressCannotRun_OrIsOpen()

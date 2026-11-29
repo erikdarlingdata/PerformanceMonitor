@@ -41,8 +41,9 @@ internal readonly record struct PerfmonRegroupRunResult(int Done, PerfmonRegroup
 /// <summary>
 /// (#10007) The same loop also recompresses the chunks of an aggregate whose compression order was changed (V279, V294, V324, an
 /// <c>applied</c> row in <c>collect.aggregate_compression_order_history</c>) that were compressed before the change and so keep their old
-/// order, in the hypertable's current settings, within <see cref="TimescaleSupport.AggregateRecompressReachDays"/> (less one day under the
-/// aggregate's retention). It runs after the perfmon job on the same connection, with its own gate, candidate read and warn-once flags
+/// order, in the hypertable's current settings, within <see cref="TimescaleSupport.AggregateRecompressReachDays"/> (less
+/// <see cref="TimescaleSupport.AggregateRecompressRetentionMarginDays"/> days under the aggregate's retention), and only for an aggregate that has a compression
+/// policy job (a chunk left uncompressed by a failed compress half is that policy's to compress). It runs after the perfmon job on the same connection, with its own gate, candidate read and warn-once flags
 /// (a private <c>Job</c>), and the same pause, busy-lock handling and failure limit; the text below describes the perfmon job and holds for it.
 ///
 /// The background loop that re-groups the perfmon_stats chunks compressed by <c>server_id</c> alone (#5574), one chunk at
@@ -99,6 +100,8 @@ public sealed class PerfmonRegroupDrain
     private readonly object _gate = new();
     private readonly HashSet<string> _regrouped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _gaveUp = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _lostRewrites = new(StringComparer.Ordinal);
+    private string _activeLabel;
     private Task? _running;
 
     /// <param name="openConnection">Opens a store connection; the drain owns and disposes what it gets, one per run.</param>
@@ -124,6 +127,7 @@ public sealed class PerfmonRegroupDrain
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null)
     {
         _lockTimeoutOverride = lockTimeoutOverride;
+        _activeLabel = "perfmon_stats";
         _perfmonJob = new Job(
             "perfmon_stats", TimescaleSupport.PerfmonStatsSegmentBy,
             EffectiveReachDaysAsync, readCandidates ?? TimescaleSupport.ReadPerfmonRegroupCandidatesAsync);
@@ -183,8 +187,8 @@ public sealed class PerfmonRegroupDrain
         catch (Exception ex)
         {
             _logger?.LogWarning(
-                "TimescaleDB: the perfmon_stats re-group stopped on an error and starts again at the next hourly check (#5574): {Message}",
-                ex.Message);
+                "TimescaleDB: the {Label} re-group stopped on an error and starts again at the next hourly check (#5574, #10007): {Message}",
+                _activeLabel, ex.Message);
         }
     }
 
@@ -198,14 +202,14 @@ public sealed class PerfmonRegroupDrain
     internal async Task<PerfmonRegroupRunResult> RunDetailedAsync(CancellationToken cancellationToken)
     {
         await using var connection = await _openConnection(cancellationToken);
-        return await RunJobAsync(connection, _perfmonJob, cancellationToken);
+        return (await RunJobAsync(connection, _perfmonJob, TimeSpan.Zero, cancellationToken)).Result;
     }
 
     /// <summary>The aggregate recompress job alone (#10007), on its own connection, so a test can tell its end from the perfmon job's.</summary>
     internal async Task<PerfmonRegroupRunResult> RunAggregatesDetailedAsync(CancellationToken cancellationToken)
     {
         await using var connection = await _openConnection(cancellationToken);
-        return await RunJobAsync(connection, _aggregateJob, cancellationToken);
+        return (await RunJobAsync(connection, _aggregateJob, TimeSpan.Zero, cancellationToken)).Result;
     }
 
     /// <summary>What the hourly start runs (#10007): the perfmon job, then the aggregate job on the same connection. Three failed
@@ -213,18 +217,24 @@ public sealed class PerfmonRegroupDrain
     internal async Task<int> RunAllAsync(CancellationToken cancellationToken)
     {
         await using var connection = await _openConnection(cancellationToken);
-        var perfmon = await RunJobAsync(connection, _perfmonJob, cancellationToken);
-        if (perfmon.End == PerfmonRegroupRunEnd.FailureLimit)
+        var perfmon = await RunJobAsync(connection, _perfmonJob, TimeSpan.Zero, cancellationToken);
+        if (perfmon.Result.End == PerfmonRegroupRunEnd.FailureLimit)
         {
-            return perfmon.Done;
+            _logger?.LogInformation(
+                "TimescaleDB: the {Label} re-group stopped on {Limit} failed chunks in a row, so the {Aggregate} recompress does not run this time; the next hourly check tries both again (#10007)",
+                _perfmonJob.Label, TimescaleSupport.PerfmonRegroupFailureLimit, _aggregateJob.Label);
+            return perfmon.Result.Done;
         }
 
-        var aggregates = await RunJobAsync(connection, _aggregateJob, cancellationToken);
-        return perfmon.Done + aggregates.Done;
+        /* The pause the last perfmon chunk owes is carried to the first aggregate chunk: the store was just as busy as after any other chunk. */
+        var aggregates = await RunJobAsync(connection, _aggregateJob, perfmon.OwedPause, cancellationToken);
+        return perfmon.Result.Done + aggregates.Result.Done;
     }
 
-    private async Task<PerfmonRegroupRunResult> RunJobAsync(NpgsqlConnection connection, Job job, CancellationToken cancellationToken)
+    private async Task<(PerfmonRegroupRunResult Result, TimeSpan OwedPause)> RunJobAsync(
+        NpgsqlConnection connection, Job job, TimeSpan owedPause, CancellationToken cancellationToken)
     {
+        _activeLabel = job.Label;
         var reach = await job.ResolveReachAsync(connection, cancellationToken);
         var skipped = new HashSet<string>(StringComparer.Ordinal);
         var run = Stopwatch.StartNew();
@@ -232,12 +242,12 @@ public sealed class PerfmonRegroupDrain
         var failuresInARow = 0;
         var left = 0;
         var end = PerfmonRegroupRunEnd.NothingLeft;
-        var owedPause = TimeSpan.Zero;
         var started = false;
 
         while (true)
         {
             var read = await job.ReadCandidates(connection, _logger, reach, cancellationToken);
+            LogLeftOutAggregates(job, read);
             var next = Next(job, read, skipped, out end, out left);
             if (next is null)
             {
@@ -287,8 +297,19 @@ public sealed class PerfmonRegroupDrain
                     if (outcome.Elapsed >= _lostWorkThreshold)
                     {
                         _logger?.LogInformation(
-                            "TimescaleDB: the lock on {Label} chunk {Chunk} was lost after {ElapsedMs} ms of decompress work, which rolled back; the chunk is tried again at the next hourly check and the drain waits as long as the lost work took (#5574)",
+                            "TimescaleDB: the lock on {Label} chunk {Chunk} was lost after {ElapsedMs} ms (the probe's wait, or a decompress that rolled back at its final lock); the chunk is tried again at the next hourly check and the drain waits as long as that took (#5574, #10007)",
                             job.Label, chunk, (long)outcome.Elapsed.TotalMilliseconds);
+                    }
+
+                    /* #10007: a chunk a reader holds at every hourly start cost a decompress each time (its heap grew with each rolled-back
+                       one). The probe makes the loss cheap, and the count ends it: the third lost rewrite is the last one this process tries. */
+                    _lostRewrites.TryGetValue(chunk, out var lost);
+                    _lostRewrites[chunk] = ++lost;
+                    if (lost >= TimescaleSupport.PerfmonRegroupLostRewriteLimit && _gaveUp.Add(chunk))
+                    {
+                        _logger?.LogWarning(
+                            "TimescaleDB: {Label} chunk {Chunk} lost its rewrite to a busy lock {Lost} times, so it is not tried again until the service restarts; a session that holds the chunk for hours keeps its rows in the old order (#10007)",
+                            job.Label, chunk, lost);
                     }
 
                     break;
@@ -364,7 +385,26 @@ public sealed class PerfmonRegroupDrain
             _logger?.LogDebug("TimescaleDB: the {Label} re-group did not run: the gate is closed (the reason is in the line above) (#5574)", job.Label);
         }
 
-        return new PerfmonRegroupRunResult(done, end);
+        return (new PerfmonRegroupRunResult(done, end), owedPause);
+    }
+
+    /// <summary>An aggregate left out of the drain because it has no compression policy job gets one Information line per process (#10007).</summary>
+    private void LogLeftOutAggregates(Job job, TimescaleSupport.PerfmonRegroupRead read)
+    {
+        if (read.LeftOutNoCompressionPolicy is not { Count: > 0 } views)
+        {
+            return;
+        }
+
+        foreach (var view in views)
+        {
+            if (job.LoggedNoPolicy.Add(view))
+            {
+                _logger?.LogInformation(
+                    "TimescaleDB: aggregate {View} has chunks in an older compression order but no compression policy job, so they are not recompressed: a chunk the drain decompressed and could not compress again would stay uncompressed for good (#10007)",
+                    view);
+            }
+        }
     }
 
     /// <summary>The reach this run uses: the configured days, or one day less than the perfmon retention when that is
@@ -467,5 +507,7 @@ public sealed class PerfmonRegroupDrain
         public bool WarnedReadFailure { get; set; }
 
         public bool WarnedRepeatCandidate { get; set; }
+
+        public HashSet<string> LoggedNoPolicy { get; } = new(StringComparer.Ordinal);
     }
 }

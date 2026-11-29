@@ -15548,6 +15548,11 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// hourly check starts it again.</summary>
     internal const int PerfmonRegroupFailureLimit = 3;
 
+    /// <summary>Rewrites of one chunk a busy lock may cost before the drain stops trying it for the life of the process (#10007): the probe that
+    /// found a reader on the chunk, or a decompress that rolled back at its final lock, each count. A held chunk would otherwise be tried at every
+    /// hourly start.</summary>
+    internal const int PerfmonRegroupLostRewriteLimit = 3;
+
     /// <summary>
     /// How many times the compress half of one chunk's re-group is tried (#5574). By then the decompress has committed, so
     /// the chunk is uncompressed and a busy lock is worth a short retry; after the last try the chunk is left for the
@@ -15687,7 +15692,8 @@ ORDER BY c.range_start DESC";
 
     /// <summary>One candidates read: its status, the chunks (empty unless <see cref="PerfmonRegroupReadStatus.Candidates"/>),
     /// and the reason or error text for the other two.</summary>
-    internal readonly record struct PerfmonRegroupRead(PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail);
+    internal readonly record struct PerfmonRegroupRead(
+        PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail, IReadOnlyList<string>? LeftOutNoCompressionPolicy = null);
 
     /// <summary>The configured fleet retention of the perfmon collector in days, or <c>null</c> when it could not be read
     /// (#5574). The drain clamps its reach to it.</summary>
@@ -15815,6 +15821,38 @@ ORDER BY c.range_start DESC";
 
         var chunk = candidate.Chunk;
         var clock = Stopwatch.StartNew();
+
+        /* #10007: the probe. The decompress takes ACCESS EXCLUSIVE at its END, and a reader that holds the chunk then rolls the whole
+           decompress back (minutes of work, and a heap that grows with each try). A short transaction that takes the same lock first, behind
+           the same lock timeout, finds that reader for the price of the wait. The lock is released at the commit, never held through the
+           work (#5574 measured 54 s of read waits that way). A test that passes a lock timeout is aiming the statement cap at a held chunk,
+           so it skips the probe, which would end the wait at the lock timeout. */
+        if (lockTimeoutOverride is null)
+        {
+            var probed = await TryRunBoundedDdlAsync(
+                connection,
+                async transaction =>
+                {
+                    /* The chunk's name came out of the catalog already quoted by format('%I.%I'), so it is safe to splice. */
+                    using var probe = new NpgsqlCommand($"LOCK TABLE {chunk} IN ACCESS EXCLUSIVE MODE", connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                    await probe.ExecuteNonQueryAsync(cancellationToken);
+                },
+                logger, $"re-grouping {candidate.Table} chunk {chunk} (probe)", cancellationToken,
+                recordBusyStreak: false, distinguishTimeoutAndMissing: true);
+            if (probed != BoundedDdlOutcome.Applied)
+            {
+                return new PerfmonRegroupChunkOutcome(
+                    probed switch
+                    {
+                        BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
+                        BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
+                        BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "probe", cancellationToken, candidate.Table),
+                        _ => PerfmonRegroupChunkResult.Failed,
+                    },
+                    0, clock.Elapsed);
+            }
+        }
+
         var decompressed = await TryRunBoundedDdlAsync(
             connection,
             async transaction =>
@@ -15955,7 +15993,7 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                     /* Not a busy lock (an error, the cap, a relation error on a chunk that still exists): the line above says
                        why, and the chunk is the compression policy's. */
                     logger?.LogInformation(
-                        "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574)",
+                        "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574, #10007: the drain only touches a table that has that policy)",
                         table, chunk, compressed, wanted);
                     return PerfmonRegroupChunkResult.LeftUncompressed;
                 }
@@ -15985,10 +16023,14 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// <summary>
     /// How many days back the aggregate recompress reaches (#10007): the rollup trend reads' reach
     /// (<c>WebReadReach.RollupTrendHours</c>, 90 days), so a daily chunk older than the oldest window any read asks for is left as it is.
-    /// An aggregate with a retention policy reaches one day less than its <c>drop_after</c> when that is shorter (a chunk retention is
-    /// about to drop is not worth a rewrite, the rule <see cref="PerfmonRegroupReachDays"/> gives).
+    /// An aggregate with a retention policy reaches <see cref="AggregateRecompressRetentionMarginDays"/> less than its <c>drop_after</c> when that is shorter.
     /// </summary>
     public const int AggregateRecompressReachDays = 90;
+
+    /// <summary>A chunk that retention drops within this many days is not rewritten (#10007): a rewrite takes minutes to hours per chunk, the drain
+    /// reaches the chunks newest first, and a busy lock can skip a chunk for several hourly starts, so a chunk a week from its drop is not worth the
+    /// disk work.</summary>
+    public const int AggregateRecompressRetentionMarginDays = 7;
 
     /// <summary>The version, whether the aggregate order history, the per-chunk settings view and the per-hypertable settings view
     /// exist, in one round trip. <c>to_regclass</c> answers NULL rather than raising on a store without them.</summary>
@@ -16001,11 +16043,18 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// <summary>
     /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
     /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
-    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days. Each chunk's OWN settings are read, as
+    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days, $2 the clock (a <c>timestamptz</c> bind), $3 the
+    /// retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each chunk's OWN settings are read, as
     /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
     /// it. The catalog is the whole record: a chunk recompressed in the hypertable's settings equals them and is no candidate. A compressed
-    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and one day
-    /// less than the aggregate's retention policy (a hypertable with no policy has only $1).
+    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and the aggregate's
+    /// retention <c>drop_after</c> less $3 days (a hypertable with no policy has only $1).
+    ///
+    /// <para><b>Both job lookups are by the aggregate's VIEW name</b> (<c>j.hypertable_schema = 'collect' AND j.hypertable_name = m.view_name</c>), because
+    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view, never under its materialization hypertable (trap #3610;
+    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a compression policy job: a
+    /// chunk the drain decompresses and then cannot compress again is left uncompressed for that policy, so an aggregate without one (a frozen
+    /// daily, whose policy V324 removes once it is drained) is left out by the reader, which names it once.</para>
     /// </summary>
     private const string AggregateRecompressCandidatesSql = @"
 WITH applied AS (
@@ -16025,7 +16074,12 @@ mat AS (
 SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
        m.view_name,
        CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
-       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)')
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)'),
+       EXISTS (SELECT 1
+               FROM timescaledb_information.jobs AS cj
+               WHERE cj.proc_name = 'policy_compression'
+               AND   cj.hypertable_schema = 'collect'
+               AND   cj.hypertable_name::text = m.view_name::text)
 FROM mat AS m
 JOIN timescaledb_information.hypertable_compression_settings AS hs
   ON hs.hypertable = m.relid
@@ -16037,12 +16091,12 @@ LEFT JOIN LATERAL (
     SELECT (j.config->>'drop_after')::interval AS drop_after
     FROM timescaledb_information.jobs AS j
     WHERE j.proc_name = 'policy_retention'
-    AND   j.hypertable_schema = m.mat_schema
-    AND   j.hypertable_name = m.mat_name
+    AND   j.hypertable_schema = 'collect'
+    AND   j.hypertable_name::text = m.view_name::text
     LIMIT 1
 ) AS r ON true
 WHERE c.is_compressed
-AND   c.range_end > now() - LEAST(make_interval(days => $1), r.drop_after - INTERVAL '1 day')
+AND   c.range_end > $2::timestamptz - LEAST(make_interval(days => $1), r.drop_after - make_interval(days => $3))
 AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
 ORDER BY c.range_start DESC";
 
@@ -16089,6 +16143,7 @@ ORDER BY c.range_start DESC";
         }
 
         var candidates = new List<PerfmonRegroupCandidate>();
+        var noPolicy = new List<string>();
         try
         {
             Version? version;
@@ -16123,9 +16178,23 @@ ORDER BY c.range_start DESC";
 
             using var find = new NpgsqlCommand(AggregateRecompressCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             find.Parameters.AddWithValue(reachDays);
+            find.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+            find.Parameters.AddWithValue(AggregateRecompressRetentionMarginDays);
             await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
             while (await chunks.ReadAsync(cancellationToken))
             {
+                if (!chunks.GetBoolean(4))
+                {
+                    /* #10007: no compression policy, so a chunk this drain could not compress again would stay uncompressed for good. */
+                    var view = chunks.GetString(1);
+                    if (!noPolicy.Contains(view))
+                    {
+                        noPolicy.Add(view);
+                    }
+
+                    continue;
+                }
+
                 candidates.Add(new PerfmonRegroupCandidate(
                     chunks.GetString(0), chunks.IsDBNull(2) ? null : chunks.GetString(2), chunks.GetString(1), chunks.IsDBNull(3) ? null : chunks.GetString(3)));
             }
@@ -16136,7 +16205,7 @@ ORDER BY c.range_start DESC";
             return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
         }
 
-        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null, noPolicy);
     }
 
     /* ---------------- compression-job self-heal (#1581) ---------------- */
