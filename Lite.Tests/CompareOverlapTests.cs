@@ -235,7 +235,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         using var pairReadHeld = new ManualResetEventSlim();
         using var open = new ManualResetEventSlim();
         var holds = 0;
-        collector.InPlanRegressionComparePairHoldForTests = () =>
+        collector.ComparePairReadInFlightForTests = () =>
         {
             if (Interlocked.Increment(ref holds) != 1) return;
             pairReadHeld.Set();
@@ -254,9 +254,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var compare = Task.Run(() => CompareAsync(service), token);
         try
         {
-            /* Both windows reach their last collector while the pair read is held inside its first statement. */
+            /* Both windows reach their last collector while the pair read is held before its first statement, holding no store lock. */
             await Task.WhenAll(lastOfBaseline.Task, lastOfComparison.Task).WaitAsync(HangGuard, token);
-            Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never reached its statement");
+            Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never started");
             Assert.False(compare.IsCompleted);
             Assert.DoesNotContain(finished, f => f.Name == PlanRegressionCollector);
             Assert.Contains((true, CollectorAfterPlanRegression), finished);

@@ -51,6 +51,13 @@ public partial class DuckDbFactCollector
     internal Action? SecondWindowWaitsForFirstPlanCheckForTests { get; set; }
 
     /// <summary>
+    /// A test seam: runs in a compare's two-window cost read once it has resolved both windows, before its first statement and with no store lock
+    /// held, so a test can keep the read in flight while the windows' other collectors run. The store lock is one for the whole process, so a read
+    /// held inside it would hold every other reader in the process behind any writer that arrives meanwhile. Null in production.
+    /// </summary>
+    internal Action? ComparePairReadInFlightForTests { get; set; }
+
+    /// <summary>
     /// Both windows' facts of one compare, read at the same time, with the two-window cost read beside them when
     /// <paramref name="pairCostReads"/> is set. Each list is the list <see cref="CollectFactsAsync"/> returns for that window. Every
     /// step runs to its end before this returns or throws, and a call that throws throws what the steps run in order would have:
