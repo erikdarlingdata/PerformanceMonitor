@@ -16044,6 +16044,7 @@ LEFT JOIN LATERAL (
 WHERE c.is_compressed
 AND   c.range_end > now() - LEAST(make_interval(days => $1), r.drop_after - INTERVAL '1 day')
 AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+AND   false
 ORDER BY c.range_start DESC";
 
     /// <summary>
