@@ -238,6 +238,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         collector.ComparePairReadInFlightForTests = () =>
         {
             if (Interlocked.Increment(ref holds) != 1) return;
+            /* A writer gets in while the read is held, as one from a parallel test class can (#10066). Under a store read lock this throws. */
+            using (_duckDb.AcquireWriteLock(HangGuard)) { }
             pairReadHeld.Set();
             if (!open.Wait(HangGuard)) throw new TimeoutException("the test never opened the pair read");
         };
