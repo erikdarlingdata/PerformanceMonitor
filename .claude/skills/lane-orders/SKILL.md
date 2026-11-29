@@ -77,6 +77,16 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 
 1. Read the issue and every comment. "Ruled" comments win over the body.
 2. Confirm the diagnosis on your rig before building (EXPLAIN (ANALYZE, BUFFERS) after seeding). If it's wrong, say so.
+   - **A slow read starts with one timing command, before any theory (#10023).** Write one command that drives the
+     slow read on your rig against seeded data and fails when it runs over the issue's bar (for example the 5 second
+     MCP bar). It runs in seconds, gives the same answer every run, and needs nobody watching. Run it before you read
+     code for a cause, and put the command and its output in the PR body. If the rig can't make the read slow, seed
+     more data. If it still can't, say so in the PR body with what you tried, and name what the field re-time must
+     measure. Don't guess at a cause instead.
+   - After the fix the same command passes, and it still fails on the old code.
+   - Anything else that drags (a test, a build, a rig step) is a bug too. Find out why before you run it again, and
+     say what you found in the PR body.
+   - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license).
 3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
 4. **Lite parity is mandatory** wherever the same read or pattern exists in Lite.
 5. A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
