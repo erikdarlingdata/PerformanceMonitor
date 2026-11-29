@@ -461,10 +461,9 @@ public static class OptionalTables
         },
         new("object_usage_runs", Collect, "first_time", OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Blocked,
             "Blocked(LATER): updated in place, last_time is set after the row is written, so a window on first_time would export a run before it ends. " +
-            "It has no collection_time and no server_name, and its only index is the primary key (server_id, database_name, object_id, index_id, first_time), which does not lead with the time column.")
+            "It has no collection_time and carries server_id with no server_name (ResolveServerName is not set while it is blocked), and its only index is the primary key (server_id, database_name, object_id, index_id, first_time), which does not lead with the time column.")
         {
             MinDarlingSchemaVersion = 299,
-            ResolveServerName = true,
         },
         new("query_snapshots", Collect, CollectionTime, OptionalTableKind.Window, [], Group7b, OptionalTableStatus.Candidate,
             "Column policy drops query_plan and live_query_plan from the fact row, on purpose: plan XML reaches the export through plan_shape, plan_features, plan_warnings and plan_missing_indexes, not inline. " +
