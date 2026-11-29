@@ -23,6 +23,10 @@ public sealed class QuerySnapshotsSharedPlanTests : IClassFixture<GenericRawTabl
         if (_pg.Builder is null) { return; }
         var r = _pg.Psql(
             "CREATE SCHEMA IF NOT EXISTS collect;" +
+            // The chunk guard reads the TimescaleDB catalog view, which a plain PostgreSQL lacks: an empty stand-in.
+            "CREATE SCHEMA timescaledb_information;" +
+            "CREATE VIEW timescaledb_information.chunks AS SELECT NULL::text AS chunk_name, NULL::boolean AS is_compressed, " +
+            "NULL::text AS hypertable_schema, NULL::text AS hypertable_name, NULL::timestamp AS range_start, NULL::timestamp AS range_end WHERE false;" +
             "CREATE TABLE IF NOT EXISTS collect.query_snapshots (server_name text, collection_time timestamp, session_id int, query_plan text, live_query_plan text);" +
             $"INSERT INTO collect.query_snapshots VALUES ('srv1', '2026-10-22 11:30:00', 7, '{Plan}', NULL);");
         Assert.True(r.code == 0, r.output);
