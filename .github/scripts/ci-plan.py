@@ -130,10 +130,16 @@ TRAIN_BRANCH_PREFIX = "train/"
 # = 16.5 minutes a leg and 10 runners stay free for PRs.
 # A fixed 4 legs put a push's Darling.Tests alone at 1266 to 1452 s a leg, and every dev push run (40034434899,
 # 40031691584, 40020225933, 40015830041) timed out the 25-minute test step (#6656).
-MINUTES_PER_LEG = 8.5
+# #10053: pull request run 46294053431 was 4 legs of 7.7 weighted minutes behind a 7.4 minute build: 20 minutes, with the legs
+# ending at 8.7, 10.5, 9.6 and 12.1 minutes. The wait after the build is the slowest leg, so a pull request is cut for 5 test
+# minutes a leg, which makes the same run 7 legs and about 5 + 1.3 minutes a leg when balanced. The tables were also 8 days stale
+# (about 6 percent of the classes had no weight, and one 237 s class was cut as if it were the mean), so they are refreshed from three
+# full runs: the full suite is now about 182 weighted minutes. A dev push takes at most 12 legs: 182 / 12 + 1.3 = 16.5 minutes a leg
+# when balanced, where 10 legs ran 14 to 21 minutes (run 46279229045, 36 minutes in all). 28 runners stay free for pull requests.
+MINUTES_PER_LEG = 5.0
 MAX_LEGS = 16
 DEV_PUSH_MIN_LEGS = 6
-DEV_PUSH_MAX_LEGS = 10
+DEV_PUSH_MAX_LEGS = 12
 # The GitHub pull request files API returns at most 3000 files; a list that long may have been cut short.
 FILES_API_CAP = 3000
 
