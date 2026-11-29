@@ -180,6 +180,7 @@ if ($Mode -eq 'StartTargets') {
         Add-Content -Path "$targetData\postgresql.conf" -Value "full_page_writes = off"
         & "$targetBin\pg_ctl.exe" -D $targetData -l $targetLog -w start
         if ($LASTEXITCODE -ne 0) { if (Test-Path $targetLog) { Get-Content $targetLog -Tail 50 }; throw "pg_ctl start failed for the PostgreSQL $m target ($LASTEXITCODE)" }
+        & "$PSScriptRoot\wait-pg-ready.ps1" -Bin $bin -Port $port -LogFile $targetLog
         & "$targetBin\createdb.exe" -h 127.0.0.1 -p $port -U darling darling
         if ($LASTEXITCODE -ne 0) { throw "createdb failed for the PostgreSQL $m target ($LASTEXITCODE)" }
 
@@ -231,6 +232,7 @@ Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "log_line_prefix = '%m [%p] %c '"
 & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
 if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+& "$PSScriptRoot\wait-pg-ready.ps1" -Bin $bin -Port $storePort -LogFile $logFile
 & "$bin\createdb.exe" -h 127.0.0.1 -p $storePort -U darling darling
 if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 
@@ -279,6 +281,7 @@ function Start-LogFormatCluster($clusterDataDir, $logFile, $port, $extraConfLine
     foreach ($line in $extraConfLines) { Add-Content -Path "$clusterDataDir\postgresql.conf" -Value $line }
     & "$bin\pg_ctl.exe" -D $clusterDataDir -l $logFile -w start
     if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed for port $port ($LASTEXITCODE)" }
+    & "$PSScriptRoot\wait-pg-ready.ps1" -Bin $bin -Port $port -LogFile $logFile
     & "$bin\createdb.exe" -h 127.0.0.1 -p $port -U darling darling
     if ($LASTEXITCODE -ne 0) { throw "createdb failed for port $port ($LASTEXITCODE)" }
 }
