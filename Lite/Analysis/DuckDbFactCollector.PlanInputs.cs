@@ -305,10 +305,33 @@ public partial class DuckDbFactCollector
             return new PairJudgement(PlanInputOutcome.KeepUnverified, PlanUnverifiedCause.Skipped);
         }
 
-        var latest = await FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken);
-        if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+        /* #9994: the pair's two fetches run at the same time, so a pair waits for the slower of its plans and not for both in
+           turn. Each fetch takes its turn from the allowance or the budget as it starts, the latest plan first, under the
+           same per-fetch and total limits. A latest fetch that has already ended when it returns (a refused turn, or a source
+           that answers at once) leaves the best fetch to start after it, and not at all when it brought no plan. */
+        using var bestNotNeeded = new CancellationTokenSource();
+        var latestFetch = FetchPlanForInputsAsync(context, budget, databaseName, latestPlanId, overallToken, default);
+        PlanFetch latest;
+        PlanFetch best;
+        if (latestFetch.IsCompleted || FetchesPlanPairsInTurnForTests)
+        {
+            latest = await latestFetch;
+            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
 
-        var best = await FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken);
+            best = await FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken, default);
+        }
+        else
+        {
+            var bestFetch = FetchPlanForInputsAsync(context, budget, databaseName, bestPlanId, overallToken, bestNotNeeded.Token);
+            var latestWatched = CancelWhenNoPlanAsync(latestFetch, bestNotNeeded);
+            await SettleAsync(latestWatched, bestFetch);
+            /* Awaited latest first, so the pass's own cancellation leaves from the fetch it left from in turn. */
+            latest = await latestWatched;
+            if (latest.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(latest));
+
+            best = await bestFetch;
+        }
+
         if (best.Xml is null) return new PairJudgement(PlanInputOutcome.KeepUnverified, FetchCause(best));
 
         try
@@ -341,6 +364,28 @@ public partial class DuckDbFactCollector
         }
     }
 
+    /// <summary>A test seam: true fetches a pair's best plan after its latest plan has ended, the reference a test compares the two fetches run together against (#9994). False in production.</summary>
+    internal bool FetchesPlanPairsInTurnForTests { get; set; }
+
+    /// <summary>
+    /// The latest plan's fetch, and when it brings no plan (or throws) the best plan's fetch is told to stop: the pair is
+    /// unverified without it, and the candidate does not wait for a plan nothing reads.
+    /// </summary>
+    private static async Task<PlanFetch> CancelWhenNoPlanAsync(Task<PlanFetch> latestFetch, CancellationTokenSource bestNotNeeded)
+    {
+        try
+        {
+            var latest = await latestFetch;
+            if (latest.Xml is null) bestNotNeeded.Cancel();
+            return latest;
+        }
+        catch
+        {
+            bestNotNeeded.Cancel();
+            throw;
+        }
+    }
+
     /// <summary>A fetch that returned no plan: unreached when it never started (the budget or the pass's time was spent), failed otherwise.</summary>
     private static PlanUnverifiedCause FetchCause(PlanFetch fetch) =>
         fetch.Tried ? PlanUnverifiedCause.FetchFailed : PlanUnverifiedCause.Unreached;
@@ -357,7 +402,7 @@ public partial class DuckDbFactCollector
     /// </summary>
     private async Task<PlanFetch> FetchPlanForInputsAsync(
         AnalysisContext context, PlanFetchBudget budget,
-        string databaseName, long planId, CancellationToken overallToken)
+        string databaseName, long planId, CancellationToken overallToken, CancellationToken notNeeded)
     {
         var fetchLimit = PlanInputFetchTimeout;
         var allowance = context.InteractiveRead ? context.InteractiveFetches : null;
@@ -368,18 +413,21 @@ public partial class DuckDbFactCollector
             if (allowance is null || !allowance.TryTake(out var remaining)) return new PlanFetch(null, Tried: false);
             if (remaining < fetchLimit) fetchLimit = remaining;
         }
-        else if (budget.Left <= 0)
+
+        /* #9994: a pair's two fetches run at the same time, so every write to the pass's counts is under the budget's lock. */
+        lock (budget)
         {
-            return new PlanFetch(null, Tried: false);
-        }
-        else
-        {
-            budget.Left--;
+            if (!context.InteractiveRead)
+            {
+                if (budget.Left <= 0) return new PlanFetch(null, Tried: false);
+                budget.Left--;
+            }
+
+            budget.Fetches++;
         }
 
-        budget.Fetches++;
-
-        using var one = CancellationTokenSource.CreateLinkedTokenSource(overallToken);
+        /* notNeeded ends a best plan's fetch whose latest plan brought nothing (#9994). */
+        using var one = CancellationTokenSource.CreateLinkedTokenSource(overallToken, notNeeded);
         one.CancelAfter(fetchLimit);
 
         /* #9195: each fetch's time and how it ended goes to the Debug log with the plan's size in characters, never its text. */
@@ -395,16 +443,20 @@ public partial class DuckDbFactCollector
             if (string.IsNullOrWhiteSpace(xml))
             {
                 result = "none";
-                budget.NoPlan++;
+                lock (budget) budget.NoPlan++;
                 _planInputCache.Skip(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, planId));
                 return new PlanFetch(null, Tried: true);
             }
 
             result = "plan";
             chars = xml.Length;
-            budget.PlansRead++;
-            budget.SlowestPlanTicks = Math.Max(budget.SlowestPlanTicks, Stopwatch.GetTimestamp() - started);
-            budget.LargestPlanChars = Math.Max(budget.LargestPlanChars, chars);
+            lock (budget)
+            {
+                budget.PlansRead++;
+                budget.SlowestPlanTicks = Math.Max(budget.SlowestPlanTicks, Stopwatch.GetTimestamp() - started);
+                budget.LargestPlanChars = Math.Max(budget.LargestPlanChars, chars);
+            }
+
             return new PlanFetch(xml, Tried: true);
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken))
@@ -412,10 +464,16 @@ public partial class DuckDbFactCollector
             /* One fetch's own timeout is an OperationCanceledException with the pass's token unfired: expected, so unverified
                and not logged as a fault. Anything else is a fault in the plan source. */
             var skipPlan = true;
-            if (ex is OperationCanceledException)
+            if (ex is OperationCanceledException && notNeeded.IsCancellationRequested)
+            {
+                /* #9994: stopped because the pair's latest plan brought nothing. That says nothing of this plan: no skip entry. */
+                result = "not needed";
+                skipPlan = false;
+            }
+            else if (ex is OperationCanceledException)
             {
                 result = "timeout";
-                budget.Timeouts++;
+                lock (budget) budget.Timeouts++;
 
                 /* #9195: the pass's fetch time running out is the pass's limit, not this plan's: no skip entry. */
                 skipPlan = !overallToken.IsCancellationRequested;
@@ -426,12 +484,15 @@ public partial class DuckDbFactCollector
             else
             {
                 result = "fault";
-                budget.Faults++;
-                if (!budget.FaultReported)
+                bool firstFault;
+                lock (budget)
                 {
+                    budget.Faults++;
+                    firstFault = !budget.FaultReported;
                     budget.FaultReported = true;
-                    ReportCollectionFailure(ex, context, nameof(CollectPlanRegressionFactsAsync), record: false);
                 }
+
+                if (firstFault) ReportCollectionFailure(ex, context, nameof(CollectPlanRegressionFactsAsync), record: false);
             }
 
             if (skipPlan) _planInputCache.Skip(new PlanInputOutcomeCache.PlanKey(context.ServerId, databaseName, planId));
@@ -440,7 +501,7 @@ public partial class DuckDbFactCollector
         finally
         {
             var elapsedTicks = Stopwatch.GetTimestamp() - started;
-            budget.FetchTicks += elapsedTicks;
+            lock (budget) budget.FetchTicks += elapsedTicks;
             allowance?.RecordFetchTime(Stopwatch.GetElapsedTime(0, elapsedTicks));
             AppLogger.Debug("DuckDbFactCollector", string.Create(CultureInfo.InvariantCulture,
                 $"Plan input fetch {result} in {(long)Stopwatch.GetElapsedTime(0, elapsedTicks).TotalMilliseconds} ms ({chars} characters) for plan {planId} in {databaseName} on {context.ServerName} (server {context.ServerId})"));
