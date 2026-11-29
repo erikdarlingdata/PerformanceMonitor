@@ -36,22 +36,6 @@ public partial class DuckDbFactCollector
     /// <summary>A row's test for window 1 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairSecondWindowSql = "last_execution_time >= $6 AND collection_time <= $7";
 
-    /// <summary>The newest row of an interval, its fields riding in the struct (#9195). The pair statement takes it once per window.</summary>
-    private const string NewestIntervalRowSql = @"max(
-            {
-                'collection_time': collection_time,
-                'execution_rank': COALESCE(execution_count, -1),
-                'collection_id': collection_id,
-                'query_plan_hash': query_plan_hash,
-                'execution_count': execution_count,
-                'avg_cpu_time_us': avg_cpu_time_us,
-                'avg_duration_us': avg_duration_us,
-                'avg_rowcount': avg_rowcount,
-                'last_execution_time': last_execution_time,
-                'is_forced_plan': is_forced_plan,
-                'force_failure_count': force_failure_count
-            })";
-
     /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
     /// needs and nothing else, so the two cannot drift apart: the per-window tests in the first two steps and <c>win</c> in every key after.
@@ -68,7 +52,7 @@ public partial class DuckDbFactCollector
 WITH multi_plan AS
 (
     SELECT database_name, query_id, replica_role
-    FROM v_query_store_stats
+    FROM /*QSS*/v_query_store_stats
     WHERE server_id = $1
     AND   execution_type_desc = 'Regular'
     AND   last_execution_time >= $2
@@ -131,11 +115,11 @@ deduped AS
             query_id,
             plan_id,
             replica_role,
-            " + NewestIntervalRowSql + (pair
+            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ")" + (pair
             ? " FILTER (WHERE " + PairFirstWindowSql + @") AS w,
-            " + NewestIntervalRowSql + " FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
+            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ") FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
             : " AS w") + @"
-        FROM v_query_store_stats AS q
+        FROM /*QSS*/v_query_store_stats AS q
         SEMI JOIN multi_plan AS m
             ON  m.database_name = q.database_name
             AND m.query_id = q.query_id
@@ -378,7 +362,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal static async Task<List<RankedPlanRegression>> ReadRankedPlanRegressionCandidatesAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, string sql, IReadOnlyList<string>? databases,
-        PlanRegressionCostWindow? window = null)
+        PlanRegressionCostWindow? window = null, QueryStoreReducedSource? source = null)
     {
         var scan = window ?? PlanRegressionCostWindow.Exact(context);
         var candidates = new List<RankedPlanRegression>();
@@ -390,6 +374,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         /* #5558: Query Store on a secondary copy is the primary's content, and rows from the days this node was
            primary stay in the window, so the read skips those databases. */
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
+        if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
@@ -431,7 +416,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
-        PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second)
+        PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second,
+        QueryStoreReducedSource? source = null)
     {
         var rows = new List<WindowedPlanRegression>();
         using var cmd = connection.CreateCommand();
@@ -444,6 +430,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
@@ -532,10 +519,22 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <paramref name="betweenReads"/> is a test seam, run with the lock let go before each read after the first. The plan is taken once, before
     /// the first hold: a store reset between two holds moves the archive generation, and the plan then reads the views, which hold every row.
     /// </summary>
-    internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
+    internal static Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases = null,
-        TimeSpan? holdTarget = null, PlanRegressionCostWindow? window = null)
+        TimeSpan? holdTarget = null, PlanRegressionCostWindow? window = null) =>
+        ReadPlanRegressionByDatabaseAsync(duckDb, context, plan, (connection, databases, _) => readOne(connection, databases),
+            betweenReads, onlyDatabases, holdTarget, window, reducedWindows: null);
+
+    /// <summary>
+    /// The same read, and when <paramref name="reducedWindows"/> is set (#9994) each hold's statements read a
+    /// <see cref="QueryStoreReducedSource"/> built for those windows, in one read transaction per hold, instead of every raw row.
+    /// The database list is built for <paramref name="window"/>, and each batch's statement for the windows the statement filters on.
+    /// </summary>
+    internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
+        DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
+        Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
+        TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows)
     {
         var time = default(PlanRegressionStatementTime);
         List<PlanRegressionDatabase> databases;
@@ -548,7 +547,17 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             await connection.OpenAsync(context.CancellationToken);
 
             var statementFrom = Stopwatch.GetTimestamp();
-            databases = await ReadPlanRegressionDatabasesAsync(connection, context, plan, window);
+            if (reducedWindows is null)
+            {
+                databases = await ReadPlanRegressionDatabasesAsync(connection, context, plan, window);
+            }
+            else
+            {
+                var scan = window ?? PlanRegressionCostWindow.Exact(context);
+                databases = await QueryStoreReducedSource.RunAsync(
+                    connection, duckDb, plan, context.ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
+                    source => ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source), context.CancellationToken);
+            }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
         }
@@ -589,7 +598,11 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             await connection.OpenAsync(context.CancellationToken);
 
             var statementFrom = Stopwatch.GetTimestamp();
-            rows.AddRange(await readOne(connection, readBatches ? batch : null));
+            var batchDatabases = readBatches ? batch : null;
+            rows.AddRange(reducedWindows is null
+                ? await readOne(connection, batchDatabases, null)
+                : await QueryStoreReducedSource.RunAsync(
+                    connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne(connection, batchDatabases, source), context.CancellationToken));
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             var held = Stopwatch.GetElapsedTime(heldFrom);
             if (held > time.Held) time.Held = held;
@@ -675,8 +688,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             (ranked, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, context, plan,
-                (connection, databases) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan),
-                AfterPlanRegressionDatabaseReadForTests, holdTarget: PlanRegressionHoldTargetForTests, window: scan);
+                (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
+                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, scan,
+                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)]);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
         else
@@ -726,8 +740,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, first, plan,
-                (connection, databases) => ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan),
-                AfterPlanRegressionDatabaseReadForTests, holdTarget: PlanRegressionHoldTargetForTests, window: both);
+                (connection, databases, source) => ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source),
+                AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, both,
+                [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)]);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
@@ -788,24 +803,27 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// read under its own short hold of the store's read lock.
     /// </summary>
     internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null)
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
+        QueryStoreReducedSource? source = null)
     {
         var scan = window ?? PlanRegressionCostWindow.Exact(context);
         var databases = new List<PlanRegressionDatabase>();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = plan.Apply(@"
+        cmd.CommandText = @"
 SELECT database_name, count(*)
-FROM v_query_store_stats
+FROM /*QSS*/v_query_store_stats
 WHERE server_id = $1
 AND   execution_type_desc = 'Regular'
 AND   last_execution_time >= $2
 AND   collection_time <= $3
 AND   database_name IS NOT NULL
 GROUP BY database_name
-ORDER BY database_name");
+ORDER BY database_name";
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanEnd });
+        if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+        cmd.CommandText = plan.Apply(cmd.CommandText);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-databases", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {

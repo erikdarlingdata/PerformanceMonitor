@@ -505,6 +505,8 @@ public class CollectionBackgroundService : BackgroundService
     [
         new HousekeepingLoop("maintenance",
         [
+            /* #9994 part 2: first, so the newest-row table is fresh before archival moves rows out of the hot table. */
+            new HousekeepingStep("query_store_interval_newest", token => RunQueryStoreIntervalNewestIfDueAsync(token)),
             new HousekeepingStep("archival", token => RunArchivalIfDueAsync(token)),
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
@@ -870,6 +872,38 @@ public class CollectionBackgroundService : BackgroundService
             _archiveService.History?.Record(new StoreHousekeepingEvent(
                 DateTime.UtcNow, sizeDue ? StoreHousekeepingHistory.KindSizeReset : StoreHousekeepingHistory.KindArchive,
                 StoreHousekeepingHistory.OutcomeFailed, Message: ex.Message));
+        }
+    }
+
+    private DateTime _lastQueryStoreIntervalNewestTime = DateTime.MinValue;
+
+    /// <summary>
+    /// #9994 part 2: folds the Query Store rows committed since the last refresh into the newest-row table every
+    /// <see cref="QueryStoreIntervalNewest.RefreshInterval"/>. A write lock busy for the whole budget skips the tick without a stamp, so the
+    /// next tick retries. A failure is logged and the next tick retries too: a reader of a longer pending tail is slower, never wrong.
+    /// </summary>
+    private async Task RunQueryStoreIntervalNewestIfDueAsync(CancellationToken stoppingToken)
+    {
+        if (_duckDb == null || !HousekeepingIsDue(_lastQueryStoreIntervalNewestTime, QueryStoreIntervalNewest.RefreshInterval, DateTime.UtcNow))
+        {
+            return;
+        }
+
+        try
+        {
+            var outcome = await QueryStoreIntervalNewest.RefreshAsync(_duckDb, LocalDataService.WriteLockBudget, _logger, stoppingToken);
+            if (outcome != QueryStoreIntervalNewest.RefreshOutcome.Skipped)
+            {
+                _lastQueryStoreIntervalNewestTime = DateTime.UtcNow;
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Query Store newest-row refresh failed; the next tick retries");
         }
     }
 

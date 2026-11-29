@@ -39,6 +39,7 @@ public sealed class PlanRegressionBatchTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
     }
 
     public void Dispose()

@@ -49,6 +49,7 @@ public sealed class PlanRegressionCompareOneScanTests : IDisposable
         Directory.CreateDirectory(configDir);
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
 
         /* Windows auth, so AddServer never touches the credential store. The id is the one the MCP tool resolves the name to. */
         _serverManager = new ServerManager(configDir);

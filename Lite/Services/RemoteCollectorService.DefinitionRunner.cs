@@ -1722,6 +1722,14 @@ public partial class RemoteCollectorService
 
         try
         {
+            /* #9994 part 2: this write never reaches TextDimensionWriter.Publish, so its Query Store rows skip the pending table the
+               newest-row refresh merges. Say so first: the store is not ready until a rebuild reads them from the hot table, and a refresh
+               waits for the digest columns before it rebuilds. Marked before the write so a crash between the two cannot leave rows missing. */
+            if (string.Equals(definition.TargetTable, "query_store_stats", StringComparison.Ordinal))
+            {
+                PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReadyIfReady(duckConnection);
+            }
+
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
                 AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);
