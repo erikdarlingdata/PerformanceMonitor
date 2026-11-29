@@ -119,7 +119,7 @@ def run(files, event="pull_request", base="dev", head="feature/x", labels=(), ca
 # --- the gate -------------------------------------------------------------------------------------------------
 check("gate: a PR without labels runs", run(["README.md"], labels=())["outcome"], "run")
 check("gate: an unrelated label runs", run(["README.md"], labels=("bug",))["outcome"], "run")
-check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "2")
+check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "3")
 check("gate: draft runs", run(["Darling/X.cs"])["outcome"], "run")
 check("gate: draft is run", run(["Darling/X.cs"])["run"], "true")
 check("gate: train label", run(["Darling/X.cs"], labels=("merge-train",))["outcome"], "train-blocked")
@@ -141,7 +141,7 @@ check("darling: areas", r["areas"], "darling")
 check("darling: scopes", (r["darling_scope"], r["lite_scope"]), ("full", "reads"))
 check("darling: build", r["build"], "true")
 check("darling: minutes (4 darling + the 10 min Lite reads class)", r["test_minutes"], "14.0")
-check("darling: legs", (r["legs"], r["legs_json"]), ("2", "[1,2]"))
+check("darling: legs", (r["legs"], r["legs_json"]), ("3", "[1,2,3]"))
 
 r = run(["Lite/Services/X.cs"])
 check("lite: areas", r["areas"], "lite")
