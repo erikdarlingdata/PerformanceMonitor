@@ -304,8 +304,18 @@ public partial class MainWindow : Window
             /* #1681: log the FIRING. Connection alerts bypass both the shared engine and its logging funnel
                (they fire from the connect edge, not the sweep), so without this they were invisible in the
                log while their resolution toast was not. */
-            AppLogger.Warn("Alerts", AlertFiringLog.Fired(
-                serverName, metricName, "Critical", currentValue, isMuted));
+            /* #10047: "Server Restored" is a recovery, so it is logged at Information as RESOLVED, with the
+               detail text ("Connection restored") as its message. "Server Unreachable" stays a Warning. */
+            var firing = PerformanceMonitor.Alerting.AlertFiringLine.For(
+                serverName, metricName, "Critical", currentValue, isMuted, recoveryMessage: detailText);
+            if (firing.IsRecovery)
+            {
+                AppLogger.Info("Alerts", firing.Line);
+            }
+            else
+            {
+                AppLogger.Warn("Alerts", firing.Line);
+            }
 
             /* #3430: the effective delivery mode, so this alert obeys the same per-metric repeat ceiling
                every alert the deliverer carries obeys. A network blip that drops several monitored servers
