@@ -39,9 +39,10 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
     private const string QueryHash = "0xQ10008";
     private const int BucketMinutes = 60;
 
-    /* The window's two days: D2 is compressed, D1 is not. Whole UTC days, so the one-day chunks split exactly at D1, and
-       two to three days back whatever the time of day, inside the raw tier's four. */
-    private static readonly DateTime D1 = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-1), DateTimeKind.Unspecified);
+    /* The window's two days: D2 is compressed, D1 is not. Whole days of the live clock (LiveClock.Now, #5608), so the
+       one-day chunks split exactly at D1 whatever the hour the test runs, two to three days back, inside the raw tier's four. */
+    private static readonly DateTime Now = LiveClock.Now();
+    private static readonly DateTime D1 = DateTime.SpecifyKind(Now.Date.AddDays(-1), DateTimeKind.Unspecified);
     private static readonly DateTime D2 = D1.AddDays(-1);
     private static readonly DateTime WindowStart = D2.AddHours(5).AddMinutes(30);
     private static readonly DateTime WindowEnd = D1.AddHours(6);
@@ -64,7 +65,7 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
             var oracle = await DarlingTrendReader.ReadQueryHistoryAsync(
                 postgres, DarlingTrendReader.QueryHistorySql, ServerId, Db, QueryHash, WindowStart, WindowEnd, BucketMinutes, null, bitmapPlan: false, ct);
             var history = await DarlingTrendReader.GetQueryHistoryAsync(
-                postgres, ServerId, Db, QueryHash, WindowStart, WindowEnd, bucketMinutes: BucketMinutes, cancellationToken: ct);
+                postgres, ServerId, Db, QueryHash, WindowStart, WindowEnd, nowUtc: Now, bucketMinutes: BucketMinutes, cancellationToken: ct);
 
             /* The oracle is the seed's own answer, so a read that lost a row on either side is caught here and not only
                as a difference between the two. */
@@ -97,7 +98,7 @@ public sealed class QueryTrendRawBitmapPlanLiveTests
             Assert.Equal("raw", history.Source);
             var (effectiveStart, truncated, olderThanTier) = DurationTrendRouting.DescribeCoverage(
                 oracle[0].FirstCollectionTime, WindowStart,
-                DurationTrendRouting.TierFloorUtc(RetentionTier.Raw, true, DateTime.UtcNow));
+                DurationTrendRouting.TierFloorUtc(RetentionTier.Raw, true, Now));
             Assert.Equal(effectiveStart, history.EffectiveStartUtc);
             Assert.Equal(truncated, history.Truncated);
             Assert.Equal(olderThanTier, history.StartOlderThanTier);
