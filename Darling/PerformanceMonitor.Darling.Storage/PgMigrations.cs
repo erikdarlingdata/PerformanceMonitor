@@ -4162,6 +4162,10 @@ END $$;";
            store whose parents the service creates after the ladder, gets nothing here, and the ensure sweep creates them after their parents. No rows move.
            The refresh policy fills them. An older build never reads them, and its ensure sweep leaves them with the policy and retention this build gave them. */
         new Migration(IntervalHourlySampleCounts.Version, "interval-hourly-sample-counts", IntervalHourlySampleCounts.MigrationSql),
+        /* V324 (#10007): the plan cache daily rollups' compression order becomes query_hash then bucket, as V294 did for the corrected daily Query Store rollup, so one
+           query's days sit together in a compressed batch and the fleet summary's mid arm skips the batches of other hashes. A catalog-only ALTER per daily: compressed
+           chunks keep their order, new ones take the new one. An older build ignores the order and the sentinel index. */
+        new Migration(PlanCacheDailyCompressionOrder.Version, "plan-cache-daily-compress-orderby", PlanCacheDailyCompressionOrder.MigrationSql(MigrationCommandTimeoutSeconds - 20)),
     };
 
     /// <summary>
