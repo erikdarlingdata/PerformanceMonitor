@@ -15812,7 +15812,8 @@ ORDER BY c.range_start DESC";
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
         NpgsqlConnection connection, ILogger? logger, PerfmonRegroupCandidate candidate, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        Func<string, Task>? afterDecompress = null, TimeSpan? compressRetryDelay = null)
     {
         if (connection is null)
         {
@@ -15877,6 +15878,12 @@ ORDER BY c.range_start DESC";
                 0, clock.Elapsed);
         }
 
+        if (afterDecompress is not null)
+        {
+            /* The test seam (#10007): runs with the decompress committed and the compress half still to come. */
+            await afterDecompress(chunk);
+        }
+
         long rows = -1;
         try
         {
@@ -15889,7 +15896,7 @@ ORDER BY c.range_start DESC";
             logger?.LogDebug("TimescaleDB: could not count the rows of {Table} chunk {Chunk} before compressing it again: {Message}", candidate.Table, chunk, ex.Message);
         }
 
-        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride, candidate.Table, candidate.Wanted);
+        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, compressRetryDelay ?? PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride, candidate.Table, candidate.Wanted);
         if (compressResult == PerfmonRegroupChunkResult.Regrouped)
         {
             logger?.LogInformation(
@@ -16052,7 +16059,7 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     ///
     /// <para><b>Both job lookups are by the aggregate's VIEW name</b> (<c>j.hypertable_schema = 'collect' AND j.hypertable_name = m.view_name</c>), because
     /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view, never under its materialization hypertable (trap #3610;
-    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a compression policy job: a
+    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a SCHEDULED compression policy job (a paused one, <c>scheduled = false</c>, compresses nothing until someone arms it again, so it counts as none): a
     /// chunk the drain decompresses and then cannot compress again is left uncompressed for that policy, so an aggregate without one (a frozen
     /// daily, whose policy V324 removes once it is drained) is left out by the reader, which names it once.</para>
     /// </summary>
@@ -16079,6 +16086,7 @@ SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
                FROM timescaledb_information.jobs AS cj
                WHERE cj.proc_name = 'policy_compression'
                AND   cj.hypertable_schema = 'collect'
+               AND   cj.scheduled
                AND   cj.hypertable_name::text = m.view_name::text)
 FROM mat AS m
 JOIN timescaledb_information.hypertable_compression_settings AS hs

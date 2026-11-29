@@ -100,6 +100,8 @@ public sealed class PerfmonRegroupDrain
     private readonly object _gate = new();
     private readonly HashSet<string> _regrouped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _gaveUp = new(StringComparer.Ordinal);
+    private readonly Func<string, Task>? _afterDecompress;
+    private readonly TimeSpan? _compressRetryDelay;
     private readonly Dictionary<string, int> _lostRewrites = new(StringComparer.Ordinal);
     private string _activeLabel;
     private Task? _running;
@@ -113,7 +115,8 @@ public sealed class PerfmonRegroupDrain
 
     /// <summary>The test seam: the reach, the pause floor, the wait itself (a test records the pauses it is asked for
     /// instead of sleeping them), the statement cap in seconds, and (#5667) a lock timeout other than the hourly pass's 3 s, for
-    /// a test that needs the statement cap to be the only timeout that can fire on a held chunk. Production passes none.</summary>
+    /// a test that needs the statement cap to be the only timeout that can fire on a held chunk, and (#10007) a hook that runs after a chunk's decompress committed
+    /// with the chunk's name, and a shorter wait between the compress tries, for a test that holds the chunk only through the compress half. Production passes none.</summary>
     internal PerfmonRegroupDrain(
         Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection,
         ILogger? logger,
@@ -124,8 +127,12 @@ public sealed class PerfmonRegroupDrain
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null,
         TimeSpan? lostWorkThreshold = null,
         string? lockTimeoutOverride = null,
-        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null)
+        Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null,
+        Func<string, Task>? afterDecompress = null,
+        TimeSpan? compressRetryDelay = null)
     {
+        _afterDecompress = afterDecompress;
+        _compressRetryDelay = compressRetryDelay;
         _lockTimeoutOverride = lockTimeoutOverride;
         _activeLabel = "perfmon_stats";
         _perfmonJob = new Job(
@@ -277,7 +284,7 @@ public sealed class PerfmonRegroupDrain
             }
 
             var chunk = next.Value.Chunk;
-            var outcome = await TimescaleSupport.RegroupPerfmonChunkAsync(connection, _logger, next.Value, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride);
+            var outcome = await TimescaleSupport.RegroupPerfmonChunkAsync(connection, _logger, next.Value, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, _afterDecompress, _compressRetryDelay);
 
             /* Every outcome waits as long as the work took: a lock lost at the end of a decompress threw a whole rewrite away,
                and the store was just as busy as after a good one. */
@@ -401,7 +408,7 @@ public sealed class PerfmonRegroupDrain
             if (job.LoggedNoPolicy.Add(view))
             {
                 _logger?.LogInformation(
-                    "TimescaleDB: aggregate {View} has chunks in an older compression order but no compression policy job, so they are not recompressed: a chunk the drain decompressed and could not compress again would stay uncompressed for good (#10007)",
+                    "TimescaleDB: aggregate {View} has chunks in an older compression order but no scheduled compression policy job (none, or a paused one), so they are not recompressed: a chunk the drain decompressed and could not compress again would stay uncompressed until someone arms a policy (#10007)",
                     view);
             }
         }
