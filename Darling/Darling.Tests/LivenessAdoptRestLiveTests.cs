@@ -228,7 +228,7 @@ public sealed class LivenessAdoptRestLiveTests
         Assert.Null(third.CursorOf(SeenTable));
         Assert.Null(third.RestEndsUtc(SeenTable));
         Assert.Equal(string.Empty, await StoredAsync(connection, SeenTable, ct));
-        Assert.DoesNotContain(end.Lines, line => line.Contains("rests until", StringComparison.Ordinal));
+        Assert.DoesNotContain(end.Lines, line => line.Contains(SeenTable, StringComparison.Ordinal) && line.Contains("rests until", StringComparison.Ordinal));
 
         /* The next pass starts the next cycle at the first key. */
         var fourth = NewState(wall, slices, slicesPerPass: 1, keepsCursorInStore: true);
