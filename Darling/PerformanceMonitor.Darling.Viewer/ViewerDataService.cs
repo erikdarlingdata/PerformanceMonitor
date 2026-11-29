@@ -1988,8 +1988,9 @@ SELECT
            nothing at V323, so the arm needs V322's marks (rungs apply in order, so a store that ran V323 has run V322). A fresh TimescaleDB store creates the
            children in the ensure sweep after the ladder, so it maps to V322 for the moments between its parents' creation and theirs. */
         /* V324 (#10007): the index on the compression order history the plan cache daily order rung adds, created on every store and never dropped. Index-existence
-           sentinel, newest-first, and the top rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion and shows no upgrade banner. */
-        if (hasPlanCacheDailyHashOrder)
+           sentinel, newest-first, and the top rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion and shows no upgrade banner. The arm
+           also needs V322's marks, as V323's does, so a store whose V322 index was put back by hand reads as V321 until the next start drops it again. */
+        if (hasPlanCacheDailyHashOrder && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return PlanCacheDailyCompressionOrder.Version;
         }

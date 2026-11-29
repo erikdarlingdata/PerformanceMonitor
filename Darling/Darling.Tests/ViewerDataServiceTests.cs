@@ -757,6 +757,12 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.Equal("hasPlanCacheDailyHashOrder", map.GetParameters()[^1].Name);
         Assert.Equal(323, (int)map.Invoke(null, allButV324)!);
 
+        /* #10007: the V324 arm also needs V322's marks, so a store with the V324 sentinel whose V322 index was put back by hand maps to 321. */
+        var v324WithoutV322 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v324WithoutV322[^3] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^3].Name);
+        Assert.Equal(321, (int)map.Invoke(null, v324WithoutV322)!);
+
         /* #9960: the V323 sentinel (the hourly sample-count children, or no parent rollup) is the one before the last, so a store that has every sentinel but that one
            is a V322 store and maps to 322, not 323. Each sentinel below shifts one place from the end. */
         var allButV323 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
