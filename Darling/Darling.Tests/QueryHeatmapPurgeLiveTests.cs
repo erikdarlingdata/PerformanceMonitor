@@ -85,8 +85,10 @@ public sealed class QueryHeatmapPurgeLiveTests
     /// <summary>
     /// A paced purge whose wall budget runs out the moment its raw <c>query_stats</c> delete lands (the clock reads spent once rows below the cutoff
     /// are gone) still leaves the Viewer's heatmap answering what raw holds. The hour ledger (kept ninety days) still counts the deleted hours, so an hour
-    /// whose cells outlive its raw rows reads as whole from the stored cells. The cell prune runs before the raw loop, so any pass that deletes the
-    /// raw rows has already pruned the cells. With the prune after the loop, the spent budget skips it and the stored cells are read.
+    /// whose cells outlive its raw rows would read as whole from the stored cells. The cell prune runs after the raw loop, so the spent budget skips it
+    /// and the cells stay. What keeps those hours on raw is MarkPurgedSql, which the purge runs outside the budget gate before the loop and again
+    /// right after the raw delete: it sets raw_rows to -1 on every built hour below the cutoff, so none of them reads as whole. This fact fails with
+    /// the mark turned off.
     /// </summary>
     [Fact]
     public Task APacedPurgeThatRunsOutOfBudgetAfterTheRawDelete_LeavesNoStoredCellsOverDeletedRawRows() => QueryHeatmapHourlyLiveTests.RunAsync(async (scratch, connection, dataSource, ct) =>
