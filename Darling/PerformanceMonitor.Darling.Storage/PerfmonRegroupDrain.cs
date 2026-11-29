@@ -436,7 +436,8 @@ public sealed class PerfmonRegroupDrain
     /// limit nor the lost-rewrite limit, which only a rewrite does. A chunk whose compression failed or ran into its cap is not tried again while the process lives.
     ///
     /// <para>It keeps the drain's pace: <paramref name="owedPause"/> (the pause the work before it earned) is waited before the first compress, and each compress that ran
-    /// owes the store <c>Max(elapsed, minimum pause)</c>, which is waited before the next one. A chunk that was busy or skipped owes nothing. Returns the pause still owed, which the
+    /// owes the store <c>Max(elapsed, minimum pause)</c>, which is waited before the next one. That covers a compress that failed or ran into the statement cap, which did
+    /// as much store work as one that finished. A chunk that was busy (the lock was never taken) or skipped owes nothing. Returns the pause still owed, which the
     /// caller waits before its next store statement (and not at all when nothing follows). A cancellation propagates.</para>
     /// </summary>
     private async Task<TimeSpan> CompressLeftUncompressedAsync(
@@ -469,6 +470,7 @@ public sealed class PerfmonRegroupDrain
             {
                 /* A compression that failed, or ran into its cap, is not repeated at every start: a whole compression costs minutes. The statement's own Warning has said why. */
                 _extraTryFailed.Add(item.Chunk);
+                owedPause = Max(clock.Elapsed, _minPause);
                 _logger?.LogInformation(
                     "TimescaleDB: {Table} chunk {Chunk} could not be compressed again, so the drain does not try it again until the service restarts and the compression policy compresses it at its next run (#10046)",
                     item.Table, item.Chunk);

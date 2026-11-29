@@ -718,8 +718,9 @@ public sealed class AggregateRecompressDrainLiveTests
 
     /// <summary>
     /// A chunk whose extra compress fails (the statement cap fires on a lock held through the sweep, with the lock timeout above the cap, so the
-    /// outcome is a failure and not a busy lock) is given up for this process (#10046): one Information line says so, the next start does not try the
-    /// chunk and logs nothing about it, and a drain started afresh (the service restarted) compresses it once the lock is gone.
+    /// outcome is a failure and not a busy lock) is given up for this process (#10046): one Information line says so, the failed compress owes the store a
+    /// pause (the next chunk's compress waits at least the minimum pause, which the recorded wait shows), the next start does not try the chunk and logs
+    /// nothing about it, and a drain started afresh (the service restarted) compresses it once the lock is gone.
     /// </summary>
     [Fact]
     public async Task AChunkWhoseExtraCompressFails_IsGivenUpWithOneLine_NotTriedAtTheNextStart_AndCompressedAfterARestart()
@@ -737,27 +738,39 @@ public sealed class AggregateRecompressDrainLiveTests
                 Assert.Skip("The recompress moves a continuous aggregate's chunks, which needs TimescaleDB.");
             }
 
-            /* Every chunk but one is compressed again in the hypertable's order, so the one left uncompressed is the only chunk the sweep tries. */
+            /* Every chunk is left uncompressed, and the one the sweep tries first (the newest) is the one held, so the others follow its failure. */
             var chunks = await DecompressAllAsync(connection, ct);
-            var held = chunks[0];
-            foreach (var chunk in chunks.Skip(1))
-            {
-                await ExecAsync(connection, $"SELECT compress_chunk('{chunk}')", ct);
-            }
-
+            Assert.True(chunks.Count >= 2, "a chunk has to follow the failed one");
+            var held = (await TimescaleSupport.ReadLeftUncompressedChunksAsync(connection, null, true, TimescaleSupport.AggregateRecompressReachDays, ct))[0].Chunk;
             await using var holder = new NpgsqlConnection(scratch.ConnectionString);
             await holder.OpenAsync(ct);
             await ExecAsync(holder, "BEGIN", ct);
             await ExecAsync(holder, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
             var logger = new CapturingTestLogger();
-            var drain = NewDrain(scratch.ConnectionString, logger, 2, PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+            var minPause = TimeSpan.FromSeconds(7);
+            var pauses = new List<(TimeSpan Pause, int Compressed, int GivenUp)>();
+            var drain = NewPacedDrain(
+                scratch.ConnectionString, logger, minPause,
+                (pause, _) =>
+                {
+                    pauses.Add((pause, CompressedAgainLines(logger), logger.Lines.Count(line => line.Contains("could not be compressed again", StringComparison.Ordinal))));
+                    return Task.CompletedTask;
+                },
+                statementTimeoutSeconds: 2, lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
 
             var first = await drain.RunAggregatesDetailedAsync(ct);
 
             Assert.Equal(0, first.Done);
             Assert.False(await IsCompressedAsync(connection, held, ct));
             Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains("could not be compressed again", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
-            Assert.Equal(0, CompressedAgainLines(logger));
+            Assert.Equal(chunks.Count - 1, CompressedAgainLines(logger));
+
+            /* The failed compress did store work up to the cap, so the compress after it waits at least the minimum pause: that is the first wait, asked
+               for after the failure was logged and before anything was compressed. A wait follows each later compress except the last. */
+            Assert.Equal(chunks.Count - 1, pauses.Count);
+            Assert.All(pauses, entry => Assert.True(entry.Pause >= minPause, $"pause {entry.Pause}"));
+            Assert.Equal(1, pauses[0].GivenUp);
+            Assert.Equal(0, pauses[0].Compressed);
 
             /* The lock is gone, and the next start of the same drain leaves the chunk alone without a word. */
             await ExecAsync(holder, "ROLLBACK", ct);
@@ -766,6 +779,7 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.Equal(0, second.Done);
             Assert.False(await IsCompressedAsync(connection, held, ct));
             Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.Contains(held, StringComparison.Ordinal));
+            Assert.Equal(chunks.Count - 1, pauses.Count);
 
             /* A drain started afresh has no memory of the failure and compresses the chunk. */
             var afresh = NewDrain(scratch.ConnectionString, logger, 2, PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
@@ -798,7 +812,8 @@ public sealed class AggregateRecompressDrainLiveTests
     /// <summary>A drain with the given minimum pause and wait, and no hook: for a test that records the pauses it is asked for.</summary>
     private static PerfmonRegroupDrain NewPacedDrain(
         string connectionString, CapturingTestLogger logger, TimeSpan minPause, Func<TimeSpan, CancellationToken, Task> delay,
-        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null)
+        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null,
+        int statementTimeoutSeconds = TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
         => new(
             async token =>
             {
@@ -807,7 +822,7 @@ public sealed class AggregateRecompressDrainLiveTests
                 return drainConnection;
             },
             logger, TimescaleSupport.PerfmonRegroupReachDays, minPause, delay,
-            TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates);
+            statementTimeoutSeconds, readCandidates, lockTimeoutOverride: lockTimeoutOverride);
 
     /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
     /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close
