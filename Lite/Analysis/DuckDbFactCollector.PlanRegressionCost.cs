@@ -375,7 +375,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            primary stay in the window, so the read skips those databases. */
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 4);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(databases)));
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
@@ -431,7 +431,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(cmd, databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DatabaseFilter(databases)));
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
         while (await reader.ReadAsync(context.CancellationToken))
@@ -455,21 +455,18 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? ReplicaRole);
 
     /// <summary>
-    /// The statement's database predicate for its <c>/*DB*/</c> marker, adding the names to <paramref name="cmd"/> as parameters (#9353).
+    /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string literals, quotes
+    /// doubled. A literal, not a parameter (#9994): DuckDB pushes a literal predicate into the scans of the tables and Parquet files the
+    /// statement reads, where it drops the other databases' rows, and it pushes no parameter, so with a parameter every batch carried
+    /// every database's rows through the scans.
     /// No databases: no predicate, every database. A NULL database_name cannot reach the Query Store table (its column is NOT NULL), and a
     /// row with one would not reach a result anyway, because the statements pair a plan with the best plan of the same database
     /// (<c>b.database_name = l.database_name</c>), which a NULL never matches. So the rows never depend on how many databases the store has.
     /// </summary>
-    internal static string DatabaseFilter(DuckDBCommand cmd, IReadOnlyList<string>? databases)
+    internal static string DatabaseFilter(IReadOnlyList<string>? databases)
     {
         if (databases is null) return "";
-        var markers = new List<string>();
-        foreach (var database in databases)
-        {
-            cmd.Parameters.Add(new DuckDBParameter { Value = database });
-            markers.Add("$" + cmd.Parameters.Count);
-        }
-        return $"AND database_name IN ({string.Join(", ", markers)})";
+        return $"AND database_name IN ({string.Join(", ", databases.Select(d => "'" + d.Replace("'", "''", StringComparison.Ordinal) + "'"))})";
     }
 
     /// <summary>A database of the plan regression window and the rows it holds there, the measure of how long its read takes.</summary>

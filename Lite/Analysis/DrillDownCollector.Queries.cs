@@ -840,7 +840,7 @@ LIMIT 5";
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
 
         var items = new List<RegressedQueryRow>();
-        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DuckDbFactCollector.DatabaseFilter(cmd, databases)));
+        cmd.CommandText = plan.Apply(cmd.CommandText.Replace("/*DB*/", DuckDbFactCollector.DatabaseFilter(databases)));
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {

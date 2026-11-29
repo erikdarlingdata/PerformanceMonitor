@@ -510,9 +510,31 @@ FROM range(3000) AS r(i)");
         }
 
         var profile = Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json"));
-        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
-        var parquetRows = ParquetRowsRead(document.RootElement);
+        var parquetRows = ParquetRowsRead(profile);
         Assert.True(parquetRows < 3 * derivedRows, $"the reduced statement read {parquetRows} Parquet rows, {derivedRows} derived rows in the archive");
+
+        /* A batch of one database: the 3000 keys of Db3 never leave the scans. */
+        File.Delete(profile);
+        List<DuckDbFactCollector.WindowedPlanRegression> batch;
+        using (DuckDbReadProfile.ScopeForTests(true, profiles))
+        using (var readLock = store.AcquireReadLock(token))
+        using (var connection = store.CreateConnection())
+        {
+            await connection.OpenAsync(token);
+            batch = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId,
+                [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
+                source => DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, ["Db1"], both, first, second, source), token);
+        }
+
+        Assert.Equal(full.Where(r => r.Row.Candidate.DatabaseName == "Db1").Select(r => r.Row.Candidate.QueryId).Order(), batch.Select(r => r.Row.Candidate.QueryId).Order());
+        var batchRows = ParquetRowsRead(Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json")));
+        Assert.True(batchRows < 3000, $"a batch of Db1 read {batchRows} Parquet rows");
+    }
+
+    private static long ParquetRowsRead(string profile)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
+        return ParquetRowsRead(document.RootElement);
     }
 
     [Theory]
