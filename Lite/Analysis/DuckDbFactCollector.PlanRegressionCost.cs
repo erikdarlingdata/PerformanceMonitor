@@ -456,9 +456,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>
     /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string constants
-    /// (<see cref="SqlStringConstant"/>). A constant, not a parameter (#9994): in these statements DuckDB pushes a constant predicate into
-    /// the scans of the tables and Parquet files the source reads, where it drops the other databases' rows, and keeps a parameter above
-    /// those scans, so a parameter carries every database's rows out of them in every batch. The names are collected text, so the callers write the
+    /// (<see cref="SqlStringConstant"/>). A constant, not a parameter (#9994): with the names bound as parameters, a batch does not read
+    /// exactly its own databases' rows for every name the store holds. The names are collected text, so the callers write the
     /// predicate after every other rewrite of the statement's text: <see cref="ArchiveReadPlan.Apply"/> replaces view names wherever they
     /// appear, inside a constant too.
     /// No databases: no predicate, every database. A NULL database_name cannot reach the Query Store table (its column is NOT NULL), and a
