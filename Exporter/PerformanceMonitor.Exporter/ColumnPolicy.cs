@@ -153,6 +153,28 @@ public static class ColumnPolicies
                 },
                 Version: 1),
 
+            // nt_username and server_principal_name are login names (owner decision 2026-11-29); the table has no host column.
+            // long_query_completion_id is the store's own surrogate key, dropped for the same reason as finding_id. statement_text,
+            // client_app_name and result stay.
+            "long_query_completions" => new TablePolicy(
+                Rules: new[]
+                {
+                    new ColumnRule("long_query_completion_id", ColumnAction.Drop),
+                    new ColumnRule("nt_username", ColumnAction.Drop),
+                    new ColumnRule("server_principal_name", ColumnAction.Drop),
+                },
+                Version: 1),
+
+            // change_login and change_host name the person and the machine that changed the object (owner decision 2026-11-29);
+            // change_app stays. The table is Blocked in the registry today; the policy is in place for when it is offered.
+            "schema_objects" => new TablePolicy(
+                Rules: new[]
+                {
+                    new ColumnRule("change_login", ColumnAction.Drop),
+                    new ColumnRule("change_host", ColumnAction.Drop),
+                },
+                Version: 1),
+
             // attention_event_id is the store's own surrogate key, dropped for the same reason as finding_id.
             "attention_events" => new TablePolicy(
                 Rules: new[] { new ColumnRule("attention_event_id", ColumnAction.Drop) },
