@@ -7,7 +7,9 @@ name: Darling Linux tests
 #      Darling/Darling.Tests/Darling.Tests.csproj), against a Linux TimescaleDB container set up like the Windows test
 #      store: UTC time zones, pg_stat_statements, the product's worker settings, a `darling` superuser with trust
 #      authentication on loopback, and the `darlingtest`, `probe` and `darling` databases. Classes that only make sense on
-#      Windows carry the Platform=Windows trait and are left out.
+#      Windows carry the Platform=Windows trait and are left out. It runs as 4 shards (#10052), each its own runner with
+#      its own store, cut by the duration-balanced pack the Windows legs use (.github/scripts/run-darling-linux-shard.sh),
+#      so every class runs in exactly one shard.
 #   2. linux-systemd: the linux-x64 tarball installed by the steps of docs/darling/linux.md and run under systemd as the
 #      darling user (.github/scripts/darling-linux-systemd-leg.sh).
 #
@@ -49,10 +51,15 @@ concurrency:
 
 jobs:
   linux-suite:
-    name: Darling suite on Linux
+    name: Darling suite on Linux (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    # One whole-suite job took 37 to 68 minutes (#10052). A shard is a quarter of the classes, the same cut on every leg.
+    timeout-minutes: 90
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
 
     steps:
       - uses: actions/checkout@v7
@@ -127,57 +134,16 @@ jobs:
       - name: Raise the inotify instance limit
         run: sudo sysctl -q -w fs.inotify.max_user_instances=8192
 
-      # The whole suite in one test host. Only the failures and the summary are printed; the full output is in the artifact.
-      # A lab run took 60 minutes on 8 cores, so the limit leaves room for a runner with fewer.
-      - name: Run the suite
-        timeout-minutes: 120
+      # This shard's classes in one test host (#10052). Only the failures and the summary are printed; the full output is in
+      # the artifact. The dispatch input is passed through the environment and never spliced into the script text (#9942).
+      # Empty on every other trigger, which runs every class.
+      - name: Run the suite (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        timeout-minutes: 75
         shell: bash
         env:
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
-          # The dispatch input, passed through the environment and never spliced into the script text (#9942). Empty on
-          # every other trigger, which runs the whole suite.
           TEST_CLASSES: ${{ github.event.inputs.classes }}
-        run: |
-          set -uo pipefail
-          # One -class "*.<Name>" pair per name. A name outside [A-Za-z0-9_] fails the step before the test host starts.
-          filter=()
-          # No globbing: an input of * would otherwise expand to directory names, which pass the name check below.
-          set -f
-          for name in ${TEST_CLASSES}; do
-            if [[ ! "${name}" =~ ^[A-Za-z0-9_]+$ ]]; then
-              echo "::error::The classes input holds '${name}', which is not a test class name. Use space-separated names of letters, digits and underscores."
-              exit 1
-            fi
-            filter+=(-class "*.${name}")
-          done
-          set +f
-          heading='### Darling suite on Linux (report-only, #9686)'
-          if [ "${#filter[@]}" -gt 0 ]; then
-            heading="### Darling suite on Linux, only the classes: ${TEST_CLASSES} (report-only, #9686)"
-          fi
-          results="${RUNNER_TEMP}/darling-linux-suite"
-          mkdir -p "${results}"
-          # Which test files the build left out, and why (the LeaveOutViewerTestFiles target of the project file).
-          cp Darling/Darling.Tests/obj/Release/net10.0/left-out-test-files.txt "${results}/" || true
-          # The step's shell runs with -e, so the test host's exit code is caught here and the report below still runs when it fails.
-          code=0
-          dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -trait- "Platform=Windows" \
-            "${filter[@]}" -xml "${results}/results.xml" > "${results}/output.log" 2>&1 || code=$?
-          # grep exits 1 when nothing matches, which is the green run.
-          grep -E '\[FAIL\]' "${results}/output.log" | head -n 200 || true
-          grep -E 'Total: [0-9]+' "${results}/output.log" | tail -n 1 || true
-          {
-            echo "${heading}"
-            echo ''
-            echo '```'
-            grep -E 'Total: [0-9]+' "${results}/output.log" | tail -n 1 || echo "No summary line: the test host exited with ${code} before it finished."
-            grep -E '\[FAIL\]' "${results}/output.log" | head -n 100 || true
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
-          if [ "${code}" != 0 ]; then
-            echo "::error::The Darling suite on Linux exited with ${code}. The job is report-only (#9686)."
-          fi
-          exit "${code}"
+        run: bash .github/scripts/run-darling-linux-shard.sh "${{ matrix.shard }}" "${{ strategy.job-total }}" "${RUNNER_TEMP}/darling-linux-suite" "${TEST_CLASSES}"
 
       - name: Save the store log
         if: always()
@@ -188,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: darling-linux-suite
+          name: darling-linux-suite-${{ matrix.shard }}
           path: ${{ runner.temp }}/darling-linux-suite
           if-no-files-found: warn
           retention-days: 7
