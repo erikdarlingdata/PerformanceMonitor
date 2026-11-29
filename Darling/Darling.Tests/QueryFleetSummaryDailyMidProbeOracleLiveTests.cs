@@ -282,7 +282,7 @@ public sealed class QueryFleetSummaryDailyMidProbeOracleLiveTests
             {
                 await c.OpenAsync(ct);
                 await PgMigrations.MigrateAsync(c, ct);
-                Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(c, null, ct), "The live #10007 tests need TimescaleDB.");
+                Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #10007 tests need TimescaleDB.");
                 await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
                 Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(c, null, ct));
                 await Exec(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
