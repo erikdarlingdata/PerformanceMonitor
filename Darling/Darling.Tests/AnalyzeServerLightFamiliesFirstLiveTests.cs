@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #9879, end to end on a real store: while the query history relation is locked, the query-history families wait on it
-/// and hold slots of the family gate until the family deadline. The cheap families still start and run, because the gate
+/// and hold slots of the family gate until the family deadline (as do the performance counters, locked too so four reads hold the four slots). The cheap families still start and run, because the gate
 /// hands out its slots to them first. The test holds the lock itself and fires nothing on a clock: the pass ends at its
 /// own family budget, and the lock is released after it returns.
 /// </summary>
@@ -65,7 +65,10 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
 
             await locker.OpenAsync(ct);
             lockTransaction = await locker.BeginTransactionAsync(ct);
-            using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", locker, lockTransaction))
+            /* The query history and the performance counters: the query-history families and the counter family each wait on
+               one, so four reads hold the gate's four slots, the way the slow reads of a large store do. */
+            using (var lockCommand = new NpgsqlCommand(
+                "LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE; LOCK TABLE collect.perfmon_stats IN ACCESS EXCLUSIVE MODE", locker, lockTransaction))
                 await lockCommand.ExecuteNonQueryAsync(ct);
 
             var service = new DarlingAnalysisService(postgres) { OnDemandFamilyBudget = TimeSpan.FromSeconds(8) };
@@ -75,7 +78,8 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
                lock that never gets a waiter into a failure. */
             using var waitLimit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             waitLimit.CancelAfter(TimeSpan.FromSeconds(60));
-            while (!await AReadIsWaitingAsync(connection, waitLimit.Token))
+            while (!await AReadIsWaitingAsync(connection, "collect.query_stats", waitLimit.Token)
+                   || !await AReadIsWaitingAsync(connection, "collect.perfmon_stats", waitLimit.Token))
                 await Task.Delay(50, waitLimit.Token);
 
             await pass.WaitAsync(TimeSpan.FromSeconds(60), ct);
@@ -83,6 +87,7 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
 
             var leftOut = service.LastFamiliesLeftOutForTime;
             Assert.Contains(CollectionFailure.FamilyOf("CollectQueryStatsFactsAsync"), leftOut);
+            Assert.Contains(CollectionFailure.FamilyOf("CollectPerfmonFactsAsync"), leftOut);
             Assert.All(LightFamilies, family => Assert.DoesNotContain(family, leftOut));
 
             bodySucceeded = true;
@@ -96,10 +101,11 @@ public sealed class AnalyzeServerLightFamiliesFirstLiveTests
         }
     }
 
-    private static async Task<bool> AReadIsWaitingAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task<bool> AReadIsWaitingAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation' AND relation = 'collect.query_stats'::regclass)", connection);
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation' AND relation = $1::regclass)", connection);
+        command.Parameters.AddWithValue(relation);
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
