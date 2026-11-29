@@ -540,6 +540,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
             AfterPlanRegressionFailuresReadForTests?.Invoke();
 
+            BeforePlanRegressionCostReadForTests?.Invoke(context);
+
+            /* #9994: one window of a compare takes its cost rows from the compare's two-window read, and the second window's
+               check follows the first's. The read lock is not held here. */
+            await WaitForCompareOverlapAsync(context);
+
             /* #9353: the cost statement is the pass's longest hold of the read lock, so it is read one database at a time. */
             (candidates, costRead) = await ReadPlanRegressionCostAsync(context, plan, costWindow);
             costRead.Rows = candidates.Count;
@@ -662,6 +668,11 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                facts — but WHY it degraded is reported, not assumed (#2826): a cancelled query is
                not "no data". An abandonment is NOT swallowed here (#2443). */
             ReportCollectionFailure(ex, context);
+        }
+        finally
+        {
+            /* #9994: the second window of a compare starts its plan check when the first window's has ended, however it ended. */
+            if (_compareOverlaps.TryGetValue(context, out var overlap)) overlap.PlanCheckEnded(context);
         }
     }
 

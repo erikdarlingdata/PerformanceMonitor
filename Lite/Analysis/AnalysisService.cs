@@ -186,6 +186,15 @@ public class AnalysisService
     /// </summary>
     internal bool PairsCompareCostReads { get; init; } = true;
 
+    /// <summary>
+    /// A test seam: false makes an interactive <see cref="ComparePeriodsAsync"/> run its cost read and its two fact passes one after
+    /// another, the reference a test compares the overlapping steps against (#9994). True in production.
+    /// </summary>
+    internal bool OverlapsCompareSteps { get; init; } = true;
+
+    /// <summary>A test seam: the collector, for the hooks a test holds a step on (#9994).</summary>
+    internal DuckDbFactCollector CollectorForTests => _collector;
+
     /// <summary>A test seam: how many times this service's collector ran the plan regression cost statement (#9994).</summary>
     internal int PlanRegressionCostStatementRunsForTests => _collector.PlanRegressionCostStatementRunsForTests;
 
@@ -830,14 +839,25 @@ public class AnalysisService
 
         try
         {
-            /* The windows are read one after the other. Starting both before awaiting either would buy nothing here:
-               DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), and a store
-               read that never yields cannot overlap another. */
             /* #9994: the plan regression cost statement scans the archive for 14 days before each window, and the two windows' scans
-               are nearly the same rows. One scan reads both windows' rows into the keep, and each fact pass below takes its own from it. */
-            if (PairsCompareCostReads) await _collector.ReadPlanRegressionCostForBothAsync(baselineContext, comparisonContext);
-            var baselineFacts = await _collector.CollectFactsAsync(baselineContext);
-            var comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
+               are nearly the same rows. One scan reads both windows' rows into the keep, and each fact pass takes its own from it. */
+            List<Fact> baselineFacts;
+            List<Fact> comparisonFacts;
+            if (interactive && OverlapsCompareSteps)
+            {
+                /* A read someone is waiting on runs the scan and the two fact passes at the same time, each on a thread of its
+                   own: DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), so steps awaited
+                   on one thread cannot overlap. The facts and their order are the ones the steps give one after another. */
+                (baselineFacts, comparisonFacts) = await _collector.CollectFactsForBothAsync(baselineContext, comparisonContext, PairsCompareCostReads);
+            }
+            else
+            {
+                /* The config-change attribution inside the pass has nobody waiting, so its windows are read one after the other. */
+                if (PairsCompareCostReads) await _collector.ReadPlanRegressionCostForBothAsync(baselineContext, comparisonContext);
+                baselineFacts = await _collector.CollectFactsAsync(baselineContext);
+                comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
+            }
+
             if (interactive) ReportSlowComparisonRead(serverName, serverId, System.Diagnostics.Stopwatch.GetElapsedTime(readStarted), lockWaits, allowance);
 
             _scorer.ScoreAll(baselineFacts);
