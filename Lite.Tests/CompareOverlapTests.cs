@@ -42,9 +42,12 @@ public sealed class CompareOverlapTests : IDisposable
     /// <summary>How long a wait may take before the test fails instead of hanging. No test passes or fails by how fast a step is.</summary>
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(120);
 
-    /// <summary>The end of the comparison window: an hour ago, so every window is anchored and nothing is stored after it.</summary>
-    private static readonly DateTime Anchor = DateTime.SpecifyKind(
-        new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerHour)).AddHours(-1), DateTimeKind.Unspecified);
+    /// <summary>The end of the comparison window: the start of the last whole hour before one read of the clock, so every window is anchored and nothing is stored after it.</summary>
+    private static readonly DateTime Anchor = HourAgo(DateTime.UtcNow.Ticks);
+
+    /// <summary>The start of the hour before the one <paramref name="nowTicks"/> falls in.</summary>
+    private static DateTime HourAgo(long nowTicks) =>
+        new DateTime(nowTicks - (nowTicks % TimeSpan.TicksPerHour), DateTimeKind.Unspecified).AddHours(-1);
 
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_9994c_" + Guid.NewGuid().ToString("N")[..8]);
     private readonly DuckDbInitializer _duckDb;
