@@ -500,6 +500,84 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked background run at a time, started by the launch loop
+    /// once the hourly store-maintenance tick has ended with one of the two builders still behind. It never starts while that tick runs, so the
+    /// tick's own tenants never wait on it, and it is its own task, so the store self-metrics tick does not wait on it either. The run starts no
+    /// tick later than <see cref="QueryStatsCatchUpReserve"/> before <paramref name="nextHourlyDueUtc"/>, the hourly tick's next due time.
+    /// </summary>
+    internal bool TryStartQueryStatsCatchUp(DateTime nextHourlyDueUtc, Func<DateTime, CancellationToken, Task> runCatchUp, CancellationToken stoppingToken)
+    {
+        if (!_queryStatsCatchUp.Wanted || _storeMaintenanceTick is not { IsCompleted: true } || _queryStatsCatchUpTick is { IsCompleted: false })
+        {
+            return false;
+        }
+
+        var deadlineUtc = nextHourlyDueUtc - QueryStatsCatchUpReserve;
+        _queryStatsCatchUpTick = RunTrackedTickAsync("query_stats hourly builders catch-up", token => runCatchUp(deadlineUtc, token), stoppingToken);
+        return true;
+    }
+
+    /// <summary>
+    /// The catch-up run's body (#9993): the two builders' further ticks through <see cref="HourlyBuilderCatchUp.RunCatchUpAsync"/>, each writing its
+    /// step row as the hourly tick's own does. Ticks that run one after another are a longer burst of writes than the hourly tick's one, so
+    /// every hour a catch-up tick builds, and every slice its prune removes, goes to one retention WAL pacer for the whole run. The pacer is
+    /// built on first use and shared, so its bucket carries from one tick to the next and from one builder to the other.
+    /// </summary>
+    private async Task RunQueryStatsCatchUpAsync(DateTime deadlineUtc, CancellationToken stoppingToken)
+    {
+        Task<IBatchWalPacer?>? pacer = null;
+        Func<CancellationToken, Task<IBatchWalPacer?>> pacerFactory = token => pacer ??= NewRetentionWalPacerAsync(token);
+        await _queryStatsCatchUp.RunCatchUpAsync(
+            [HostHourlyBuilder(pacerFactory), HeatmapHourlyBuilder(pacerFactory)],
+            WriteStoreMaintenanceStepAsync, () => DateTime.UtcNow, deadlineUtc, _logger, stoppingToken);
+    }
+
+    private async Task<IBatchWalPacer?> NewRetentionWalPacerAsync(CancellationToken cancellationToken) =>
+        new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(_postgres!, _logger, cancellationToken));
+
+    private Task WriteStoreMaintenanceStepAsync(string step, Func<Task<StorePassSteps.StepCounts>> body) =>
+        PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, step, body);
+
+    /// <summary>
+    /// #9164: one tick of the hourly host rollup of <c>query_stats</c>, as the hourly tick and the catch-up run it. It takes the retention
+    /// query_stats' raw rows are purged on, resolved the way the purge resolves it, and takes the gated raw horizon instead on a store where raw
+    /// is a raw hypertable (#9684). Its prune runs in slices under the retention purge's WAL pacer. With <paramref name="buildPacerFactory"/>
+    /// (a catch-up tick) the prune and the builds share that pacer.
+    /// </summary>
+    private HourlyBuilderCatchUp.Builder HostHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
+        new("query_stats_host_hourly", async token =>
+        {
+            var tick = await QueryStatsHostHourly.RunTickAsync(
+                _postgres!,
+                DateTime.UtcNow,
+                DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
+                _logger,
+                token,
+                buildPacerFactory ?? new Func<CancellationToken, Task<IBatchWalPacer?>>(NewRetentionWalPacerAsync),
+                buildPacerFactory);
+            return new HourlyBuilderCatchUp.TickOutcome(
+                HostHourlyStepCounts(tick),
+                HourlyBuilderCatchUp.LeftWorkBehind(tick.HoursBuilt, tick.Failed, tick.Deferred, QueryStatsHostHourly.MaxHoursPerTick));
+        });
+
+    /// <summary>#9993: one tick of the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon and caps as the
+    /// host rollup, as the hourly tick and the catch-up run it.</summary>
+    private HourlyBuilderCatchUp.Builder HeatmapHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
+        new("query_heatmap_hourly", async token =>
+        {
+            var tick = await QueryHeatmapHourly.RunTickAsync(
+                _postgres!,
+                DateTime.UtcNow,
+                DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
+                _logger,
+                token,
+                buildPacerFactory);
+            return new HourlyBuilderCatchUp.TickOutcome(
+                new StorePassSteps.StepCounts(Built: tick.HoursBuilt, Removed: tick.RowsRemoved, Failed: tick.Failed, Detail: DeferredText(tick.Deferred)),
+                HourlyBuilderCatchUp.LeftWorkBehind(tick.HoursBuilt, tick.Failed, tick.Deferred, QueryStatsHostHourly.MaxHoursPerTick));
+        });
+
+    /// <summary>
     /// The hourly store self-metrics tick's launcher (#4970). The sweep and the self-alert evaluators that judge
     /// its rows used to be awaited inline in the collection launch loop; they now run as one tracked background
     /// task, one at a time. While the store-maintenance tick still runs this returns false WITHOUT advancing the
@@ -1387,43 +1465,25 @@ public sealed partial class DarlingWorker
            daily summary above reads and writes its own three tables, so it has its own catch and a failure leaves the passes above standing. */
         await RunQueryStoreClosedDayTickAsync(stoppingToken);
 
-        /* #9164: the hourly host rollup of query_stats the top-queries read ranks whole hours from. It reads query_stats and the count ledger,
-           and writes its own two tables, so it has its own catch and a failure leaves the passes above standing. It takes the retention
-           query_stats' raw rows are purged on, resolved the way the purge resolves it, and takes the gated raw horizon instead on a store where
-           raw is a raw hypertable (#9684). Its prune runs in slices under the retention purge's WAL pacer. */
+        /* #9164: the hourly host rollup of query_stats the top-queries read ranks whole hours from (HostHourlyBuilder). It reads query_stats and
+           the count ledger, and writes its own two tables, so it has its own catch and a failure leaves the passes above standing. #9993: this
+           is one capped tick, under the gate it shares with the heatmap builder and the catch-up. A tick that leaves work behind is followed by
+           the catch-up run, which the launch loop starts once this hourly tick has ended (TryStartQueryStatsCatchUp). */
         try
         {
-            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_stats_host_hourly", async () =>
-            {
-                var tick = await QueryStatsHostHourly.RunTickAsync(
-                    _postgres!,
-                    DateTime.UtcNow,
-                    DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
-                    _logger,
-                    stoppingToken,
-                    async token => new AttentionLegacyCopyPacer(await RetentionWalPacer.CreateAsync(_postgres!, _logger, token)));
-                return HostHourlyStepCounts(tick);
-            });
+            await _queryStatsCatchUp.RunHourlyTickAsync(HostHourlyBuilder(buildPacerFactory: null), WriteStoreMaintenanceStepAsync, stoppingToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Query stats host hourly rollup could not run; the next hourly tick retries: {Message}", ex.Message);
         }
 
-        /* #9993: the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon as the host rollup above. It has its
-           own tables and its own catch, so a failure here leaves the host rollup standing and the reverse. */
+        /* #9993: the Query Heatmap's hourly cells, built from the same raw rows and held to the same horizon as the host rollup above
+           (HeatmapHourlyBuilder). It has its own tables and its own catch, so a failure here leaves the host rollup standing and the reverse.
+           One capped tick under the same gate, followed by the same catch-up run when it leaves work behind. */
         try
         {
-            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "query_heatmap_hourly", async () =>
-            {
-                var tick = await QueryHeatmapHourly.RunTickAsync(
-                    _postgres!,
-                    DateTime.UtcNow,
-                    DarlingRetention.EffectivePurgeRetentionDays("query_stats", StoreConfigProvider.ResolveFleetRetentionDays("query_stats", _scheduleOverrides)),
-                    _logger,
-                    stoppingToken);
-                return new StorePassSteps.StepCounts(Built: tick.HoursBuilt, Removed: tick.RowsRemoved, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
-            });
+            await _queryStatsCatchUp.RunHourlyTickAsync(HeatmapHourlyBuilder(buildPacerFactory: null), WriteStoreMaintenanceStepAsync, stoppingToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

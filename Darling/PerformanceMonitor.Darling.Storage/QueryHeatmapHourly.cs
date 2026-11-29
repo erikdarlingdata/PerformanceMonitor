@@ -692,18 +692,22 @@ WHERE bucket < $1 AND raw_rows <> -1;";
     /// One tick: resolve the horizon raw is held to, remove the hours before it, plan against the same horizon, then build each planned hour
     /// in its own transaction, newest first. An hour that fails is logged and the loop goes on; the next tick plans it again. Once
     /// <see cref="QueryStatsHostHourly.MaxTickDuration"/> has passed no further hour starts and the planned hours left are reported as deferred.
-    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>.
+    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>. With <paramref name="buildPacerFactory"/> the WAL
+    /// the store wrote across each built hour goes to the pacer it builds after the hour commits, so ticks that run one after another hold the
+    /// retention purge's share of the checkpoint budget. Null builds unpaced, which is how the hourly tick runs its one tick.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
-        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         var clock = Stopwatch.StartNew();
-        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken);
+        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken, buildPacerFactory);
     }
 
-    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/> with the elapsed time since the tick began supplied by <paramref name="elapsed"/>.</summary>
+    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken, Func{CancellationToken, Task{IBatchWalPacer?}}?)"/> with the elapsed time since the tick began supplied by <paramref name="elapsed"/>.</summary>
     public static async Task<TickResult> RunTickAsync(
-        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(logger);
@@ -725,6 +729,7 @@ WHERE bucket < $1 AND raw_rows <> -1;";
         }
 
         var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
+        var buildPacer = plan.Count > 0 && buildPacerFactory is not null ? await buildPacerFactory(cancellationToken) : null;
 
         foreach (var item in plan)
         {
@@ -734,6 +739,7 @@ WHERE bucket < $1 AND raw_rows <> -1;";
             }
 
             started++;
+            var walBefore = buildPacer is null ? null : await buildPacer.ReadWalPositionAsync(connection, cancellationToken);
             try
             {
                 await BuildHourAsync(connection, item.ServerIds, item.Bucket, nowUtc, cancellationToken);
@@ -753,6 +759,11 @@ WHERE bucket < $1 AND raw_rows <> -1;";
                 failed++;
                 logger.LogWarning(ex, "Query heatmap hourly: building hour {Hour:yyyy-MM-dd HH}:00 for {Servers} server(s) failed and is retried next tick: {Message}",
                     item.Bucket, item.ServerIds.Length, ex.Message);
+            }
+
+            if (buildPacer is not null)
+            {
+                await buildPacer.AfterBatchAsync(connection, walBefore, cancellationToken);
             }
         }
 

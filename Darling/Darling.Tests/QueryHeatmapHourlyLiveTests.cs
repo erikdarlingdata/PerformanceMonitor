@@ -195,6 +195,47 @@ ORDER BY time_bin, bucket_index", connection);
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Runs <paramref name="afterHour"/> each time a build hands a built hour to the pacer.</summary>
+    private sealed class BuiltHourWatcher(Func<Task> afterHour) : IBatchWalPacer
+    {
+        public Task<long?> ReadWalPositionAsync(NpgsqlConnection connection, CancellationToken cancellationToken) => Task.FromResult<long?>(null);
+
+        public Task AfterBatchAsync(NpgsqlConnection connection, long? before, CancellationToken cancellationToken) => afterHour();
+    }
+
+    /// <summary>
+    /// #9993: a tick given a build pacer hands it every hour it builds, after that hour has committed, and builds the same cells as an unpaced
+    /// tick. The catch-up ticks build under the retention purge's pacer through this seam.
+    /// </summary>
+    [Fact]
+    public Task ATickWithABuildPacer_HandsItEachBuiltHourAfterTheCommit_AndBuildsTheSameCells() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        await SeedHourAsync(connection, H9, HourRows, ct);
+        await SeedHourAsync(connection, H10, HourRows.Take(3), ct);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H9.AddHours(-1), H10.AddHours(3), ct);
+
+        /* The count is read on the test's own connection, so it sees an hour only once the build's transaction has committed. */
+        var builtAtEachCharge = new List<long>();
+        var watcher = new BuiltHourWatcher(async () =>
+            builtAtEachCharge.Add(await CountAsync(connection, "SELECT count(*) FROM collect.query_heatmap_hourly_built", ct)));
+        var factoryCalls = 0;
+        var result = await QueryHeatmapHourly.RunTickAsync(dataSource, TickNow, RetentionDays, NullLogger.Instance, ct, _ =>
+        {
+            factoryCalls++;
+            return Task.FromResult<IBatchWalPacer?>(watcher);
+        });
+
+        Assert.Equal(0, result.Failed);
+        Assert.True(result.HoursBuilt >= 2, $"the tick built {result.HoursBuilt} hour(s)");
+        Assert.Equal(1, factoryCalls);
+
+        /* One charge for each built hour, and each charge finds more committed hours than the one before it. */
+        Assert.Equal(result.HoursBuilt, builtAtEachCharge.Count);
+        Assert.True(builtAtEachCharge[0] > 0);
+        Assert.All(builtAtEachCharge.Zip(builtAtEachCharge.Skip(1)), pair => Assert.True(pair.Second > pair.First));
+        await AssertBuiltEqualsRawAsync(connection, new[] { H9, H10 }, ct);
+    });
+
     /// <summary>
     /// One tick builds the two closed hours, and every built cell equals the cell the heatmap statement answers over that hour's raw rows, for all
     /// five metrics, for all databases and for each database. The hour that closed five minutes ago is left alone. The seed spreads over many bins

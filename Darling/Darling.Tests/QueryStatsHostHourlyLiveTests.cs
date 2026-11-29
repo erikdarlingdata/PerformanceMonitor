@@ -144,6 +144,55 @@ public sealed class QueryStatsHostHourlyLiveTests
     }
 
     /// <summary>
+    /// #9993: a tick given a build pacer hands it every hour it builds, after that hour has committed, and the rollup still equals raw. The
+    /// catch-up ticks build under the retention purge's pacer through this seam.
+    /// </summary>
+    [Fact]
+    public async Task ATickWithABuildPacer_HandsItEachBuiltHourAfterTheCommit_AndTheRollupEqualsRaw()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #9164 host hourly live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await EnableServersAsync(connection, ct);
+        var seeder = new RawSeeder(connection, ct);
+        foreach (var hour in new[] { Hour8, Hour9, Hour10 })
+        {
+            await seeder.SeedHourAsync(ServerId, hour);
+        }
+
+        await QueryStatsLedgerSeed.SeedAsync(connection, Hour8, Hour10.AddHours(1), ct);
+
+        /* The count is read on the test's own connection, so it sees an hour only once the build's transaction has committed. */
+        var builtAtEachCharge = new List<long>();
+        var watcher = new SliceWatcher(async () =>
+            builtAtEachCharge.Add(await ScalarAsync<long>(connection, "SELECT count(*) FROM collect.query_stats_host_hourly_built", ct)));
+        var factoryCalls = 0;
+        var result = await QueryStatsHostHourly.RunTickAsync(
+            postgres, TickNow, RetentionDays, NullLogger.Instance, ct, pacerFactory: null,
+            buildPacerFactory: _ =>
+            {
+                factoryCalls++;
+                return Task.FromResult<IBatchWalPacer?>(watcher);
+            });
+
+        Assert.Equal(0, result.Failed);
+        Assert.True(result.HoursBuilt >= 3, $"the tick built {result.HoursBuilt} hour(s)");
+        Assert.Equal(1, factoryCalls);
+
+        /* One charge for each built hour, and each charge finds more committed hours than the one before it. */
+        Assert.Equal(result.HoursBuilt, builtAtEachCharge.Count);
+        Assert.True(builtAtEachCharge[0] > 0);
+        Assert.All(builtAtEachCharge.Zip(builtAtEachCharge.Skip(1)), pair => Assert.True(pair.Second > pair.First));
+        Assert.True(await AssertRollupEqualsRawAsync(connection, ct) > 0);
+    }
+
+    /// <summary>
     /// The distinct texts of a range, taken as the distinct union of the hours' <c>digests</c>, equal the raw statement's distinct text
     /// count over the same hours, for the whole server and for each group, including a text that appears in two hours and one that only
     /// a zero-interval row carries.
