@@ -1163,9 +1163,12 @@ public static class DailySummarySql
 
     /// <summary>
     /// <see cref="WaitPerSpellingRaw"/> over the daily wait totals (#8549). The rollup answers a day when it holds that day for the server
-    /// and the day lies WHOLLY inside <c>[$2, $3)</c>; every other day reads raw, one lateral probe each: the open day, the day or two the
-    /// refresh has not reached, a hole in the middle, and the first or last day of a window that does not start or end at midnight (a
-    /// partial day must sum only the rows inside the window, which the rollup cannot split).
+    /// and the day lies WHOLLY inside <c>[$2, $3)</c>; every other day reads raw: the open day, the day or two the
+    /// refresh has not reached, a hole in the middle, the days past the oldest the rollup holds, and the first or last day of a window that
+    /// does not start or end at midnight (a partial day must sum only the rows inside the window, which the rollup cannot split). The days
+    /// that read raw are cut into islands of consecutive days and each island is one lateral probe grouped by day, so the number of probes
+    /// follows the number of holes and not the number of days: a year-long window over a store that keeps a few months is a handful of
+    /// probes, one of them over the stretch that holds nothing.
     ///
     /// <para><b>The day boundary.</b> Daily Summary days are <c>date_trunc('day', collection_time)</c> over the naive-UTC column, so they are
     /// UTC days, and <c>time_bucket('1 day')</c> on that column buckets to the same midnight. A day the window covers whole therefore
@@ -1177,50 +1180,66 @@ public static class DailySummarySql
     /// past midnight still reads that day. The raw lateral term groups by the stored spelling as the raw statement does, so the
     /// <c>rtrim</c> merge in <c>wait_per_type</c> is unchanged and the rows of both branches have the same shape.</para>
     /// </summary>
-    private const string WaitPerSpellingFromRollup = """
+    internal const string WaitPerSpellingFromRollup = """
         WITH wait_covered AS (
             SELECT bucket AS d
             FROM collect.wait_stats_daily
             WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
             GROUP BY bucket
         ),
+        wait_open_days AS (
+            SELECT g.d
+            FROM generate_series(date_trunc('day', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
+            WHERE NOT EXISTS (SELECT 1 FROM wait_covered AS c WHERE c.d = g.d)
+            OFFSET 0
+        ),
+        wait_raw_ranges AS (
+            /* The open days as islands of consecutive days, so a stretch the store holds nothing for (every day past the data's
+               horizon) is one probe, not one per day. */
+            SELECT MIN(g.d) AS lo, MAX(g.d) + INTERVAL '1 day' AS hi
+            FROM (
+                SELECT o.d, o.d - ROW_NUMBER() OVER (ORDER BY o.d) * INTERVAL '1 day' AS island
+                FROM wait_open_days AS o
+            ) AS g
+            GROUP BY g.island
+        ),
         wait_per_spelling AS (
             SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
             FROM collect.wait_stats_daily
             WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
             UNION ALL
-            SELECT x.d, r.wait_type, r.ms
+            SELECT r.d, r.wait_type, r.ms
             FROM (
-                SELECT g.d
-                FROM generate_series(date_trunc('day', $2::timestamp), $3::timestamp - INTERVAL '1 microsecond', INTERVAL '1 day') AS g(d)
-                WHERE NOT EXISTS (SELECT 1 FROM wait_covered AS c WHERE c.d = g.d)
+                SELECT q.lo, q.hi
+                FROM wait_raw_ranges AS q
                 OFFSET 0
             ) AS x
             CROSS JOIN LATERAL (
-                SELECT w.wait_type, SUM(w.delta_wait_time_ms) AS ms
+                SELECT date_trunc('day', w.collection_time) AS d, w.wait_type, SUM(w.delta_wait_time_ms) AS ms
                 FROM v_wait_stats AS w
                 WHERE w.server_id = $1
-                AND   w.collection_time >= GREATEST(x.d, $2)
-                AND   w.collection_time < LEAST(x.d + INTERVAL '1 day', $3)
+                AND   w.collection_time >= GREATEST(x.lo, $2)
+                AND   w.collection_time < LEAST(x.hi, $3)
                 AND   w.delta_wait_time_ms > 0
-                GROUP BY w.wait_type
+                GROUP BY 1, w.wait_type
             ) AS r
         ),
         """;
 
     /// <summary>
     /// <see cref="WaitPerSpellingFromRollup"/> with the hourly wait totals under the days the daily rollup does not hold (#8824). A day the
-    /// daily rollup holds is answered exactly as before. Every other day (the open day, the day or two the daily refresh has not reached, a
-    /// hole) used to read raw <c>wait_stats</c> in one lateral probe, which on a busy store reads tens of thousands of blocks from disk on
-    /// the first visit of the day. Now each hour of such a day that lies WHOLLY inside <c>[$2, $3)</c> and that
-    /// <c>collect.wait_stats_hourly</c> holds for the server is read from it (the same rule the daily tier applies to a day: the rollup holds
+    /// daily rollup holds is answered from it. Every other day (the open day, the day or two the daily refresh has not reached, a
+    /// hole, the days past the oldest the rollup holds) would read raw <c>wait_stats</c>, which on a busy store reads tens of thousands of
+    /// blocks from disk on the first visit of the day. Each hour of such a day that lies WHOLLY inside <c>[$2, $3)</c> and that
+    /// <c>collect.wait_stats_hourly</c> holds for the server is read from the hourly rollup (the same rule the daily tier applies to a day: the rollup holds
     /// a bucket when it has a row for it), and only the remaining hours read raw: the newest hour or two, a hole, and a partial hour at a
-    /// window edge, one probe each, clipped to the window. A day with no held hour at all keeps its single raw probe. The rows have the
+    /// window edge, one probe each, clipped to the window. The days with no held hour at all are cut into islands of consecutive days and
+    /// each island is one probe grouped by day, so a stretch of days past the data's horizon is one probe and not one per day. The rows have the
     /// shape of every other branch (day, stored spelling, summed positive delta), so the <c>rtrim</c> merge downstream is unchanged.
     /// An hour is bucketed by <c>time_bucket('1 hour')</c> on the naive-UTC column, the same instant <c>date_trunc('hour')</c> gives, so an
     /// hour the window covers whole has the same rows in both places.
     /// </summary>
-    private const string WaitPerSpellingFromRollupWithHourly = """
+    internal const string WaitPerSpellingFromRollupWithHourly = """
         WITH wait_covered AS (
             SELECT bucket AS d
             FROM collect.wait_stats_daily
@@ -1243,11 +1262,17 @@ public static class DailySummarySql
             SELECT DISTINCT hr FROM wait_hourly
         ),
         wait_raw_ranges AS (
-            SELECT o.d, o.d AS lo, o.d + INTERVAL '1 day' AS hi
-            FROM wait_open_days AS o
-            WHERE NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE date_trunc('day', k.hr) = o.d)
+            /* The open days that hold no hour, as islands of consecutive days, so a stretch the store holds nothing for (every
+               day past the data's horizon) is one probe, not one per day. */
+            SELECT MIN(g.d) AS lo, MAX(g.d) + INTERVAL '1 day' AS hi
+            FROM (
+                SELECT o.d, o.d - ROW_NUMBER() OVER (ORDER BY o.d) * INTERVAL '1 day' AS island
+                FROM wait_open_days AS o
+                WHERE NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE date_trunc('day', k.hr) = o.d)
+            ) AS g
+            GROUP BY g.island
             UNION ALL
-            SELECT o.d, s.hr AS lo, s.hr + INTERVAL '1 hour' AS hi
+            SELECT s.hr AS lo, s.hr + INTERVAL '1 hour' AS hi
             FROM wait_open_days AS o
             CROSS JOIN LATERAL generate_series(o.d, o.d + INTERVAL '23 hours', INTERVAL '1 hour') AS s(hr)
             WHERE EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE date_trunc('day', k.hr) = o.d)
@@ -1263,20 +1288,20 @@ public static class DailySummarySql
             SELECT date_trunc('day', hr) AS d, wait_type, ms
             FROM wait_hourly
             UNION ALL
-            SELECT x.d, r.wait_type, r.ms
+            SELECT r.d, r.wait_type, r.ms
             FROM (
-                SELECT q.d, q.lo, q.hi
+                SELECT q.lo, q.hi
                 FROM wait_raw_ranges AS q
                 OFFSET 0
             ) AS x
             CROSS JOIN LATERAL (
-                SELECT w.wait_type, SUM(w.delta_wait_time_ms) AS ms
+                SELECT date_trunc('day', w.collection_time) AS d, w.wait_type, SUM(w.delta_wait_time_ms) AS ms
                 FROM v_wait_stats AS w
                 WHERE w.server_id = $1
                 AND   w.collection_time >= GREATEST(x.lo, $2)
                 AND   w.collection_time < LEAST(x.hi, $3)
                 AND   w.delta_wait_time_ms > 0
-                GROUP BY w.wait_type
+                GROUP BY 1, w.wait_type
             ) AS r
         ),
         """;
