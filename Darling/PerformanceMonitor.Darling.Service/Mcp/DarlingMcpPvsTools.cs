@@ -288,12 +288,12 @@ public sealed class DarlingMcpPvsTools
     /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097): the first point the reply starts at (the oldest points are the ones
     /// left off), then the two calls that narrow it. The trend looks back from <paramref name="nowUtc"/> and takes no window end, so the points
     /// before the first one returned are read one database at a time with <c>database_name</c>, and <c>trend_hours_back</c> set to the span the
-    /// reply covers reads the same points with room to spare.
+    /// reply covers, rounded up to a whole hour so the window still starts at or before the first point, reads the same points.
     /// </summary>
     internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
-        var span = Math.Clamp((int)Math.Floor((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
+        var span = Math.Clamp((int)Math.Ceiling((nowUtc - firstKept).TotalHours), 1, trendHoursBack);
         return $"The oldest points were left off and the first point returned is at {stamp}. The trend looks back from now and takes no window end, so pass database_name to read one database's points over the same trend_hours_back, or set trend_hours_back to {span.ToString(System.Globalization.CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 

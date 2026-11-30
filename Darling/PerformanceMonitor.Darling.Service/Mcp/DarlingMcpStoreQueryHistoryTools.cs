@@ -478,12 +478,12 @@ GROUP BY f.queryid";
     /// The sentence a series budget cut ends its <c>budget_note</c> with (#10097): the first hour the reply starts at (the oldest hours are the
     /// ones left off), then the two calls that narrow it. The read windows back from <paramref name="nowUtc"/> and takes no window end, so the
     /// hours before the first one returned are read through <c>role</c>, and <c>hours_back</c> set to the span the reply covers reads the
-    /// same hours with room to spare.
+    /// same hours (rounded up to a whole hour, so the window still starts at or before the first point).
     /// </summary>
     internal static string SeriesCutRemedy(DateTime nowUtc, DateTime firstKept)
     {
         var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-        var span = Math.Max(1, (int)Math.Floor((nowUtc - firstKept).TotalHours));
+        var span = Math.Max(1, (int)Math.Ceiling((nowUtc - firstKept).TotalHours));
         return $"The oldest points were left off and the first point returned is at {stamp}. The read windows back from now and takes no window end, so pass role to read one role's hours over the same hours_back, or set hours_back to {span.ToString(CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 

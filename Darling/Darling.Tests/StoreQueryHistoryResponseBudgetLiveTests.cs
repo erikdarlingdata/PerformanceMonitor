@@ -147,6 +147,40 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
     }
 
     [Fact]
+    public async Task TheHoursBackTheNoteNames_ReadsFromTheFirstPointTheNoteNamed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, source) = await StartAsync(ct);
+        await using var scratchLease = scratch;
+        await using var __ = source;
+        var ok = false;
+        try
+        {
+            await SeedSeriesAsync(source, ct);
+            var id = QueryId.ToString(CultureInfo.InvariantCulture);
+
+            var cutJson = await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(source, query_id: id, hours_back: LongWindowHours, cancellationToken: ct);
+            using var cutDoc = JsonDocument.Parse(cutJson);
+            Assert.True(cutDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
+            var firstReturned = cutDoc.RootElement.GetProperty("series")[0].GetProperty("capture_time").GetString()!;
+            var note = cutDoc.RootElement.GetProperty("budget_note").GetString()!;
+            Assert.Contains(firstReturned[..19], note, StringComparison.Ordinal);
+            var named = int.Parse(Regex.Match(note, @"set hours_back to (?<hours>\d+) to read").Groups["hours"].Value, CultureInfo.InvariantCulture);
+            Assert.InRange(named, 1, LongWindowHours - 1);
+
+            /* The window the note names starts at or before the first point the note named, so reading it with nothing held back returns that point. */
+            var followed = await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUnbudgeted(source, id, null, named, 20, null, null, ct);
+            using var followedDoc = JsonDocument.Parse(followed);
+            Assert.Contains(firstReturned, followedDoc.RootElement.GetProperty("series").EnumerateArray().Select(r => r.GetProperty("capture_time").GetString()!));
+            ok = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, ok, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task AShortSeries_FitsAndReturnsEveryHour_WithNoBudgetFlag()
     {
         var ct = TestContext.Current.CancellationToken;

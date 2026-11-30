@@ -128,6 +128,31 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
     }
 
     [Fact]
+    public async Task TheTrendHoursBackTheNoteNames_ReadsFromTheFirstPointTheNoteNamed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedHourlyAsync(connection, LongWindowHours, ct);
+
+        var cutJson = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, LongWindowHours, null, ct);
+        using var cutDoc = JsonDocument.Parse(cutJson);
+        Assert.True(cutDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        var firstReturned = CollectionTimes(cutDoc.RootElement)[0];
+        var note = cutDoc.RootElement.GetProperty("budget_note").GetString()!;
+        Assert.Contains(firstReturned[..19], note, StringComparison.Ordinal);
+        var named = int.Parse(Regex.Match(note, @"set trend_hours_back to (?<hours>\d+) to read").Groups["hours"].Value, CultureInfo.InvariantCulture);
+        Assert.InRange(named, 1, LongWindowHours - 1);
+
+        /* The window the note names starts at or before the first point the note named, so reading it with nothing held back returns that point. */
+        var followed = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, named, DatabaseFilter.All, ct);
+        using var followedDoc = JsonDocument.Parse(followed);
+        Assert.Contains(firstReturned, CollectionTimes(followedDoc.RootElement));
+    }
+
+    [Fact]
     public async Task TheWebDashboardRead_PassesNoBudget_AndKeepsEveryPoint()
     {
         var ct = TestContext.Current.CancellationToken;
