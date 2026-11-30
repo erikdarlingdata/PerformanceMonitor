@@ -259,6 +259,13 @@ public sealed class DarlingAnalysisService
     public TimeSpan? OnDemandFamilyBudget { get; set; } = FamilyTimeBudget.OnDemand;
 
     /// <summary>
+    /// #10096 test seam: the family budget of a facts read and of an on-demand comparison also ends when this token
+    /// does, so a test ends the budget at an instant it chooses, once the reads it wants finished have finished and the
+    /// one it holds has started, with no clock in it. The default never ends one, and a read with no budget ignores it.
+    /// </summary>
+    internal CancellationToken OnDemandFamilyBudgetEndsWith { get; set; }
+
+    /// <summary>
     /// What the last pass left out because its anomaly detector budget, its configuration change compare budget, its
     /// drill-down budget or its last instant ended (#9879). Every list is empty for a pass with no budget (the scheduled
     /// pass) and for one whose detectors, compare, drill-downs and unowned reads all finished.
@@ -1089,6 +1096,11 @@ public sealed class DarlingAnalysisService
     /// reads the families those sources and their scoring need (<see cref="PgFactCollector.FamilySources"/>), and the
     /// detector runs only when their scoring can read its facts, so each fact of those sources is the one the whole pass
     /// scores. The returned list then holds only the facts of the families read.</para>
+    ///
+    /// <para>#10096: the family reads run under <see cref="OnDemandFamilyBudget"/> and the detectors under
+    /// <see cref="OnDemandDetectorBudget"/>, both counted from the start of the read. What either left out for time is
+    /// named in the returned state (<see cref="CollectionCaveatState.FamiliesLeftOutForTime"/>,
+    /// <see cref="CollectionCaveatState.StageCuts"/>) and is not a collection failure.</para>
     /// </summary>
     public Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default) =>
@@ -1104,6 +1116,17 @@ public sealed class DarlingAnalysisService
         var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
+        /* #10096: this read gives its family reads and its anomaly detectors the time an on-demand analyze_server pass
+           gives them, counted from here so the reads ahead of the family stage come out of it too. A family or a detector
+           that has not finished at its instant is stopped and named in the returned state, and the rest of the read is
+           the answer. A null budget runs that stage to its end. */
+        var familyBudget = OnDemandFamilyBudget;
+        using var familyDeadline = CancellationTokenSource.CreateLinkedTokenSource(OnDemandFamilyBudgetEndsWith);
+        ArmStageDeadline(familyDeadline, familyBudget);
+        var detectorBudget = OnDemandDetectorBudget;
+        using var detectorDeadline = new CancellationTokenSource();
+        ArmStageDeadline(detectorDeadline, detectorBudget);
+
         var context = new AnalysisContext
         {
             ServerId = serverId,
@@ -1113,6 +1136,10 @@ public sealed class DarlingAnalysisService
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
+            FamilyDeadline = familyBudget is null ? CancellationToken.None : familyDeadline.Token,
+            FamilyBudget = familyBudget,
+            DetectorDeadline = detectorBudget is null ? CancellationToken.None : detectorDeadline.Token,
+            DetectorBudget = detectorBudget,
             /* #5812: get_analysis_facts with no as_of answers PLAN_REGRESSION from the candidates the last current pass
                read while they are fresh; a past as_of reads live. */
             ReusePlanRegressionCandidates = asOfUtc is null,
@@ -1126,14 +1153,29 @@ public sealed class DarlingAnalysisService
         try
         {
             var (engine, _) = await ResolveEngineAsync(context.ServerId, context.CancellationToken);
+
+            /* Same detector and same context as the pass (#3691). #8570: a SQL Server read narrowed to sources whose
+               scoring reads no ANOMALY_* fact does not need the detector's. #10096: the collector starts the detector
+               beside its family reads, as an on-demand pass does, so the detectors read while the families read and
+               their budget is not spent waiting for the families to end. */
+            var runsDetector = engine.Collector is not PgFactCollector || PgFactCollector.NeedsAnomalyFacts(sources);
+            if (runsDetector)
+                context.AnomalyReadBesideFamilies = new AnomalyReadBesideFamilies(engine.Detector.DetectAnomaliesAsync);
+
             var facts = await engine.Collector.CollectFactsAsync(context);
-            if (context.ObservedDurationMs > 0)
+            if (context.AnomalyReadBesideFamilies is { Run: { } anomalyRead } beside)
             {
-                /* Same detector, same context, same position as the pass (#3691). A collector that
-                   observed the window but emitted no fact does not short-circuit this: the detector reads
-                   the store on its own and its facts are part of what this read shows. #8570: a SQL Server
-                   read narrowed to sources whose scoring reads no ANOMALY_* fact does not need the detector's. */
-                if (engine.Collector is not PgFactCollector || PgFactCollector.NeedsAnomalyFacts(sources))
+                /* The collector started the detector and waited for it to settle. Its failures follow the family
+                   failures and its facts the family facts, where a detector that runs after collection puts them. */
+                context.CollectionFailures.AddRange(beside.Failures);
+                facts.AddRange(await anomalyRead);
+            }
+            else if (runsDetector)
+            {
+                /* A collector that did not start the detector leaves it to run here. One that observed the window but
+                   emitted no fact does not short-circuit this: the detector reads the store on its own and its facts
+                   are part of what this read shows. It does not run over a window the collector never observed. */
+                if (context.ObservedDurationMs > 0)
                 {
                     var anomalies = await engine.Detector.DetectAnomaliesAsync(context);
                     facts.AddRange(anomalies);
@@ -1146,9 +1188,10 @@ public sealed class DarlingAnalysisService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* Cancellation (an abandoned web/MCP read) must reach the caller as OperationCanceledException,
-               not be swallowed into an empty result and logged as a fault — this read has no per-pass budget
-               of its own, so the only source of a cancelled context.CancellationToken is the caller's own
-               token, the same reasoning CollectConfigAuditFactsAsync's catch already states (#4203). */
+               not be swallowed into an empty result and logged as a fault. The family and detector budgets stop
+               their reads inside their own stages and never signal context.CancellationToken, so the only source
+               of a cancelled one is the caller's own token, the same reasoning CollectConfigAuditFactsAsync's
+               catch already states (#4203). */
             _logger?.LogError("[DarlingAnalysisService] Fact collection or anomaly detection failed for {Server}: {Message}",
                 serverName, ex.Message);
             return ([], null, CollectionCaveatState.From(context));
@@ -1244,6 +1287,42 @@ public sealed class DarlingAnalysisService
         DateTime comparisonStart, DateTime comparisonEnd,
         CancellationToken cancellationToken = default)
     {
+        /* No family budget: the analysis pass calls this for the before and after compare of a configuration change and
+           hands it its own compare deadline as the token, and the scheduled pass runs the whole compare. */
+        var (baselineFacts, comparisonFacts, baselineCoverage, comparisonCoverage, dispersion, baselineSecondaries, comparisonSecondaries, _) =
+            await ComparePeriodsCoreAsync(serverId, serverName, baselineStart, baselineEnd, comparisonStart, comparisonEnd, familyBudget: null, cancellationToken);
+        return (baselineFacts, comparisonFacts, baselineCoverage, comparisonCoverage, dispersion, baselineSecondaries, comparisonSecondaries);
+    }
+
+    /// <summary>
+    /// <see cref="ComparePeriodsAsync"/> for an on-demand caller (<c>compare_analysis</c>, #10096): both windows read their
+    /// families under <see cref="OnDemandFamilyBudget"/>, one instant counted from the start of the call. A family either
+    /// window left out for time is taken out of both windows' facts before they are scored, so the comparison never
+    /// holds a family on one side only, and the last element names each such family and the window that left it out.
+    /// </summary>
+    public Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries, ComparisonFamilyCuts FamilyCuts)> ComparePeriodsOnDemandAsync(
+        int serverId, string serverName,
+        DateTime baselineStart, DateTime baselineEnd,
+        DateTime comparisonStart, DateTime comparisonEnd,
+        CancellationToken cancellationToken = default) =>
+        ComparePeriodsCoreAsync(serverId, serverName, baselineStart, baselineEnd, comparisonStart, comparisonEnd, OnDemandFamilyBudget, cancellationToken);
+
+    private async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries, ComparisonFamilyCuts FamilyCuts)> ComparePeriodsCoreAsync(
+        int serverId, string serverName,
+        DateTime baselineStart, DateTime baselineEnd,
+        DateTime comparisonStart, DateTime comparisonEnd,
+        TimeSpan? familyBudget,
+        CancellationToken cancellationToken)
+    {
+        /* #10096: one instant for both windows, counted from here so the reads ahead of the family stage come out of it
+           too. Under it each window overlaps its family reads, as an on-demand pass does, so the cheap families take
+           their slots ahead of the ones that read a large history relation and are not left out behind them. With no
+           budget each window runs its families one after another to their end. */
+        using var familyDeadline = CancellationTokenSource.CreateLinkedTokenSource(OnDemandFamilyBudgetEndsWith);
+        ArmStageDeadline(familyDeadline, familyBudget);
+        var deadline = familyBudget is null ? CancellationToken.None : familyDeadline.Token;
+        var familyParallelism = familyBudget is null ? 1 : PgFactCollector.MaxFamilyParallelism;
+
         var separatelyMonitored = await ScopeForAsync(serverId, cancellationToken);
         var baselineContext = new AnalysisContext
         {
@@ -1254,6 +1333,10 @@ public sealed class DarlingAnalysisService
             ServerName = serverName,
             TimeRangeStart = baselineStart,
             TimeRangeEnd = baselineEnd,
+            FamilyDeadline = deadline,
+            FamilyBudget = familyBudget,
+            FamilyParallelism = familyParallelism,
+            FactsByFamilyUnderDeadline = familyBudget is null ? null : new Dictionary<string, List<Fact>>(StringComparer.Ordinal),
             CancellationToken = cancellationToken
         };
 
@@ -1265,6 +1348,10 @@ public sealed class DarlingAnalysisService
             ServerName = serverName,
             TimeRangeStart = comparisonStart,
             TimeRangeEnd = comparisonEnd,
+            FamilyDeadline = deadline,
+            FamilyBudget = familyBudget,
+            FamilyParallelism = familyParallelism,
+            FactsByFamilyUnderDeadline = familyBudget is null ? null : new Dictionary<string, List<Fact>>(StringComparer.Ordinal),
             CancellationToken = cancellationToken
         };
 
@@ -1272,6 +1359,10 @@ public sealed class DarlingAnalysisService
         {
             var (engine, _) = await ResolveEngineAsync(serverId, comparisonContext.CancellationToken);
             var (baselineFacts, comparisonFacts) = await CollectBothWindowsAsync(engine, baselineContext, comparisonContext);
+
+            /* #10096: ahead of scoring, because a fact's amplifiers read the other facts of its window: a family present
+               on one side only would move the severities of that side's other facts too. */
+            var familyCuts = LeaveOutOfBothWindows(baselineContext, baselineFacts, comparisonContext, comparisonFacts);
 
             _scorer.ScoreAll(baselineFacts);
             _scorer.ScoreAll(comparisonFacts);
@@ -1281,20 +1372,56 @@ public sealed class DarlingAnalysisService
             var dispersion = await LookUpDispersionAsync(engine, serverId, serverName, baselineFacts, comparisonFacts, comparisonStart, cancellationToken);
 
             return (baselineFacts, comparisonFacts, baselineContext.Coverage, comparisonContext.Coverage, dispersion,
-                baselineContext.SecondaryReplicaDatabases, comparisonContext.SecondaryReplicaDatabases);
+                baselineContext.SecondaryReplicaDatabases, comparisonContext.SecondaryReplicaDatabases, familyCuts);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !AnalysisShutdown.IsExpectedAbandon(ex, comparisonContext.CancellationToken))
         {
             /* Cancellation (an abandoned web/MCP read) must reach the caller as OperationCanceledException,
-               not be swallowed into an empty result and logged as a fault — this read has no per-pass budget
-               of its own, so the only source of a cancelled comparisonContext.CancellationToken is the
-               caller's own token, the same reasoning CollectConfigAuditFactsAsync's catch already states (#4203).
+               not be swallowed into an empty result and logged as a fault. The family budget stops a family inside
+               the family stage and never signals comparisonContext.CancellationToken, so the only source of a
+               cancelled one is the caller's own token, the same reasoning CollectConfigAuditFactsAsync's catch
+               already states (#4203).
                #9879: a read the caller's token stopped can also surface as the store's own cancel error, so every
                shape of that residue gets out once the token is signalled. The analysis pass hands its token here,
                and its compare deadline with it, and names a compare stopped that way as left out for time. */
             _logger?.LogError("[DarlingAnalysisService] Period comparison failed for {Server}: {Message}",
                 serverName, ex.Message);
-            return ([], [], null, null, new Dictionary<string, BaselineBucket>(), null, null);
+            return ([], [], null, null, new Dictionary<string, BaselineBucket>(), null, null, ComparisonFamilyCuts.None);
+        }
+    }
+
+    /// <summary>
+    /// Takes each family one window left out for time out of the other window too (#10096), by the facts that family
+    /// added there (<see cref="AnalysisContext.FactsByFamilyUnderDeadline"/>), and returns the families left out: each
+    /// once, the baseline window's first, with the window or windows that left it out. A comparison holds the union of
+    /// both windows' fact keys, so a family read on one side only would count every fact of it as new or as resolved.
+    /// </summary>
+    internal static ComparisonFamilyCuts LeaveOutOfBothWindows(
+        AnalysisContext baselineContext, List<Fact> baselineFacts, AnalysisContext comparisonContext, List<Fact> comparisonFacts)
+    {
+        var baselineLeftOut = baselineContext.FamiliesLeftOutForTime;
+        var comparisonLeftOut = comparisonContext.FamiliesLeftOutForTime;
+        if (baselineLeftOut.Count == 0 && comparisonLeftOut.Count == 0)
+            return ComparisonFamilyCuts.None;
+
+        TakeOut(comparisonContext, comparisonFacts, baselineLeftOut.Except(comparisonLeftOut, StringComparer.Ordinal));
+        TakeOut(baselineContext, baselineFacts, comparisonLeftOut.Except(baselineLeftOut, StringComparer.Ordinal));
+
+        return new ComparisonFamilyCuts(
+            baselineLeftOut.Concat(comparisonLeftOut).Distinct(StringComparer.Ordinal).ToList(),
+            [.. baselineLeftOut], [.. comparisonLeftOut], baselineContext.FamilyBudget);
+
+        static void TakeOut(AnalysisContext context, List<Fact> facts, IEnumerable<string> families)
+        {
+            var taken = new HashSet<Fact>(ReferenceEqualityComparer.Instance);
+            foreach (var family in families)
+            {
+                if (context.FactsByFamilyUnderDeadline is { } byFamily && byFamily.TryGetValue(family, out var familyFacts))
+                    taken.UnionWith(familyFacts);
+            }
+
+            if (taken.Count > 0)
+                facts.RemoveAll(taken.Contains);
         }
     }
 

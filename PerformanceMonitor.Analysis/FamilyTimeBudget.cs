@@ -71,4 +71,38 @@ public static class FamilyTimeBudget
         }).ToArray());
         return reply;
     }
+
+    /// <summary>
+    /// The sentences for a <c>compare_analysis</c> reply's caveat (#10096), or null when neither window left a family
+    /// out. <see cref="Describe"/> names the families, and the rest says which window left each out and that the
+    /// comparison holds none of them on either side.
+    /// </summary>
+    public static string? DescribeComparison(ComparisonFamilyCuts cuts)
+    {
+        ArgumentNullException.ThrowIfNull(cuts);
+        if (!cuts.Any)
+            return null;
+
+        var windows = new List<string>(2);
+        if (cuts.Baseline.Count > 0)
+            windows.Add($"the baseline window left out {string.Join(", ", cuts.Baseline)}");
+        if (cuts.Comparison.Count > 0)
+            windows.Add($"the comparison window left out {string.Join(", ", cuts.Comparison)}");
+        return $"{Describe(cuts.Families, cuts.Budget)} Both windows read under that one budget: {string.Join(" and ", windows)}. A family left out of either window is taken out of both, so no fact of it is compared and none counts as new, worse, better or resolved.";
+    }
+}
+
+/// <summary>
+/// #10096: the families an on-demand comparison of two windows left out for time. <see cref="Families"/> names each
+/// once, the baseline window's first. <see cref="Baseline"/> and <see cref="Comparison"/> are the ones each window's own
+/// read left out, in family order. The comparison holds no fact of any of them on either side.
+/// </summary>
+public sealed record ComparisonFamilyCuts(
+    IReadOnlyList<string> Families, IReadOnlyList<string> Baseline, IReadOnlyList<string> Comparison, TimeSpan? Budget)
+{
+    /// <summary>A comparison that left no family out, and one that ran with no budget.</summary>
+    public static readonly ComparisonFamilyCuts None = new([], [], [], null);
+
+    /// <summary>Whether either window left a family out.</summary>
+    public bool Any => Families.Count > 0;
 }
