@@ -9,6 +9,7 @@
 using System;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Hardcodet.Wpf.TaskbarNotification;
@@ -58,16 +59,27 @@ public partial class SnoozeBalloon : UserControl
             case BalloonIcon.Error:
                 SeverityIcon.Text = "⚠"; /* warning sign */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                SayFirst("Critical");
                 break;
             case BalloonIcon.Warning:
                 SeverityIcon.Text = "⚠";
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+                SayFirst("Warning");
                 break;
             default:
                 SeverityIcon.Text = "ℹ"; /* info */
                 SeverityIcon.Foreground = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+                AutomationProperties.SetName(SeverityIcon, "Information");
                 break;
         }
+    }
+
+    /* #10092: severity was colour alone (the same glyph for Error and Warning). The word leads the title and names the glyph for a
+       screen reader. Resolved and information cards already say what they are, so they get the glyph name only. */
+    private void SayFirst(string severityWord)
+    {
+        TitleText.Text = severityWord + ": " + TitleText.Text;
+        AutomationProperties.SetName(SeverityIcon, severityWord);
     }
 
     private void Snooze15Button_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromMinutes(15));

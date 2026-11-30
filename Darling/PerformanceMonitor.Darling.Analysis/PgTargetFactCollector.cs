@@ -273,6 +273,11 @@ public sealed partial class PgTargetFactCollector : IFactCollector
         }
 
         context.CollectionFailures.AddRange(ownFailures);
+
+        /* #10096: a caller that asked for it gets the facts this family added, so it can take the family out of this
+           window when another window left it out for time. */
+        if (context.FactsByFamilyUnderDeadline is { } byFamily)
+            byFamily[familyName] = facts.GetRange(factsBefore, facts.Count - factsBefore);
     }
 
     /// <summary>
