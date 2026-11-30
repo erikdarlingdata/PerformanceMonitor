@@ -328,22 +328,94 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         return key.Count == 0 ? null : key.ToArray();
     }
 
+    /// <summary>Row keys compare by their values in order, so a set of them finds the new rows without a scan per saved key.</summary>
+    private sealed class RowKeyComparer : IEqualityComparer<object?[]>
+    {
+        public static readonly RowKeyComparer Instance = new();
+
+        public bool Equals(object?[]? x, object?[]? y) => x is not null && y is not null && x.SequenceEqual(y);
+
+        public int GetHashCode(object?[] key)
+        {
+            var hash = new HashCode();
+            foreach (var value in key)
+                hash.Add(value);
+            return hash.ToHashCode();
+        }
+    }
+
+    /// <summary>MultiSelector's protected batch calls. The grid is built by XAML, so no subclass can call them directly.</summary>
+    private static readonly System.Reflection.MethodInfo? BeginUpdateSelectedItems = MultiSelectorMethod("BeginUpdateSelectedItems");
+    private static readonly System.Reflection.MethodInfo? EndUpdateSelectedItems = MultiSelectorMethod("EndUpdateSelectedItems");
+
+    private static System.Reflection.MethodInfo? MultiSelectorMethod(string name) =>
+        typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
     private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
     {
         var savedSorts = DataGridSort.Save(_dataGrid);
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
+        var multi = _dataGrid.SelectionMode != DataGridSelectionMode.Single;
+        HashSet<object?[]>? selectedKeys = null;
+        /* Ctrl+A then a refresh puts the selection back with one SelectAll, which raises one SelectionChanged. An Add per row raises
+           one each, and a handler that walks the selection per event costs rows times rows (#10089). */
+        var allSelected = multi && _dataGrid.SelectedItems.Count > 1 && _dataGrid.SelectedItems.Count == _dataGrid.Items.Count;
+        if (multi && !allSelected && _dataGrid.SelectedItems.Count > 1)
+        {
+            selectedKeys = new HashSet<object?[]>(RowKeyComparer.Instance);
+            foreach (var item in _dataGrid.SelectedItems)
+            {
+                if (item is T row && RowKey(row) is { } key)
+                    selectedKeys.Add(key);
+            }
+        }
 
         _dataGrid.ItemsSource = newSource;
 
-        /* The selected row survives the swap as the new row that shows the same values; the scroll position is the grid's own. */
-        if (selectedKey is not null && newSource is not null)
+        /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
+           grid's SelectedItem. A single-row selection keeps the first match only. */
+        if ((selectedKey is not null || selectedKeys is not null || allSelected) && newSource is not null)
         {
+            T? current = default;
+            var others = new List<T>();
             foreach (var item in newSource)
             {
-                if (item is T row && RowKey(row) is { } key && key.SequenceEqual(selectedKey))
+                if (item is not T row || RowKey(row) is not { } key)
+                    continue;
+
+                if (current is null && selectedKey is not null && key.SequenceEqual(selectedKey))
                 {
-                    _dataGrid.SelectedItem = row;
-                    break;
+                    current = row;
+                    if (selectedKeys is null)
+                        break;
+                }
+                else if (selectedKeys is not null && selectedKeys.Contains(key))
+                {
+                    others.Add(row);
+                }
+            }
+
+            if (allSelected)
+            {
+                _dataGrid.SelectAll();
+                if (current is not null && !ReferenceEquals(_dataGrid.CurrentItem, current))
+                    _dataGrid.CurrentItem = current;
+            }
+            else
+            {
+                /* A partial selection goes in as one change too: an Add per row took 606 ms for 2,500 of 5,000 rows with no handler
+                   attached. MultiSelector holds the SelectionChanged back between its protected Begin and End calls. */
+                if (current is not null)
+                    _dataGrid.SelectedItem = current;
+                BeginUpdateSelectedItems?.Invoke(_dataGrid, null);
+                try
+                {
+                    foreach (var row in others)
+                        _dataGrid.SelectedItems.Add(row);
+                }
+                finally
+                {
+                    EndUpdateSelectedItems?.Invoke(_dataGrid, null);
                 }
             }
         }

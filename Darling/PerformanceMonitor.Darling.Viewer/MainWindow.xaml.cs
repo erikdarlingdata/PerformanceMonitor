@@ -1422,9 +1422,14 @@ public partial class MainWindow : Window
             /* #8133: a failed fleet read must not leave the Overview saying it is loading. */
             OverviewLoadingText.Visibility = Visibility.Collapsed;
             /* #9365: one warning line naming the tab, and plain words in the status bar in place of the driver's text. */
-            SetTabStatus(selected, ViewerRefreshFailure.Report(selected?.Header?.ToString() ?? "tab", null, loadClock.ElapsedMilliseconds, ex));
+            SetTabStatus(selected, ViewerRefreshFailure.Report(FailedTabName(selected), null, loadClock.ElapsedMilliseconds, ex));
         }
     }
+
+    /// <summary>The name a tab's failed load is reported under: a server tab's server display name, as its slow-load lines name it (its header is
+    /// a panel holding the name, the badge and the close button, with no text of its own), and any other tab's header text.</summary>
+    internal static string FailedTabName(TabItem? tab) =>
+        tab?.Content is ViewerServerTab serverTab ? serverTab.Server.DisplayName : tab?.Header as string ?? "tab";
 
     // ── Per-server tabs (open / focus / close) ──────────────────────────────────────
 

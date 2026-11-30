@@ -477,8 +477,8 @@ public partial class AlertsHistoryTab : UserControl
 
     private void AlertsDataGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var selected = AlertsDataGrid.SelectedItems.OfType<AlertHistoryRow>().ToList();
-        DismissSelectedButton.IsEnabled = selected.Count > 0 && !_dismissInFlight;
+        /* Any, not a list: Ctrl+A on thousands of rows raises this per row on a refresh, and a list per event is rows times rows (#10089). */
+        DismissSelectedButton.IsEnabled = AlertsDataGrid.SelectedItems.OfType<AlertHistoryRow>().Any() && !_dismissInFlight;
     }
 
     /* #5650: a dismiss can wait up to 30 s for the local database (LocalDataService.OpenUserWriteConnectionAsync) while

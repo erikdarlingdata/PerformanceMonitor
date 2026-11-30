@@ -7,9 +7,15 @@
  */
 
 using System;
+using System.Diagnostics;
+using System.Linq;
 using System.Text;
 
 namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>The failure of the reads a load made (the Overview's lanes), raised by the loader that summarizes them. A store failure, so
+/// <see cref="ViewerRefreshFailure.LogLine"/> names it by its own message and no method.</summary>
+internal sealed class ViewerReadsFailedException(string message) : InvalidOperationException(message);
 
 /// <summary>
 /// #9365: the one place a failed refresh is reported. A tab used to write the driver's own message into the status bar
@@ -46,23 +52,34 @@ internal static class ViewerRefreshFailure
         return Report(tab, failed?.Phase, failed?.Ms ?? timer.ElapsedMs, failure, restNote);
     }
 
-    /// <summary>The log line: tab, read, time, then each exception in the chain by type and message.</summary>
+    /// <summary>The log line: tab, read, time, then each exception in the chain by type and message. A failure that is not the store's, the
+    /// driver's, a timeout or a cancellation ends with the Viewer method that threw it, so a client fault says where it came from, and its
+    /// messages are joined onto the one line (an argument exception's message carries a second line of its own).</summary>
     internal static string LogLine(string tab, string? read, long elapsedMs, Exception failure, bool retried = false)
     {
+        var clientFault = !IsStoreFailure(failure);
         var line = new StringBuilder();
         line.Append('[').Append(tab).Append("] refresh failed: ").Append(read ?? "no single read").Append(" ran ")
             .Append(elapsedMs).Append(" ms").Append(retried ? " (after one retry)" : "").Append(". ");
-        return line.Append(Chain(failure)).ToString();
+        line.Append(Chain(failure, joinLines: clientFault));
+        if (clientFault && ThrowingMethod(failure) is { } thrower)
+        {
+            line.Append(" at ").Append(thrower);
+        }
+
+        return line.ToString();
     }
 
-    /// <summary>Each exception in the chain by type and message, up to four deep.</summary>
-    private static string Chain(Exception failure)
+    /// <summary>Each exception in the chain by type and message, up to four deep. With <paramref name="joinLines"/>, each message's lines
+    /// are joined onto one.</summary>
+    private static string Chain(Exception failure, bool joinLines = false)
     {
         var chain = new StringBuilder();
         var depth = 0;
         for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
         {
-            chain.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(e.Message);
+            var message = joinLines ? string.Join(' ', e.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) : e.Message;
+            chain.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(message);
         }
 
         return chain.ToString();
@@ -82,6 +99,72 @@ internal static class ViewerRefreshFailure
     {
         ViewerLogger.Warn(source, $"{action} failed: {Chain(failure)}");
         return failure is ViewerReadOnlyException ? failure.Message : $"{plain} The Viewer log has the cause.";
+    }
+
+    /// <summary>True when the failure, or any exception inside it, is a store, driver, transport, timeout or cancellation one: the
+    /// exceptions a read raises whatever the client does, which the line names by their own type and message.</summary>
+    internal static bool IsStoreFailure(Exception failure)
+    {
+        for (var e = failure; e is not null; e = e.InnerException)
+        {
+            if (e is AggregateException aggregate && aggregate.InnerExceptions.Any(IsStoreFailure))
+            {
+                return true;
+            }
+
+            if (e is OperationCanceledException or TimeoutException or System.Data.Common.DbException or System.IO.IOException
+                or System.Net.Sockets.SocketException or ViewerReadsFailedException or ViewerStoreUnreachableException
+                or ViewerSchemaSkewException or ViewerReadOnlyException or PerformanceMonitor.Darling.Storage.StoreTableHealthTimeoutException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The method of the Viewer's own assembly nearest the throw, as <c>Type.Method</c>: the first such frame of the exception's
+    /// stack, or of the stack of the exception inside it when the outer one carries none. An async method or a lambda is named by the method
+    /// it was written in. Null when the exception was never thrown or no frame is the Viewer's.</summary>
+    internal static string? ThrowingMethod(Exception failure)
+    {
+        var viewer = typeof(ViewerRefreshFailure).Assembly;
+        for (var e = failure; e is not null; e = e.InnerException)
+        {
+            foreach (var frame in new StackTrace(e, fNeedFileInfo: false).GetFrames() ?? [])
+            {
+                if (frame.GetMethod() is { DeclaringType: { } type } method && type.Assembly == viewer)
+                {
+                    return WrittenIn(type, method);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The type and method a frame's code was written in: the compiler's state machine (<c>&lt;Name&gt;d__3</c>) and lambda
+    /// (<c>&lt;Name&gt;b__3_0</c>) are named by <c>Name</c>, on the type that holds them.</summary>
+    private static string WrittenIn(Type type, System.Reflection.MethodBase method)
+    {
+        var name = method.Name;
+        if (!name.StartsWith('<') && type.Name.StartsWith('<') && !type.Name.StartsWith("<>", StringComparison.Ordinal))
+        {
+            name = type.Name;
+        }
+
+        if (name.StartsWith('<') && !name.StartsWith("<>", StringComparison.Ordinal) && name.IndexOf('>') is var end and > 1)
+        {
+            name = name[1..end];
+        }
+
+        var owner = type;
+        while (owner.Name.StartsWith('<') && owner.DeclaringType is { } outer)
+        {
+            owner = outer;
+        }
+
+        return owner.Name + "." + name;
     }
 
     /// <summary>
