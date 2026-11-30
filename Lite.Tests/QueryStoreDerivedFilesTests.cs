@@ -255,6 +255,59 @@ public sealed class QueryStoreDerivedFilesTests : IDisposable
         Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(kept)!], FolderFiles());
     }
 
+    /// <summary>
+    /// Every batch of a plan regression read reads every derived file, and each read opens every row group the footer stats do not
+    /// skip. 20,000 keys of one server are one row group, where the archive writer's 2,048-row groups cut them into ten.
+    /// </summary>
+    [Fact]
+    public async Task ADerivedFile_KeepsItsKeysInLargeRowGroups()
+    {
+        var path = SourcePath("20261001_query_store_stats.parquet");
+        Exec($@"COPY (
+    SELECT 1 AS server_id, 'db' || (i % 4) AS database_name, i AS query_id, 1::BIGINT AS plan_id, NULL::VARCHAR AS replica_role,
+        7::BIGINT AS runtime_stats_interval_id, TIMESTAMP '2026-10-01 00:00:00' AS first_execution_time, 'Regular' AS execution_type_desc,
+        TIMESTAMP '2026-10-01 00:10:00' AS collection_time, 5::BIGINT AS execution_count, i AS collection_id, 'h' AS query_plan_hash,
+        100::BIGINT AS avg_cpu_time_us, 5::BIGINT AS avg_duration_us, 6::BIGINT AS avg_rowcount,
+        TIMESTAMP '2026-10-01 00:05:00' AS last_execution_time, false AS is_forced_plan, 0::BIGINT AS force_failure_count
+    FROM range(20000) AS r(i)
+) TO '{path}' (FORMAT PARQUET)");
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.Equal(1, result.Built);
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        var derived = OnlyDerivedFile();
+        using (var count = connection.CreateCommand())
+        {
+            count.CommandText = $"SELECT count(*) FROM read_parquet('{derived}')";
+            Assert.Equal(20000L, Convert.ToInt64(count.ExecuteScalar()));
+        }
+
+        var (groups, largest) = ParquetCompaction.RowGroupShape(connection, derived);
+        Assert.True(groups == 1, $"a derived file of 20,000 keys has {groups} row groups, the largest of {largest} rows");
+    }
+
+    /// <summary>
+    /// A derived file of an earlier format generation matches no source: a reader takes the source whole, and the next pass deletes
+    /// the file and builds the current generation's.
+    /// </summary>
+    [Fact]
+    public async Task ADerivedFileOfAnEarlierFormat_IsSwept_AndTheCurrentOneIsBuilt()
+    {
+        var source = WriteSource("202610_query_store_stats.parquet",
+            R(1, "db1", 1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        var info = new FileInfo(source);
+        var earlier = $"{Path.GetFileNameWithoutExtension(info.Name)}.{info.Length}.{info.LastWriteTimeUtc.Ticks}.v1.parquet";
+        Directory.CreateDirectory(Folder);
+        File.Copy(source, Path.Combine(Folder, earlier));
+
+        var result = await ReconcileAsync(_archive);
+
+        Assert.True(result is { Built: 1, Swept: 1, Failed: 0 }, $"the pass built {result.Built}, swept {result.Swept}, failed {result.Failed}");
+        Assert.Equal([QueryStoreDerivedFiles.DerivedNameFor(source)!], FolderFiles());
+    }
+
     /// <summary>A pass with nothing to do builds and deletes nothing, and a second pass over an up-to-date folder does not rebuild.</summary>
     [Fact]
     public async Task AnUpToDateFolder_IsLeftAlone()
