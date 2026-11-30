@@ -432,8 +432,10 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
 
 def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None, draft: bool = False,
              selection: "dict | None" = None, named: "dict[str, list[str]] | None" = None, named_error: str = "",
-             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None) -> dict:
-    """The areas of one change: {areas, darling_scope, lite_scope, why}. draft: a pull request that is a draft (#7727).
+             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False) -> dict:
+    """The areas of one change: {areas, darling_scope, lite_scope, why}. decide_only (#10053): answer only whether the change is
+    documentation alone, with no catalog, test-source scan or map read. Any change that is not plain documentation returns every
+    area, which is "builds", and a change of documentation plus files no area knows does too (the plan may call that docs-only). draft: a pull request that is a draft (#7727).
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
     readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
@@ -449,6 +451,8 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
         return {**everything, "reason": f"{len(files)} files may be a cut-off list, so every area runs."}
     odd = unknown_paths(rules, files)
     quiet: "list[str]" = []
+    if decide_only and odd:
+        return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
     if odd and not any(keeps_full(f) for f in odd):
         quiet = odd  # #9441: files no area knows and no build reads: they select only the classes that read them, below
     elif odd:
@@ -517,6 +521,8 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     if rest_docs:
         return done({"areas": "docs-only", "darling_scope": "none", "lite_scope": "none",
                      "reason": "only documentation changed."})
+    if decide_only:
+        return {**everything, "reason": "decide only: the change is more than documentation."}
 
     cs = _CS
     darling_full = a["gate_darling"] or a["darling_full"] or a["core"] or a["root"]
@@ -681,8 +687,14 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
          rules, catalog: "dict | None" = None, draft: bool = False, selection: "dict | None" = None,
          named: "dict[str, list[str]] | None" = None, named_error: str = "",
          self_test_map: "Callable[[], tuple[object, str]] | None" = None, now=None,
-         readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None) -> "dict[str, str]":
-    """self_test_map: a function answering (the parsed nightly map or None, why there is none) for the self-test leg of a CI scripts
+         readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None,
+         decide_only: bool = False) -> "dict[str, str]":
+    """decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
+    builds nothing. It answers them without the catalog, the map or any scan, from the gate and the docs-only rule. `build` is
+    the plan's own answer except for one case: documentation plus files no area knows is "true" here, and the plan may say
+    "false" (no test class reads those files). The build job then builds a run that has no test legs; it never skips a build
+    the plan wants. Every other output is left at its no-run default.
+    self_test_map: a function answering (the parsed nightly map or None, why there is none) for the self-test leg of a CI scripts
     change (#7743); it is called only then. None uses the map of `selection`. now: the clock, for tests."""
     outcome, why = gate(event, head_ref, labels)
     out = {"run": "true" if outcome == "run" else "false", "outcome": outcome, "why": why,
@@ -694,12 +706,16 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         return out
 
     picks_from_map = selection is not None and event in ("pull_request", "push") and not draft and not _all_docs(rules, files)
-    catalog = catalog if catalog is not None else (load_catalog() if draft or picks_from_map or _may_narrow(files) else None)
-    c = classify(rules, event, base, files, catalog, draft and event == "pull_request", selection, named, named_error, readers_of)
+    if not decide_only:
+        catalog = catalog if catalog is not None else (load_catalog() if draft or picks_from_map or _may_narrow(files) else None)
+    c = classify(rules, event, base, files, catalog, draft and event == "pull_request", selection, named, named_error, readers_of,
+                 decide_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
     out.update(areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
     out["why"] = f"{why} {c['reason']}"
     out["build"] = "false" if c["areas"] == "docs-only" else "true"
+    if decide_only:
+        return out
     out["full_suite"] = _bool(c["areas"] == "all")
     out["actionlint"] = _bool(any(f.startswith(".github/workflows/") for f in files))
     out["check_web_js"] = _bool(any(WEB_JS_MARKER in "/" + f for f in files))
@@ -886,6 +902,8 @@ def main(argv: "list[str]") -> int:
     ap.add_argument("--labels", default="", help="a JSON array or a comma list")
     ap.add_argument("--files-file", help="changed files, one a line (default: stdin)")
     ap.add_argument("--github-output", help="also append the outputs to this file ($GITHUB_OUTPUT)")
+    ap.add_argument("--decide-only", action="store_true",
+                    help="answer only run and build, with no catalog, map or scan: the build jobs' early check (#10053)")
     ap.add_argument("--class-lists-dir", default=None,
                     help="write the selected class lists here, one name a line, as darling-classes.txt and lite-classes.txt (#7734), "
                          "and leave the lists out of the outputs; without it the outputs carry the comma lists")
@@ -900,6 +918,16 @@ def main(argv: "list[str]") -> int:
 
     draft = parse_bool(args.draft)
     selection = None
+    if args.decide_only:
+        out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files, _CS.Rules(), draft=draft, decide_only=True,
+                   selection={"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
+                   if args.event == "push" else None)
+        lines = [f"run={out['run']}", f"build={out['build']}"]
+        print("\n".join(lines))
+        if args.github_output:
+            with open(args.github_output, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(lines) + "\n")
+        return 0
     # A ready pull request and a dev push (#7819) pick their classes from the map; the hourly workflow_dispatch run has no file list.
     if args.event in ("pull_request", "push") and args.map is not None and not draft:
         selection = build_selection(args.map, args.map_error, event=args.event, files=files)

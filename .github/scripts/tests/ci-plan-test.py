@@ -946,7 +946,44 @@ for wf in (".github/workflows/pr.yml", ".github/workflows/build.yml"):
 check("real filters: a workflow file alone is every area",
       cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat)["areas"], "all")
 
+# --- decide_only: the build jobs' early check (#10053) ---------------------------------------------------------------------------
+# The build jobs start with the plan job and ask only run and build, with no catalog and no map. Both must be the plan's own
+# answers on every change, except documentation plus a file no area knows: decide_only builds that, the plan may not.
+NO_MAP = {"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
+UNKNOWN = "decide-only-fixture/unknown-file.dat"
+decide_cases = {
+    "docs only": (["README.md", "docs/guide.md"], {}),
+    "a Darling file": (["Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "a Lite file": (["Lite/Services/X.cs"], {}),
+    "a workflow": ([".github/workflows/pr.yml"], {}),
+    "a CI script": ([".github/scripts/ci-plan.py"], {}),
+    "docs and a Darling file": (["README.md", "Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "no files": ([], {}),
+    "a file list that cannot be trusted": (["unknown/changed-files-unavailable"], {}),
+    "docs, a draft": (["README.md"], {"draft": True}),
+    "a product file, a draft": (["Lite/Services/X.cs"], {"draft": True}),
+    "docs, base main": (["README.md"], {"base": "main"}),
+    "docs, a merge-train label": (["README.md"], {"labels": ["merge-train"]}),
+    "docs, a train branch": (["README.md"], {"head": "train/1"}),
+    "docs, a dev push": (["README.md"], {"event": "push"}),
+    "a product file, a dev push": (["Lite/Services/X.cs"], {"event": "push"}),
+    "the hourly dispatch": ([], {"event": "workflow_dispatch"}),
+}
+for name, (files, kw) in decide_cases.items():
+    event = kw.get("event", "pull_request")
+    shared = dict(draft=kw.get("draft", False), selection=NO_MAP if event == "push" else None)
+    args = (event, kw.get("base", "dev"), kw.get("head", "feature/x"), list(kw.get("labels", [])), files, live, sc_cat)
+    full = cp.plan(*args, **shared)
+    quick = cp.plan(*args, **shared, decide_only=True)
+    check(f"decide_only: {name}: run", quick["run"], full["run"])
+    check(f"decide_only: {name}: build", quick["build"], full["build"])
+check("decide_only: docs alone builds nothing", cp.plan("pull_request", "dev", "feature/x", [], ["README.md"], live, sc_cat, decide_only=True)["build"], "false")
+blocked = cp.plan("pull_request", "dev", "feature/x", ["merge-train"], ["README.md"], live, sc_cat, decide_only=True)
+check("decide_only: a train-blocked run neither runs nor builds", (blocked["run"], blocked["build"]), ("false", "false"))
+odd = cp.plan("pull_request", "dev", "feature/x", [], ["README.md", UNKNOWN], live, sc_cat, decide_only=True)
+check("decide_only: documentation plus a file no area knows builds (the plan may not)", odd["build"], "true")
+
 if failures:
-    print("\n".join(failures))
+    print("\\n".join(failures))
     sys.exit(1)
 print("ci-plan: all checks passed")
