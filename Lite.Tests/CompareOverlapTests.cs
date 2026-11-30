@@ -235,9 +235,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         using var pairReadHeld = new ManualResetEventSlim();
         using var open = new ManualResetEventSlim();
         var holds = 0;
-        collector.InPlanRegressionComparePairHoldForTests = () =>
+        collector.ComparePairReadInFlightForTests = () =>
         {
             if (Interlocked.Increment(ref holds) != 1) return;
+            /* A writer gets in while the read is held, as one from a parallel test class can (#10066). Under a store read lock this throws. */
+            using (_duckDb.AcquireWriteLock(HangGuard)) { }
             pairReadHeld.Set();
             if (!open.Wait(HangGuard)) throw new TimeoutException("the test never opened the pair read");
         };
@@ -254,9 +256,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var compare = Task.Run(() => CompareAsync(service), token);
         try
         {
-            /* Both windows reach their last collector while the pair read is held inside its first statement. */
+            /* Both windows reach their last collector while the pair read is held before its first statement, holding no store lock. */
             await Task.WhenAll(lastOfBaseline.Task, lastOfComparison.Task).WaitAsync(HangGuard, token);
-            Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never reached its statement");
+            Assert.True(pairReadHeld.Wait(HangGuard, token), "the pair read never started");
             Assert.False(compare.IsCompleted);
             Assert.DoesNotContain(finished, f => f.Name == PlanRegressionCollector);
             Assert.Contains((true, CollectorAfterPlanRegression), finished);

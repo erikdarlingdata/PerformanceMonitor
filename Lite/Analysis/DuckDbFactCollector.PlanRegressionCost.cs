@@ -757,6 +757,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
+            ComparePairReadInFlightForTests?.Invoke();
             var (rows, time) = await ReadPlanRegressionByDatabaseAsync(
                 _duckDb, first, plan,
                 (connection, databases, source) =>
