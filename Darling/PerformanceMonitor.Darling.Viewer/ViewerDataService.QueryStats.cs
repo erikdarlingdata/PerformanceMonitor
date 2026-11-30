@@ -853,8 +853,9 @@ public sealed partial class ViewerDataService
         return texts;
     }
 
-    /// <summary>#5329: the three columns the io hourly rollups add, appended to the hourly arm's select list
-    /// (positions 5, 6 and 7) when the io view is the relation: logical reads, physical reads and logical writes.</summary>
+    /// <summary>#5329: the three columns the io hourly rollups add, appended to the Top Procedures hourly arm's select list
+    /// (positions 5, 6 and 7) when the io view is the relation: logical reads, physical reads and logical writes. The Top Queries
+    /// arm appends <see cref="QueryIoFloatSumsSelectSql"/>.</summary>
     internal const string IoSumsSelectSql = """
         ,
             CAST(SUM(logical_reads_sum) AS bigint) AS total_logical_reads,
@@ -862,19 +863,34 @@ public sealed partial class ViewerDataService
             CAST(SUM(logical_writes_sum) AS bigint) AS total_logical_writes
         """;
 
+    /// <summary>#10111: <see cref="IoSumsSelectSql"/>'s three columns for the Top Queries hourly arm, at the same positions and under
+    /// the same names, added up in double precision as <see cref="BuildTopQueriesHourlySql"/>'s other sums are.</summary>
+    internal const string QueryIoFloatSumsSelectSql = """
+        ,
+            CAST(SUM(CAST(logical_reads_sum AS double precision)) AS bigint) AS total_logical_reads,
+            CAST(SUM(CAST(physical_reads_sum AS double precision)) AS bigint) AS total_physical_reads,
+            CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes
+        """;
+
     /// <summary>The hourly-rollup arm's SQL over <paramref name="fromClause"/>. A rollup bucket is stamped at
     /// its START, so the window end is EXCLUSIVE (<c>bucket &lt; $3</c>), and (#5329) a known materialization
     /// <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (see <see cref="HourlyCeilingSql"/>; $6 is the dropped-database exclusion, #7725): a range whose To is 14:00 sums the
     /// hours up to 13:00-14:00 and does not add the 14:00-15:00 hour that only begins at the end. (The raw arm
     /// stamps a sample when it was taken, so it keeps <c>&lt;=</c> on <c>collection_time</c>.) Split out so a
-    /// test can read the text.</summary>
+    /// test can read the text.
+    /// <para>#10111: the rollup's sum columns are numeric, and every sum here adds them as double precision. A wide window groups
+    /// hundreds of thousands of (database, query hash) pairs, and a float sum is one machine addition per row into eight bytes of
+    /// state where a numeric sum is arbitrary-precision arithmetic. A double holds every whole number up to 2^53 (9,007,199,254,740,992) exactly, so a
+    /// group whose total is at or under 2^53 gets the numeric sum's own value, in whatever order its rows are added: that is about 285
+    /// years of microseconds. A total above 2^53 is rounded to the nearest double, 15 to 16 significant digits. The casts back to
+    /// bigint keep the reader's column types.</para></summary>
     internal static string BuildTopQueriesHourlySql(string fromClause, bool withIo = false, DateTime? ceiling = null) => $"""
         SELECT
             database_name,
             query_hash,
-            CAST(SUM(execution_count_sum) AS bigint) AS total_executions,
-            CAST(SUM(worker_time_sum) AS bigint) AS total_cpu_us,
-            CAST(SUM(elapsed_time_sum) AS bigint) AS total_elapsed_us{(withIo ? IoSumsSelectSql : "")}
+            CAST(SUM(CAST(execution_count_sum AS double precision)) AS bigint) AS total_executions,
+            CAST(SUM(CAST(worker_time_sum AS double precision)) AS bigint) AS total_cpu_us,
+            CAST(SUM(CAST(elapsed_time_sum AS double precision)) AS bigint) AS total_elapsed_us{(withIo ? QueryIoFloatSumsSelectSql : "")}
         FROM {fromClause}
         WHERE server_id = $1
         AND   bucket >= $2
@@ -882,8 +898,8 @@ public sealed partial class ViewerDataService
         AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
         /*TAG:hash:query_hash*/
         GROUP BY database_name, query_hash
-        HAVING (SUM(execution_count_sum) > 0 OR SUM(elapsed_time_sum) > 0)
-        ORDER BY SUM(elapsed_time_sum) DESC
+        HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
+        ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC
         LIMIT $4
         """;
 
