@@ -238,6 +238,70 @@ job_stats AS (
     }
 
     /// <summary>
+    /// #10112: an end instant bounds the rows and the job statistics exactly. The store holds a job with two successes before the end and a
+    /// third, much longer one after it. The fleet read and a one-server read return no run after the end, and the job's last success and
+    /// average are the two earlier runs', as if the later one did not exist. Without the end the same store gives the later run.
+    /// </summary>
+    [Fact]
+    public async Task UntilUtc_DropsARunAfterTheEnd_AndTheStatsIgnoreASuccessAfterIt()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #6798 job-history live tests (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PrepareAsync(connection, scratch.ConnectionString, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = AnchoredNow();
+        var sinceUtc = now.AddHours(-24);
+        var until = now.AddHours(-6);
+        await SeedAsync(connection, now, ct);
+
+        var olderRun = now.AddHours(-12);
+        var newerRunBeforeEnd = now.AddHours(-10);
+        var runAfterEnd = now.AddHours(-1);
+        await InsertJobHistoryAsync(connection, ct, 90_001, ServerNoOffset, "job_until", 0, 1, 100L, 90_001, olderRun, 0);
+        await InsertJobHistoryAsync(connection, ct, 90_002, ServerNoOffset, "job_until", 0, 1, 100L, 90_002, newerRunBeforeEnd, 0);
+        await InsertJobHistoryAsync(connection, ct, 90_003, ServerNoOffset, "job_until", 0, 1, 700L, 90_003, runAfterEnd, 0);
+
+        var filter = new JobHistoryFilter(UntilUtc: until);
+        foreach (int? serverId in new int?[] { null, ServerNoOffset })
+        {
+            var label = $"server {serverId}";
+            var bounded = await DarlingJobHistoryReader.GetWithoutSummaryAsync(dataSource, sinceUtc, serverId, 5000, 120, filter, ct);
+            Assert.True(bounded.Count > 0, $"{label}: the bounded read returned no rows");
+            Assert.All(bounded, r => Assert.True(r.RunDateTimeUtc <= until, $"{label}: job {r.JobId} ran at {r.RunDateTimeUtc:o}, after the end"));
+            var ranBefore = bounded.Where(r => r.ServerId == ServerNoOffset && r.JobId == "job_until").ToList();
+            Assert.Equal(new[] { newerRunBeforeEnd, olderRun }, ranBefore.Select(r => r.RunDateTimeUtc!.Value).ToArray());
+            Assert.All(ranBefore, r => Assert.Equal(newerRunBeforeEnd, r.LastSuccessfulRunUtc));
+
+            /* The reader also cuts the rows exactly after the SQL, so a bound the SQL lost shows only through the cap: a small cap filled by
+               the runs after the end leaves nothing once they are cut. */
+            var capped = await DarlingJobHistoryReader.GetWithoutSummaryAsync(dataSource, sinceUtc, serverId, 3, 120, filter, ct);
+            Assert.Equal(serverId is null ? AllServerIds.Length * 3 : 3, capped.Count);
+            Assert.All(capped, r => Assert.True(r.RunDateTimeUtc <= until, $"{label}: capped job {r.JobId} ran at {r.RunDateTimeUtc:o}, after the end"));
+
+            var boundedStats = await DarlingJobHistoryReader.GetJobStatsAsync(dataSource, sinceUtc, serverId, 5000, 120, rollup: false, filter, ct);
+            var stat = Assert.Single(boundedStats, s => s.ServerId == ServerNoOffset && s.JobId == "job_until");
+            Assert.Equal(newerRunBeforeEnd, stat.LastSuccessRunLocal);
+            Assert.Equal(100m, decimal.Parse(stat.AvgSuccessDuration!, CultureInfo.InvariantCulture));
+
+            /* The control: with no end, the same store reads the later run, so the store did hold it. */
+            var open = await DarlingJobHistoryReader.GetWithoutSummaryAsync(dataSource, sinceUtc, serverId, 5000, 120, null, ct);
+            Assert.Contains(open, r => r.ServerId == ServerNoOffset && r.JobId == "job_until" && r.RunDateTimeUtc == runAfterEnd);
+            var openStats = await DarlingJobHistoryReader.GetJobStatsAsync(dataSource, sinceUtc, serverId, 5000, 120, rollup: false, null, ct);
+            var openStat = Assert.Single(openStats, s => s.ServerId == ServerNoOffset && s.JobId == "job_until");
+            Assert.Equal(runAfterEnd, openStat.LastSuccessRunLocal);
+            Assert.Equal(300m, decimal.Parse(openStat.AvgSuccessDuration!, CultureInfo.InvariantCulture));
+        }
+    }
+
+    /// <summary>
     /// #10112: the read's collection floor is a day before the window and <c>job_history</c> compresses chunks after 31 hours, so a 1-day and a
     /// 3-day window both reach compressed chunks. Over a store whose chunks older than 31 hours are compressed, each statement shape the reader
     /// can pick (a probe per job, or one aggregate per server) returns the pre-#6798 statement's rows digit for digit. The store holds a job
