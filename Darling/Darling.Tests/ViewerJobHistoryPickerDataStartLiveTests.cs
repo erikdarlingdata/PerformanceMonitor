@@ -56,6 +56,8 @@ public sealed class ViewerJobHistoryPickerDataStartLiveTests
 
         public Seeded Seeded { get; }
 
+        public string ConnectionString => _scratch.ConnectionString;
+
         /// <summary>
         /// A store where both servers have been collected daily for a month (so a week's window is covered), holding server A's run
         /// from three days ago and a later one, and server B's first run, both of the later ones within the last day.
@@ -316,5 +318,121 @@ VALUES (1, $1, $2, $3, $4, $5)", connection);
             Assert.Equal(store.Seeded.OldestA, tab.TimeRangePickerControl.DataStartUtc);
             Assert.Contains("\nData starts ", Notes(tab.TimeRangePickerControl), StringComparison.Ordinal);
         });
+    }
+
+    /* #10112: the note's read used to start after the rows were bound, so a first open waited for the page read and then for it. A held
+       lock on the server list keeps the page read waiting (it joins the list for names); the note's read must be running anyway, at
+       its own statement, and it starts none on a scope it read a moment ago. */
+    [Fact]
+    public async Task TheDataStartsRead_StartsBesideThePageRead_AndANewLoadOfACachedScopeStartsNone_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var observed = new int[3];
+
+        StaTestThread.Run(async () =>
+        {
+            var tab = Tab(store.Viewer);
+            tab.TimeRangePickerControl.Value = TimeRangePresets.Find("1w")!;
+
+            await using var holder = new NpgsqlConnection(store.ConnectionString);
+            await holder.OpenAsync(ct);
+            await using var tx = await holder.BeginTransactionAsync(ct);
+            await using (var lockIt = new NpgsqlCommand("LOCK TABLE collect.servers IN ACCESS EXCLUSIVE MODE", holder, tx))
+            {
+                await lockIt.ExecuteNonQueryAsync(ct);
+            }
+
+            var first = tab.RefreshJobsAsync();
+            Assert.True(await WaitForWaitersAsync(store.ConnectionString, PageReadText, 1, ct), "the page read is waiting on the lock");
+            Assert.True(await WaitForWaitersAsync(store.ConnectionString, DataStartsReadText, 1, ct), "the Data starts read runs while the page read waits");
+            Assert.False(first.IsCompleted, "the page read has not finished");
+            await tx.RollbackAsync(ct);
+            await first;
+            Assert.Equal(store.Seeded.OldestA, tab.TimeRangePickerControl.DataStartUtc);
+
+            /* The scope was read a moment ago: the next load starts no read for it, with the page read held again. */
+            await using var holder2 = new NpgsqlConnection(store.ConnectionString);
+            await holder2.OpenAsync(ct);
+            await using var tx2 = await holder2.BeginTransactionAsync(ct);
+            await using (var lockAgain = new NpgsqlCommand("LOCK TABLE collect.servers IN ACCESS EXCLUSIVE MODE", holder2, tx2))
+            {
+                await lockAgain.ExecuteNonQueryAsync(ct);
+            }
+
+            var second = tab.RefreshJobsAsync();
+            Assert.True(await WaitForWaitersAsync(store.ConnectionString, PageReadText, 1, ct), "the second page read is waiting on the lock");
+            await Task.Delay(1500, ct);
+            observed[0] = await WaitersAsync(store.ConnectionString, DataStartsReadText, ct);
+            await tx2.RollbackAsync(ct);
+            await second;
+            observed[1] = tab.TimeRangePickerControl.DataStartUtc == store.Seeded.OldestA ? 1 : 0;
+        });
+
+        Assert.Equal(0, observed[0]);
+        Assert.Equal(1, observed[1]);
+    }
+
+    /* #10112: the one statement that replaced several must answer what they answered, at every scope: a run copied from msdb that sits
+       before its first collection, a server on its own time zone, a server the store holds history for that is not registered (the fleet's
+       oldest collection counts it, its oldest run does not), and a store with no history at all. */
+    [Fact]
+    public async Task TheDataStartsRead_EqualsTheOldStatements_AtEveryScope_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int Unregistered = -834219;
+        var pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+        await store.AddRunAsync(4, ServerA, store.Seeded.OldestA, store.Seeded.OldestA.AddDays(-7), ct);
+        await store.AddClockAsync(ServerB, pacific.Id, -480, store.Seeded.FirstB, ct);
+        await store.AddRunAsync(5, Unregistered, store.Seeded.OldestA.AddDays(-10), store.Seeded.OldestA.AddDays(-12), ct);
+
+        await using var oracle = new NpgsqlConnection(store.ConnectionString);
+        await oracle.OpenAsync(ct);
+        foreach (int? scope in new int?[] { null, ServerA, ServerB, Unregistered })
+        {
+            var expected = await JobHistoryOldestRetainedOracle.ExpectedAsync(oracle, store.Viewer, scope, ct);
+            Assert.NotNull(expected);
+            Assert.Equal(expected, await store.Viewer.GetJobHistoryOldestRetainedAsync(scope, ct));
+        }
+
+        await using var empty = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        await using var emptyViewer = new ViewerDataService(empty.ConnectionString);
+        await using var emptyOracle = new NpgsqlConnection(empty.ConnectionString);
+        await emptyOracle.OpenAsync(ct);
+        Assert.Null(await JobHistoryOldestRetainedOracle.ExpectedAsync(emptyOracle, emptyViewer, null, ct));
+        Assert.Null(await emptyViewer.GetJobHistoryOldestRetainedAsync(null, ct));
+        Assert.Null(await emptyViewer.GetJobHistoryOldestRetainedAsync(ServerA, ct));
+    }
+
+    /* The page's statement drives off job_history through active_servers; the note's read, on a store with no oldest-run rollup, reaches
+       the server list through its fleet statement's lateral join. */
+    private const string PageReadText = "%active_servers AS%";
+    private const string DataStartsReadText = "%SELECT run_datetime FROM job_history WHERE server_id = s.server_id%";
+
+    private static async Task<int> WaitersAsync(string connectionString, string queryLike, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1", connection);
+        command.Parameters.AddWithValue(queryLike);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<bool> WaitForWaitersAsync(string connectionString, string queryLike, int atLeast, CancellationToken ct)
+    {
+        var until = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < until)
+        {
+            if (await WaitersAsync(connectionString, queryLike, ct) >= atLeast)
+            {
+                return true;
+            }
+
+            await Task.Delay(100, ct);
+        }
+
+        return false;
     }
 }
