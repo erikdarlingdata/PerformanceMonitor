@@ -180,7 +180,8 @@ public sealed class DarlingMcpStoreConnectionsTools
                 var shown = minutes.Take(kept).ToList();
                 var cut = kept < minutes.Count;
                 var hostLoadAvailable = shown.Any(m => m.HostCpuPercent != null || m.HostAvailableMemoryBytes != null || m.HostDiskQueue != null);
-                var oldestShown = Iso(shown[shown.Count - 1].SampleTime);
+                var oldestShownAt = shown[shown.Count - 1].SampleTime;
+                var oldestShown = McpHelpers.FormatEffectiveStart(oldestShownAt);
 
                 return JsonSerializer.Serialize(new
                 {
@@ -199,7 +200,7 @@ public sealed class DarlingMcpStoreConnectionsTools
                             $"Pass an as_of earlier than {oldestShown}, since a window ending at that minute returns it again, to read the older minutes. "
                             + "Folding each minute's groups with group_by, or filtering by role or application, fits more minutes in one answer.")
                         : null,
-                    oldest_returned_sample_time = oldestShown,
+                    oldest_returned_sample_time = McpHelpers.FormatEffectiveStart(oldestShownAt),
                     host_load = hostLoadAvailable ? "available" : "not_available",
                     host_load_note = hostLoadAvailable ? null : HostLoadNotAvailableText,
                     minutes = shown.Select(m => new
