@@ -67,7 +67,7 @@ public sealed class DailySummaryColdFloorProbeLiveTests
 
     /// <summary>A migrated TimescaleDB scratch store with the continuous aggregates built, six days of query_stats rows planted and
     /// the query and database rollups over them refreshed, so those views hold buckets and the rest of the 21 stay empty.</summary>
-    private static async Task SeedAsync(string connectionString, CancellationToken ct, string? leaveEmpty = null)
+    internal static async Task SeedAsync(string connectionString, CancellationToken ct, string? leaveEmpty = null)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
