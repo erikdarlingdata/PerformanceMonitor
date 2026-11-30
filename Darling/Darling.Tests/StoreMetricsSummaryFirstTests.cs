@@ -567,10 +567,15 @@ public sealed class StoreMetricsSummaryFirstLivePostgresTests
         Assert.All(jobRows, j => Assert.False(j.TryGetProperty("total_bytes", out _)));
 
         /* A shorter window is a smaller summary, and the longest one allowed is still bounded: its extra bytes
-           are the whole-store series' extra points, nothing per object. */
+           are the whole-store series' extra points, nothing per object. The longest one is read with no response
+           budget, as the web reads it, so its series is whole: StoreMetricsSummaryBudgetLiveTests covers the MCP
+           answer, which is held to the budget (#10086). */
         var oneDay = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: 1);
         Assert.True(oneDay.Length < json.Length);
-        var fullRetention = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: DarlingMcpStoreMetricsTools.MaxDaysBack);
+        var fullRetention = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: DarlingMcpStoreMetricsTools.MaxDaysBack, object_kind: null, object_name: null,
+            limit: DarlingMcpStoreMetricsTools.DefaultLimit, wal_hours_back: 24, table_activity: false, hours_back: 24, rank_by: null,
+            as_of: null, summary_section: null, responseByteBudget: null, cancellationToken: ct);
         using var fullDocument = JsonDocument.Parse(fullRetention);
         Assert.Equal(SeededDays - 1, fullDocument.RootElement.GetProperty("store").GetProperty("daily_growth").GetArrayLength());
         Assert.True(fullRetention.Length < DefaultBudgetBytes + (SeededDays * GrowthPointAllowanceBytes),

@@ -252,6 +252,190 @@ AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
 
     /// <summary>
+    /// <see cref="StoreMetricsDailySql"/> for ONE object, kind <c>$2</c> and name <c>$3</c> (#10086): the series an exact
+    /// <c>object_name</c> returns. The three predicates are the three columns of <see cref="StoreMetricsLatestIndexName"/>, so the read
+    /// is one range of that index and touches the one object's rows of the window, not every object's. Same selection and order per
+    /// object, so the rows it returns are the rows the full read returns for that object.
+    /// </summary>
+    public const string StoreMetricsDailyForObjectSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    compressed_before_bytes,
+    compressed_after_bytes,
+    chunk_count,
+    row_count,
+    enabled_server_count,
+    last_run_duration_ms,
+    schedule_interval_ms,
+    total_runs,
+    total_failures,
+    toast_bytes,
+    toast_live_bytes,
+    metric_time,
+    size_estimated
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+AND   object_name = $3
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), (size_estimated IS TRUE), metric_time DESC";
+
+    /// <summary><see cref="StoreMetricsDailyEstimatesSql"/> for ONE object, beside <see cref="StoreMetricsDailyForObjectSql"/> (#10086).</summary>
+    public const string StoreMetricsDailyEstimatesForObjectSql = @"
+SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
+    object_kind,
+    object_name,
+    date_trunc('day', metric_time) AS day,
+    total_bytes,
+    metric_time
+FROM collect.store_metrics
+WHERE metric_time >= $1
+AND   object_kind = $2
+AND   object_name = $3
+AND   size_estimated IS TRUE
+ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
+
+    /// <summary>
+    /// The first and the last day each object has a row on inside the window that starts at <c>$1</c> (#10086), as the two CTEs the edge
+    /// reads share. <c>objects</c> is the skip-scan of <see cref="StoreMetricsLatestSql"/>: the distinct (kind, name) pairs, one index
+    /// descent each. <c>edge_days</c> asks the same index for each object's oldest and newest row of the window and keeps their days,
+    /// one row when both fall on one day. An object with no row in the window has no edge day.
+    /// </summary>
+    private const string DailyEdgeDaysCte = @"
+WITH RECURSIVE objects AS (
+    (
+        SELECT object_kind, object_name
+        FROM collect.store_metrics
+        ORDER BY object_kind, object_name
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT next_object.object_kind, next_object.object_name
+    FROM objects
+    CROSS JOIN LATERAL
+    (
+        SELECT object_kind, object_name
+        FROM collect.store_metrics
+        WHERE (object_kind, object_name) > (objects.object_kind, objects.object_name)
+        ORDER BY object_kind, object_name
+        LIMIT 1
+    ) AS next_object
+),
+edge_days AS (
+    SELECT objects.object_kind, objects.object_name, edge.day
+    FROM objects
+    CROSS JOIN LATERAL
+    (
+        (
+            SELECT date_trunc('day', metric_time) AS day
+            FROM collect.store_metrics
+            WHERE object_kind = objects.object_kind
+            AND   object_name = objects.object_name
+            AND   metric_time >= $1
+            ORDER BY metric_time
+            LIMIT 1
+        )
+        UNION
+        (
+            SELECT date_trunc('day', metric_time) AS day
+            FROM collect.store_metrics
+            WHERE object_kind = objects.object_kind
+            AND   object_name = objects.object_name
+            AND   metric_time >= $1
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+    ) AS edge
+)";
+
+    /// <summary>
+    /// The rows of <see cref="StoreMetricsDailySql"/> on each object's FIRST and LAST day of the window (#10086), which are the only two
+    /// points <see cref="ComputeWindowDeltas"/> reads. The full read sorts every row of the window to keep one a day, and the lists then
+    /// use two of those days per object, so its cost grows with <c>days_back</c> while the answer does not. This reads the two days'
+    /// rows through <see cref="StoreMetricsLatestIndexName"/>: a day of one object is at most a day of sweeps. Same selection and
+    /// order inside a day as the full read, so each row it returns is a row the full read returns. The lateral subquery keeps
+    /// <c>OFFSET 0</c> so the planner runs it once per edge day through the index and cannot turn it into a join over the whole table.
+    /// $1 window start (naive UTC).
+    /// </summary>
+    public const string StoreMetricsDailyEdgesSql = DailyEdgeDaysCte + @"
+SELECT DISTINCT ON (edge_row.object_kind, edge_row.object_name, edge_row.day)
+    edge_row.object_kind,
+    edge_row.object_name,
+    edge_row.day,
+    edge_row.total_bytes,
+    edge_row.compressed_before_bytes,
+    edge_row.compressed_after_bytes,
+    edge_row.chunk_count,
+    edge_row.row_count,
+    edge_row.enabled_server_count,
+    edge_row.last_run_duration_ms,
+    edge_row.schedule_interval_ms,
+    edge_row.total_runs,
+    edge_row.total_failures,
+    edge_row.toast_bytes,
+    edge_row.toast_live_bytes,
+    edge_row.metric_time,
+    edge_row.size_estimated
+FROM edge_days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        date_trunc('day', metric_time) AS day,
+        total_bytes,
+        compressed_before_bytes,
+        compressed_after_bytes,
+        chunk_count,
+        row_count,
+        enabled_server_count,
+        last_run_duration_ms,
+        schedule_interval_ms,
+        total_runs,
+        total_failures,
+        toast_bytes,
+        toast_live_bytes,
+        metric_time,
+        size_estimated
+    FROM collect.store_metrics
+    WHERE object_kind = edge_days.object_kind
+    AND   object_name = edge_days.object_name
+    AND   metric_time >= GREATEST(edge_days.day, $1)
+    AND   metric_time < edge_days.day + INTERVAL '1 day'
+    OFFSET 0
+) AS edge_row
+ORDER BY edge_row.object_kind, edge_row.object_name, edge_row.day, (edge_row.size_estimated IS TRUE), edge_row.metric_time DESC";
+
+    /// <summary><see cref="StoreMetricsDailyEstimatesSql"/> on the same two days per object, beside <see cref="StoreMetricsDailyEdgesSql"/> (#10086).</summary>
+    public const string StoreMetricsDailyEdgeEstimatesSql = DailyEdgeDaysCte + @"
+SELECT DISTINCT ON (edge_row.object_kind, edge_row.object_name, edge_row.day)
+    edge_row.object_kind,
+    edge_row.object_name,
+    edge_row.day,
+    edge_row.total_bytes,
+    edge_row.metric_time
+FROM edge_days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        date_trunc('day', metric_time) AS day,
+        total_bytes,
+        metric_time
+    FROM collect.store_metrics
+    WHERE object_kind = edge_days.object_kind
+    AND   object_name = edge_days.object_name
+    AND   metric_time >= GREATEST(edge_days.day, $1)
+    AND   metric_time < edge_days.day + INTERVAL '1 day'
+    AND   size_estimated IS TRUE
+    OFFSET 0
+) AS edge_row
+ORDER BY edge_row.object_kind, edge_row.object_name, edge_row.day, edge_row.metric_time DESC";
+
+    /// <summary>
     /// #8570: how far back from the newest store row the exact-sweep read looks first. The service sizes the store exactly once a day,
     /// so the newest exact sweep is almost always inside this window. The statement walked every retained sweep (up to 400 days of hourly
     /// sweeps, each probed for an estimate row) to find it: 138,000 buffers on a store holding 400 days of 250 objects, against about
@@ -2276,23 +2460,60 @@ ORDER BY object_kind, object_name, metric_time DESC";
 
     public static Task<List<StoreMetricDailyPoint>> GetDailyAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
-        ReadDailyAsync(postgres, sinceUtc, null, cancellationToken);
+        ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailySql, StoreMetricsDailyEstimatesSql, null, null, cancellationToken);
 
     /// <summary><see cref="GetDailyAsync"/> for only the rows of <paramref name="objectKind"/> (#9429), through <see cref="StoreMetricsDailyForKindSql"/>.</summary>
     public static Task<List<StoreMetricDailyPoint>> GetDailyForKindAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, CancellationToken cancellationToken = default) =>
-        ReadDailyAsync(postgres, sinceUtc, objectKind ?? throw new ArgumentNullException(nameof(objectKind)), cancellationToken);
+        ReadDailyAsync(
+            postgres, sinceUtc, StoreMetricsDailyForKindSql, StoreMetricsDailyEstimatesForKindSql,
+            objectKind ?? throw new ArgumentNullException(nameof(objectKind)), null, cancellationToken);
+
+    /// <summary><see cref="GetDailyAsync"/> for the one object of that kind and name (#10086), through <see cref="StoreMetricsDailyForObjectSql"/>.</summary>
+    public static Task<List<StoreMetricDailyPoint>> GetDailyForObjectAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, string objectName, CancellationToken cancellationToken = default) =>
+        ReadDailyAsync(
+            postgres, sinceUtc, StoreMetricsDailyForObjectSql, StoreMetricsDailyEstimatesForObjectSql,
+            objectKind ?? throw new ArgumentNullException(nameof(objectKind)),
+            objectName ?? throw new ArgumentNullException(nameof(objectName)), cancellationToken);
+
+    /// <summary>
+    /// Each object's daily points on its first and last day of the window (#10086), through <see cref="StoreMetricsDailyEdgesSql"/>:
+    /// what <see cref="ComputeWindowDeltas"/> needs and no more. A store without <see cref="StoreMetricsLatestIndexName"/> reads the
+    /// whole window through <see cref="GetDailyAsync"/>, because the edge read walks that index once per object and a walk with no
+    /// index re-reads the table each time. The deltas are the same either way.
+    /// </summary>
+    public static async Task<List<StoreMetricDailyPoint>> GetDailyEdgesAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default)
+    {
+        bool indexed;
+        await using (var probe = postgres.CreateCommand(StoreMetricsLatestIndexProbeSql))
+        {
+            probe.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            indexed = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        return indexed
+            ? await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyEdgesSql, StoreMetricsDailyEdgeEstimatesSql, null, null, cancellationToken)
+            : await GetDailyAsync(postgres, sinceUtc, cancellationToken);
+    }
 
     private static async Task<List<StoreMetricDailyPoint>> ReadDailyAsync(
-        NpgsqlDataSource postgres, DateTime sinceUtc, string? objectKind, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, DateTime sinceUtc, string pointsSql, string estimatesSql, string? objectKind, string? objectName,
+        CancellationToken cancellationToken)
     {
         var rows = new List<StoreMetricDailyPoint>();
-        await using var command = postgres.CreateCommand(objectKind is null ? StoreMetricsDailySql : StoreMetricsDailyForKindSql);
+        await using var command = postgres.CreateCommand(pointsSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
         if (objectKind is not null)
         {
             command.Parameters.AddWithValue(objectKind);
+        }
+
+        if (objectName is not null)
+        {
+            command.Parameters.AddWithValue(objectName);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -2321,13 +2542,18 @@ ORDER BY object_kind, object_name, metric_time DESC";
         /* #5857: the day's newest estimate row, attached to the points that kept an EXACT row. A point that is itself an
            estimate (a day with no exact row) is its own newest estimate. */
         var estimates = new Dictionary<(string Kind, string Name, DateTime Day), (long? Bytes, DateTime Time)>();
-        await using (var estimateCommand = postgres.CreateCommand(objectKind is null ? StoreMetricsDailyEstimatesSql : StoreMetricsDailyEstimatesForKindSql))
+        await using (var estimateCommand = postgres.CreateCommand(estimatesSql))
         {
             estimateCommand.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             estimateCommand.Parameters.AddWithValue(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified));
             if (objectKind is not null)
             {
                 estimateCommand.Parameters.AddWithValue(objectKind);
+            }
+
+            if (objectName is not null)
+            {
+                estimateCommand.Parameters.AddWithValue(objectName);
             }
 
             await using var estimateReader = await estimateCommand.ExecuteReaderAsync(cancellationToken);
