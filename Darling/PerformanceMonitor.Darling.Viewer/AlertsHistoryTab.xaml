@@ -119,7 +119,7 @@
             <!-- #10088: a failed dismiss or mute save says so here and stays until the next good dismiss or mute save. -->
             <TextBlock x:Name="ActionFailureMessage" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        Foreground="{DynamicResource WarningTextBrush}" FontWeight="SemiBold" Visibility="Collapsed"/>
-            <TextBlock x:Name="AlertCountIndicator"Text="" Margin="12,0,0,0" VerticalAlignment="Center"
+            <TextBlock x:Name="AlertCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        Style="{DynamicResource PanelSubtitleText}"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
