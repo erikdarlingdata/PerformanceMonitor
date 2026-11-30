@@ -106,8 +106,8 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
         Assert.Contains(store, p => p.SizeEstimated == false && p.EstimateTotalBytes is not null);
         Assert.Contains(store, p => p.SizeEstimated == true);
         Assert.Contains(store, p => p.SizeEstimated is null);
-        Assert.Contains(store, p => p.SizeEstimated == false && p.MetricTime.Hour == 23);
-        Assert.Contains(store, p => p.SizeEstimated == false && p.MetricTime.Hour == 3);
+        Assert.Contains(store, p => p.SizeEstimated == false && p.MetricTime?.Hour == 23);
+        Assert.Contains(store, p => p.SizeEstimated == false && p.MetricTime?.Hour == 3);
         Assert.Empty(both[("no_such_kind", SeededDays)]);
         Assert.True(both[(StoreSelfMetrics.StoreObjectKind, 1000)].Count >= store.Count, "a window past the oldest row reads every retained day");
         Assert.Equal(20, both[(StoreSelfMetrics.BackgroundJobObjectKind, 1)].Select(p => p.ObjectName).Distinct().Count());
