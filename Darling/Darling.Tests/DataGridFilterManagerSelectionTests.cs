@@ -121,18 +121,20 @@ public sealed class DataGridFilterManagerSelectionTests
             var manager = new DataGridFilterManager<Row>(grid);
             var data = Enumerable.Range(0, 300).Select(i => (i, "SELECT " + i, (long)i)).ToArray();
             manager.UpdateData(Rows(data));
+            grid.ApplyTemplate();
             grid.Measure(new System.Windows.Size(400, 200));
             grid.Arrange(new System.Windows.Rect(0, 0, 400, 200));
             grid.UpdateLayout();
 
             var scroll = FindScrollViewer(grid);
-            scroll!.ScrollToVerticalOffset(100);
+            Assert.NotNull(scroll);
+            scroll.ScrollToVerticalOffset(100);
             grid.UpdateLayout();
             var offset = scroll.VerticalOffset;
 
             manager.UpdateData(Rows(data));
             grid.UpdateLayout();
-            return (offset, FindScrollViewer(grid)!.VerticalOffset);
+            return (offset, FindScrollViewer(grid)?.VerticalOffset ?? -1);
         });
 
         Assert.True(before > 0);
