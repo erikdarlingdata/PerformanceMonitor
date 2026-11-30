@@ -58,11 +58,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_query_tag_sighting_stamps_key
 COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sighting of a query-tag sighting that is still being seen. A sighting was last seen at the later of this stamp and its own last_seen. No index on last_seen, so a stamp move is a heap-only update.';
 """;
 
-    /// <summary>The first number of the two-number advisory lock key that orders a flush's stamp against the purge's move of a slice.</summary>
-    public const int AdvisoryClass = 10099;
-
-    /// <summary>The second number of the advisory lock key (the schema version of the rung that has the stamp table).</summary>
-    public const int AdvisoryObject = Version;
+    /// <summary>
+    /// The two-number advisory lock key that orders a flush's stamp against the purge's move of a slice: a fixed label (the issue
+    /// number and the schema version of the rung that has the stamp table), shared by <see cref="StampGateSql"/> and
+    /// <see cref="MoveLockSql"/>. It is text because a constant interpolated string takes only constant strings.
+    /// </summary>
+    public const string AdvisoryKey = "10099, 327";
 
     /// <summary>
     /// The gate a flush passes before its stamp statement, in the transaction that holds the stamp statement: a shared transaction-level advisory
@@ -71,7 +72,7 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
     /// stamps it again. A flush that holds the lock keeps the move from starting until its stamp has committed, so the move's
     /// restamp reads it.
     /// </summary>
-    public const string StampGateSql = "SELECT pg_try_advisory_xact_lock_shared(" + AdvisoryClass + ", " + AdvisoryObject + ")";
+    public const string StampGateSql = $"SELECT pg_try_advisory_xact_lock_shared({AdvisoryKey})";
 
     /// <summary>
     /// The lock the purge's move of a slice takes before it restamps and deletes: an exclusive transaction-level advisory lock on the key
@@ -79,7 +80,7 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
     /// are one statement long, and from then on no stamp is written, so the restamp that follows sees every stamp there will be
     /// for the slice's rows and no stamp is written for a row the move deletes.
     /// </summary>
-    public const string MoveLockSql = "SELECT pg_advisory_xact_lock(" + AdvisoryClass + ", " + AdvisoryObject + ")";
+    public const string MoveLockSql = $"SELECT pg_advisory_xact_lock({AdvisoryKey})";
 
     /// <summary>
     /// Moves the stamp of each flushed identity whose sighting row and stamp row are both older than the refresh width, to the
