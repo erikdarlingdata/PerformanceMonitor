@@ -304,10 +304,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     [Fact]
     public async Task ABudgetedWriterThatArrivesAtTheStartOfThePairRead_GetsTheLockBetweenItsDatabaseBatches()
     {
-        /* Three databases, so the pair read is more than one batch: the largest database alone, then the rest. The writer arrives inside
-           the first batch's hold with the 5 s budget of the housekeeping writers and parks at once (a park tail as long as its budget), so
-           it gets the lock where that hold ends and the next batch waits for it. A read over every database in one hold lets it in only
-           after the read's last statement, however long that takes. */
+        /* Three databases and a hold target of zero, so the pair read is a batch per database: the largest under the hold that listed
+           them, then the others in turn. The writer arrives inside the first batch's hold with the 5 s budget of the housekeeping
+           writers and parks at once (a park tail as long as its budget), so it gets the lock where that hold ends and the next batch
+           waits for it. A read over every database in one hold lets it in only after the read's last statement, however long that takes. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
         var budget = TimeSpan.FromSeconds(5);
         _duckDb.WriteLockParkTail = budget;
@@ -317,6 +317,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var paired = new DuckDbFactCollector(_duckDb)
         {
             CostKeep = new PlanRegressionCostKeep(),
+            PlanRegressionHoldTargetForTests = TimeSpan.Zero,
             InPlanRegressionComparePairHoldForTests = () =>
             {
                 if (Interlocked.Increment(ref holds) != 1) return;
@@ -325,8 +326,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
                     using var held = _duckDb.AcquireWriteLock(budget);
                     holdsWhenTheWriterGotIn = Volatile.Read(ref holds);
                 });
-                /* Up to 30 s, a hang guard only. */
-                TestWait.WaitUntil(() => _duckDb.ParkedWriterCountForTests > 0, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
+                /* Parked and queued on the lock: the parked count rises before the writer asks for the lock, and a hold that ends in between
+                   lets the next batch in first. Up to 30 s, a hang guard only. */
+                TestWait.WaitUntil(
+                    () => _duckDb.ParkedWriterCountForTests > 0 && DuckDbInitializer.WaitingWriteCountForTests > 0,
+                    TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
             },
         };
 
