@@ -81,7 +81,7 @@ ORDER BY t, o.kind, o.name";
         {
             CommandTimeout = 600,
         };
-        seed.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+        seed.Parameters.AddWithValue(LiveClock.Now());
         await seed.ExecuteNonQueryAsync(ct);
 
         await using var analyze = new NpgsqlCommand("ANALYZE collect.store_metrics", connection);
@@ -150,7 +150,7 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
 
         var before = await SettledAsync(dataSource, -1, ct);
         var points = await DarlingStoreMetricsReader.GetDailyForKindAsync(
-            dataSource, DateTime.UtcNow.AddDays(-StoreMetricsKindDaysSeed.SeededDays), StoreSelfMetrics.StoreObjectKind, ct);
+            dataSource, LiveClock.Now().AddDays(-StoreMetricsKindDaysSeed.SeededDays), StoreSelfMetrics.StoreObjectKind, ct);
         var after = await SettledAsync(dataSource, before.Heap, ct);
 
         Assert.True(points.Count > StoreMetricsKindDaysSeed.SeededDays - 40, $"the read returned {points.Count} points");

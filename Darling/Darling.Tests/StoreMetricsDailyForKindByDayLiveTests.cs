@@ -84,7 +84,7 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
         await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
-        var now = DateTime.UtcNow;
+        var now = LiveClock.Now();
 
         var both = await ReadAllAsync(dataSource, now, ct);
 
@@ -128,7 +128,7 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
         await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
-        var since = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-SeededDays), DateTimeKind.Unspecified);
+        var since = LiveClock.Now().AddDays(-SeededDays);
 
         var exact = await IndexNamesAsync(dataSource, DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql, since, ct);
         var estimates = await IndexNamesAsync(dataSource, DarlingStoreMetricsReader.StoreMetricsDailyEstimatesForKindByDaySql, since, ct);
