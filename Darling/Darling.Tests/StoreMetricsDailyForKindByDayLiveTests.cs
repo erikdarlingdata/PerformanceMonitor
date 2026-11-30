@@ -83,8 +83,8 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
         var now = LiveClock.Now();
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, now, ct);
 
         var both = await ReadAllAsync(dataSource, now, ct);
 
@@ -112,8 +112,28 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
         Assert.True(both[(StoreSelfMetrics.StoreObjectKind, 1000)].Count >= store.Count, "a window past the oldest row reads every retained day");
         Assert.Equal(20, both[(StoreSelfMetrics.BackgroundJobObjectKind, 1)].Select(p => p.ObjectName).Distinct().Count());
         Assert.All(both[(StoreSelfMetrics.BackgroundJobObjectKind, SeededDays)], p => Assert.Null(p.SizeEstimated));
-        Assert.True(both[(StoreSelfMetrics.StoreObjectKind, 1)].Count >= 2, "the one day window reads the day it starts on and today");
+
+        /* The one day window starts at now less a day and keeps rows at or after that start (the reads' metric_time >= $1). The seed has a
+           row on every hour up to the hour of now, so the window's days are the days of the hours from the first seeded hour at or after
+           the start. Today always has one (its hour 0), and the start day has one only when the start is not past that day's last hour.
+           Of the store kind's names only darling has rows this recent, and no day of a one day window is one of the seed's gap days. */
+        var windowStart = now.AddDays(-1);
+        var firstHour = TruncatedToHour(windowStart);
+        if (firstHour < windowStart)
+        {
+            firstHour = firstHour.AddHours(1);
+        }
+
+        var seededHours = (int)(TruncatedToHour(now) - firstHour).TotalHours + 1;
+        var expected = Enumerable.Range(0, seededHours)
+            .Select(offset => ("darling", firstHour.AddHours(offset).Date))
+            .Distinct()
+            .ToList();
+        Assert.Equal(expected, both[(StoreSelfMetrics.StoreObjectKind, 1)].Select(p => (p.ObjectName, p.Day)).ToList());
     }
+
+    private static DateTime TruncatedToHour(DateTime time) =>
+        DateTime.SpecifyKind(new DateTime(time.Ticks - (time.Ticks % TimeSpan.TicksPerHour)), DateTimeKind.Unspecified);
 
     /// <summary>
     /// The planner's own JSON plan names the index each statement scans: the exact probe scans the partial index (it can prove the
@@ -127,8 +147,9 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
-        var since = LiveClock.Now().AddDays(-SeededDays);
+        var now = LiveClock.Now();
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, now, ct);
+        var since = now.AddDays(-SeededDays);
 
         var exact = await IndexNamesAsync(dataSource, DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql, since, ct);
         var estimates = await IndexNamesAsync(dataSource, DarlingStoreMetricsReader.StoreMetricsDailyEstimatesForKindByDaySql, since, ct);

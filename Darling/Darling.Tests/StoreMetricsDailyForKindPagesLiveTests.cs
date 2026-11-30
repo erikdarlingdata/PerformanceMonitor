@@ -70,7 +70,8 @@ WHERE (date_trunc('day', $1::timestamp)::date - t::date) % 50 NOT IN (10, 11)
 AND   (o.name <> 'legacy' OR date_trunc('day', $1::timestamp)::date - t::date > {SeededDays - 60})
 ORDER BY t, o.kind, o.name";
 
-    internal static async Task<NpgsqlDataSource> SeededStoreAsync(string connectionString, CancellationToken ct)
+    /// <summary>The store seeded with rows on every hour up to the hour of <paramref name="now"/>, the instant a test then reads against.</summary>
+    internal static async Task<NpgsqlDataSource> SeededStoreAsync(string connectionString, DateTime now, CancellationToken ct)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
@@ -81,7 +82,7 @@ ORDER BY t, o.kind, o.name";
         {
             CommandTimeout = 600,
         };
-        seed.Parameters.AddWithValue(LiveClock.Now());
+        seed.Parameters.AddWithValue(now);
         await seed.ExecuteNonQueryAsync(ct);
 
         await using var analyze = new NpgsqlCommand("ANALYZE collect.store_metrics", connection);
@@ -146,11 +147,12 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
         var unpooled = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
-        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(unpooled, ct);
+        var now = LiveClock.Now();
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(unpooled, now, ct);
 
         var before = await SettledAsync(dataSource, -1, ct);
         var points = await DarlingStoreMetricsReader.GetDailyForKindAsync(
-            dataSource, LiveClock.Now().AddDays(-StoreMetricsKindDaysSeed.SeededDays), StoreSelfMetrics.StoreObjectKind, ct);
+            dataSource, now.AddDays(-StoreMetricsKindDaysSeed.SeededDays), StoreSelfMetrics.StoreObjectKind, ct);
         var after = await SettledAsync(dataSource, before.Heap, ct);
 
         Assert.True(points.Count > StoreMetricsKindDaysSeed.SeededDays - 40, $"the read returned {points.Count} points");
