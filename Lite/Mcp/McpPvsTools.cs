@@ -156,14 +156,16 @@ public sealed class McpPvsTools
                 trend = trendPoints is null ? null : TrendGroups(trendPoints),
             };
 
-            if (trendPoints is null || responseByteBudget is not int byteBudget)
+            if (trendPoints is null)
             {
                 return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
             }
 
             /* #10097: a trend over the response budget keeps the newest collection times, for every chosen database at once, so each database's
-               points stay oldest first and the cut is one moment in time. The budget counts the whole reply, the cut note included. Darling's
-               twin (DarlingMcpPvsTools.GetPvsStats) cuts the same way. */
+               points stay oldest first and the cut is one moment in time. The budget counts the whole reply, the cut note included. A read with
+               no budget is held to a budget no reply exceeds, so it keeps every point and carries the same keys, budget_truncated false and
+               budget_note null. Darling's twin (DarlingMcpPvsTools.GetPvsStats) cuts the same way. */
+            var byteBudget = responseByteBudget ?? int.MaxValue;
             var payload = JsonSerializer.SerializeToNode(envelope, McpHelpers.JsonOptions)!.AsObject();
             var collectionTimes = trendPoints.Select(p => p.CollectionTime).Distinct().Order().ToList();
 

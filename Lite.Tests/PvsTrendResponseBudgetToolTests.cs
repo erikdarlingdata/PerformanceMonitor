@@ -146,8 +146,8 @@ VALUES " + values;
         Assert.True(Encoding.UTF8.GetByteCount(whole) > McpResponseBudget.DefaultBytes);
         using var wholeDoc = JsonDocument.Parse(whole);
         Assert.Equal(seeded, PointCount(wholeDoc.RootElement));
-        Assert.False(wholeDoc.RootElement.TryGetProperty("budget_truncated", out _));
-        Assert.False(wholeDoc.RootElement.TryGetProperty("budget_note", out _));
+        Assert.False(wholeDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, wholeDoc.RootElement.GetProperty("budget_note").ValueKind);
 
         var json = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, trend_hours_back: LongWindowHours);
         using var doc = JsonDocument.Parse(json);

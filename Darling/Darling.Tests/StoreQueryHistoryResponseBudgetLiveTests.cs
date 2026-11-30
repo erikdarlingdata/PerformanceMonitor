@@ -116,8 +116,8 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
             Assert.True(Encoding.UTF8.GetByteCount(whole) > McpResponseBudget.DefaultBytes);
             var wholeRoot = JsonDocument.Parse(whole).RootElement;
             Assert.Equal(SeededHours, wholeRoot.GetProperty("series").GetArrayLength());
-            Assert.False(wholeRoot.TryGetProperty("budget_truncated", out _));
-            Assert.False(wholeRoot.TryGetProperty("budget_note", out _));
+            Assert.False(wholeRoot.GetProperty("budget_truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, wholeRoot.GetProperty("budget_note").ValueKind);
             var wholeTimes = wholeRoot.GetProperty("series").EnumerateArray().Select(r => r.GetProperty("capture_time").GetString()!).ToArray();
 
             var json = await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(source, query_id: QueryId.ToString(CultureInfo.InvariantCulture), hours_back: LongWindowHours, cancellationToken: ct);
@@ -272,7 +272,8 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
             Assert.True(Encoding.UTF8.GetByteCount(whole) > McpResponseBudget.DefaultBytes);
             var wholeRoot = JsonDocument.Parse(whole).RootElement;
             Assert.Equal(SeededStatements, wholeRoot.GetProperty("statements").GetArrayLength());
-            Assert.False(wholeRoot.TryGetProperty("budget_truncated", out _));
+            Assert.False(wholeRoot.GetProperty("budget_truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, wholeRoot.GetProperty("budget_note").ValueKind);
             var wholeIds = wholeRoot.GetProperty("statements").EnumerateArray().Select(r => r.GetProperty("query_id").GetString()!).ToArray();
 
             var json = await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(source, top: 1000, hours_back: ShortWindowHours, cancellationToken: ct);

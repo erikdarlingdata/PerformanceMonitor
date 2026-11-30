@@ -393,13 +393,12 @@ GROUP BY f.queryid";
                 var seriesReply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
 
                 /* #10097: the reply keeps the NEWEST hours that fit the response budget, still oldest first, and says so (budget_truncated,
-                   budget_note, hours_returned for the hours kept). The web dashboard passes no budget and draws every hour. */
-                return responseByteBudget is int seriesBudget
-                    ? McpResponseBudget.CapArrayInReply(
-                        seriesReply, "series", "newest points kept, oldest first", "points",
-                        kept => SeriesCutRemedy(nowUtc, series[series.Count - kept].CaptureTime), "budget_truncated", "budget_note", seriesBudget,
-                        (node, kept) => node["hours_returned"] = kept, keepNewest: true)
-                    : seriesReply;
+                   budget_note, hours_returned for the hours kept). A read with no budget (the web dashboard draws every hour) is held to a budget no reply
+                   exceeds, so it keeps every hour and carries the same keys, budget_truncated false and budget_note null. */
+                return McpResponseBudget.CapArrayInReply(
+                    seriesReply, "series", "newest points kept, oldest first", "points",
+                    kept => SeriesCutRemedy(nowUtc, series[series.Count - kept].CaptureTime), "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
+                    (node, kept) => node["hours_returned"] = kept, keepNewest: true);
             }
 
             var fetched = await ReadRankedAsync(postgres, windowStart, roleKey, top + 1, orderBy, cancellationToken);
@@ -459,14 +458,13 @@ GROUP BY f.queryid";
 
             /* #10097: a page of up to 1000 statements, each with its query preview, is far over the response budget. The reply keeps the
                leading statements that fit, so the lightest ranked ones are left off, and says so. truncated stays the page cut (more statements
-               exist than top). */
-            return responseByteBudget is int rankedBudget
-                ? McpResponseBudget.CapArrayInReply(
-                    rankedReply, "statements", "ranked order kept, heaviest first", "statements",
-                    _ => "Lower top, pass role to read one role's statements, or set order_by to rank by blocks dirtied, blocks written or WAL bytes to see others.",
-                    "budget_truncated", "budget_note", rankedBudget,
-                    (node, kept) => node["statements_returned"] = kept)
-                : rankedReply;
+               exist than top). A read with no budget (the diagnostics bundle) is held to a budget no reply exceeds, so it keeps every statement
+               and carries the same keys, budget_truncated false and budget_note null. */
+            return McpResponseBudget.CapArrayInReply(
+                rankedReply, "statements", "ranked order kept, heaviest first", "statements",
+                _ => "Lower top, pass role to read one role's statements, or set order_by to rank by blocks dirtied, blocks written or WAL bytes to see others.",
+                "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
+                (node, kept) => node["statements_returned"] = kept);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

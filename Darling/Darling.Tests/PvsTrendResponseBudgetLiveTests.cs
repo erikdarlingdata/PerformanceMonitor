@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* #10097 own-store: each test seeds its own scratch database. */
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres and seeds it, so it cannot race the shared store. */
 /// <summary>
 /// #10097: <c>get_pvs_stats</c> holds its trend to the response budget. On a store with a full week of hourly points for five databases the tool's
 /// reply is at most <see cref="McpResponseBudget.DefaultBytes"/> bytes and, when points were left off, says so in <c>budget_truncated</c> and a
@@ -166,8 +166,8 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         using var doc = JsonDocument.Parse(json);
 
         Assert.Equal(LongWindowHours * Databases, PointCount(doc.RootElement));
-        Assert.False(doc.RootElement.TryGetProperty("budget_truncated", out _));
-        Assert.False(doc.RootElement.TryGetProperty("budget_note", out _));
+        Assert.False(doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("budget_note").ValueKind);
     }
 
     [Fact]
