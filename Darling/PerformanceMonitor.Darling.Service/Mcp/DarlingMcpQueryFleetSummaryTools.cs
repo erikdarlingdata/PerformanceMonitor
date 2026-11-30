@@ -195,7 +195,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <see cref="RawTierHourlyPlan.HoursTo"/>, $5 the row cap, $6 the server filter, $7 <see cref="RawTierHourlyPlan.HoursFrom"/>.
     /// <c>head</c> is the raw rows in <c>($2, $7)</c>, <c>hourly</c> the rollup buckets in <c>[$7, $4)</c>, <c>tail</c> the raw rows in
     /// <c>[$4, $3]</c>. The three ranges do not overlap and together are <c>($2, $3]</c>, the rows a raw-only read sums, plus the row
-    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty.
+    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty, and its chunks
+    /// are excluded when the statement is planned.
     /// </summary>
     public static string BuildRawTierSql(string hourlyRelation)
         => $"""
