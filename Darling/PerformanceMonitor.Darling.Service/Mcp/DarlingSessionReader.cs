@@ -222,8 +222,12 @@ internal static class DarlingSessionReader
     /// <para><b>Nothing wide is held (#10110).</b> The count is its own aggregate (<c>matched_count</c>) over the population
     /// predicate, not a <c>COUNT(*) OVER ()</c> beside the rows: a window aggregate keeps every matched row, query text
     /// among them, in a tuplestore until the count is known, and a wide window passes the store's <c>temp_file_limit</c>
-    /// (53400). The page is a plain top-N sort over the base table with the same predicate, so only the newest <c>$4</c>
-    /// rows are ever held, and the two blocker flags are probes of the base table made for those rows alone, after the cap.
+    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: the four sort
+    /// columns, the head-blocker flag and <c>collection_id</c>, the id the collector stamps on every row. So the sort keeps at most the
+    /// newest <c>$4</c> narrow keys, however the scan feeds it and however wide the query text is. The page's columns are then read
+    /// for those rows alone, one lookup per key through <c>(server_id, collection_time)</c> (<c>LIMIT 1</c> keeps the lookup a nested loop
+    /// with the page as its outer side, so the rows leave in the page's order and no sort holds a wide row), and the two blocker flags
+    /// are probes of the base table made for those rows alone, after the cap.
     /// The head-blocker set is the one materialized CTE and holds keys only. The outer <c>ORDER BY</c> keeps the page in order
     /// and its <c>LIMIT</c> repeats the cap on the statement's own tail. The rows, their order and the counts are the
     /// same as a window aggregate over the whole population. Ties on the capture time and CPU break on session and request id,
@@ -318,45 +322,62 @@ internal static class DarlingSessionReader
             p.has_live_query_plan
         FROM (
             SELECT
-                w.collection_time,
-                w.session_id,
-                w.database_name,
-                w.status,
-                w.cpu_time_ms,
-                w.total_elapsed_time_ms,
-                w.elapsed_time_formatted,
-                w.logical_reads,
-                w.reads,
-                w.writes,
-                w.wait_type,
-                w.wait_time_ms,
-                w.blocking_session_id,
-                w.dop,
-                w.parallel_worker_count,
-                CAST(w.granted_query_memory_gb AS double precision) AS granted_query_memory_gb,
-                w.transaction_isolation_level,
-                w.open_transaction_count,
-                w.login_name,
-                w.host_name,
-                w.program_name,
-                w.query_text,
-                (h.session_id IS NOT NULL) AS is_head_blocker,
-                w.wait_resource,
-                CAST(w.percent_complete AS double precision) AS percent_complete,
-                w.query_hash,
-                w.request_id,
-                (w.query_plan IS NOT NULL) AS has_query_plan,
-                (w.live_query_plan IS NOT NULL) AS has_live_query_plan
-            FROM query_snapshots AS w
-            LEFT JOIN heads AS h
-              ON  h.collection_time = w.collection_time
-              AND h.session_id = w.session_id
-            WHERE w.server_id = $1
-            AND   w.collection_time > $2
-            AND   w.collection_time <= $3
-            AND   {{PopulationPredicate("w", "h")}}
-            ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
-            LIMIT $4
+                x.collection_time,
+                x.session_id,
+                x.database_name,
+                x.status,
+                x.cpu_time_ms,
+                x.total_elapsed_time_ms,
+                x.elapsed_time_formatted,
+                x.logical_reads,
+                x.reads,
+                x.writes,
+                x.wait_type,
+                x.wait_time_ms,
+                x.blocking_session_id,
+                x.dop,
+                x.parallel_worker_count,
+                CAST(x.granted_query_memory_gb AS double precision) AS granted_query_memory_gb,
+                x.transaction_isolation_level,
+                x.open_transaction_count,
+                x.login_name,
+                x.host_name,
+                x.program_name,
+                x.query_text,
+                k.is_head_blocker,
+                x.wait_resource,
+                CAST(x.percent_complete AS double precision) AS percent_complete,
+                x.query_hash,
+                x.request_id,
+                (x.query_plan IS NOT NULL) AS has_query_plan,
+                (x.live_query_plan IS NOT NULL) AS has_live_query_plan
+            FROM (
+                SELECT
+                    w.collection_time,
+                    w.cpu_time_ms,
+                    w.session_id,
+                    w.request_id,
+                    w.collection_id,
+                    (h.session_id IS NOT NULL) AS is_head_blocker
+                FROM query_snapshots AS w
+                LEFT JOIN heads AS h
+                  ON  h.collection_time = w.collection_time
+                  AND h.session_id = w.session_id
+                WHERE w.server_id = $1
+                AND   w.collection_time > $2
+                AND   w.collection_time <= $3
+                AND   {{PopulationPredicate("w", "h")}}
+                ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
+                LIMIT $4
+            ) AS k
+            JOIN LATERAL (
+                SELECT *
+                FROM query_snapshots AS r
+                WHERE r.server_id = $1
+                AND   r.collection_time = k.collection_time
+                AND   r.collection_id = k.collection_id
+                LIMIT 1
+            ) AS x ON TRUE
         ) AS p
         ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
         LIMIT $4
