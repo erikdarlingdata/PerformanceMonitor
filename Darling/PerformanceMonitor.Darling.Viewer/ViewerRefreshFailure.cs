@@ -52,13 +52,36 @@ internal static class ViewerRefreshFailure
         var line = new StringBuilder();
         line.Append('[').Append(tab).Append("] refresh failed: ").Append(read ?? "no single read").Append(" ran ")
             .Append(elapsedMs).Append(" ms").Append(retried ? " (after one retry)" : "").Append(". ");
+        return line.Append(Chain(failure)).ToString();
+    }
+
+    /// <summary>Each exception in the chain by type and message, up to four deep.</summary>
+    private static string Chain(Exception failure)
+    {
+        var chain = new StringBuilder();
         var depth = 0;
         for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
         {
-            line.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(e.Message);
+            chain.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(e.Message);
         }
 
-        return line.ToString();
+        return chain.ToString();
+    }
+
+    /// <summary>
+    /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported the way a failed refresh is: one warning line
+    /// in the Viewer log with the exception chain, and the plain-words text the status bar shows in its place, never the driver's own
+    /// message. A read-only viewer's <see cref="ViewerReadOnlyException"/> already carries fixed words that say how to get a write login,
+    /// so its text is kept.
+    /// </summary>
+    /// <param name="source">The log source of the line.</param>
+    /// <param name="action">What was being done, for the log line.</param>
+    /// <param name="plain">The status text, in words a reader can act on.</param>
+    /// <param name="failure">The exception.</param>
+    internal static string ActionFailed(string source, string action, string plain, Exception failure)
+    {
+        ViewerLogger.Warn(source, $"{action} failed: {Chain(failure)}");
+        return failure is ViewerReadOnlyException ? failure.Message : $"{plain} The Viewer log has the cause.";
     }
 
     /// <summary>

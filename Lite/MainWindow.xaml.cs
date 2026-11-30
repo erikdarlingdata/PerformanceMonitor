@@ -876,7 +876,7 @@ public partial class MainWindow : Window
         _trayService?.ShowNotification(
             "Update Available",
             $"Performance Monitor Lite {version} is available. Click About in the left sidebar to install it. "
-                + "that updates in place and keeps your data.",
+                + "The update installs in place and keeps your data.",
             Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
     }
 

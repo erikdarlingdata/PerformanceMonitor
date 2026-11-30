@@ -353,7 +353,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
 
     private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
     {
-        var savedSorts = _dataGrid.Items.SortDescriptions.ToList();
+        var savedSorts = DataGridSort.Save(_dataGrid);
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
         var multi = _dataGrid.SelectionMode != DataGridSelectionMode.Single;
         HashSet<object?[]>? selectedKeys = null;
@@ -420,25 +420,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             }
         }
 
-        if (savedSorts.Count > 0)
-        {
-            foreach (var sort in savedSorts)
-                _dataGrid.Items.SortDescriptions.Add(sort);
-
-            foreach (var column in _dataGrid.Columns)
-            {
-                if (column is DataGridBoundColumn bc &&
-                    bc.Binding is Binding b)
-                {
-                    /* A column that sorts by another member than the one it shows (a time column bound to its text and
-                       sorted by its DateTime, #4766) carries that member in SortMemberPath, which is also what a header click
-                       put in the saved sort. The binding path is only the column's sort member when none is set. */
-                    var sortPath = string.IsNullOrEmpty(column.SortMemberPath) ? b.Path.Path : column.SortMemberPath;
-                    var match = savedSorts.FirstOrDefault(s => s.PropertyName == sortPath);
-                    column.SortDirection = match.PropertyName != null ? match.Direction : null;
-                }
-            }
-        }
+        DataGridSort.Restore(_dataGrid, savedSorts);
     }
 
     /// <summary>

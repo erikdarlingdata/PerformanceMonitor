@@ -72,7 +72,7 @@
                     <DataGridTextColumn Header="Empty space (estimate)" Binding="{Binding EmptySpace}" SortMemberPath="EmptySpaceSort" Width="Auto" MinWidth="170" MaxWidth="360">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
-                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="TextWrapping" Value="Wrap"/>
                                 <Setter Property="ToolTip" Value="{Binding EmptySpace}"/>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
@@ -144,12 +144,19 @@
                     <DataGridTextColumn Header="Empty space (estimate)" Binding="{Binding Reclaimable}" SortMemberPath="ReclaimableSort" Width="Auto" MinWidth="150" MaxWidth="480">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
-                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="TextWrapping" Value="Wrap"/>
                                 <Setter Property="ToolTip" Value="{Binding Reclaimable}"/>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" MinWidth="120"/>
+                    <!-- #10091: a long note wraps in its cell, so it reads in full without hovering. -->
+                    <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" MinWidth="120">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="IndexesMessage" TextWrapping="Wrap" TextAlignment="Center"
@@ -187,7 +194,14 @@
                     <DataGridTextColumn Header="With the index" Binding="{Binding WithIndex}" Width="Auto" MinWidth="100"/>
                     <DataGridTextColumn Header="Missing it" Binding="{Binding Missing}" Width="Auto" MinWidth="80"/>
                     <DataGridTextColumn Header="Invalid" Binding="{Binding Invalid}" Width="Auto" MinWidth="70"/>
-                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*" MinWidth="200"/>
+                    <!-- #10091: "missing on a, b, c and 12 more" wraps in its cell, so it reads in full without hovering. -->
+                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*" MinWidth="200">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
         </StackPanel>
