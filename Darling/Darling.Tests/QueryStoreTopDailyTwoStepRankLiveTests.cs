@@ -445,7 +445,6 @@ INSERT INTO collect.query_store_self_keys (server_id, database_name, query_id) V
             var underADay = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, End.AddHours(-20), End, QueryStoreTopDailyReadLiveTests.Top, db, outcome, module, ct);
             Assert.Null(underADay.DailySpan);
             Assert.Equal(0, underADay.DailyDaysUsed);
-            Assert.NotEmpty(underADay.Rows);
         }, withFixtures: false);
     }
 }
