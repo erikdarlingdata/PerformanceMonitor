@@ -708,23 +708,47 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /* A lane whose read failed is drawn as the empty lane is (no axes, no grid) and says only that the read failed, so it cannot
        pass for a quiet healthy lane. The lane is cleared first, as the data paths clear it: the series the last refresh drew would
        otherwise stay under the note, the crosshair would still read their values, and a lane that fails again would carry two notes. */
-    private void ShowFailed(ScottPlot.WPF.WpfPlot chart, string title)
+    private void ShowFailed(ScottPlot.WPF.WpfPlot chart, string title) => DrawFailed(chart, title, ReadFailedNote);
+
+    private void DrawFailed(ScottPlot.WPF.WpfPlot chart, string title, string failureNote)
     {
         ClearChart(chart);
         ApplyTheme(chart);
         _crosshairManager?.ClearLane(chart);
         ShowEmpty(chart, title);
-        MarkFailed(chart);
+        AddFailureNote(chart, failureNote);
+    }
+
+    /// <summary>The note a lane carries when its read failed.</summary>
+    private const string ReadFailedNote = "read failed";
+
+    /// <summary>The sentence a lane shows when the refresh failed before its read ran, in place of its loading sentence.</summary>
+    internal static string NotLoadedSentence(string laneName) => $"{laneName} data did not load";
+
+    /// <summary>
+    /// A refresh that failed before the lanes read leaves each lane on its loading sentence, which says the read is still to come. Each
+    /// lane still on it says it did not load instead. A lane a read drew on keeps its data, and one already marked failed keeps its note.
+    /// </summary>
+    internal void ShowUnloadedLanesFailed()
+    {
+        foreach (var chart in new[] { CpuChart, WaitStatsChart, BlockingChart, MemoryChart, FileIoChart })
+        {
+            var laneName = LaneName(chart);
+            if (chart.Plot.GetPlottables<ScottPlot.Plottables.Text>().Any(t => t.LabelText == LoadingSentence(laneName)))
+                DrawFailed(chart, laneName, NotLoadedSentence(laneName));
+        }
     }
 
     /* A failed read says only that it failed: the empty sentence the lane may already carry would claim the window holds no data,
        which a read that did not return cannot establish, so it goes before the note is added. The note is anchored to the lane's
        pixels, not its axes, so SyncXAxes leaves it where it is. */
-    private void MarkFailed(ScottPlot.WPF.WpfPlot chart)
+    private void MarkFailed(ScottPlot.WPF.WpfPlot chart) => AddFailureNote(chart, ReadFailedNote);
+
+    private void AddFailureNote(ScottPlot.WPF.WpfPlot chart, string failureNote)
     {
         foreach (var empty in chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>().Where(a => a.LabelText == EmptySentence(chart)).ToList())
             chart.Plot.Remove(empty);
-        var note = chart.Plot.Add.Annotation("read failed", ScottPlot.Alignment.MiddleCenter);
+        var note = chart.Plot.Add.Annotation(failureNote, ScottPlot.Alignment.MiddleCenter);
         note.LabelFontColor = ChartStyle.GetThemeColors().Text;
         note.LabelFontSize = 11;
         note.LabelBackgroundColor = ScottPlot.Colors.Transparent;
