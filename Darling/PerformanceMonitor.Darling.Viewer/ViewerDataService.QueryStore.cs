@@ -1944,6 +1944,56 @@ public sealed partial class ViewerDataService
 
         """ + QueryStoreSlicerTableSql[QueryStoreSlicerTableSql.IndexOf("sums AS (", StringComparison.Ordinal)..];
 
+    /// <summary>
+    /// #10111: <see cref="QueryStoreSlicerRollupSql"/> with each interval-table arm as two, for a store whose
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built, the way <see cref="QueryStoreTopRollupSplitPrefix"/> does it
+    /// for the grid (#9287). Rows with an interval start are placed by it, take the one hour <c>first_execution_time</c> floor
+    /// (<see cref="QueryStoreIntervalWide.IntervalStartSlackSql"/>) and are bounded above by <paramref name="longestSpan"/> plus that hour.
+    /// Rows without one are placed by <c>collection_time</c>, keep <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> and
+    /// <see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>, and read through the partial index. The one-floor arms read two
+    /// day partitions that return no row, once for the sums and once for the counts: the last served day (the 26 hour floor of the arm
+    /// after the run) and the first served day (the 25 hour upper slack of the arm before it). The rollup arm and everything from
+    /// <c>sums</c> down are <see cref="QueryStoreSlicerRollupSql"/>'s own text, and the seven parameters are the same.
+    /// <paramref name="longestSpan"/> is <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>'s, a day where the
+    /// server's interval length cannot be trusted, which makes the upper slack the 25 hours the one-floor arms have.
+    /// </summary>
+    internal static string QueryStoreSlicerRollupSplitSql(TimeSpan longestSpan)
+    {
+        var startUpperSlackSql = QueryStoreIntervalWide.EdgeMarginSqlFor(longestSpan + QueryStoreIntervalWide.IntervalStartSlack);
+        var oneFloor = QueryStoreSlicerRollupSql;
+        var rollupArm = oneFloor[oneFloor.LastIndexOf("SELECT", oneFloor.IndexOf("hour_utc", StringComparison.Ordinal), StringComparison.Ordinal)..];
+        string Arms(string lower, string upper) =>
+            SlicerSplitArm("interval_start_time_utc", "IS NOT NULL", lower, upper, QueryStoreIntervalWide.IntervalStartSlackSql, startUpperSlackSql)
+            + "UNION ALL\n"
+            + SlicerSplitArm("collection_time", "IS NULL", lower, upper, QueryStoreIntervalWide.PurgeEdgeMarginSql, QueryStoreIntervalWide.IntervalStartFirstExecMarginSql)
+            + "UNION ALL\n";
+        return "WITH binned AS NOT MATERIALIZED (\n" + Arms("$2", "$6::timestamp") + Arms("$7::timestamp", "$3") + rollupArm;
+    }
+
+    /// <summary>One interval-table arm of <see cref="QueryStoreSlicerRollupSplitSql"/>: the rows whose interval start passes
+    /// <paramref name="startTest"/>, placed by <paramref name="timeColumn"/> in [<paramref name="lower"/>, <paramref name="upper"/>), with
+    /// their <c>first_execution_time</c> between the lower bound less <paramref name="floorSql"/> and the upper bound plus
+    /// <paramref name="upperSlackSql"/>. The select list is <see cref="QueryStoreSlicerRollupSql"/>'s.</summary>
+    private static string SlicerSplitArm(string timeColumn, string startTest, string lower, string upper, string floorSql, string upperSlackSql) => $$"""
+        SELECT
+            query_id,
+            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', {{timeColumn}}, {{TrendBucketSql.OriginSql}}) AS bucket,
+            CAST(avg_cpu_time_us AS double precision) * execution_count AS cpu,
+            CAST(avg_duration_us AS double precision) * execution_count AS dur,
+            CAST(avg_logical_io_reads AS double precision) * execution_count AS reads,
+            CAST(avg_logical_io_writes AS double precision) * execution_count AS writes,
+            CAST(avg_physical_io_reads AS double precision) * execution_count AS preads
+        FROM query_store_interval_wide
+        WHERE server_id = $1
+        AND   interval_start_time_utc {{startTest}}
+        AND   {{timeColumn}} >= {{lower}}
+        AND   {{timeColumn}} < {{upper}}
+        AND   first_execution_time >= {{lower}} - {{floorSql}}
+        AND   first_execution_time <= {{upper}} + {{upperSlackSql}}
+        AND   ($4::text[] IS NULL OR database_name = ANY($4))
+
+        """;
+
     /// <summary>Query Store slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it ($5 minutes).
     /// #8549: a window of <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or more reads the interval table when the grid's gate
     /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>, schema version, coverage, the raw chunk floor) lets it; any "no" or fault reads
@@ -2019,7 +2069,21 @@ public sealed partial class ViewerDataService
                 : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>());
             rollupsTried = served is not null;
             var source = QueryStoreClosedDayRollup.DescribeSourceFor(connection, plan.ReadStart, endUtc, served, servedReason, builtDays);
-            await using var command = new Npgsql.NpgsqlCommand(served is null ? QueryStoreSlicerTableSql : QueryStoreSlicerRollupSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds };
+            var statement = QueryStoreSlicerTableSql;
+            if (served is not null)
+            {
+                /* #10111: a served run's two interval arms take the grid's split (#9287) once the partial index the NULL-start arm reads
+                   through is built, with the upper slack of the arms that have an interval start from the server's longest interval span.
+                   Until the index is built the read keeps the one-floor statement. */
+                var splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
+                    connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                statement = splitBuilt
+                    ? QueryStoreSlicerRollupSplitSql((await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                        connection, serverId, plan.ReadStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)).LongestSpan)
+                    : QueryStoreSlicerRollupSql;
+            }
+
+            await using var command = new Npgsql.NpgsqlCommand(statement, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
