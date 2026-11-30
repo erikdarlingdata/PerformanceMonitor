@@ -63,7 +63,9 @@ public sealed class DarlingMcpStoreSettingChangesTools
         + "No server_name. Each row: the setting, old and new value, where the new value came from (source, source file and line), pending_restart, "
         + "when it was seen and when the server reloaded its configuration. Status empty: watching, no change. Status unavailable: no baseline yet. "
         + "<<GUIDE>> The service reads pg_settings once a minute on the store host and compares it with the last capture. A row means the value, the source or "
-        + "pending_restart of a setting differed from that capture. The first capture on a store, including the first after the upgrade that adds this record, stores a baseline and writes no row. A later upgrade keeps the last capture, so changes made around it are still rows. "
+        + "pending_restart of a setting differed from that capture, and its changed list names which of value, source and pending_restart moved. A row with the same old and new value is a source or pending_restart change. "
+        + "A move of the source between session and override with the value and pending_restart unchanged is not a change, since those two sources vary by connection, so it writes no row and stored rows of that kind are not listed. "
+        + "The first capture on a store, including the first after the upgrade that adds this record, stores a baseline and writes no row. A later upgrade keeps the last capture, so changes made around it are still rows. "
         + "A move of the source file or line alone writes no row. Values that can hold a credential are masked. seen_at is when the capture saw the change, up to a minute "
         + "after the reload, and conf_load_time is when the server last loaded its configuration (pg_conf_load_time). A value is in the setting's own unit (the unit field), "
         + "as pg_settings gives it. setting_name filters to one setting, any case. Window is days_back (default 7, max 400, the retention). limit default 50, max 1000, "
@@ -179,6 +181,7 @@ public sealed class DarlingMcpStoreSettingChangesTools
                     new_sourceline = c.NewSourceLine,
                     old_pending_restart = c.OldPendingRestart,
                     new_pending_restart = c.NewPendingRestart,
+                    changed = ChangedFields(c),
                 }),
             }, McpHelpers.JsonOptions);
         }
@@ -189,6 +192,28 @@ public sealed class DarlingMcpStoreSettingChangesTools
     }
 
     private static string? Text(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    /// <summary>Which of <c>value</c>, <c>source</c> and <c>pending_restart</c> differ between the old and new side of a row, so a row whose old and new value match says why it is there.</summary>
+    internal static string[] ChangedFields(StoreSettingChange change)
+    {
+        var fields = new List<string>(3);
+        if (!string.Equals(change.OldValue, change.NewValue, StringComparison.Ordinal))
+        {
+            fields.Add("value");
+        }
+
+        if (!string.Equals(change.OldSource, change.NewSource, StringComparison.Ordinal))
+        {
+            fields.Add("source");
+        }
+
+        if (change.OldPendingRestart != change.NewPendingRestart)
+        {
+            fields.Add("pending_restart");
+        }
+
+        return fields.ToArray();
+    }
 
     /// <summary>The stored times are naive UTC. They go out as ISO-8601 with a Z, so a client does not read them as local.</summary>
     private static string? Iso(DateTime? value) =>

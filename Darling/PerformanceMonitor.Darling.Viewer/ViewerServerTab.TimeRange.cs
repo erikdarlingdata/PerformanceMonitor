@@ -93,6 +93,8 @@ public partial class ViewerServerTab
             return;
         }
 
+        _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
+
         /* #8549: the picker already names the new range, but the grid and the slicer keep the old range's rows until the read returns
            (half a minute on Query Store by Duration over 30 days), and a pick made while a refresh is reading is only queued. Say so. */
         StatusChanged?.Invoke(ViewerRangeRefreshStatus.Loading(_server.DisplayName, e.Spec));
@@ -466,6 +468,8 @@ public partial class ViewerServerTab
             return;
         }
 
+        _chartHelper.ForgetUserViews(); // #10090: the same data is drawn on another clock, so a saved view is in the old one
+
         /* Server-mode conversions (and the picker drawing below) need this server's clock. */
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
@@ -537,6 +541,7 @@ public partial class ViewerServerTab
     /// </summary>
     public void ApplyExternalTimeRange(TimeRangeSpec range)
     {
+        _chartHelper.ForgetUserViews(); // #10090
         _suppressRangeEvents = true;
         try
         {
@@ -567,6 +572,7 @@ public partial class ViewerServerTab
     /// </summary>
     internal void SetToolbarWindowUtc(DateTime fromUtc, DateTime toUtc)
     {
+        _chartHelper.ForgetUserViews(); // #10090
         _suppressRangeEvents = true;
         try
         {

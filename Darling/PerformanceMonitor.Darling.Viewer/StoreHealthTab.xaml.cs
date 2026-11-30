@@ -79,6 +79,13 @@ public partial class StoreHealthTab : UserControl
     private DateTime _snapshotTablesAtUtc;
     private DateTime _snapshotIndexesAtUtc;
 
+    /// <summary>#10091: when the store answered the tables (and the indexes) of the last live read that landed, while that read's rows are on
+    /// screen. Null before a live read lands. After a live read fails the rows stay, and the kept flag tells the strip to name this time.</summary>
+    private DateTime? _tablesGoodAtUtc;
+    private DateTime? _indexesGoodAtUtc;
+    private bool _tablesKept;
+    private bool _indexesKept;
+
     /// <summary>How long after a successful refresh another one that nothing forced is skipped (#8819). The tables read takes seconds on a
     /// large store, and a trigger queued behind a running load starts the moment it ends. The Refresh button is never skipped.</summary>
     internal TimeSpan FreshFor { get; set; } = TimeSpan.FromSeconds(5);
@@ -239,6 +246,17 @@ public partial class StoreHealthTab : UserControl
             parts.Add($"{which} from the last measurement, {StoreHealthRows.SnapshotAge(oldest, DateTime.UtcNow)} ago.");
         }
 
+        /* #10091: rows kept from the last good live read after a later read failed. */
+        if (_tablesKept && _tablesGoodAtUtc is { } tablesGood)
+        {
+            parts.Add($"Tables are from the last good read, taken {GoodStamp(tablesGood)}.");
+        }
+
+        if (_indexesKept && _indexesGoodAtUtc is { } indexesGood)
+        {
+            parts.Add($"Indexes are from the last good read, taken {GoodStamp(indexesGood)}.");
+        }
+
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
@@ -301,6 +319,8 @@ public partial class StoreHealthTab : UserControl
             save(store);
         });
     }
+
+    private static string GoodStamp(DateTime utc) => ViewerTimeHelper.RefreshedStamp(utc, ViewerTimeHelper.CurrentDisplayMode);
 
     /// <summary>#9374: whether the tables still show the store's last measured sizes.</summary>
     private bool OnLastSizes() => _lastSizesAtUtc is not null && _tablesFromLastSizes;
@@ -422,6 +442,8 @@ public partial class StoreHealthTab : UserControl
 
             ShowTables(read.Rows);
             _tablesReadAtUtc = read.ReadAtUtc;
+            _tablesGoodAtUtc = read.ReadAtUtc;
+            _tablesKept = false;
             _tablesFromLastSizes = false;
             _tablesFromSnapshot = false;
             _tablesLoaded = true;
@@ -435,9 +457,15 @@ public partial class StoreHealthTab : UserControl
             _tablesReadAtUtc = null;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
-            if (!_tablesFromLastSizes && !_tablesFromSnapshot)
+            if (!_tablesFromLastSizes && !_tablesFromSnapshot && _tablesGoodAtUtc is not null && TablesDataGrid.Items.Count > 0)
+            {
+                /* #10091: rows of the last good live read stay, with the selection, and the strip says when that read was. */
+                _tablesKept = true;
+            }
+            else if (!_tablesFromLastSizes && !_tablesFromSnapshot)
             {
                 /* #9374: rows that are the store's last measured sizes stay when the live read fails, and the strip keeps saying so. */
+                _tablesGoodAtUtc = null;
                 TablesDataGrid.ItemsSource = null;
                 HeaderText.Text = "The store tables failed to load.";
                 TablesMessage.Text = text;
@@ -466,7 +494,7 @@ public partial class StoreHealthTab : UserControl
     {
         var selected = (TablesDataGrid.SelectedItem as StoreTableRow)?.Table;
         var rows = StoreHealthRows.Tables(tableRows);
-        TablesDataGrid.ItemsSource = rows;
+        DataGridSort.ReplaceItems(TablesDataGrid, rows);
         TablesDataGrid.SelectedItem = selected is null ? null : rows.Find(r => r.Table == selected);
         HeaderText.Text = StoreHealthRows.HeaderText(tableRows);
         TablesMessage.Text = "The store has no tables to show.";
@@ -477,13 +505,13 @@ public partial class StoreHealthTab : UserControl
     private void ShowIndexes(StoreIndexHealth read)
     {
         var indexRows = StoreHealthRows.Indexes(read.Indexes);
-        IndexesDataGrid.ItemsSource = indexRows;
+        DataGridSort.ReplaceItems(IndexesDataGrid, indexRows);
         IndexHeaderText.Text = StoreHealthRows.IndexHeaderText(read.Indexes);
         IndexesMessage.Text = "The store has no indexes to show.";
         IndexesMessage.Visibility = indexRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var coverageRows = StoreHealthRows.CoverageRows(read.Coverage);
-        CoverageDataGrid.ItemsSource = coverageRows;
+        DataGridSort.ReplaceItems(CoverageDataGrid, coverageRows);
         CoverageDataGrid.Visibility = coverageRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         CoverageMessage.Text = read.CoverageLeftOutNote is null
             ? "No partitioned tables in the store have indexes to check."
@@ -520,6 +548,8 @@ public partial class StoreHealthTab : UserControl
 
             ShowIndexes(read);
             _indexesReadAtUtc = read.ReadAtUtc;
+            _indexesGoodAtUtc = read.ReadAtUtc ?? DateTime.UtcNow;
+            _indexesKept = false;
             _indexesFromSnapshot = false;
             _indexesLoaded = true;
             QueueSnapshotSave(store => store.SaveIndexes(read));
@@ -532,9 +562,15 @@ public partial class StoreHealthTab : UserControl
             _indexesReadAtUtc = null;
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the tab and the status bar, never the driver's text. */
             var text = ViewerRefreshFailure.Report("Store Health", timer, ex);
-            if (!_indexesFromSnapshot)
+            if (!_indexesFromSnapshot && _indexesGoodAtUtc is not null && (IndexesDataGrid.Items.Count > 0 || CoverageDataGrid.Items.Count > 0))
+            {
+                /* #10091: rows of the last good live read stay (the coverage rows with them), and the strip says when that read was. */
+                _indexesKept = true;
+            }
+            else if (!_indexesFromSnapshot)
             {
                 /* #9364: rows that are the saved last measurement stay when the live read fails, and the strip keeps saying so. */
+                _indexesGoodAtUtc = null;
                 IndexesDataGrid.ItemsSource = null;
                 CoverageDataGrid.ItemsSource = null;
                 CoverageDataGrid.Visibility = Visibility.Collapsed;

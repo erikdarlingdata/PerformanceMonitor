@@ -914,7 +914,8 @@ public partial class MainWindow : Window
     /// did not, the operator had been told "snoozed" and was toasted again five minutes later (the report).</para>
     ///
     /// <para>A failed write is REPORTED, not just logged: the balloon has already closed by the time the
-    /// callback returns, so the status line is the only place the operator can learn the snooze did not
+    /// callback returns, so the status line and a box the operator closes (<see cref="AlertActionNotice"/>, since
+    /// the next refresh replaces the status line) are where the operator learns the snooze did not
     /// happen. A read-only seat's <see cref="ViewerReadOnlyException"/> carries its own friendly text. The
     /// local set is touched only on success — a snooze that did not persist must not suppress toasts on this
     /// seat while every other surface says no such rule exists.</para>
@@ -935,15 +936,19 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ViewerLogger.Warn("AlertToasts", $"Snooze of {metricName} on {serverName} was not saved: {ex.Message}");
-            StatusText.Text = $"Snooze not saved: {metricName} on {serverName} will keep alerting ({ex.Message})";
+            /* #10088: plain words in the status line, and in a box the user closes, since the toast is gone and the next refresh
+               replaces the status line. */
+            var text = ViewerRefreshFailure.ActionFailed("AlertToasts", $"Snooze of {metricName} on {serverName}",
+                $"Could not snooze {metricName} on {serverName}, so it will keep alerting.", ex);
+            OnServerTabStatusChanged(text);
+            AlertActionNotice.SnoozeFailed(this, text);
             return;
         }
 
         _viewerMuteRules.Add(rule);
-        StatusText.Text =
+        OnServerTabStatusChanged(
             $"Snoozed {metricName} on {serverName} for {label}: tray toasts stop now; the service applies it within "
-            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})";
+            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})");
     }
 
     /// <summary>
@@ -1417,9 +1422,14 @@ public partial class MainWindow : Window
             /* #8133: a failed fleet read must not leave the Overview saying it is loading. */
             OverviewLoadingText.Visibility = Visibility.Collapsed;
             /* #9365: one warning line naming the tab, and plain words in the status bar in place of the driver's text. */
-            SetTabStatus(selected, ViewerRefreshFailure.Report(selected?.Header?.ToString() ?? "tab", null, loadClock.ElapsedMilliseconds, ex));
+            SetTabStatus(selected, ViewerRefreshFailure.Report(FailedTabName(selected), null, loadClock.ElapsedMilliseconds, ex));
         }
     }
+
+    /// <summary>The name a tab's failed load is reported under: a server tab's server display name, as its slow-load lines name it (its header is
+    /// a panel holding the name, the badge and the close button, with no text of its own), and any other tab's header text.</summary>
+    internal static string FailedTabName(TabItem? tab) =>
+        tab?.Content is ViewerServerTab serverTab ? serverTab.Server.DisplayName : tab?.Header as string ?? "tab";
 
     // ── Per-server tabs (open / focus / close) ──────────────────────────────────────
 
