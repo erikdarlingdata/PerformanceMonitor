@@ -347,6 +347,9 @@ public sealed class JobHistoryPageKeysLiveTests
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        /* The store's clock is the test clock the reads' windows are cut from, not the database's now(): with the clock pinned ahead of
+           the real one (the late-hour pass) rows seeded at now() sit before a one-hour window and its cells return nothing. */
+        var clock = "timestamp '" + LiveClock.Now().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
         foreach (var id in new[] { ServerA, ServerB, ServerNoOffset, ServerQuiet })
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, id, "darling-10112-" + (-id).ToString(CultureInfo.InvariantCulture), ct);
@@ -355,12 +358,12 @@ public sealed class JobHistoryPageKeysLiveTests
         foreach (var id in new[] { ServerA, ServerB, ServerQuiet, ServerUnregistered })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                @"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes)
-                  VALUES ($1, now() AT TIME ZONE 'UTC', $2, $3, $4)",
+                $@"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes)
+                  VALUES ($1, {clock}, $2, $3, $4)",
                 10_112_000_000L + (-id), id, "srv" + (-id).ToString(CultureInfo.InvariantCulture), StoredOffsets[id]);
         }
 
-        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+        await DarlingMcpTestData.ExecAsync(connection, ct, $@"
 INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, job_enabled, category_name,
                          step_id, step_name, run_status, run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
 SELECT
@@ -375,7 +378,7 @@ SELECT
     CASE WHEN r.k % 5 = 0 THEN NULL WHEN r.k % 11 = 0 THEN repeat('long message ' || r.k || ' ', 300) ELSE 'message ' || r.k || ' step ' || st.step_id END
 FROM (
     SELECT s.server_id, s.clock_minutes, s.instance_base, g.k,
-           (now() AT TIME ZONE 'UTC') - make_interval(mins => g.k * s.step) - interval '30 seconds' AS run_utc
+           {clock} - make_interval(mins => g.k * s.step) - interval '30 seconds' AS run_utc
     FROM (VALUES
         (-1011201, -300, 5,   1000000000::bigint),
         (-1011202,   60, 5,   2000000000::bigint),
@@ -390,9 +393,9 @@ CROSS JOIN (VALUES (0), (1)) AS st(step_id);
 INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, job_enabled, category_name,
                          step_id, step_name, run_status, run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
 SELECT
-    c.id, date_trunc('second', now() AT TIME ZONE 'UTC') + interval '5 minutes', c.server_id, 'srv' || (-c.server_id), c.instance_id,
+    c.id, {clock} + interval '5 minutes', c.server_id, 'srv' || (-c.server_id), c.instance_id,
     'job_0', 'Job 0', true, 'ETL', 0, '(Job outcome)', c.run_status, CASE c.run_status WHEN 0 THEN 'Failed' ELSE 'Succeeded' END,
-    date_trunc('second', now() AT TIME ZONE 'UTC') - make_interval(secs => c.seconds_ago) + make_interval(mins => c.clock_minutes), 20, 0, c.message
+    {clock} - make_interval(secs => c.seconds_ago) + make_interval(mins => c.clock_minutes), 20, 0, c.message
 FROM (VALUES
     (10112900001, -1011201, -300, 7000000001::bigint, 5, 1, 'dup-a'),
     (10112900002, -1011201, -300, 7000000001::bigint, 5, 1, 'dup-b'),

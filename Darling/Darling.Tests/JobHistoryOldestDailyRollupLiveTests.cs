@@ -73,10 +73,13 @@ public sealed class JobHistoryOldestDailyRollupLiveTests
         Assert.Equal(LiveClock.Now().Date, range!.Value.Hi);
         await AssertSameAnswersAsync(viewer, connection, ct);
 
-        /* A late collection: today's rows for server 8002 carry a run from a year back. It is in the open day, which reads raw. */
-        await ExecuteAsync(connection, @"
+        /* A late collection: today's rows for server 8002 carry a run from a year back. It is in the open day, which reads raw. The rows are
+           collected at the test clock the backfill above was given, not the database's now(): with the clock pinned past UTC midnight (the
+           00:30 pass) the backfill has closed the day now() is on, and a row collected there is a collection the rollup has missed. */
+        var clock = "timestamp '" + LiveClock.Now().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "'";
+        await ExecuteAsync(connection, $@"
 INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
-VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late job', (now() AT TIME ZONE 'utc') - interval '365 days', 1)", ct);
+VALUES (860000001, {clock}, 8002, 'jh-oldest', 1, 'j', 'late job', {clock} - interval '365 days', 1)", ct);
         var late = (await viewer.GetJobHistoryOldestRunsAsync(null, ct)).Single(r => r.ServerId == 8002).RunWall;
         Assert.True(late < LiveClock.Now().AddDays(-300), "the open day's older run is the answer");
         await AssertSameAnswersAsync(viewer, connection, ct);
@@ -84,12 +87,12 @@ VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late 
         /* #10112: the open day's read takes each server's oldest run with an ordered one-row read. Servers whose only rows in the open day have no run
            (8004), or a mix of no run and a run (8005), and a server the store holds rows for that is not registered (8099), answer as the grouped read did. */
         await ExecuteAsync(connection, "INSERT INTO servers (server_id, server_name, display_name) VALUES (8004, 'jh-oldest-d', 'd'), (8005, 'jh-oldest-e', 'e') ON CONFLICT DO NOTHING", ct);
-        await ExecuteAsync(connection, @"
+        await ExecuteAsync(connection, $@"
 INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
-VALUES (860000002, (now() AT TIME ZONE 'utc'), 8004, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
-       (860000003, (now() AT TIME ZONE 'utc'), 8005, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
-       (860000004, (now() AT TIME ZONE 'utc'), 8005, 'jh-oldest', 2, 'j', 'a run', (now() AT TIME ZONE 'utc') - interval '2 days', 1),
-       (860000005, (now() AT TIME ZONE 'utc'), 8099, 'jh-oldest', 1, 'j', 'unregistered', (now() AT TIME ZONE 'utc') - interval '400 days', 1)", ct);
+VALUES (860000002, {clock}, 8004, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
+       (860000003, {clock}, 8005, 'jh-oldest', 1, 'j', 'null run', NULL, 1),
+       (860000004, {clock}, 8005, 'jh-oldest', 2, 'j', 'a run', {clock} - interval '2 days', 1),
+       (860000005, {clock}, 8099, 'jh-oldest', 1, 'j', 'unregistered', {clock} - interval '400 days', 1)", ct);
         await AssertSameAnswersAsync(viewer, connection, ct);
 
         /* Retention drops the oldest raw chunks. The rollup still holds buckets for them; the read must not take a bucket on raw's edge day or

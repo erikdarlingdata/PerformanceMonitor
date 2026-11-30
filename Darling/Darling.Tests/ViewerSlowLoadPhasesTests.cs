@@ -610,7 +610,7 @@ public sealed class ViewerSlowLoadPhasesTests
             {
                 var timer = SlowClock();
                 await tab.RefreshJobsAsync(timer);
-                booked = await PhasesAsync(timer, 4);
+                booked = await PhasesAsync(timer, 5);
                 line = timer.Finish("Job History");
             }
             finally
@@ -620,7 +620,7 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         /* The Category list read is what took 21 s in the field and wrote no line: it is booked apart from the grid's read and the server list. */
-        foreach (var phase in new[] { "job history read", "category choices read", "server choices read", "data start read" })
+        foreach (var phase in new[] { "job history read", "category choices read", "server choices read", "data start read", "oldest retained read" })
         {
             Assert.True(booked.Contains(phase), "got " + string.Join(",", booked) + " want " + phase);
         }
