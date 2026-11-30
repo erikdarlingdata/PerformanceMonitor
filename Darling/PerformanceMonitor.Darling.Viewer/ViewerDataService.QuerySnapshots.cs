@@ -144,8 +144,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The rows of the Active-Queries grid population: the window at $1, $2 and $3, the database filter at $4, the include-monitor switch at $5, and the
-    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The matched count and the page both take their
-    /// rows through this one text, so the total always counts the rows the page is cut from. A head blocker is a membership test on the narrow
+    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The matched count, the page and the scan that reads the page's
+    /// wide columns all take their rows through this one text, so the total always counts the rows the page is cut from and the scan cannot return a row the page's population
+    /// excludes. A head blocker is a membership test on the narrow
     /// <c>heads</c> keys, not a join: the planner has no join to order, so it cannot hash or sort the window's wide rows to join them, whatever the table's
     /// statistics say, and the page's top-N sort holds narrow keys only.
     /// </summary>
@@ -171,13 +172,14 @@ public sealed partial class ViewerDataService
     /// victim's blocking session id points at is on the grid. Same capture, not same window, because session ids are reused.
     ///
     /// <para>The pre-cap count is its own aggregate over the same population (<c>matched_count</c>, built from <see cref="QuerySnapshotPopulation"/> as the page is), and the page is a plain top-N
-    /// <c>ORDER BY ... LIMIT</c> over narrow keys only: the four sort columns and <c>collection_id</c>, the id the collector stamps on every row. No node holds the window's wide rows: the aggregate keeps one counter,
+    /// <c>ORDER BY ... LIMIT</c> over narrow keys only: its output is <c>collection_time</c> and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. No node holds the window's wide rows: the aggregate keeps one counter,
     /// and the top-N sort keeps at most the newest <see cref="MaxLatestQuerySnapshotRows"/> keys, however the scan feeds it and however wide the query text is. A window aggregate over the grid's columns would hold every matched row, query text
     /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The grid's columns are then read for the page's rows in one more scan of the same window:
     /// the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound, so the scan keeps the window's chunk exclusion and its index range on
     /// <c>collection_time</c> and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a batch, and the planner prices each at the same
-    /// cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows (and the boundary capture's) and not on every row of the span. The scan's sort holds exactly the page's rows,
-    /// ordered as the page is, with no <c>LIMIT</c>. The count rides on each row as a scalar subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
+    /// cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows (and the boundary capture's) and not on every row of the span, and the array test keeps the scan's sort at the page's
+    /// rows. The scan is ordered as the page is, and its tail <c>LIMIT</c> repeats the cap, so the result is the page's top-N whatever <c>collection_id</c> holds: a row that shares another's id enters the sort and the tail cuts the result at
+    /// the cap. The count rides on each row as a scalar subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
         WITH heads AS (
@@ -206,6 +208,7 @@ public sealed partial class ViewerDataService
         AND   collection_time >= (SELECT min(collection_time) FROM page)
         AND   collection_id = ANY (ARRAY(SELECT collection_id FROM page))
         ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
+        LIMIT {MaxLatestQuerySnapshotRows}
         """;
 
     /// <summary>

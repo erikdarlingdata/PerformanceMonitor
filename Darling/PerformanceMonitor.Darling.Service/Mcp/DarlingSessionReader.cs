@@ -222,8 +222,9 @@ internal static class DarlingSessionReader
     /// <para><b>Nothing wide is held (#10110).</b> The count is its own aggregate (<c>matched_count</c>) over the population
     /// predicate, not a <c>COUNT(*) OVER ()</c> beside the rows: a window aggregate keeps every matched row, query text
     /// among them, in a tuplestore until the count is known, and a wide window passes the store's <c>temp_file_limit</c>
-    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: the four sort
-    /// columns, the head-blocker flag and <c>collection_id</c>, the id the collector stamps on every row. So the sort keeps at most the
+    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: its output is <c>collection_time</c>
+    /// and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. The head-blocker flag is not in the page:
+    /// <c>is_head_blocker</c> is computed in the outer scan's join to <c>heads</c>. So the sort keeps at most the
     /// newest <c>$4</c> narrow keys, however the scan feeds it and however wide the query text is. The page's columns are then read
     /// for those rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound,
     /// so the scan keeps the window's chunk exclusion and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a
