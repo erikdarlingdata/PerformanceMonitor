@@ -922,7 +922,7 @@ def main(argv: "list[str]") -> int:
         out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files, _CS.Rules(), draft=draft, decide_only=True,
                    selection={"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
                    if args.event == "push" else None)
-        lines = [f"run={out['run']}", f"build={out['build']}", f"areas={out['areas']}"]
+        lines = [f"run={out['run']}", f"build={out['build']}"]
         print("\n".join(lines))
         if args.github_output:
             with open(args.github_output, "a", encoding="utf-8", newline="\n") as fh:

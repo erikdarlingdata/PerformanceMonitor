@@ -605,34 +605,7 @@ jobs:
 
           dotnet restore Lite.Tests/Lite.Tests.csproj --locked-mode
 
-      # The WPF smoke harness is outside the solution and referenced by no test project, so the step above never reaches its
-      # lock file (this job's own harness_restore answer says when a restore input changed, #8529). The same shell and errexit
-      # line as the step above, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
-      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
-      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
-      # the solution.
-      - name: Decide whether the build job restores the WPF smoke harness
-        id: harness
-        if: steps.go.outputs.go == 'true'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref || github.ref_name }}
-          PLAN_AREAS: ${{ steps.plan.outputs.areas }}
-        run: bash .github/scripts/ci-harness-restore.sh
-
-      - name: Restore the WPF smoke harness (locked)
-        if: steps.harness.outputs.harness_restore == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
-
-          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
-
-      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). This job finishes
-      # earlier, so the harness restore above rides here and not in the Darling.Tests job.
+      # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step).
       - name: Build Lite.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
@@ -695,6 +668,49 @@ jobs:
           compression-level: 1
           overwrite: true
           if-no-files-found: error
+
+  # #10053: the WPF smoke harness restore used to ride in the Lite.Tests build job, behind the plan job's harness_restore answer.
+  # The build jobs now start with the plan job and decide without the plan's areas, which that answer reads, so the restore is
+  # its own job: it needs the plan, runs only when the plan says harness_restore on a run that builds, and is off the path to
+  # the first test leg. The verdict job folds its result in.
+  restore-harness:
+    name: Restore the WPF smoke harness
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.build == 'true' && needs.plan.outputs.harness_restore == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the SDK version from global.json
+        id: globaljson_sdk
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
+          if (-not $version) { throw 'global.json names no sdk.version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      # The WPF smoke harness is outside the solution and referenced by no test project, so no test project's restore reaches its
+      # lock file (the plan job's harness_restore output says when a restore input changed, #8529). The same shell and errexit
+      # line as the Lite.Tests restore, so the restore is able to fail this job. The message rides an ERR trap, as build.yml's does.
+      # The trap fires on any failed restore, so its title says only that the restore failed, and the remedy is offered for
+      # NU1004 alone. The remedy names the harness's own project: a solution restore does not rewrite a lock file outside
+      # the solution.
+      - name: Restore the WPF smoke harness (locked)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'echo "::error title=The WPF smoke harness failed its locked-mode restore::If the errors above are NU1004, the harness lock file is out of step with its package graph: regenerate it on Windows with '"'"'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate'"'"' and commit tools/ui-smoke-wpf/packages.lock.json. The harness is outside PerformanceMonitor.sln, so a solution restore does not rewrite it. Do not remove --locked-mode. Any other error is not a lock file mismatch, and regenerating does not clear it."' ERR
+
+          dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --locked-mode
 
   test:
     name: Test leg ${{ matrix.leg }}/${{ needs.plan.outputs.legs }}
@@ -1244,7 +1260,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build-darling, build-lite, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, restore-harness, test, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1274,6 +1290,8 @@ jobs:
           PLAN_LEGS: ${{ needs.plan.outputs.legs }}
           BUILD_DARLING_RESULT: ${{ needs.build-darling.result }}
           BUILD_LITE_RESULT: ${{ needs.build-lite.result }}
+          PLAN_HARNESS: ${{ needs.plan.outputs.harness_restore }}
+          HARNESS_RESULT: ${{ needs.restore-harness.result }}
           BUILD_DARLING_BUILT: ${{ needs.build-darling.outputs.built }}
           BUILD_LITE_BUILT: ${{ needs.build-lite.outputs.built }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -1304,6 +1322,8 @@ jobs:
             desc="This pull request carries the merge-train label; only an admin override merges it."
             echo "::error title=CI result failed::This pull request carries the merge-train label, so its train run covers it. It can be merged only by an admin override after a merge train covered it."
           else
+            want_harness=skipped; [ "${PLAN_BUILD}" = "true" ] && [ "${PLAN_HARNESS}" = "true" ] && want_harness=success
+            [ "${HARNESS_RESULT}" = "${want_harness}" ] || { state=failure; failed="${failed} restore-harness (${HARNESS_RESULT})"; }
             want_test=skipped;  [ "${PLAN_LEGS}" != "0" ] && want_test=success
             # #10053: the two build jobs run beside the plan, so they are never skipped on a run that goes: a build job that ended
             # early on a run the plan does not build (a docs-only change) is a success whose `built` output is false. A run the plan
