@@ -48,4 +48,25 @@ public sealed class ProcStatsSlicerWholeHoursTests
         Assert.Equal(DateTime.Parse(parts[0], CultureInfo.InvariantCulture), whole!.Value.Start);
         Assert.Equal(DateTime.Parse(parts[1], CultureInfo.InvariantCulture), whole.Value.End);
     }
+
+    /// <summary>
+    /// What the banner is told about each strip's source, from the grid's read of the same window: the rollup only when the grid's
+    /// tier is hourly, the io rollup covers the window, and a whole hour is in it. The Top Procedures strip also needs a window drawn
+    /// by the hour, the Top Queries strip does not.
+    /// </summary>
+    [Theory]
+    [InlineData("hourly", true, "2026-01-06T02:00", "2026-01-08T02:00", true, true)]
+    [InlineData("hourly", true, "2026-01-06T05:30", "2026-01-06T08:20", true, true)]
+    [InlineData("raw", true, "2026-01-06T02:00", "2026-01-08T02:00", false, false)]
+    [InlineData("hourly", false, "2026-01-06T02:00", "2026-01-08T02:00", false, false)]
+    [InlineData("hourly", true, "2026-01-06T05:10", "2026-01-06T05:50", false, false)]
+    [InlineData("hourly", true, "2026-01-06T05:30", "2026-01-06T07:10", false, true)]
+    public void SlicerReadsRollup_IsToldFromTheGridsRead(string tier, bool ioRoute, string start, string end, bool procedures, bool queries)
+    {
+        var from = DateTime.Parse(start, CultureInfo.InvariantCulture);
+        var to = DateTime.Parse(end, CultureInfo.InvariantCulture);
+
+        Assert.Equal(procedures, ViewerDataService.ProcStatsSlicerReadsRollup(tier, ioRoute, from, to));
+        Assert.Equal(queries, ViewerDataService.QueryStatsSlicerReadsRollup(tier, ioRoute, from, to));
+    }
 }

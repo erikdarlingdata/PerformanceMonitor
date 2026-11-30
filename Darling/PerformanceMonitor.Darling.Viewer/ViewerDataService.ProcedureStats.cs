@@ -646,6 +646,10 @@ public sealed partial class ViewerDataService
     /// <see cref="SlicerBuckets"/> picks for the window ($5 minutes, on the grid every width of it divides: a minute over a
     /// short window, an hour over a day). The distinct-count is over object_name.
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    ///
+    /// <para>#10111: a zero-interval row (the first sample after a restart or a plan-cache clear) is left out. Its delta is not the
+    /// work of any interval, the hourly rollups leave it out, and so the strip reads the same whether a bucket comes from raw rows or
+    /// from a rollup (<see cref="BuildProcStatsSlicerHourlySql"/>).</para>
     /// </summary>
     public const string ProcStatsSlicerSql = $"""
         SELECT
@@ -662,6 +666,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         GROUP BY 1
         ORDER BY bucket
@@ -673,8 +678,9 @@ public sealed partial class ViewerDataService
     /// <para>#10111: the slicer reads the tier the grid below it reads (<see cref="ResolveProcedureStatsTierAsync"/>). A window the grid
     /// routes to the hourly rollup, drawn by the hour, reads the io hourly rollup for its whole hours when that rollup covers the window
     /// (<see cref="IoHourlyCoversWindow"/>), and raw rows only for the partial hours at its edges, so a month-wide strip does not read a
-    /// month of raw rows. Every bucket equals what <see cref="ProcStatsSlicerSql"/> answers over the same rows. A window drawn by the
-    /// minute (two hours or less), a window the rollup does not cover, and a window with no whole hour keep the raw read.</para>
+    /// month of raw rows. Every bucket equals what <see cref="ProcStatsSlicerSql"/> answers over the same rows, and the rollup also
+    /// answers the hours raw no longer holds. A window drawn by the minute (two hours or less), a window the rollup does not cover,
+    /// and a window with no whole hour keep the raw read.</para>
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -716,18 +722,31 @@ public sealed partial class ViewerDataService
         return end > start ? (start, end) : null;
     }
 
+    /// <summary>
+    /// #10111: whether <see cref="GetProcStatsSlicerDataAsync"/> reads the hourly rollup over this window, told from what the grid's
+    /// read of the same window reports (its tier and whether the io hourly rollup covers the window), so the banner knows the
+    /// slicer's source without waiting for the slicer's read. The rollup's ceiling is not known here: a ceiling that leaves no whole
+    /// hour leaves the grid no bucket either, and the banner then names raw's floor.
+    /// </summary>
+    internal static bool ProcStatsSlicerReadsRollup(string tier, bool ioRoute, DateTime startUtc, DateTime endUtc) =>
+        tier == "hourly"
+        && ioRoute
+        && SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes
+        && ProcSlicerWholeHours(startUtc, endUtc, ceiling: null) is not null;
+
     /// <summary>A procedure did work in the row: the rule <see cref="ProcStatsSlicerSql"/> counts procedures by (#5449).</summary>
     private const string ProcSlicerRawWorkedSql =
         "(COALESCE(delta_execution_count, 0) > 0 OR COALESCE(delta_worker_time, 0) > 0 OR COALESCE(delta_elapsed_time, 0) > 0)";
 
     /// <summary>
     /// #10111: the slicer's hourly-route statement over <paramref name="fromClause"/> (the io hourly rollup, spliced through
-    /// <see cref="RollupCoverage.StitchedRelationSql"/>). Four parts, each stored row in exactly one: raw rows in the partial hour at
-    /// the window's start (($2, $6)), rollup buckets in the whole hours ([$6, $7)), the zero-interval rows of those hours (the rollup
-    /// leaves them out and <see cref="ProcStatsSlicerSql"/> counts them, read through the restart-row index), and raw rows from the
-    /// last whole hour to the window's end ([$7, $3], which also holds the hours past the rollup's ceiling). A rollup bucket counts
-    /// as work when the largest delta in it is above zero, which is the raw rule over the rows it sums. The columns are the ones
-    /// <see cref="ProcStatsSlicerSql"/> answers, in the same order. $1 server_id, $4 database names, $5 bucket minutes.
+    /// <see cref="RollupCoverage.StitchedRelationSql"/>). Three parts, each stored row in at most one: raw rows in the partial hour at
+    /// the window's start (($2, $6)), rollup buckets in the whole hours ([$6, $7)), and raw rows from the last whole hour to the
+    /// window's end ([$7, $3], which also holds the hours past the rollup's ceiling). The rollup leaves a zero-interval row out, so
+    /// both raw parts leave it out too, as <see cref="ProcStatsSlicerSql"/> does: a bucket reads the same whichever part it comes
+    /// from. A rollup bucket counts as work when the largest delta in it is above zero, which is the raw rule over the rows it sums.
+    /// The columns are the ones <see cref="ProcStatsSlicerSql"/> answers, in the same order. $1 server_id, $4 database names,
+    /// $5 bucket minutes.
     /// </summary>
     internal static string BuildProcStatsSlicerHourlySql(string fromClause) => $"""
         WITH parts AS
@@ -740,6 +759,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time < $6
+            AND   sample_interval_seconds IS DISTINCT FROM 0
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
             SELECT
@@ -759,19 +779,9 @@ public sealed partial class ViewerDataService
                 delta_logical_reads, delta_logical_writes, delta_physical_reads
             FROM procedure_stats
             WHERE server_id = $1
-            AND   collection_time >= $6
-            AND   collection_time < $7
-            AND   sample_interval_seconds = 0
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            UNION ALL
-            SELECT
-                collection_time, object_name, {ProcSlicerRawWorkedSql},
-                delta_worker_time, delta_elapsed_time,
-                delta_logical_reads, delta_logical_writes, delta_physical_reads
-            FROM procedure_stats
-            WHERE server_id = $1
             AND   collection_time >= $7
             AND   collection_time <= $3
+            AND   sample_interval_seconds IS DISTINCT FROM 0
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         )
         SELECT

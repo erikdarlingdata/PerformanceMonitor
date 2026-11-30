@@ -1249,6 +1249,15 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// #10111: whether <see cref="GetQueryStatsSlicerDataAsync"/> reads the hourly rollup over this window, told from what the grid's
+    /// read of the same window reports (its tier and whether the io hourly rollup covers the window), so the banner knows the
+    /// slicer's source without waiting for the slicer's read. The rollup's ceiling is not known here: a ceiling that leaves no whole
+    /// hour leaves the grid no bucket either, and the banner then names raw's floor.
+    /// </summary>
+    internal static bool QueryStatsSlicerReadsRollup(string tier, bool ioRoute, DateTime startUtc, DateTime endUtc) =>
+        tier == "hourly" && ioRoute && SlicerWholeHours(startUtc, endUtc, ceiling: null) is not null;
+
+    /// <summary>
     /// #8549: the whole hours of [<paramref name="startUtc"/>, <paramref name="endUtc"/>] the hourly rollup can answer exactly:
     /// from the first hour boundary at or after the start to the last boundary at or before the end, and no later than the
     /// rollup's materialization <paramref name="ceiling"/> (an hour the rollup has not finished is read from raw). The partial hours

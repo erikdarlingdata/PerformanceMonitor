@@ -27,13 +27,18 @@ namespace Darling.Tests;
 /// raw, and every column equals what the raw statement gives, bucket by bucket. Against real rollups, seeded for three days over two
 /// databases, with idle rows, zero-interval rows, a name two databases share, and rows stamped exactly on an hour.
 ///
-/// <para>The oracle is a copy of the raw statement (<c>procedure_stats</c> only), run over the same rows. The route is proved by
-/// content: the interval rows inside the whole hours are then deleted from raw, so the rollup is the only place they are still
-/// summed. The strip still shows every bucket as it was, which a raw-only read cannot.</para>
+/// <para>The oracle is a copy of the raw statement (<c>procedure_stats</c> only, zero-interval rows left out), run over the same rows.
+/// The route is proved by content: the interval rows inside the whole hours are then deleted from raw, so the rollup is the only
+/// place they are still summed. The strip still shows every bucket as it was, which a raw-only read cannot.</para>
+///
+/// <para>A zero-interval row (a restart row) is counted by no part of the strip. The proof is by count: a database whose only rows
+/// are restart rows, one in a whole hour, one in each edge and one in a minute-wide window, draws no bucket at all on either
+/// route.</para>
 ///
 /// <para>Settings and the value pairs covered: window edges (both on the hour, both inside an hour, one of each), rollup ceiling
 /// (inside the window, past its end), database filter (off, one database), bucket width (hour, minute), io rollup (covers the window,
-/// starts after the window's start, absent), store (TimescaleDB, plain PostgreSQL).</para>
+/// starts after the window's start, absent), store (TimescaleDB, plain PostgreSQL), restart row (in a whole hour, in the start edge,
+/// in the end edge, on the raw route).</para>
 ///
 /// <para><b>#1776 own-store</b>: the test mints scratch databases (it materializes continuous aggregates the shared fixture must
 /// never inherit), so the class is deliberately NOT in the <c>live-postgres</c> collection.</para>
@@ -47,7 +52,13 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
     /// <summary>A fixed anchor, never wall-clock relative: old enough that the grid's router sends every window below to the hourly rollup.</summary>
     private static readonly DateTime D = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
 
-    /// <summary>The raw statement, kept as the oracle: raw <c>procedure_stats</c> only, the window's start exclusive and its end inclusive.</summary>
+    /// <summary>The database whose only rows are restart rows.</summary>
+    private const string RestartOnlyDatabase = "DbC";
+
+    /// <summary>
+    /// The raw statement, kept as the oracle: raw <c>procedure_stats</c> only, the window's start exclusive and its end inclusive, and
+    /// no zero-interval row.
+    /// </summary>
     private const string RawSlicerSql = $$"""
         SELECT
             date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}) AS bucket,
@@ -61,6 +72,7 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         GROUP BY 1
         ORDER BY bucket
@@ -105,7 +117,18 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             var mixed = (Start: D.AddDays(1).AddHours(2), End: D.AddDays(2).AddHours(20).AddMinutes(40));
             var minuteWide = (Start: D.AddDays(1).AddHours(5).AddMinutes(30), End: D.AddDays(1).AddHours(7).AddMinutes(20));
             var beforeFloor = (Start: D, End: D.AddDays(2));
+            /* Restart rows sit in this window's start edge (hour 27), in its whole hours (hour 40) and in its end edge (hour 62). */
+            var restartEdges = (Start: D.AddHours(27).AddMinutes(10), End: D.AddHours(62).AddMinutes(30));
             var windows = new[] { aligned, unaligned, mixed };
+
+            /* The restart-only database holds its four rows, so an empty strip for it is not an empty table. */
+            await using (var planted = new NpgsqlCommand(
+                "SELECT count(*) FROM collect.procedure_stats WHERE server_id = $1 AND database_name = $2 AND sample_interval_seconds = 0 AND delta_worker_time > 0", connection))
+            {
+                planted.Parameters.AddWithValue(ServerId);
+                planted.Parameters.AddWithValue(RestartOnlyDatabase);
+                Assert.Equal(4L, Convert.ToInt64(await planted.ExecuteScalarAsync(ct)));
+            }
 
             /* ── phase 1: the rollups are materialized only up to day 3 at 12:00 (a ceiling inside the windows): the hours after it
                come from raw. ── */
@@ -117,6 +140,9 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
                     await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, null, 60, ct);
                     await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, ["DbA"], 60, ct);
                 }
+
+                await AssertEqualsRawAsync(viewer, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
+                Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
             }
 
             /* ── phase 2: materialized to the end of the data. ── */
@@ -129,8 +155,14 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
                 await AssertEqualsRawAsync(viewer2, connection, w.Start, w.End, ["DbB"], 60, ct);
             }
 
+            /* A restart row in a whole hour, in the start edge and in the end edge: no part of the strip counts it. */
+            await AssertEqualsRawAsync(viewer2, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
+            Assert.Empty(await viewer2.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
+
             /* A window of two hours or less is drawn by the minute, a grain the rollup does not have: the read stays on raw. */
             await AssertEqualsRawAsync(viewer2, connection, minuteWide.Start, minuteWide.End, null, 1, ct);
+            /* The raw route leaves the restart row at 06:23 of that window out too. */
+            Assert.Empty(await viewer2.GetProcStatsSlicerDataAsync(ServerId, minuteWide.Start, minuteWide.End, [RestartOnlyDatabase], ct));
             /* The io rollup starts at the first hour that holds data, an hour after this window's start: it does not cover it, so the read is raw. */
             await AssertEqualsRawAsync(viewer2, connection, beforeFloor.Start, beforeFloor.End, null, 60, ct);
 
@@ -211,6 +243,8 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(2).AddMinutes(20), D.AddDays(2).AddHours(20).AddMinutes(40), null, 60, ct);
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(2).AddMinutes(20), D.AddDays(2).AddHours(20).AddMinutes(40), ["DbB"], 60, ct);
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(5).AddMinutes(30), D.AddDays(1).AddHours(7).AddMinutes(20), null, 1, ct);
+        /* The raw read leaves restart rows out at the hour width too: the restart-only database draws no bucket. */
+        Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, D.AddDays(1).AddHours(2), D.AddDays(2).AddHours(20), [RestartOnlyDatabase], ct));
     }
 
     private static async Task AssertEqualsRawAsync(
@@ -270,9 +304,16 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
                 await PlantAsync(connection, D.AddHours(hour).AddMinutes(17), hour + 300, 4, interval: 0, idle: false, ct);
             }
         }
+
+        /* A database with restart rows and nothing else, each with work in it: hours 27, 30, 40 and 62 at minute 23. */
+        foreach (var hour in new[] { 27, 30, 40, 62 })
+        {
+            await PlantAsync(connection, D.AddHours(hour).AddMinutes(23), hour + 400, 9, interval: 0, idle: false, ct, RestartOnlyDatabase);
+        }
     }
 
-    private static async Task PlantAsync(NpgsqlConnection connection, DateTime at, int salt, int k, int interval, bool idle, CancellationToken ct)
+    private static async Task PlantAsync(
+        NpgsqlConnection connection, DateTime at, int salt, int k, int interval, bool idle, CancellationToken ct, string? database = null)
     {
         var cpu = idle ? 0L : (salt * 31L + k * 7 + 1) * 100;
         await using var insert = new NpgsqlCommand(@"
@@ -285,7 +326,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $9, $10, $11, $12, $13, $14)", co
         insert.Parameters.AddWithValue(at);
         insert.Parameters.AddWithValue(ServerId);
         insert.Parameters.AddWithValue(ServerName);
-        insert.Parameters.AddWithValue(k < 3 ? "DbA" : "DbB");
+        insert.Parameters.AddWithValue(database ?? (k < 3 ? "DbA" : "DbB"));
         insert.Parameters.AddWithValue(k is 0 or 3 ? "usp_Shared" : "usp_Proc" + k);
         insert.Parameters.AddWithValue("0xPSH" + k);
         insert.Parameters.AddWithValue(cpu);
