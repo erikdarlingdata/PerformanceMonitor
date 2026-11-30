@@ -180,7 +180,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         var wholeTimes = CollectionTimes(JsonDocument.Parse(whole).RootElement);
 
         /* A budget below any answer keeps the newest collection time only: a cut never returns nothing. */
-        var tiny = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, ct, responseByteBudget: 1);
+        var tiny = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: 1, ct);
         using var tinyDoc = JsonDocument.Parse(tiny);
         Assert.True(tinyDoc.RootElement.GetProperty("budget_truncated").GetBoolean());
         Assert.Equal(new[] { wholeTimes[^1] }, CollectionTimes(tinyDoc.RootElement));
@@ -189,7 +189,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
 
         /* A budget a little under the whole reply drops the oldest times and keeps the rest, within the budget. */
         var budget = Encoding.UTF8.GetByteCount(whole) - 200;
-        var cut = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, ct, responseByteBudget: budget);
+        var cut = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, ShortWindowHours, DatabaseFilter.All, responseByteBudget: budget, ct);
         using var cutDoc = JsonDocument.Parse(cut);
         var cutTimes = CollectionTimes(cutDoc.RootElement);
         Assert.True(Encoding.UTF8.GetByteCount(cut) <= budget);
@@ -233,7 +233,7 @@ FROM generate_series(0, $4::int - 1) AS g, generate_series(1, $5::int) AS d",
         foreach (var json in new[]
         {
             await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct),
-            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, DatabaseFilter.All, ct, responseByteBudget: 1),
+            await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, DatabaseFilter.All, responseByteBudget: 1, ct),
         })
         {
             using var doc = JsonDocument.Parse(json);

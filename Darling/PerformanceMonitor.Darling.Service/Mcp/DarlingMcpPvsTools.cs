@@ -43,7 +43,7 @@ public sealed class DarlingMcpPvsTools
         [Description("Hours of size-trend history for the top-5 databases; 0 (default) returns the latest snapshot only.")] int trend_hours_back = 0,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetPvsStats(postgres, server_name, trend_hours_back, DatabaseFilter.One(database_name), cancellationToken, McpResponseBudget.DefaultBytes);
+        GetPvsStats(postgres, server_name, trend_hours_back, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// #7699 item 7, #7822: the server's engine facts from the registry, the way the hints tool reads them. They pick the empty sentence for a
@@ -88,14 +88,21 @@ public sealed class DarlingMcpPvsTools
     /// hold. It never says "no PVS data collected for this server", which would be a verdict about the server. The
     /// <c>not_collected</c> and unfiltered <c>empty</c> envelopes keep their words. Every answer shape carries the
     /// <c>database_name</c> echo (the name, "the chosen databases", or null for every database), including those two.
-    /// The latest snapshot has no truncation sentence.</para>
-    /// <para>#10097: with a <paramref name="responseByteBudget"/> (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>) a trend over that size keeps
+    /// The latest snapshot has no truncation sentence. This entry has no byte budget: the web dashboard reads it and draws every point.</para>
+    /// </summary>
+    internal static Task<string> GetPvsStats(
+        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, CancellationToken cancellationToken = default) =>
+        GetPvsStats(postgres, server_name, trend_hours_back, databaseFilter, responseByteBudget: null, cancellationToken);
+
+    /// <summary>
+    /// The answer <see cref="GetPvsStats(NpgsqlDataSource, string?, int, DatabaseFilter, CancellationToken)"/> describes. #10097: with a
+    /// <paramref name="responseByteBudget"/> (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>) a trend over that size keeps
     /// its newest collection times for every chosen database, so the points left off are the oldest ones, and says so in
-    /// <c>budget_truncated</c> and <c>budget_note</c>. The web dashboard passes none and draws every point.</para>
+    /// <c>budget_truncated</c> and <c>budget_note</c>. Null is no budget.
     /// </summary>
     internal static async Task<string> GetPvsStats(
-        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, CancellationToken cancellationToken = default,
-        int? responseByteBudget = null)
+        NpgsqlDataSource postgres, string? server_name, int trend_hours_back, DatabaseFilter databaseFilter, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
