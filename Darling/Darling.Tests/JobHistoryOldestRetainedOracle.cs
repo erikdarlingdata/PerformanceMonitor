@@ -17,14 +17,20 @@ namespace Darling.Tests;
 /// <summary>
 /// #10112: the "Data starts" read as it was before it was made cheaper, so a live test can hold the new read to the same answer: the
 /// scope's oldest collection, then the oldest runs from the ordered one-row reads (exact on any store, the rollup or not), then the
-/// clocks, one statement after another. The statements are the ones the read still carries as constants.
+/// clocks, one statement after another. The collection statements live here, the run statements are the ones the read still carries as constants.
 /// </summary>
 internal static class JobHistoryOldestRetainedOracle
 {
+    private const string OldestCollectionServerSql =
+        "SELECT collection_time FROM job_history WHERE server_id = $1 ORDER BY collection_time ASC LIMIT 1";
+
+    private const string OldestCollectionFleetSql =
+        "SELECT collection_time FROM job_history ORDER BY collection_time ASC LIMIT 1";
+
     public static async Task<DateTime?> ExpectedAsync(NpgsqlConnection connection, ViewerDataService viewer, int? serverId, CancellationToken ct)
     {
         DateTime? oldest = null;
-        await using (var collection = new NpgsqlCommand(serverId is null ? ViewerDataService.JobHistoryOldestCollectionFleetSql : ViewerDataService.JobHistoryOldestCollectionServerSql, connection) { CommandTimeout = 300 })
+        await using (var collection = new NpgsqlCommand(serverId is null ? OldestCollectionFleetSql : OldestCollectionServerSql, connection) { CommandTimeout = 300 })
         {
             if (serverId is int id)
             {

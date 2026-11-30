@@ -375,15 +375,6 @@ public sealed partial class ViewerDataService
                 _dataSource, [source], null, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
     }
 
-    /// <summary>One server's oldest <c>job_history</c> row by collection: an ordered one-row read on <c>idx_job_history_time</c>
-    /// <c>(server_id, collection_time)</c>, as <see cref="ServerDataStart.SqlServerSql"/> does for the charts. $1 server_id.</summary>
-    public const string JobHistoryOldestCollectionServerSql =
-        "SELECT collection_time FROM job_history WHERE server_id = $1 ORDER BY collection_time ASC LIMIT 1";
-
-    /// <summary>The All Servers twin of <see cref="JobHistoryOldestCollectionServerSql"/>: the oldest collection of any server.</summary>
-    public const string JobHistoryOldestCollectionFleetSql =
-        "SELECT collection_time FROM job_history ORDER BY collection_time ASC LIMIT 1";
-
     /// <summary>One server's oldest run, on the server's wall clock as stored: an ordered one-row read on <c>idx_job_history_server_run</c>
     /// <c>(server_id, run_datetime)</c>. The caller takes it to UTC on the server's clock, as the grid takes each row. $1 server_id.
     /// Exact and fast on an uncompressed table, so it is the read where the store has no oldest-run rollup. On a TimescaleDB store a

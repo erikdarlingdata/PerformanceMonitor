@@ -193,6 +193,13 @@ public static class DarlingJobHistoryReader
         filter?.UntilUtc is null && DateTime.UtcNow - sinceUtc >= NarrowReadMinWindow;
 
     /// <summary>
+    /// Whether a read of the window starting at <paramref name="sinceUtc"/> takes <see cref="BuildJobHistorySql"/>'s pair-probe
+    /// shape for <c>job_stats</c> (#10112): a window shorter than <see cref="PairProbesMaxWindow"/>. Either shape returns the same rows,
+    /// this only picks the cheaper one.
+    /// </summary>
+    public static bool UsesPairProbes(DateTime sinceUtc) => DateTime.UtcNow - sinceUtc < PairProbesMaxWindow;
+
+    /// <summary>
     /// Reads the newest <paramref name="limit"/> runs after <paramref name="sinceUtc"/> (naive UTC), for one
     /// server or, with no <paramref name="serverId"/>, all of them, newest first. The window is exact after the
     /// server-local to UTC conversion; the SQL pre-filters widened by an hour.
@@ -234,7 +241,7 @@ public static class DarlingJobHistoryReader
         JobHistoryFilter? filter, bool rollup, CancellationToken cancellationToken)
     {
         var sql = BuildJobHistorySql(serverId.HasValue, filter, narrowFirst: UsesNarrowFirstRead(sinceUtc, filter), rollup: rollup,
-            pairProbes: DateTime.UtcNow - sinceUtc < PairProbesMaxWindow);
+            pairProbes: UsesPairProbes(sinceUtc));
         var clocks = await DarlingServerClocksReader.GetAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
 
         var rows = new List<DarlingJobHistoryRow>();
