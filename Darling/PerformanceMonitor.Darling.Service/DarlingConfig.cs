@@ -1778,8 +1778,9 @@ public sealed class McpConfig
     /// <summary>
     /// Default ON (#7414). Under <see cref="AllowInvestigations"/> an agent token may create, change, enable, disable and delete a mute or digest
     /// rule with no investigation claim, for one server or all servers and a named metric, each rule expiring within 7 days of its creation, with a
-    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It does not touch the claim-based
-    /// Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
+    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It also gates an agent token's
+    /// calls to the two change window tools (#9485, #10130): with it off they are still served and every call is refused. It does not touch the
+    /// claim-based Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
     /// </summary>
     [JsonPropertyName("allowAgentMuteRules")]
     public bool AllowAgentMuteRules { get; set; } = true;

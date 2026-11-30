@@ -570,9 +570,14 @@ internal static class DarlingMcpWritePolicy
 
     /// <summary>How the instructions paragraphs name the change window tools (#10130) the investigations arm serves beside the agent action
     /// tools (<see cref="Offers(string, IReadOnlySet{string})"/>): their count and names, taken from <see cref="ChangeWindowTools"/>, so a tool
-    /// added to the set moves the text without an edit, and what they write, a change window in the monitoring store.</summary>
-    private static string ChangeWindowToolsPhrase =>
-        $"the {ChangeWindowTools.Count} change window tools ({string.Join(", ", ChangeWindowTools.Order(StringComparer.Ordinal))}), which write a change window in the monitoring store";
+    /// added to the set moves the text without an edit, and what they do. An agent's call goes through the direct path
+    /// (<see cref="DarlingMcpAgentMuteDirect"/>), which refuses every call while <c>mcp.allowAgentMuteRules</c> is off, though the tools are
+    /// still served. So with <paramref name="agentMuteRules"/> on the phrase says they write a change window in the monitoring store, and with
+    /// it off it says they refuse while the setting is off.</summary>
+    private static string ChangeWindowToolsPhrase(bool agentMuteRules) =>
+        $"the {ChangeWindowTools.Count} change window tools ({string.Join(", ", ChangeWindowTools.Order(StringComparer.Ordinal))}), " + (agentMuteRules
+            ? "which write a change window in the monitoring store"
+            : "which refuse every call while " + DarlingMcpAgentMuteDirect.SettingName + " is off");
 
     /// <summary>The sentence that follows <see cref="AgentActionToolsPhrase"/> in the paragraphs that describe the investigations arm to a
     /// client that holds it (<see cref="InvestigationsArmGroups"/>), while <c>mcp.allowAgentMuteRules</c> is on: the mute rule
@@ -597,7 +602,7 @@ internal static class DarlingMcpWritePolicy
     /// and the legacy token's (<see cref="InvestigationsArmInstructionsLine"/>) both carry it.</summary>
     private static string InvestigationsArmGroups(bool agentMuteRules) =>
         "the reads, the investigation tools (" + InvestigationToolList + "), which write only investigation state, " +
-        ChangeWindowToolsPhrase + ", and " + AgentActionToolsPhrase + "." + DirectMuteSentence(agentMuteRules);
+        ChangeWindowToolsPhrase(agentMuteRules) + ", and " + AgentActionToolsPhrase + "." + DirectMuteSentence(agentMuteRules);
 
     /// <summary>The instructions paragraph that names the settings, so a refused agent knows what to ask for,
     /// and that says collected text is data. The legacy token reads it wherever the investigations arm is not served (both settings
@@ -612,7 +617,7 @@ internal static class DarlingMcpWritePolicy
         "MONITORING store and are served when darling.json sets mcp.allowWrites (" + ServerAdminToolList + " " +
         "also need mcp.allowServerAdmin; both default off). " + UnservedWriteLine + " When darling.json sets mcp.allowInvestigations " +
         "with a token and mcp.allowWrites is off, it serves the investigation tools (" + InvestigationToolList +
-        "), which write investigation state, " + ChangeWindowToolsPhrase + ", and " + AgentActionToolsPhrase + DirectMuteClause(agentMuteRules) + ". " + DataLine;
+        "), which write investigation state, " + ChangeWindowToolsPhrase(agentMuteRules) + ", and " + AgentActionToolsPhrase + DirectMuteClause(agentMuteRules) + ". " + DataLine;
 
     /// <summary>The legacy token's paragraph where the investigations arm IS served (<c>mcp.allowInvestigations</c> on, a token,
     /// <c>mcp.allowWrites</c> off), in place of <see cref="InstructionsLine"/>. It names the groups the arm serves
