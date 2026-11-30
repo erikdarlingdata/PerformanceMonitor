@@ -565,7 +565,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            PgDeadlocksNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex);
+            PgDeadlocksNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Deadlocks", timer, ex, hasRange: true);
         }
     }
 

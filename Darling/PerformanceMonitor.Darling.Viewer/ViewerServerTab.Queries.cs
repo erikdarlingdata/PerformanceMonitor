@@ -801,7 +801,7 @@ public partial class ViewerServerTab
             }
         }
 
-        _partialFailureText = ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", "slicer read", clock.ElapsedMilliseconds, failure, ViewerRefreshFailure.GridIsCurrent, retried);
+        _partialFailureText = ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", "slicer read", clock.ElapsedMilliseconds, failure, ViewerRefreshFailure.GridIsCurrent, retried, hasRange: true);
         return null;
     }
 
@@ -844,7 +844,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Queries by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Queries by Duration", timer, ex, hasRange: true));
         }
     }
 
@@ -885,7 +885,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Procedures by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Procedures by Duration", timer, ex, hasRange: true));
         }
     }
 
@@ -953,7 +953,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex, hasRange: true));
         }
     }
 

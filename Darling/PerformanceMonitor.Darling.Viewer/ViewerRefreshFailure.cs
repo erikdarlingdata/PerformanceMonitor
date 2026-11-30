@@ -39,17 +39,18 @@ internal static class ViewerRefreshFailure
     /// <param name="failure">The exception.</param>
     /// <param name="restNote">What is still current, said after the plain words (null says nothing).</param>
     /// <param name="retried">The read was tried a second time and failed again.</param>
-    internal static string Report(string tab, string? read, long elapsedMs, Exception failure, string? restNote = null, bool retried = false)
+    /// <param name="hasRange">The tab has a range picker, so a store resource failure can name a shorter range as the remedy (see <see cref="PlainText"/>).</param>
+    internal static string Report(string tab, string? read, long elapsedMs, Exception failure, string? restNote = null, bool retried = false, bool hasRange = false)
     {
         ViewerLogger.Warn(LogSource, LogLine(tab, read, elapsedMs, failure, retried));
-        return PlainText(tab, read, restNote);
+        return PlainText(tab, read, restNote, failure, hasRange);
     }
 
     /// <summary><see cref="Report"/> for a load on a <see cref="ViewerLoadTimer"/>: the read that failed and its own time come from the clock's tracked reads, and a failure no tracked read carries names no read and gives the clock's total.</summary>
-    internal static string Report(string tab, ViewerLoadTimer timer, Exception failure, string? restNote = null)
+    internal static string Report(string tab, ViewerLoadTimer timer, Exception failure, string? restNote = null, bool hasRange = false)
     {
         var failed = timer.FailedRead(failure);
-        return Report(tab, failed?.Phase, failed?.Ms ?? timer.ElapsedMs, failure, restNote);
+        return Report(tab, failed?.Phase, failed?.Ms ?? timer.ElapsedMs, failure, restNote, hasRange: hasRange);
     }
 
     /// <summary>The log line: tab, read, time, then each exception in the chain by type and message. A failure that is not the store's, the
@@ -170,13 +171,19 @@ internal static class ViewerRefreshFailure
     /// <summary>
     /// What did not load, in words a reader can act on, never the exception's own message. A named chart read says "The time-range
     /// chart did not load."; any other named read says "The &lt;read&gt; did not load."; with no read named the tab itself did not load.
-    /// <paramref name="restNote"/> follows when the rest of the tab is current. The Viewer log holds the cause.
+    /// <paramref name="restNote"/> follows when the rest of the tab is current. The Viewer log holds the cause. A store resource failure names
+    /// its cause, then the remedy where the tab has a range picker (<paramref name="hasRange"/>: <see cref="ShorterRange"/>), and
+    /// <see cref="RangeFreeRemedy"/> on a tab with no range to shorten.
     /// </summary>
-    internal static string PlainText(string tab, string? read, string? restNote = null)
+    internal static string PlainText(string tab, string? read, string? restNote = null, Exception? failure = null, bool hasRange = false)
     {
+        var cause = failure is null ? null : StoreResourceCause(failure);
+        var remedy = hasRange ? ShorterRange : RangeFreeRemedy;
         if (string.IsNullOrWhiteSpace(read))
         {
-            return $"{tab} did not load. The Viewer log has the cause.";
+            return cause is null
+                ? $"{tab} did not load. The Viewer log has the cause."
+                : $"{tab} did not load because {cause}. {remedy}";
         }
 
         var what = read switch
@@ -184,6 +191,49 @@ internal static class ViewerRefreshFailure
             "slicer read" => "The time-range chart",
             _ => "The " + (read.EndsWith(" read", StringComparison.Ordinal) ? read[..^" read".Length] : read),
         };
-        return string.IsNullOrEmpty(restNote) ? $"{what} did not load." : $"{what} did not load. {restNote}";
+        var failed = cause is null ? $"{what} did not load." : $"{what} did not load because {cause}. {remedy}";
+        return string.IsNullOrEmpty(restNote) ? failed : $"{failed} {restNote}";
+    }
+
+    /// <summary>The remedy a store resource failure names on a tab with a range picker: the read grows with the window, so a narrower window reads less.</summary>
+    internal const string ShorterRange = "Try a shorter range.";
+
+    /// <summary>The sentence a store resource failure ends with on a tab with no range picker, where there is no range to shorten. The Viewer log holds the store's own words.</summary>
+    internal const string RangeFreeRemedy = "The Viewer log has the details.";
+
+    /// <summary>
+    /// The store said it ran out of a resource for this read, in words a reader can act on, or null when the failure is anything else.
+    /// 53400 is a configuration limit (the read passed <c>temp_file_limit</c>), 53100 a full disk, 53200 out of memory and 57014 a query the
+    /// store stopped at its statement time limit. The exception chain is searched, so a wrapper around the store's own error still answers.
+    /// A cancelled read is never the store's doing: the driver reports a read the caller cancelled as an <see cref="OperationCanceledException"/>
+    /// that carries the store's own 57014 (query_canceled) inside it, so a cancellation anywhere above the store's error answers null.
+    /// </summary>
+    internal static string? StoreResourceCause(Exception failure)
+    {
+        var depth = 0;
+        for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
+        {
+            if (e is OperationCanceledException)
+            {
+                return null;
+            }
+
+            if (e is Npgsql.PostgresException pg)
+            {
+                switch (pg.SqlState)
+                {
+                    case Npgsql.PostgresErrorCodes.ConfigurationLimitExceeded:
+                        return "the store's temporary file limit was reached";
+                    case Npgsql.PostgresErrorCodes.DiskFull:
+                        return "the store ran out of disk space";
+                    case Npgsql.PostgresErrorCodes.OutOfMemory:
+                        return "the store ran out of memory";
+                    case Npgsql.PostgresErrorCodes.QueryCanceled:
+                        return "the store stopped the read at its statement time limit";
+                }
+            }
+        }
+
+        return null;
     }
 }
