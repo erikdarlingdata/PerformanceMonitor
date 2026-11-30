@@ -539,6 +539,13 @@ ORDER BY jh.category_name";
     /// <see cref="BuildNarrowFirstTopByServerSql"/>. The rows are identical either way; <see cref="GetAsync"/> picks the shape by
     /// the window's length (<see cref="UsesNarrowFirstRead"/>), and the default shape's text is unchanged.
     /// </para>
+    /// <para>
+    /// <b>The fleet's cut runs on keys, the page's rows are read after it (#10112).</b> <c>top_by_server</c> can hold <c>servers × limit</c> rows and the
+    /// share cut sorts all of them to keep <c>limit</c>, so the fleet's per-server read and its cut carry <see cref="PageKeyColumns"/> only. <c>page_keys</c>
+    /// is the cut, and <c>base</c> reads the names, the status text and the message for those rows alone, one index lookup per row. The rows
+    /// and their order are the same: the cut sorts on the same columns, and the lookup finds the very run the key row came from. One
+    /// server's newest runs are the page already, so the one-server read carries every column and has no lookup.
+    /// </para>
     /// </summary>
     public static string BuildJobHistorySql(bool scopedToServer, JobHistoryFilter? filter = null, bool narrowFirst = false, bool rollup = false, bool jobStatsOnly = false)
     {
@@ -569,25 +576,56 @@ ORDER BY jh.category_name";
 
         var latestOffsetSql = LatestOffsetSql("a.server_id");
         var offsetKnownSql = narrowFirst ? ", svr.utc_offset_minutes IS NOT NULL AS offset_known" : string.Empty;
-        var topByServerSql = narrowFirst ? BuildNarrowFirstTopByServerSql(floorParam, limitParam, filterSql, filter ?? new JobHistoryFilter()) : $@"top_by_server AS (
-    SELECT
-        so.server_id,
-        COALESCE(so.display_name, top.server_name) AS server_name,
-        top.instance_id,
-        top.job_id,
-        top.job_name,
-        top.job_enabled,
-        top.category_name,
-        top.step_id,
-        top.step_name,
-        top.run_status,
-        top.run_status_desc,
-        top.run_datetime AS run_datetime_local,
-        top.run_datetime - make_interval(mins => so.offset_minutes) AS approx_run_utc,
-        top.run_duration_seconds,
-        top.retries_attempted,
-        top.message
+        /* One server's newest runs are the page as they stand (the cut keeps every one of them), so the one-server read takes every
+           column in its per-server read. The fleet's per-server read holds servers × limit rows for a page of limit, so it takes the keys
+           and the page's rows are read after the cut (#10112). */
+        var keysFirst = !scopedToServer;
+        var topByServerSql = narrowFirst ? BuildNarrowFirstTopByServerSql(floorParam, limitParam, filterSql, filter ?? new JobHistoryFilter(), keysFirst) : $@"top_by_server AS (
+    SELECT{PerServerSelectList("so", "top", keysFirst)}
     FROM server_offsets AS so
+    CROSS JOIN LATERAL (
+        SELECT{(keysFirst ? PageKeyColumns : PageRowColumns)}
+        FROM job_history AS jh
+        WHERE jh.server_id = so.server_id
+        AND   jh.collection_time >= {floorParam}
+        AND   jh.run_datetime >= $1 + make_interval(mins => so.offset_minutes) - interval '1 hour'{filterSql}
+        ORDER BY jh.run_datetime DESC, jh.instance_id DESC
+        LIMIT {limitParam}
+    ) AS top
+),";
+
+        /* The page's rows, read after the cut. page_keys holds one narrow row per run of the page: the columns the cut sorts on and the ones
+           that find the run again. Each is looked up through idx_job_history_server_run, with its collection_time so the planner reads one
+           chunk, and under the read's own filters, so the lookup can return only a run the per-server read could have taken. Key rows that share
+           every key column are numbered (copy_number) and each takes the run at its own position among the matching runs, in one fixed
+           order, so each takes a different one and a duplicate never multiplies the page. The lookup is one row per key row by its text
+           (LIMIT 1, and a LEFT JOIN to the single offsets row a server has), so the planner's row count for base is the cut's and the join
+           to job_stats keeps the plan it has for the cut. */
+        var pageRowsSql = $@"base AS (
+    SELECT
+        k.server_id,
+        COALESCE(so.display_name, w.server_name) AS server_name,
+        w.instance_id,
+        w.job_id,
+        w.job_name,
+        w.job_enabled,
+        w.category_name,
+        w.step_id,
+        w.step_name,
+        w.run_status,
+        w.run_status_desc,
+        k.run_datetime_local,
+        k.approx_run_utc,
+        w.run_duration_seconds,
+        w.retries_attempted,
+        w.message
+    FROM (
+        SELECT
+            c.*,
+            row_number() OVER (PARTITION BY c.server_id, c.collection_time, c.run_datetime_local, c.instance_id, c.job_history_id) AS copy_number
+        FROM page_keys AS c
+    ) AS k
+    LEFT JOIN server_offsets AS so ON so.server_id = k.server_id
     CROSS JOIN LATERAL (
         SELECT
             jh.server_name,
@@ -600,19 +638,31 @@ ORDER BY jh.category_name";
             jh.step_name,
             jh.run_status,
             jh.run_status_desc,
-            jh.run_datetime,
             jh.run_duration_seconds,
             jh.retries_attempted,
             jh.message
         FROM job_history AS jh
-        WHERE jh.server_id = so.server_id
+        WHERE jh.server_id = k.server_id
+        AND   jh.collection_time = k.collection_time
         AND   jh.collection_time >= {floorParam}
-        AND   jh.run_datetime >= $1 + make_interval(mins => so.offset_minutes) - interval '1 hour'{filterSql}
-        ORDER BY jh.run_datetime DESC, jh.instance_id DESC
-        LIMIT {limitParam}
-    ) AS top
+        AND   jh.run_datetime = k.run_datetime_local
+        AND   jh.instance_id IS NOT DISTINCT FROM k.instance_id
+        AND   jh.job_history_id = k.job_history_id{filterSql}
+        ORDER BY jh.job_id, jh.step_id, jh.run_status, jh.run_duration_seconds, jh.retries_attempted, jh.job_enabled,
+                 jh.job_name, jh.category_name, jh.step_name, jh.run_status_desc, jh.server_name, jh.message
+        OFFSET k.copy_number - 1
+        LIMIT 1
+    ) AS w
 ),";
 
+        var baseSql = keysFirst
+            ? $@"page_keys AS (
+{baseCutSql}
+),
+{pageRowsSql}"
+            : $@"base AS (
+{baseCutSql}
+),";
 
         /* #9110: with the summary, job_stats reads whole days from it and only the rest from job_history. */
         var jobStatsSql = rollup
@@ -660,9 +710,7 @@ server_offsets AS (
     LEFT JOIN servers AS reg ON reg.server_id = a.server_id
 ),
 {topByServerSql}
-base AS (
-{baseCutSql}
-),
+{baseSql}
 {jobStatsSql}
 ";
 
@@ -705,6 +753,67 @@ LEFT JOIN job_stats
     AND job_stats.job_id = base.job_id
 ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     }
+
+    /// <summary>
+    /// The columns each per-server newest-runs read takes (#10112): the two the cut sorts on (<c>run_datetime</c>, <c>instance_id</c>) and the
+    /// two that find the run again for the page (<c>collection_time</c>, <c>job_history_id</c>). The wide columns, the message among them,
+    /// are read for the page's rows only.
+    /// </summary>
+    internal const string PageKeyColumns = @"
+            jh.instance_id,
+            jh.run_datetime,
+            jh.collection_time,
+            jh.job_history_id";
+
+    /// <summary>
+    /// Every column of a run the page shows (#10112): the one-server read takes them in its per-server read, the fleet's read takes them
+    /// for the page's rows.
+    /// </summary>
+    internal const string PageRowColumns = @"
+            jh.server_name,
+            jh.instance_id,
+            jh.job_id,
+            jh.job_name,
+            jh.job_enabled,
+            jh.category_name,
+            jh.step_id,
+            jh.step_name,
+            jh.run_status,
+            jh.run_status_desc,
+            jh.run_datetime,
+            jh.run_duration_seconds,
+            jh.retries_attempted,
+            jh.message";
+
+    /// <summary>
+    /// The select list of a per-server newest-runs read over <paramref name="offsets"/> (the alias of the server's offset row) and
+    /// <paramref name="run"/> (the alias of its run row): the key columns alone, or every column the page shows with the server's name.
+    /// </summary>
+    private static string PerServerSelectList(string offsets, string run, bool keysOnly) => keysOnly
+        ? $@"
+        {offsets}.server_id,
+        {run}.instance_id,
+        {run}.run_datetime AS run_datetime_local,
+        {run}.run_datetime - make_interval(mins => {offsets}.offset_minutes) AS approx_run_utc,
+        {run}.collection_time,
+        {run}.job_history_id"
+        : $@"
+        {offsets}.server_id,
+        COALESCE({offsets}.display_name, {run}.server_name) AS server_name,
+        {run}.instance_id,
+        {run}.job_id,
+        {run}.job_name,
+        {run}.job_enabled,
+        {run}.category_name,
+        {run}.step_id,
+        {run}.step_name,
+        {run}.run_status,
+        {run}.run_status_desc,
+        {run}.run_datetime AS run_datetime_local,
+        {run}.run_datetime - make_interval(mins => {offsets}.offset_minutes) AS approx_run_utc,
+        {run}.run_duration_seconds,
+        {run}.retries_attempted,
+        {run}.message";
 
     /// <summary>The daily summary tables (#9110): per day and job, the days' newest collection, and each server's watermark.</summary>
     internal const string RollupDailyTable = JobOutcomeDaily.Table;
@@ -925,23 +1034,10 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
     /// takes the full read; where it does not, each server is judged as before.
     /// </para>
     /// </summary>
-    internal static string BuildNarrowFirstTopByServerSql(string floorParam, string limitParam, string filterSql, JobHistoryFilter cutFilter)
+    internal static string BuildNarrowFirstTopByServerSql(string floorParam, string limitParam, string filterSql, JobHistoryFilter cutFilter, bool keysOnly)
     {
-        const string columns = @"
-            jh.server_name,
-            jh.instance_id,
-            jh.job_id,
-            jh.job_name,
-            jh.job_enabled,
-            jh.category_name,
-            jh.step_id,
-            jh.step_name,
-            jh.run_status,
-            jh.run_status_desc,
-            jh.run_datetime,
-            jh.run_duration_seconds,
-            jh.retries_attempted,
-            jh.message";
+        var columns = keysOnly ? PageKeyColumns : PageRowColumns;
+        var displayNameSql = keysOnly ? string.Empty : " so.display_name,";
         var narrowStartSql = $"now() AT TIME ZONE 'UTC' - interval '{(int)NarrowReadSpan.TotalHours} hours'";
 
         /* #9110: with the per-server share the fleet cut also guarantees every server its first share of rows (CEIL(limit / servers)), so the
@@ -971,8 +1067,7 @@ ORDER BY base.approx_run_utc DESC, base.instance_id DESC";
 ),
 narrow AS MATERIALIZED (
     SELECT
-        so.server_id,
-        so.display_name,
+        so.server_id,{displayNameSql}
         so.offset_minutes,
         top.*
     FROM server_offsets AS so
@@ -988,23 +1083,7 @@ narrow AS MATERIALIZED (
     ) AS top
 ),
 narrow_top AS (
-    SELECT
-        n.server_id,
-        COALESCE(n.display_name, n.server_name) AS server_name,
-        n.instance_id,
-        n.job_id,
-        n.job_name,
-        n.job_enabled,
-        n.category_name,
-        n.step_id,
-        n.step_name,
-        n.run_status,
-        n.run_status_desc,
-        n.run_datetime AS run_datetime_local,
-        n.run_datetime - make_interval(mins => n.offset_minutes) AS approx_run_utc,
-        n.run_duration_seconds,
-        n.retries_attempted,
-        n.message
+    SELECT{PerServerSelectList("n", "n", keysOnly)}
     FROM narrow AS n
 ),
 narrow_cut AS (
@@ -1024,8 +1103,7 @@ narrow_proof AS (
 ),
 narrow_state AS (
     SELECT
-        so.server_id,
-        so.display_name,
+        so.server_id,{displayNameSql}
         so.offset_minutes,
         (
             NOT (SELECT ok FROM narrow_proof)
@@ -1044,43 +1122,11 @@ narrow_state AS (
     ) AS c ON c.server_id = so.server_id
 ),
 top_by_server AS (
-    SELECT
-        n.server_id,
-        COALESCE(n.display_name, n.server_name) AS server_name,
-        n.instance_id,
-        n.job_id,
-        n.job_name,
-        n.job_enabled,
-        n.category_name,
-        n.step_id,
-        n.step_name,
-        n.run_status,
-        n.run_status_desc,
-        n.run_datetime AS run_datetime_local,
-        n.run_datetime - make_interval(mins => n.offset_minutes) AS approx_run_utc,
-        n.run_duration_seconds,
-        n.retries_attempted,
-        n.message
+    SELECT{PerServerSelectList("n", "n", keysOnly)}
     FROM narrow AS n
     JOIN narrow_state AS s ON s.server_id = n.server_id AND NOT s.needs_full
     UNION ALL
-    SELECT
-        so.server_id,
-        COALESCE(so.display_name, top.server_name),
-        top.instance_id,
-        top.job_id,
-        top.job_name,
-        top.job_enabled,
-        top.category_name,
-        top.step_id,
-        top.step_name,
-        top.run_status,
-        top.run_status_desc,
-        top.run_datetime,
-        top.run_datetime - make_interval(mins => so.offset_minutes),
-        top.run_duration_seconds,
-        top.retries_attempted,
-        top.message
+    SELECT{PerServerSelectList("so", "top", keysOnly)}
     FROM narrow_state AS so
     CROSS JOIN LATERAL (
         SELECT{columns}

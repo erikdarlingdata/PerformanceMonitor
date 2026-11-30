@@ -28,14 +28,16 @@ public sealed class JobHistorySqlTextPinTests
         Assert.Equal(DarlingJobHistoryReader.BuildJobHistorySql(false, null), DarlingJobHistoryReader.BuildJobHistorySql(false, new JobHistoryFilter()));
 
     [Theory]
-    [InlineData(false, 4)]
-    [InlineData(true, 5)]
-    public void UntilUtc_BoundsTheNewestRunsAndTheStatsExactly(bool scoped, int firstParam)
+    [InlineData(false, 4, 3)]
+    [InlineData(true, 5, 2)]
+    public void UntilUtc_BoundsTheNewestRunsAndTheStatsExactly(bool scoped, int firstParam, int places)
     {
+        /* The per-server newest-runs read and the job stats take the end instant. The fleet's statement also looks the page's rows up
+           after the cut (#10112), under the read's own filters, so it can return only a run that read could have taken: a third place. */
         var sql = DarlingJobHistoryReader.BuildJobHistorySql(scoped, new JobHistoryFilter(JobName: "x", UntilUtc: new System.DateTime(2026, 3, 11)));
         var untilParam = "$" + (firstParam + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal(2, Regex.Matches(sql, Regex.Escape($"jh.run_datetime <= {untilParam} + make_interval(mins => so.offset_minutes)")).Count);
+        Assert.Equal(places, Regex.Matches(sql, Regex.Escape($"jh.run_datetime <= {untilParam} + make_interval(mins => so.offset_minutes)")).Count);
         Assert.DoesNotContain("+ interval '1 hour'", sql);
-        Assert.Equal(2, Regex.Matches(sql, Regex.Escape(untilParam + " + make_interval")).Count);
+        Assert.Equal(places, Regex.Matches(sql, Regex.Escape(untilParam + " + make_interval")).Count);
     }
 }
