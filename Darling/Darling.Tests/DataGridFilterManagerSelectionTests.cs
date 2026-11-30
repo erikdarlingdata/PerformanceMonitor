@@ -31,7 +31,7 @@ public sealed class DataGridFilterManagerSelectionTests
 
     private static DataGrid NewGrid()
     {
-        var grid = new DataGrid { AutoGenerateColumns = false, Name = "QuerySnapshotsGrid" };
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "QuerySnapshotsGrid" };
         foreach (var path in new[] { "SessionId", "QueryText", "CpuMs" })
             grid.Columns.Add(new DataGridTextColumn { Header = path, Binding = new Binding(path) });
         return grid;
@@ -79,5 +79,84 @@ public sealed class DataGridFilterManagerSelectionTests
 
         Assert.Null(gone);
         Assert.Null(changed);
+    }
+
+    [Fact]
+    public void UpdateData_KeepsEverySelectedRowOfAnExtendedGrid_AndDropsTheOnesThatLeft()
+    {
+        var (expected, actual, current, expectedCurrent) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Rows((51, "SELECT 1", 10), (52, "SELECT 2", 20), (53, "SELECT 3", 30), (54, "SELECT 4", 40), (55, "SELECT 5", 50)));
+            grid.SelectedItem = grid.Items[3];
+            grid.SelectedItems.Add(grid.Items[0]);
+            grid.SelectedItems.Add(grid.Items[2]);
+            grid.SelectedItems.Add(grid.Items[4]);
+
+            /* Session 55 left the data, 52 was never selected, and the rest come back as new objects. */
+            var refreshed = Rows((56, "SELECT 6", 60), (51, "SELECT 1", 10), (52, "SELECT 2", 20), (53, "SELECT 3", 30), (54, "SELECT 4", 40));
+            manager.UpdateData(refreshed);
+
+            return (new[] { refreshed[1], refreshed[3], refreshed[4] },
+                    grid.SelectedItems.Cast<Row>().ToArray(),
+                    grid.SelectedItem as Row,
+                    refreshed[4]);
+        });
+
+        Assert.Equal(expected.Length, actual.Length);
+        Assert.All(expected, row => Assert.Contains(row, actual));
+        Assert.Same(expectedCurrent, current);
+    }
+
+    [Fact]
+    public void UpdateData_PutsASelectAllBackAsOneSelectionChange()
+    {
+        const int rowCount = 3000;
+        var (expectedCount, actualCount, events, current, expectedCurrent) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList());
+            grid.SelectedItem = grid.Items[10];
+            grid.SelectAll();
+
+            var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
+            var changes = 0;
+            grid.SelectionChanged += (_, e) => changes += e.AddedItems.Count > 0 ? 1 : 0; /* the swap's own clear adds nothing, and a handler pays only for a selection */
+            manager.UpdateData(refreshed);
+
+            return (rowCount, grid.SelectedItems.Count, changes, grid.CurrentItem as Row, refreshed[10]);
+        });
+
+        Assert.Equal(expectedCount, actualCount);
+        Assert.True(events <= 1, $"{events} SelectionChanged events for one refresh");
+        Assert.Same(expectedCurrent, current);
+    }
+
+    [Fact]
+    public void UpdateData_PutsAPartialSelectionBackAsAFewSelectionChanges_NotOnePerRow()
+    {
+        const int rowCount = 5000;
+        var (selected, events) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList());
+            for (var i = 0; i < rowCount; i += 2)
+                grid.SelectedItems.Add(grid.Items[i]);
+
+            var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
+            var changes = 0;
+            grid.SelectionChanged += (_, e) => changes += e.AddedItems.Count > 0 ? 1 : 0;
+            manager.UpdateData(refreshed);
+            return (grid.SelectedItems.Count, changes);
+        });
+
+        Assert.Equal(rowCount / 2, selected);
+        Assert.True(events <= 2, $"{events} SelectionChanged events for one refresh");
     }
 }
