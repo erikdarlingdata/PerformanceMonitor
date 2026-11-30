@@ -443,9 +443,9 @@ public sealed class JobHistoryPerServerTopNLiveTests
                either bare or wrapped in an offset expression like
                "((jh.run_datetime - make_interval(...)))", so match either shape with a regex instead of a
                literal substring. */
-            /* A Sort node is a plan line that says only "Sort", and its "Sort Key:" is the next line. A Merge Append also prints a
-               "Sort Key:" (the order it merges its chunks in), which is not a sort of anything. */
-            var sortKeyOnRunDatetime = new Regex(@"(?m)^\s*(->\s+)?Sort\s*\r?\n\s*Sort Key:[^\n]*jh\.run_datetime");
+            /* A Sort node is a plan line that says only "Sort" (or "Incremental Sort"), and its "Sort Key:" is the next line. A Merge Append
+               also prints a "Sort Key:" (the order it merges its chunks in), which is not a sort of anything. */
+            var sortKeyOnRunDatetime = new Regex(@"(?m)^\s*(->\s+)?(Incremental\s+)?Sort\s*\r?\n\s*Sort Key:[^\n]*jh\.run_datetime");
             Assert.False(sortKeyOnRunDatetime.IsMatch(newPlan),
                 $"expected no Sort node driving the per-server top-N:\n{newPlan}");
 
