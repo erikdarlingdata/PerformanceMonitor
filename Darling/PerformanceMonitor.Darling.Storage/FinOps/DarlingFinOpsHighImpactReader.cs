@@ -102,8 +102,8 @@ ranked AS
 (
     -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
-    -- measure ranks as the 0 the reader maps it to.
-    SELECT h.*, COALESCE(g.max_grant_kb, 0) AS peak_grant_kb,
+    -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
+    SELECT h.*, g.max_grant_kb AS peak_grant_kb,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
@@ -215,6 +215,9 @@ ORDER BY total_worker_time DESC, query_hash";
     /// span reads its grant from the raw rows of its last hour in the window, the same newest row the raw statement picks. When raw no longer
     /// holds that hour the grant is NULL: nothing read it, and a zero is a measurement. (5) Among rows equal on collection time, plan creation time and CPU delta, the grant is the largest one,
     /// where the raw statement takes whichever the sort returns first.</para>
+    ///
+    /// <para><b>What is the same.</b> A picked row that carries no grant reads NULL on both statements and ranks on memory as 0. The kept
+    /// set is the union of the top $3 hashes on each of the six measures, taken here as six top-$3 sorts over one materialized set.</para>
     /// </summary>
     public static string HighImpactQueriesSqlFor(HighImpactRoute route)
     {
@@ -224,7 +227,8 @@ WITH recent AS MATERIALIZED
 (
     -- One pass over the newest raw rows: the sums of the hours past the rollup's ceiling ($5), and each hash's newest row in the grant
     -- span ($6) as an array that sorts the way the raw statement orders its pick (collection time, plan creation time, CPU delta), with
-    -- the grant last. A missing creation time or CPU delta sorts below every real one, a missing grant reads -1.
+    -- the grant last. A missing creation time or CPU delta sorts below every real one. A missing grant is -1 in the array, below every
+    -- real grant, and the final select reads it as NULL.
     SELECT query_hash, database_name,
            COUNT(*) FILTER (WHERE collection_time >= $5) AS trailing_rows,
            SUM(delta_execution_count) FILTER (WHERE collection_time >= $5) AS executions,
@@ -312,26 +316,36 @@ grants AS
     WHERE newest IS NOT NULL
     GROUP BY query_hash
 ),
-ranked AS
+ranked AS MATERIALIZED
 (
-    -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the way the scorer's
-    -- stable sort over this statement's final order does: more CPU first, then query_hash. The memory rank reads the grant span's grant.
-    SELECT h.*, g.newest,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_writes, 0) DESC, h.total_worker_time DESC, h.query_hash) AS writes_rank,
-           ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(g.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
-           ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
+    -- Every hash of the window with its grant span reading, built once: the six picks below each read it.
+    SELECT h.*, g.newest
     FROM per_hash AS h
     LEFT JOIN grants AS g ON g.query_hash = h.query_hash
 ),
 kept AS MATERIALIZED
 (
-    SELECT *
-    FROM ranked
-    WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
-    OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
+    -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each pick is a top-$3 sort, which holds $3
+    -- rows however many hashes the window has, where a row number over the whole set sorts every hash six times. Each order breaks a
+    -- tie the way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash, which is unique
+    -- here, so each order is total and the pick is the rows a row number of $3 or less names. The memory order reads the grant span's
+    -- grant, and a hash with none ranks as 0.
+    SELECT r.*
+    FROM ranked AS r
+    WHERE r.query_hash IN
+    (
+        (SELECT query_hash FROM ranked ORDER BY COALESCE(total_worker_time, 0) DESC, total_worker_time DESC, query_hash LIMIT $3)
+        UNION ALL
+        (SELECT query_hash FROM ranked ORDER BY COALESCE(total_elapsed_time, 0) DESC, total_worker_time DESC, query_hash LIMIT $3)
+        UNION ALL
+        (SELECT query_hash FROM ranked ORDER BY COALESCE(total_reads, 0) DESC, total_worker_time DESC, query_hash LIMIT $3)
+        UNION ALL
+        (SELECT query_hash FROM ranked ORDER BY COALESCE(total_writes, 0) DESC, total_worker_time DESC, query_hash LIMIT $3)
+        UNION ALL
+        (SELECT query_hash FROM ranked ORDER BY GREATEST(COALESCE(newest[4], 0), 0) DESC, total_worker_time DESC, query_hash LIMIT $3)
+        UNION ALL
+        (SELECT query_hash FROM ranked ORDER BY total_executions DESC, total_worker_time DESC, query_hash LIMIT $3)
+    )
 )
 SELECT
     k.query_hash,
@@ -341,9 +355,9 @@ SELECT
     k.total_elapsed_time / 1000.0 AS total_duration_ms,
     k.total_reads,
     k.total_writes,
-    -- NULL when no stored row was read for the hash. A row that was read and carries no grant reads 0, as the raw statement does.
-    CASE WHEN k.newest IS NOT NULL THEN GREATEST(k.newest[4], 0)
-         WHEN o.found THEN COALESCE(o.max_grant_kb, 0) END / 1024.0 AS peak_memory_mb,
+    -- NULL when no grant was read: no stored row was read for the hash, or the row that was read carries none (the -1 of the array).
+    -- A grant of zero is a measurement and reads 0.
+    CASE WHEN k.newest IS NOT NULL THEN NULLIF(k.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
     k.database_count,
     k.last_hour
 FROM kept AS k
@@ -351,7 +365,7 @@ FROM kept AS k
 -- (one chunk, the batches of one hour), with the raw statement's row rule and order. At most one probe per kept hash.
 LEFT JOIN LATERAL
 (
-    SELECT qs.max_grant_kb, true AS found
+    SELECT qs.max_grant_kb
     FROM collect.query_stats AS qs
     WHERE qs.server_id = $1
     AND   qs.query_hash = k.query_hash

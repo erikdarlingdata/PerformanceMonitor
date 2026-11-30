@@ -292,19 +292,37 @@ ORDER BY total_worker_time DESC, query_hash";
             await PlantAsync(connection, ct, hour.AddHours(-150).AddMinutes(10), "0xWEEKOLD", "Db1", 7, 5_000_000, 5_500_000, 70, 7, 333);
             await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), "0xYESTERDAY", "Db1", 3, 2_000_000, 2_500_000, 30, 3, 444);
             await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 0);
+            /* Two hashes whose newest row carries no grant: one inside the grant span, one before it and inside the raw rows. */
+            await PlantAsync(connection, ct, hour.AddHours(-3).AddMinutes(10), "0xNOGRANT", "Db1", 2, 800_000, 900_000, 15, 1, null);
+            await PlantAsync(connection, ct, hour.AddHours(-40).AddMinutes(10), "0xNOGRANTOLD", "Db1", 2, 700_000, 800_000, 14, 1, null);
             await RefreshAsync(connection, hour.AddHours(-170), hour.AddHours(-1), ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", ServerId, hour.AddHours(-96));
 
             await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
             var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
             var hashes = rows.Select(r => r.QueryHash).ToArray();
-            Assert.True(hashes.Length == 3, $"the 168 hour read returned {hashes.Length} of the 3 hashes seeded in the window ({string.Join(", ", hashes)}): the hash that only ran before raw retention comes from the rollup");
+            Assert.True(hashes.Length == 5, $"the 168 hour read returned {hashes.Length} of the 5 hashes seeded in the window ({string.Join(", ", hashes)}): the hash that only ran before raw retention comes from the rollup");
             Assert.True(route is not null, "the store's rollup probe gave no hourly route, so the week was read from raw");
             Assert.Equal(5_000m, rows.Single(r => r.QueryHash == "0xWEEKOLD").TotalCpuMs);
             Assert.Equal(444m / 1024m, rows.Single(r => r.QueryHash == "0xYESTERDAY").PeakMemoryMb);
             /* #10095: no stored row carries the grant of the hash that last ran before the raw rows, so it reads null. A measured zero reads zero. */
             Assert.Null(rows.Single(r => r.QueryHash == "0xWEEKOLD").PeakMemoryMb);
             Assert.Equal(0m, rows.Single(r => r.QueryHash == "0xTODAY").PeakMemoryMb);
+            /* A picked row that carries no grant reads null too, from the grant span's pass and from the last-hour probe, and on the raw statement. */
+            foreach (var hash in new[] { "0xNOGRANT", "0xNOGRANTOLD" })
+            {
+                var grant = rows.Single(r => r.QueryHash == hash).PeakMemoryMb;
+                Assert.True(grant is null, $"hourly route: {hash}'s newest row carries no grant and peak_memory_mb reads {grant}, not null");
+            }
+
+            var raw = await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, now.AddHours(-168), now, null, 60, ct, topN: 5);
+            foreach (var hash in new[] { "0xNOGRANT", "0xNOGRANTOLD" })
+            {
+                var grant = raw.Single(r => r.QueryHash == hash).PeakMemoryMb;
+                Assert.True(grant is null, $"raw statement: {hash}'s newest row carries no grant and peak_memory_mb reads {grant}, not null");
+            }
+
+            Assert.Equal(0m, raw.Single(r => r.QueryHash == "0xTODAY").PeakMemoryMb);
 
             var json = await DarlingMcpFinOpsTools.GetFinOps(source, "high_impact", ServerName, hours_back: 168, limit: 5, cancellationToken: ct);
             Assert.False(McpHelpers.IsErrorEnvelope(json), json);
@@ -314,7 +332,55 @@ ORDER BY total_worker_time DESC, query_hash";
             var wire = root.GetProperty("rows").EnumerateArray().ToDictionary(r => r.GetProperty("query_hash").GetString()!, r => r);
             Assert.True(!wire["0xWEEKOLD"].TryGetProperty("peak_memory_mb", out var unread) || unread.ValueKind == JsonValueKind.Null, json);
             Assert.Equal(0m, wire["0xTODAY"].GetProperty("peak_memory_mb").GetDecimal());
+            Assert.True(!wire["0xNOGRANT"].TryGetProperty("peak_memory_mb", out var noGrant) || noGrant.ValueKind == JsonValueKind.Null, json);
+            Assert.True(!wire["0xNOGRANTOLD"].TryGetProperty("peak_memory_mb", out var noGrantOld) || noGrantOld.ValueKind == JsonValueKind.Null, json);
         });
+
+    /// <summary>
+    /// The hourly statement takes the kept set with top-N sorts: its plan has no WindowAgg node. A row number over the whole set sorts
+    /// every hash of the window once for each of the six measures.
+    /// </summary>
+    [Fact]
+    public Task TheHourlyStatement_PlansNoWindowOverEveryHash() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantSeedAsync(connection, ct);
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+            var cutoff = At(8, 10, 20);
+            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            Assert.NotNull(route);
+
+            await using var command = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + DarlingFinOpsHighImpactReader.HighImpactQueriesSqlFor(route), connection);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = cutoff });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 2 });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = route.HourlyStartUtc });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = route.HourlyEndUtc });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DarlingFinOpsHighImpactReader.SpanStart(cutoff, Now) });
+            var plan = (string)(await command.ExecuteScalarAsync(ct))!;
+
+            var root = JsonDocument.Parse(plan).RootElement;
+            var windows = CountNodes(root, "WindowAgg");
+            var limits = CountNodes(root, "Limit");
+            Assert.True(windows == 0, $"the hourly candidate statement plans {windows} WindowAgg nodes: each one sorts every hash of the window");
+            Assert.True(limits >= 6, $"the hourly candidate statement plans {limits} Limit nodes, fewer than the six top-N picks");
+        });
+
+    private static int CountNodes(JsonElement element, string nodeType)
+    {
+        var count = 0;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (element.TryGetProperty("Node Type", out var type) && type.GetString() == nodeType) { count++; }
+            foreach (var property in element.EnumerateObject()) { count += CountNodes(property.Value, nodeType); }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray()) { count += CountNodes(item, nodeType); }
+        }
+
+        return count;
+    }
 
     // ---------------------------------------------------------------- plumbing
 
@@ -361,14 +427,15 @@ ORDER BY total_worker_time DESC, query_hash";
     }
 
     private static async Task PlantAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string? hash, string db,
-        long exec, long cpuUs, long elapsedUs, long reads, long writes, long grantKb, int? interval = 60, DateTime? creation = null)
+        long exec, long cpuUs, long elapsedUs, long reads, long writes, long? grantKb, int? interval = 60, DateTime? creation = null)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name,
                 query_hash, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads,
                 delta_logical_writes, max_grant_kb, sample_interval_seconds, last_execution_time, creation_time)
               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, db, (object?)hash ?? DBNull.Value, exec, cpuUs, elapsedUs, reads, writes, grantKb,
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, db, (object?)hash ?? DBNull.Value, exec, cpuUs, elapsedUs, reads, writes,
+            (object?)grantKb ?? DBNull.Value,
             (object?)interval ?? DBNull.Value, at, (object?)creation ?? DBNull.Value);
     }
 
