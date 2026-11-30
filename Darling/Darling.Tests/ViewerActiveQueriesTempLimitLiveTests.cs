@@ -141,6 +141,10 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
+
+        /* The rows an earlier test left are dead until a vacuum reclaims them, and the next seed would extend the heap past them. The planner prices a scan by
+           the table's page count, so a table that grows with every test moves both statements to different plans. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "VACUUM collect.query_snapshots");
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         return connection;
     }
