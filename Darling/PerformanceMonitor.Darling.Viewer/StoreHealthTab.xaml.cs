@@ -39,6 +39,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// tab pick starts shows the held rows and sends the store only the maintenance check. The Refresh button asks for a new read of both.
 /// The strip beside it says when the tab last refreshed and, after that, when the store answered the tables and indexes on screen, so
 /// held rows are read against the time they were true.</para>
+///
+/// <para>#10112: the first open of a store that holds a saved size measurement paints the tables and the indexes from it and sizes
+/// nothing live before that paint. The first open's clock ends there. The live reads then run on their own clock and replace the rows,
+/// and until they land the strip says the sizes are from the store's last measurement and how old it is. The Refresh button, and a first
+/// open of a store with no measurement, size live.</para>
 /// </summary>
 public partial class StoreHealthTab : UserControl
 {
