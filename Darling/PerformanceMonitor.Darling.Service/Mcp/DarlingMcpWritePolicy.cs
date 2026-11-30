@@ -568,6 +568,12 @@ internal static class DarlingMcpWritePolicy
     private static string AgentActionToolsPhrase =>
         $"the {AgentActionTools.Count(name => IsAgentAction(name, AgentActionTools))} agent action tools, which are write tools called with an agent_action";
 
+    /// <summary>How the instructions paragraphs name the change window tools (#10130) the investigations arm serves beside the agent action
+    /// tools (<see cref="Offers(string, IReadOnlySet{string})"/>): their count and names, taken from <see cref="ChangeWindowTools"/>, so a tool
+    /// added to the set moves the text without an edit, and what they write, a change window in the monitoring store.</summary>
+    private static string ChangeWindowToolsPhrase =>
+        $"the {ChangeWindowTools.Count} change window tools ({string.Join(", ", ChangeWindowTools.Order(StringComparer.Ordinal))}), which write a change window in the monitoring store";
+
     /// <summary>The sentence that follows <see cref="AgentActionToolsPhrase"/> in the paragraphs that describe the investigations arm to a
     /// client that holds it (<see cref="InvestigationsArmGroups"/>), while <c>mcp.allowAgentMuteRules</c> is on: the mute rule
     /// tools also write mute and digest rules with no <c>agent_action</c> (<see cref="DarlingMcpAgentMuteDirect"/>). Empty while the
@@ -585,13 +591,13 @@ internal static class DarlingMcpWritePolicy
         ? ", and, while " + DarlingMcpAgentMuteDirect.SettingName + " is on, the mute rule tools among them also write mute and digest rules without an agent_action"
         : string.Empty;
 
-    /// <summary>What the investigations arm serves, as a client that holds the arm reads it: the reads and the three groups that
-    /// change state. The investigation tools by name, the agent action tools as a counted family, and, while
+    /// <summary>What the investigations arm serves, as a client that holds the arm reads it: the reads and the four groups that
+    /// change state. The investigation tools by name, the change window tools (#10130) by name and count, the agent action tools as a counted family, and, while
     /// <paramref name="agentMuteRules"/> is on, the mute rule tools called with no <c>agent_action</c>. The agent role's paragraph
     /// and the legacy token's (<see cref="InvestigationsArmInstructionsLine"/>) both carry it.</summary>
     private static string InvestigationsArmGroups(bool agentMuteRules) =>
-        "the reads, the investigation tools (" + InvestigationToolList + "), which write only investigation state, and " +
-        AgentActionToolsPhrase + "." + DirectMuteSentence(agentMuteRules);
+        "the reads, the investigation tools (" + InvestigationToolList + "), which write only investigation state, " +
+        ChangeWindowToolsPhrase + ", and " + AgentActionToolsPhrase + "." + DirectMuteSentence(agentMuteRules);
 
     /// <summary>The instructions paragraph that names the settings, so a refused agent knows what to ask for,
     /// and that says collected text is data. The legacy token reads it wherever the investigations arm is not served (both settings
@@ -606,7 +612,7 @@ internal static class DarlingMcpWritePolicy
         "MONITORING store and are served when darling.json sets mcp.allowWrites (" + ServerAdminToolList + " " +
         "also need mcp.allowServerAdmin; both default off). " + UnservedWriteLine + " When darling.json sets mcp.allowInvestigations " +
         "with a token and mcp.allowWrites is off, it serves the investigation tools (" + InvestigationToolList +
-        "), which write investigation state, and " + AgentActionToolsPhrase + DirectMuteClause(agentMuteRules) + ". " + DataLine;
+        "), which write investigation state, " + ChangeWindowToolsPhrase + ", and " + AgentActionToolsPhrase + DirectMuteClause(agentMuteRules) + ". " + DataLine;
 
     /// <summary>The legacy token's paragraph where the investigations arm IS served (<c>mcp.allowInvestigations</c> on, a token,
     /// <c>mcp.allowWrites</c> off), in place of <see cref="InstructionsLine"/>. It names the groups the arm serves
