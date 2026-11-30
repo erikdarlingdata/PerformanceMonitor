@@ -135,14 +135,15 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             await RefreshAllAsync(connection, D, D.AddDays(2).AddHours(12), ct);
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
+                /* A restart row in the start edge, in a whole hour and in the hours past the ceiling: no part of the strip counts it. */
+                Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
+                await AssertEqualsRawAsync(viewer, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
+
                 foreach (var w in windows)
                 {
                     await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, null, 60, ct);
                     await AssertEqualsRawAsync(viewer, connection, w.Start, w.End, ["DbA"], 60, ct);
                 }
-
-                await AssertEqualsRawAsync(viewer, connection, restartEdges.Start, restartEdges.End, null, 60, ct);
-                Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, restartEdges.Start, restartEdges.End, [RestartOnlyDatabase], ct));
             }
 
             /* ── phase 2: materialized to the end of the data. ── */
@@ -239,12 +240,12 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
         await SeedAsync(connection, ct);
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        /* The raw read leaves restart rows out at the hour width: the restart-only database draws no bucket. */
+        Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, D.AddDays(1).AddHours(2), D.AddDays(2).AddHours(20), [RestartOnlyDatabase], ct));
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(2), D.AddDays(2).AddHours(20), null, 60, ct);
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(2).AddMinutes(20), D.AddDays(2).AddHours(20).AddMinutes(40), null, 60, ct);
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(2).AddMinutes(20), D.AddDays(2).AddHours(20).AddMinutes(40), ["DbB"], 60, ct);
         await AssertEqualsRawAsync(viewer, connection, D.AddDays(1).AddHours(5).AddMinutes(30), D.AddDays(1).AddHours(7).AddMinutes(20), null, 1, ct);
-        /* The raw read leaves restart rows out at the hour width too: the restart-only database draws no bucket. */
-        Assert.Empty(await viewer.GetProcStatsSlicerDataAsync(ServerId, D.AddDays(1).AddHours(2), D.AddDays(2).AddHours(20), [RestartOnlyDatabase], ct));
     }
 
     private static async Task AssertEqualsRawAsync(
