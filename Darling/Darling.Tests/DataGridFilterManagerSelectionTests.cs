@@ -31,7 +31,7 @@ public sealed class DataGridFilterManagerSelectionTests
 
     private static DataGrid NewGrid()
     {
-        var grid = new DataGrid { AutoGenerateColumns = false, Name = "QuerySnapshotsGrid" };
+        var grid = new DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, Name = "QuerySnapshotsGrid" };
         foreach (var path in new[] { "SessionId", "QueryText", "CpuMs" })
             grid.Columns.Add(new DataGridTextColumn { Header = path, Binding = new Binding(path) });
         return grid;
@@ -157,6 +157,7 @@ public sealed class DataGridFilterManagerSelectionTests
             return (sw.ElapsedMilliseconds, grid.SelectedItems.Count, ev, ReferenceEquals(grid.SelectedItem, refreshed[0]));
         });
 
-        Assert.Fail($"MEASURED {ms.Item1} ms, selected {ms.Item2}, events {ms.Item3}, selectedItemIsFirst {ms.Item4}");
+        var names = string.Join(",", typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethods(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.DeclaredOnly).Where(m=>m.Name.Contains("Selected")||m.Name.Contains("Update")).Select(m=>m.Name+(m.IsPublic?"+":m.IsFamily?"#":"-")));
+        Assert.Fail($"{names} MEASURED {ms.Item1} ms, selected {ms.Item2}, events {ms.Item3}, selectedItemIsFirst {ms.Item4}");
     }
 }
