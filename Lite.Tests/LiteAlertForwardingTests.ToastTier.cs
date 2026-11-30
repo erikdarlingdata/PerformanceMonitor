@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Windows.Controls;
 using Hardcodet.Wpf.TaskbarNotification;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Controls;
 using Xunit;
 
