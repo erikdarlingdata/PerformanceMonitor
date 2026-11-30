@@ -710,9 +710,13 @@ public static class DarlingRetention
                WritesQueryTagSightings), not only the two with payload dimensions, and each retention resolves through the same
                resolver the fact purge uses, so a retention raised on any writer keeps its keys tagged as long as its rows. The
                horizon is never narrower than widestFactRetentionDays (QueryTagSightingsRetentionDays). last_seen is
-               NOT NULL and defaulted, so no row can slip past the horizon by never being stamped. A re-sighted key's stamp trails by at
-               most QueryTagSightingWriter.ReSightingRefreshWidth (6 hours, #9456) plus its backdate, against a cutoff at least a day
-               back, so a live key is never purged. Only this table is aged: the
+               NOT NULL and defaulted, so no row can slip past the horizon by never being stamped. A plain re-sighting leaves the row
+               as it is and moves the key's last-seen in collect.query_tag_sighting_stamps (QueryTagSightingStamps, #10099), so each
+               slice first folds the newer stamps of its rows into them (FoldSliceSql, in the move's transaction) and the move reads
+               every row at the later of its two times. A live key's stamp trails by at most
+               QueryTagSightingWriter.ReSightingRefreshWidth (6 hours, #9456) plus its backdate, against a cutoff at least a day
+               back, so a live key is never purged. A slice that moved rows then deletes the stamps below the point it moved through
+               (PruneSql), which holds the stamp table to the keys that still have a sighting row. Only this table and its stamps are aged: the
                tags, assignments and rules are configuration and the map is rebuilt from them, so retention never touches
                them. The cutoff is bound like the external alert purge below (the store's sessions are pinned to UTC).
                Failure-isolated like every sibling. */

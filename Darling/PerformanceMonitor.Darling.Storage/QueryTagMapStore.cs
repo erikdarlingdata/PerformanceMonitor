@@ -96,8 +96,10 @@ public static class QueryTagMapStore
     /// The keys of one server whose sightings changed after the cursor, oldest first, at most $5. $1 server_id,
     /// $2 the cursor's time, $3 and $4 the cursor's kind and key (the tie-break among keys with the same time: one
     /// batch stamps every key it touches with one <c>now()</c>, so a time alone could not step past a full page).
-    /// <para>A re-sighting of a stored row moves <c>last_seen</c> at most once every six hours (#8716, #9456), to a stamp behind the extend
-    /// window (<see cref="QueryTagSightingWriter.ReSightingBackdate"/>), while an insert always takes <c>now()</c>. That is
+    /// <para>A plain re-sighting of a stored row never writes the row: its last-seen moves in
+    /// <c>collect.query_tag_sighting_stamps</c> (<see cref="QueryTagSightingStamps"/>, #10099), at most once every six hours
+    /// (#8716, #9456) and to a stamp behind the extend window (<see cref="QueryTagSightingWriter.ReSightingBackdate"/>),
+    /// while an insert always takes <c>now()</c>. This read leaves the stamps out, and that is
     /// enough: a key's resolution reads only the key, the caller fields, the database and the first text sample, and the
     /// only way those change between rule versions is a NEW sighting row (a new database, application, login or host),
     /// which is an insert, or a conflict that fills an object name or sample the row lacked, which the writer stamps with
