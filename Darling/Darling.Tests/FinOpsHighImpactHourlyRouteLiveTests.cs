@@ -337,6 +337,68 @@ ORDER BY total_worker_time DESC, query_hash";
         });
 
     /// <summary>
+    /// A refresh outage leaves an hour the rollup lacks while the raw rows still hold it. The rollup is built for every other hour and the
+    /// raw rows begin inside the window, so the hourly route would read the window with that hour missing. The read takes the raw statement
+    /// instead, and its answer is the raw statement's: the hash that only ran in the hour the rollup lacks is in it, with its totals.
+    /// </summary>
+    [Fact]
+    public Task AHoleInTheRollupInsideRawRetention_ReadsTheRawStatement() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            var holeHour = hour.AddHours(-30);
+            await PlantAsync(connection, ct, hour.AddHours(-60).AddMinutes(10), "0xKEEP", "Db1", 3, 2_000_000, 2_500_000, 30, 3, 444);
+            await PlantAsync(connection, ct, holeHour.AddMinutes(10), "0xHOLE", "Db1", 4, 3_000_000, 3_500_000, 40, 4, 555);
+            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 0);
+
+            /* The two refreshes leave the bucket that starts at holeHour out. */
+            await RefreshAsync(connection, hour.AddHours(-170), holeHour, ct);
+            await RefreshAsync(connection, holeHour.AddHours(1), hour.AddHours(-1), ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
+            var hashes = string.Join(", ", rows.Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal));
+            var holeHashLost = !rows.Any(r => r.QueryHash == "0xHOLE");
+            Assert.False(holeHashLost,
+                $"the hourly rollup lacks the hour {holeHour:s} while the raw rows hold it, and the read returned {hashes}: the raw statement's answer includes 0xHOLE");
+
+            var raw = await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, now.AddHours(-168), now, null, 60, ct, topN: 5);
+            Assert.Equal(Rows(raw), Rows(rows));
+            Assert.Equal(3_000m, rows.Single(r => r.QueryHash == "0xHOLE").TotalCpuMs);
+            Assert.True(route is null, "a rollup with a hole inside the raw rows answered the read: the route is the raw statement");
+        });
+
+    /// <summary>
+    /// The same refresh outage, older than the oldest raw row: the raw rows of that hour are gone, so there is nothing to fall back to and the
+    /// hourly route keeps the read. The hash that only ran in the hour the rollup lacks cannot be returned, and the hash that ran before the
+    /// raw rows begin comes from the rollup.
+    /// </summary>
+    [Fact]
+    public Task AHoleOlderThanTheRawRows_KeepsTheHourlyRoute() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            var holeHour = hour.AddHours(-120);
+            await PlantAsync(connection, ct, hour.AddHours(-150).AddMinutes(10), "0xWEEKOLD", "Db1", 7, 5_000_000, 5_500_000, 70, 7, 333);
+            await PlantAsync(connection, ct, holeHour.AddMinutes(10), "0xGONE", "Db1", 4, 3_000_000, 3_500_000, 40, 4, 555);
+            await PlantAsync(connection, ct, hour.AddHours(-60).AddMinutes(10), "0xKEEP", "Db1", 3, 2_000_000, 2_500_000, 30, 3, 444);
+            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 0);
+            await RefreshAsync(connection, hour.AddHours(-170), holeHour, ct);
+            await RefreshAsync(connection, holeHour.AddHours(1), hour.AddHours(-1), ct);
+
+            /* Retention drops the raw rows below the line, the rows of the hour the rollup lacks among them. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", ServerId, hour.AddHours(-96));
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
+            Assert.True(route is not null, $"the rollup lacks only the hour {holeHour:s}, which no raw row holds, and the read left the hourly route");
+            Assert.Equal(new[] { "0xKEEP", "0xTODAY", "0xWEEKOLD" }, rows.Select(r => r.QueryHash).OrderBy(h => h, StringComparer.Ordinal).ToArray());
+            Assert.Equal(5_000m, rows.Single(r => r.QueryHash == "0xWEEKOLD").TotalCpuMs);
+        });
+
+    /// <summary>
     /// The hourly statement takes the kept set with top-N sorts: its plan has no WindowAgg node. A row number over the whole set sorts
     /// every hash of the window once for each of the six measures.
     /// </summary>

@@ -185,13 +185,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// hour. A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage
     /// inside the raw tier leaves hours the rollup lacks and the raw rows still hold. The plan is read only when this is true.
     /// </summary>
-    internal static async Task<bool> RawTierHourlyHasNoHoleAsync(NpgsqlDataSource postgres, RawTierHourlyPlan plan, CancellationToken cancellationToken)
-    {
-        var target = TimescaleSupport.RollupCoverageProbeTargets.Single(t => string.Equals(t.View, plan.HourlyView, StringComparison.Ordinal));
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        return await TimescaleSupport.HoleFreeThroughAsync(
-            connection, target, ("collect", plan.HourlyView), plan.HoursFrom, plan.HoursTo, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
-    }
+    internal static Task<bool> RawTierHourlyHasNoHoleAsync(NpgsqlDataSource postgres, RawTierHourlyPlan plan, CancellationToken cancellationToken) =>
+        TimescaleSupport.RollupHoleFreeAsync(postgres, plan.HourlyView, plan.HoursFrom, plan.HoursTo, fromRawFloor: false, cancellationToken);
 
     /// <summary>The hour boundary at or before <paramref name="instant"/>, as a naive UTC value.</summary>
     private static DateTime HourAtOrBefore(DateTime instant) =>

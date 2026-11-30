@@ -179,11 +179,29 @@ ORDER BY total_worker_time DESC, query_hash";
             : null;
     }
 
-    /// <summary><see cref="ResolveRoute"/> over the store's cached rollup probe.</summary>
+    /// <summary>
+    /// <see cref="ResolveRoute"/> over the store's cached rollup probe, then the hole check: null (the raw statement answers) when the rollup
+    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows still hold (<see cref="RouteHasNoHoleAsync"/>).
+    /// </summary>
     public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, DateTime cutoffUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dataSource, cancellationToken);
-        return ResolveRoute(rollups, coverage, cutoffUtc);
+        var route = ResolveRoute(rollups, coverage, cutoffUtc);
+        return route is not null && await RouteHasNoHoleAsync(dataSource, route, cancellationToken) ? route : null;
+    }
+
+    /// <summary>
+    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows hold has a bucket in the rollup: the repair
+    /// pass's own hole scan, one range probe per hour (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>). A measured ceiling says the
+    /// rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage inside raw retention leaves hours the
+    /// rollup lacks and the raw rows still answer exactly. Only the hours at or after the oldest raw row are probed: older hours have no raw
+    /// rows to fall back to, so the rollup answers them as it holds them.
+    /// </summary>
+    public static Task<bool> RouteHasNoHoleAsync(NpgsqlDataSource dataSource, HighImpactRoute route, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        return TimescaleSupport.RollupHoleFreeAsync(
+            dataSource, TimescaleSupport.QueryStatsIoHourlyView, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
     }
 
     private static DateTime FloorHour(DateTime instant) =>
