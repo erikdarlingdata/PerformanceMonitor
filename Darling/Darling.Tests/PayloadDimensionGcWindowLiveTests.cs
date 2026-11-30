@@ -334,9 +334,9 @@ public sealed class PayloadDimensionGcWindowLiveTests
 
     /// <summary>
     /// #10025: at a few due rows among many (one in twenty here, every statistic exact after the ANALYZE), the planner
-    /// estimates one row for the output of each <c>DELETE</c> of a position list. A batch that joined two of those outputs
-    /// planned a nested loop with a CTE scan on its inner side, which ran once per row of the outer side: at the field's 25,000
-    /// rows a batch that is hundreds of millions of comparisons. The shipped batch (both forms) runs under
+    /// estimates one row for the output of each <c>DELETE</c> of a position list. A batch that joins two of those outputs
+    /// plans a nested loop with a CTE scan on its inner side, which runs once per row of the outer side: at 25,000 rows a
+    /// batch that is hundreds of millions of comparisons. The shipped batch (both forms) runs under
     /// <c>EXPLAIN (ANALYZE, FORMAT JSON)</c> in a transaction that is rolled back, and the plan must hold no CTE scan with
     /// more than one loop. The check reads loop counts from the plan, never a time, and the statement must delete every due
     /// row, so the plan is the one of a batch that did the work.
