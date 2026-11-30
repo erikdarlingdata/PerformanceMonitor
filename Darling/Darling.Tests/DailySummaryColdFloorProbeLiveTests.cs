@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10098 against a REAL TimescaleDB: the coverage probe a Daily Summary read runs measures on the calling thread only the floors
-/// that statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>), the background drain fills every other cold view,
+/// that statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>), queues nothing for the other cold views,
 /// and every other caller still measures every cold view inline. The store holds populated query rollups, so a view the probe
 /// measures has a real floor to find.
 ///
@@ -144,8 +144,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
 
     /// <summary>
     /// The routed read after a coverage change is the read it was before the interval passed, as it was when every view was
-    /// measured inline and the gate cached the first answer. The first read leaves views the statement does not read with the
-    /// drain, and its answer holds every floor the statement reads, so it is cached whole. A rollup that materializes after it,
+    /// measured inline and the gate cached the first answer. The first read leaves views the statement does not read cold, and
+    /// its answer holds every floor the statement reads, so it is cached whole. A rollup that materializes after it,
     /// with the store gate forgotten in between (what a live class beside this one does), changes nothing the next read sees.
     /// A control probe that bypasses the gate sees the change, so the equality is not vacuous.
     /// </summary>
@@ -168,7 +168,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
 
             ComposeStoreAvailability.ResetStoreGatesForTests();
             var (_, first) = await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(storeKey, dataSource, ct);
-            Assert.True(first.FloorsPending, "the views the statement does not read are with the drain");
+            Assert.True(first.FloorsPending, "the views the statement does not read are still cold");
             Assert.False(first.FloorsPendingFor(scope), "every floor the statement reads is measured");
             Assert.NotNull(first.FloorOf(TimescaleSupport.QueryStatsDailyView));
             Assert.Null(first.FloorOf(TimescaleSupport.QueryStatsIntervalDailyView));
@@ -202,7 +202,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
     }
 
     [Fact]
-    public async Task TheDailySummaryProbe_MeasuresOnlyItsFloorsInline_AndTheDrainFillsTheOthers_AgainstDevPostgres()
+    public async Task TheDailySummaryProbe_MeasuresOnlyItsFourFloorsInline_AndQueuesNothingForTheOthers_AndTheNextAllViewsProbeMeasuresThemInline_AgainstDevPostgres()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -217,10 +217,16 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             var capture = new Capture();
             var inline = new ConcurrentQueue<string>();
+            var drainReached = new ConcurrentQueue<string>();
             TimescaleSupport.UseRollupFloorLogger(dataSource, capture);
             TimescaleSupport.UseRollupFloorInlineHook(dataSource, (view, _) =>
             {
                 inline.Enqueue(view);
+                return Task.CompletedTask;
+            });
+            TimescaleSupport.UseRollupFloorDrainHook(dataSource, (view, _) =>
+            {
+                drainReached.Enqueue(view);
                 return Task.CompletedTask;
             });
 
@@ -236,24 +242,128 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             Assert.True(
                 outside.Length == 0,
                 $"the calling thread measured {inline.Count} views and {outside.Length} of them are outside the Daily Summary's four: {string.Join(", ", outside)}");
+            Assert.True(
+                inline.Count == subset.Count && subset.SetEquals(inline),
+                $"the calling thread measured {inline.Count} views inline, not the Daily Summary's four: {string.Join(", ", inline)}");
             foreach (var view in subset)
             {
                 Assert.NotNull(first.FloorOf(view));
             }
 
-            /* The other views are cold and not read by the statement: the answer is pending, so nobody caches it. */
+            /* The other views are cold and not read by the statement: the answer is pending, so no all-views caller caches it, and
+               it names them, each one cold and not queued. */
             Assert.True(first.FloorsPending);
+            Assert.False(first.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the four floors the Daily Summary reads are measured");
+            Assert.NotEmpty(first.PendingViews);
+            Assert.DoesNotContain(first.PendingViews, subset.Contains);
 
             await TimescaleSupport.RollupFloorDrainFor(dataSource);
+            Assert.Empty(drainReached);
+            var measuredAfterFirst = MeasuredViews(capture);
+            Assert.True(
+                subset.SetEquals(measuredAfterFirst),
+                $"the store measured {string.Join(", ", measuredAfterFirst)}, not the Daily Summary's four alone");
+
+            /* The next all-views probe finds the others cold and not held, so it measures each on its own call. */
             var inlineAfterFirst = inline.Count;
-            var second = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
-            Assert.False(second.FloorsPending, "after the drain every present view has a floor or a measured 'no rows'");
-            Assert.Equal(inlineAfterFirst, inline.Count);
+            var second = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+            Assert.False(second.FloorsPending, $"the all-views probe left views without a floor: {string.Join(", ", second.PendingViews)}");
+            Assert.Equal(subset.Count, inline.Count(subset.Contains));
+            Assert.True(inline.Count > inlineAfterFirst, "the all-views probe measured the views the Daily Summary probe left cold");
+            Assert.Contains(inline, v => !subset.Contains(v));
+            Assert.Empty(drainReached);
+
+            /* Every present view now holds its floor, so the Daily Summary probe again measures nothing. */
+            var inlineAfterSecond = inline.Count;
+            var third = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+            Assert.False(third.FloorsPending);
+            Assert.Equal(inlineAfterSecond, inline.Count);
 
             var measured = MeasuredViews(capture);
             Assert.Equal(measured.Length, measured.Distinct(StringComparer.Ordinal).Count());
             Assert.Contains(measured, v => !subset.Contains(v));
 
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A coverage probe that reads the floors of a set leaves the cold views outside it exactly as it found them, so a caller that
+    /// reads every view and probes next measures them inline and routes on a floor of every view. The background drain is held
+    /// at its hook the whole time, so a view the Daily Summary probe had queued for it would be held, skipped by the all-views
+    /// probe, and served no floor: the answer would be pending and the routed read would treat a materialized rollup as empty.
+    /// </summary>
+    [Fact]
+    public async Task AnAllViewsProbe_AfterTheDailySummaryProbe_FindsNoViewHeldByTheDrain_AndHoldsEveryFloor_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var drainReached = new ConcurrentQueue<string>();
+            var holdDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TimescaleSupport.UseRollupFloorDrainHook(dataSource, async (view, hookCt) =>
+            {
+                drainReached.Enqueue(view);
+                await holdDrain.Task.WaitAsync(hookCt);
+            });
+
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            RollupCoverage everyView;
+            try
+            {
+                var scoped = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+                Assert.True(scoped.FloorsPending, "the views the Daily Summary does not read are still cold");
+                Assert.False(scoped.FloorsPendingFor(TimescaleSupport.DailySummaryFloorViews), "the four floors the Daily Summary reads are measured");
+
+                everyView = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+                Assert.False(
+                    everyView.FloorsPending,
+                    $"the all-views probe left {everyView.PendingViews.Count} views without a floor, held by the drain: {string.Join(", ", everyView.PendingViews)}");
+                Assert.Empty(drainReached);
+            }
+            finally
+            {
+                holdDrain.TrySetResult();
+            }
+
+            await TimescaleSupport.RollupFloorDrainFor(dataSource);
+
+            /* The control probe bypasses every gate and reads what the store's cache holds once the drain is idle. */
+            var control = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+            Assert.False(control.FloorsPending);
+
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            var compared = 0;
+            foreach (var (view, _, _, _, _) in TimescaleSupport.RollupViews)
+            {
+                if (!rollups.Has(view))
+                {
+                    continue;
+                }
+
+                await using var oldest = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{view}", connection);
+                var stored = await oldest.ExecuteScalarAsync(ct);
+                DateTime? truth = stored is DateTime at ? at : null;
+
+                Assert.Equal(control.FloorOf(view), everyView.FloorOf(view));
+                Assert.Equal(truth, everyView.FloorOf(view));
+                compared++;
+            }
+
+            Assert.True(compared > TimescaleSupport.DailySummaryFloorViews.Count, "every present view was compared, not only the Daily Summary's");
             bodySucceeded = true;
         }
         finally

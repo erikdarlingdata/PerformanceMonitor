@@ -17,7 +17,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10098 against a REAL TimescaleDB: the Viewer's Daily Summary asks for the floors of four views only
-/// (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves the other cold views to the store's background drain, so its
+/// (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves the other cold views unmeasured and unqueued, so its
 /// first answer is pending for an all-views caller and complete for the Daily Summary. The Viewer keeps that answer for its
 /// re-probe interval, so a second open of the same tab reads no catalog again, as it did when every view was measured inline. The
 /// answer is the same object on the second open, which is how these tests see that nothing was probed, with no clock and no
@@ -29,7 +29,7 @@ namespace Darling.Tests;
 public sealed class ViewerDailySummarySecondOpenLiveTests
 {
     [Fact]
-    public async Task TheSecondOpen_AfterAFirstThatLeftOtherViewsWithTheDrain_IsServedTheFirstAnswer_AgainstDevPostgres()
+    public async Task TheSecondOpen_AfterAFirstThatLeftOtherViewsCold_IsServedTheFirstAnswer_AgainstDevPostgres()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -46,7 +46,7 @@ public sealed class ViewerDailySummarySecondOpenLiveTests
             var scope = TimescaleSupport.DailySummaryFloorViews;
 
             var first = await viewer.GetRollupAvailabilityAsync(scope, ct);
-            Assert.True(first.Coverage.FloorsPending, "the views the Daily Summary does not read are with the drain");
+            Assert.True(first.Coverage.FloorsPending, "the views the Daily Summary does not read are still cold");
             Assert.NotNull(first.Coverage.FloorOf(TimescaleSupport.QueryStatsDailyView));
 
             var second = await viewer.GetRollupAvailabilityAsync(scope, ct);
@@ -80,7 +80,7 @@ public sealed class ViewerDailySummarySecondOpenLiveTests
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
             var dailySummary = await viewer.GetRollupAvailabilityAsync(TimescaleSupport.DailySummaryFloorViews, ct);
-            Assert.True(dailySummary.Coverage.FloorsPending, "the views the Daily Summary does not read are with the drain");
+            Assert.True(dailySummary.Coverage.FloorsPending, "the views the Daily Summary does not read are still cold");
 
             var everyView = await viewer.GetRollupAvailabilityAsync(ct);
             Assert.False(

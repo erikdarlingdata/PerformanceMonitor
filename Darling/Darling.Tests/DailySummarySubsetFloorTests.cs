@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// #10098: the Daily Summary asks the coverage probe for the floors of <see cref="TimescaleSupport.DailySummaryFloorViews"/> only.
 /// This is the oracle that makes that safe: the statement rendered from a coverage that carries those floors alone is the
 /// statement rendered from a coverage that carries every rollup's floor, for every tier, rollup shape and window start, so the
-/// rows the statement reads never depend on a floor the probe left to the background drain.
+/// rows the statement reads never depend on a floor the probe left unmeasured.
 /// </summary>
 public sealed class DailySummarySubsetFloorTests
 {

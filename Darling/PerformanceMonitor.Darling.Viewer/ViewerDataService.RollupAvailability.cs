@@ -56,7 +56,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #10098: <see cref="GetRollupAvailabilityAsync(CancellationToken)"/> for a tab that reads the floors of
     /// <paramref name="inlineViews"/> only (the Daily Summary, <see cref="TimescaleSupport.DailySummaryFloorViews"/>). A cold
-    /// view outside the set is measured by the store's background drain, not on this call. Once the set's own floors are
+    /// view outside the set is neither measured on this call nor queued: the next caller that reads it measures it. Once the set's own floors are
     /// measured, the answer is kept for this set only, for the re-probe interval, and never becomes the shared answer, so
     /// another tab's own call still measures what that tab reads. Null measures every cold view inline.
     /// </summary>
@@ -69,7 +69,7 @@ public sealed partial class ViewerDataService
         }
 
         /* #10098: a tab that reads some floors only keeps its own answer once those floors are measured, for the same interval,
-           while views it does not read are still with the drain. The shared answer above is never handed a coverage that lacks
+           while views it does not read are still cold. The shared answer above is never handed a coverage that lacks
            another tab's floors. */
         if (inlineViews is not null && _scopedRollups is { } scoped && DateTime.UtcNow - scoped.AtUtc < RollupReprobeInterval
             && string.Equals(scoped.ScopeKey, ScopeKeyOf(inlineViews), StringComparison.Ordinal))

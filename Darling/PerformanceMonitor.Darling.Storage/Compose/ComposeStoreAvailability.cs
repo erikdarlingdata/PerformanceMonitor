@@ -332,7 +332,7 @@ internal static class ComposeStoreAvailability
     }
 
     /// <summary>#10098: the entries a data source keeps for probes that measure a subset of the views, one per subset, apart from
-    /// <see cref="s_entries"/> so a probe that left other floors to the drain never shares a flight or a cached answer with a caller that reads them.</summary>
+    /// <see cref="s_entries"/> so a probe that left other floors unmeasured never shares a flight or a cached answer with a caller that reads them.</summary>
     private static readonly ConditionalWeakTable<NpgsqlDataSource, System.Collections.Concurrent.ConcurrentDictionary<string, Entry>> s_scopedEntries = new();
 
     private static Entry EntryFor(NpgsqlDataSource postgres, IReadOnlyCollection<string>? scope)
@@ -343,7 +343,7 @@ internal static class ComposeStoreAvailability
                 static _ => new Entry());
 
     /// <summary>#10098: whether <paramref name="coverage"/> still lacks a floor the caller reads. A scoped caller reads the views of
-    /// <paramref name="scope"/>, so a view outside it that the drain is measuring does not make the answer pending for that caller.</summary>
+    /// <paramref name="scope"/>, so a view outside it that is still cold does not make the answer pending for that caller.</summary>
     private static bool IsPendingFor(RollupCoverage coverage, IReadOnlyCollection<string>? scope)
         => scope is null ? coverage.FloorsPending : coverage.FloorsPendingFor(scope);
 
@@ -380,8 +380,8 @@ internal static class ComposeStoreAvailability
 
     /// <summary>
     /// #10098: the probe behind the daily-summary reader's store gate. It measures on the calling thread only the floors the
-    /// daily summary statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves every other cold view to
-    /// the background drain, which the answer reports as <see cref="RollupCoverage.FloorsPending"/>. The statement names no
+    /// daily summary statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves every other cold view
+    /// unmeasured and unqueued, which the answer reports as <see cref="RollupCoverage.FloorsPending"/>. The statement names no
     /// floor of those views, so a first read waits on four sorts, not on every rollup's.
     /// </summary>
     private static async Task<(RollupAvailability Rollups, RollupCoverage Coverage)> DailySummaryProbeAsync(

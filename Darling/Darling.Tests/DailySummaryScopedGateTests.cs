@@ -18,7 +18,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10098: a coverage probe that measures only the floors a caller reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>)
-/// leaves the other cold views to the drain, so its answer is pending for an all-views caller and complete for the scoped one.
+/// leaves the other cold views unmeasured and unqueued, so its answer is pending for an all-views caller and complete for the scoped one.
 /// The gate under the daily-summary reader caches the scoped caller's answer once the floors it reads are measured, as it cached the
 /// answer of a probe that measured every view inline, and never hands that answer to a caller that reads the rest. These tests run
 /// on fake probes, no store, and cover every pair of what is pending (nothing, a view outside the scope, a view inside it, an unnamed

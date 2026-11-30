@@ -12434,6 +12434,10 @@ LEFT JOIN LATERAL (
         /// counts the inline measures and holds them. Null in production.</summary>
         public Func<string, CancellationToken, Task>? InlineMeasureHook;
 
+        /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
+        /// holds the drain. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? DrainMeasureHook;
+
         /// <summary>#5808: when the chunk-catalog read started failing (null while it succeeds), and when that failure was
         /// last logged at Warning.</summary>
         public DateTime? CatalogFailingSince;
@@ -12690,17 +12694,21 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
     /// stitch reads each one's interval successor. The wait rollups are read for their existence alone (<see cref="RollupAvailability"/>),
-    /// so no floor of theirs is needed.
+    /// so no floor of theirs is needed. A probe that measures these four inline leaves every other cold view for the caller that
+    /// reads it.
     /// </summary>
     public static IReadOnlyCollection<string> DailySummaryFloorViews
         => new[] { QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView };
 
     /// <summary>
     /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
-    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is not measured
-    /// on the calling thread: it goes to the background drain and the answer carries <see cref="RollupCoverage.FloorsPending"/>,
-    /// the way a view the drain already holds does, so no caller caches it and the next probe after the drain lands serves the
-    /// floor. Null measures every cold view inline, the behavior of the overload without the set.
+    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
+    /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
+    /// <see cref="RollupCoverage.PendingViews"/>, and the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no
+    /// all-views caller caches it. The next caller that reads that view finds it not held and measures it on its own call. A view
+    /// outside the set that serves a last floor, or is aged, is queued for its re-measure as for any caller. The probe changes the
+    /// store's shared floor state only by floors it measured. Null measures every cold view inline, the behavior of the overload
+    /// without the set.
     /// </summary>
     public static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
@@ -12985,7 +12993,8 @@ LEFT JOIN LATERAL (
            was served a null floor, which routes a past-horizon window to raw as if raw covered it and makes the hourly
            route's empty answer say the rollup materialized nothing; under CI load the first probe ran out of it. Which
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
-           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). The drain runs on the caller's data source,
+           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
+           the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
            so a caller that disposes it right after the probe would otherwise never see the floor land. */
         if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
@@ -13000,8 +13009,8 @@ LEFT JOIN LATERAL (
             }
 
             /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its last
-               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, the drain
-               measures it, and the answer is pending. */
+               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, and the
+               answer is pending. */
             var inlineJobs = cold
                 .Where(job => !lastFloor.Contains(job.View)
                     && !held.Contains(job.View)
@@ -13025,9 +13034,18 @@ LEFT JOIN LATERAL (
             }
         }
 
+        /* A caller that reads the floors of a set queues no cold view outside it that has no last floor to serve (#10098). Such a
+           view stays cold and unqueued, so a caller that reads it finds it not held and measures it on its own call. Queued
+           behind the serial drain it would be held and skipped by every all-views probe until the drain reached it, and each of
+           those probes would route on a null floor. A view that serves a last floor is queued as ever: it has a floor to route
+           on while the drain re-measures it. */
+        var queued = inlineViews is null
+            ? cold
+            : cold.Where(job => inlineViews.Contains(job.View) || lastFloor.Contains(job.View)).ToList();
+
         /* Always: with nothing new to queue it still restarts a drain that stopped on a disposed data source with work
            left in the queue. */
-        EnqueueRollupFloorWork(dataSource, cache, cold.Concat(aged), rawAged ? now : null, databaseOid);
+        EnqueueRollupFloorWork(dataSource, cache, queued.Concat(aged), rawAged ? now : null, databaseOid);
 
         /* Every view still in cold has no floor measured against the identity the catalog reports now: either none (its
            floor is not known yet) or its LAST floor, from a chunk that changed. Both answers are pending, so neither
@@ -13623,6 +13641,17 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#10098 test seam: sets the hook the store's background drain awaits before it measures each view, or clears it with null.</summary>
+    internal static void UseRollupFloorDrainHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.DrainMeasureHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -13701,10 +13730,12 @@ LEFT JOIN LATERAL (
             RollupFloorJob job = default;
             DateTime? rawAt = null;
             ILogger? logger;
+            Func<string, CancellationToken, Task>? drainHook;
             var drained = false;
             lock (cache.Lock)
             {
                 logger = cache.Logger;
+                drainHook = cache.DrainMeasureHook;
                 if (cache.RawPendingAt is DateTime at)
                 {
                     rawAt = at;
@@ -13763,6 +13794,11 @@ LEFT JOIN LATERAL (
                     }
 
                     continue;
+                }
+
+                if (drainHook is not null)
+                {
+                    await drainHook(job.View, CancellationToken.None);
                 }
 
                 var measured = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, CancellationToken.None);
