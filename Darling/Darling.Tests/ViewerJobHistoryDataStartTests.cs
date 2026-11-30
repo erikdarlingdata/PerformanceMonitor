@@ -174,7 +174,7 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
         var categories = load.IndexOf("var categoriesTask = ", StringComparison.Ordinal);
         Assert.True(servers >= 0 && categories > servers, "both choices reads must start in the load");
         Assert.True(categories < load.IndexOf("await ViewerServerTab.AwaitReadWatchingProbeAsync(", StringComparison.Ordinal), "the choices reads must start beside the grid's read");
-        Assert.Contains("ViewerReadFanOut.Of(4)", load, StringComparison.Ordinal);
+        Assert.Contains("ViewerReadFanOut.Of(5)", load, StringComparison.Ordinal);
         Assert.Contains("ViewerLogger.Error(\"JobHistory\"", half, StringComparison.Ordinal);
         Assert.Contains("_choicesFailures.ShouldLog(", half, StringComparison.Ordinal);
         Assert.Contains("StatusChanged?.Invoke(", half, StringComparison.Ordinal);

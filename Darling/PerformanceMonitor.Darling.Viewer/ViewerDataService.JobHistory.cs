@@ -417,14 +417,32 @@ SELECT EXISTS
     AND   n.nspname = '_timescaledb_internal'
 )";
 
-    /// <summary>What the rollup read needs to decide which days it can take from the rollup: the rollup's oldest and newest bucket, and
-    /// the oldest <c>job_history</c> row of the whole store by collection (the raw tier's edge: retention drops whole chunks, so the day
-    /// that row is on may have lost rows the rollup's bucket for that day still counts). Three values, one read.</summary>
+    /// <summary>The rollup's oldest and newest bucket: with raw's oldest collection (<see cref="JobHistoryOldestHeadServerSql"/> already read it)
+    /// what the rollup read needs to decide which days it can take from the rollup. Two values, one read.</summary>
     public const string JobHistoryOldestDailyBoundsSql = @"
 SELECT
     (SELECT min(bucket) FROM collect.job_history_oldest_daily),
-    (SELECT max(bucket) FROM collect.job_history_oldest_daily),
-    (SELECT collection_time FROM job_history ORDER BY collection_time ASC LIMIT 1)";
+    (SELECT max(bucket) FROM collect.job_history_oldest_daily)";
+
+    /// <summary>The first read of <see cref="GetJobHistoryOldestRetainedAsync"/> for one server (#10112), what three reads gave before: the
+    /// server's oldest collection, the whole store's oldest collection (raw's edge, for the rollup's range), and whether the rollup is a real
+    /// aggregate (<see cref="JobHistoryOldestDailyIsAggregateSql"/>). $1 server_id.</summary>
+    public const string JobHistoryOldestHeadServerSql = @"
+SELECT
+    (SELECT collection_time FROM job_history WHERE server_id = $1 ORDER BY collection_time ASC LIMIT 1),
+    (SELECT collection_time FROM job_history ORDER BY collection_time ASC LIMIT 1),
+    (" + JobHistoryOldestDailyIsAggregateSql + ")";
+
+    /// <summary>The All Servers twin of <see cref="JobHistoryOldestHeadServerSql"/>: the two oldest collections are one, read once.</summary>
+    public const string JobHistoryOldestHeadFleetSql = @"
+WITH f AS
+(
+    SELECT collection_time FROM job_history ORDER BY collection_time ASC LIMIT 1
+)
+SELECT
+    (SELECT collection_time FROM f),
+    (SELECT collection_time FROM f),
+    (" + JobHistoryOldestDailyIsAggregateSql + ")";
 
     /// <summary>The rollup's form of <see cref="JobHistoryOldestRunsFleetSql"/> (#8549): every server's oldest run, from the rollup's buckets in
     /// [$1, $2) and raw <c>job_history</c> for every collection before $1 or from $2 on. The caller picks $1 and $2 so that every bucket in the
@@ -471,31 +489,23 @@ FROM
     /// window it was asked about, which for a covered window is the window's own start. Each server's oldest run is read on its wall
     /// clock as stored and taken to UTC here, on the clock the grid takes that server's rows to UTC with
     /// (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/> over <see cref="GetServerClocksAsync"/>): the clock follows the
-    /// server's time zone across a daylight-saving change, which one fixed offset cannot. Two indexed one-row reads per scope and
-    /// the clocks; the tab caches the answer per scope. A read that fails throws; the caller keeps what it had.
+    /// server's time zone across a daylight-saving change, which one fixed offset cannot. One head read (the oldest collections and the
+    /// rollup's kind), the rollup's bounds when it is a real aggregate, the oldest runs, and the clocks beside them (#10112); the tab
+    /// caches the answer per scope. A read that fails throws; the caller keeps what it had.
     /// </summary>
     public async Task<DateTime?> GetJobHistoryOldestRetainedAsync(int? serverId, CancellationToken cancellationToken = default)
     {
-        DateTime? oldest = null;
-        await using (var command = _dataSource.CreateCommand(serverId is null ? JobHistoryOldestCollectionFleetSql : JobHistoryOldestCollectionServerSql))
-        {
-            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            if (serverId is int id)
-            {
-                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = id });
-            }
+        /* #10112: the clocks need nothing the other reads give, so they are read beside them, not after. Awaited only when a run is found,
+           as before: a store with no run never waits on them. */
+        var clocksTask = GetServerClocksAsync(serverId, cancellationToken);
+        var head = await ReadJobHistoryOldestHeadAsync(serverId, cancellationToken);
+        DateTime? oldest = head.ScopeOldestCollection is { } collected ? DateTime.SpecifyKind(collected, DateTimeKind.Utc) : null;
 
-            if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is DateTime collected)
-            {
-                oldest = DateTime.SpecifyKind(collected, DateTimeKind.Utc);
-            }
-        }
-
-        var runs = await GetJobHistoryOldestRunsAsync(serverId, cancellationToken);
+        var runs = await GetJobHistoryOldestRunsAsync(serverId, head, cancellationToken);
 
         if (runs.Count > 0)
         {
-            var clocks = await GetServerClocksAsync(serverId, cancellationToken);
+            var clocks = await clocksTask;
             var nowUtc = DateTime.UtcNow;
             foreach (var (id, runWall) in runs)
             {
@@ -511,6 +521,28 @@ FROM
         return oldest;
     }
 
+    /// <summary>What <see cref="JobHistoryOldestHeadServerSql"/> and <see cref="JobHistoryOldestHeadFleetSql"/> read: the scope's oldest
+    /// collection, the whole store's, and whether the oldest-run rollup is a real aggregate. A collection is null when there is no row.</summary>
+    internal readonly record struct JobHistoryOldestHead(DateTime? ScopeOldestCollection, DateTime? RawOldestCollection, bool IsAggregate);
+
+    /// <summary>One read of the three facts the "Data starts" read starts from (#10112), where each was a read of its own.</summary>
+    internal async Task<JobHistoryOldestHead> ReadJobHistoryOldestHeadAsync(int? serverId, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(serverId is null ? JobHistoryOldestHeadFleetSql : JobHistoryOldestHeadServerSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        if (serverId is int id)
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = id });
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        await reader.ReadAsync(cancellationToken);
+        return new JobHistoryOldestHead(
+            reader.IsDBNull(0) ? null : reader.GetDateTime(0),
+            reader.IsDBNull(1) ? null : reader.GetDateTime(1),
+            reader.GetBoolean(2));
+    }
+
     /// <summary>
     /// Every server's oldest run as stored, or <paramref name="serverId"/>'s alone (#8549). Where the store holds the oldest-run rollup
     /// as a real continuous aggregate (<see cref="JobHistoryOldestDailyIsAggregateSql"/>) the days the rollup holds are read from it and the
@@ -521,9 +553,13 @@ FROM
     /// day the rollup holds whole is never part of the raw reads. A store with no rollup, a plain view, or no usable bucket takes the
     /// ordered one-row reads, which are exact on an uncompressed table.
     /// </summary>
-    internal async Task<List<(int ServerId, DateTime RunWall)>> GetJobHistoryOldestRunsAsync(int? serverId, CancellationToken cancellationToken)
+    internal async Task<List<(int ServerId, DateTime RunWall)>> GetJobHistoryOldestRunsAsync(int? serverId, CancellationToken cancellationToken) =>
+        await GetJobHistoryOldestRunsAsync(serverId, await ReadJobHistoryOldestHeadAsync(null, cancellationToken), cancellationToken);
+
+    /// <summary><see cref="GetJobHistoryOldestRunsAsync(int?, CancellationToken)"/> from a head already read (#10112).</summary>
+    internal async Task<List<(int ServerId, DateTime RunWall)>> GetJobHistoryOldestRunsAsync(int? serverId, JobHistoryOldestHead head, CancellationToken cancellationToken)
     {
-        var range = await ReadJobHistoryOldestDailyRangeAsync(cancellationToken);
+        var range = await ReadJobHistoryOldestDailyRangeAsync(head, cancellationToken);
         var runs = new List<(int ServerId, DateTime RunWall)>();
         string sql;
         if (range is not null)
@@ -565,26 +601,27 @@ FROM
     /// real rollup or it holds no bucket past raw's edge day. <c>lo</c> is the later of the rollup's first bucket and the first midnight after
     /// the day of raw's oldest row; <c>hi</c> is the end of the rollup's last bucket.
     /// </summary>
-    internal async Task<(DateTime Lo, DateTime Hi)?> ReadJobHistoryOldestDailyRangeAsync(CancellationToken cancellationToken)
+    internal async Task<(DateTime Lo, DateTime Hi)?> ReadJobHistoryOldestDailyRangeAsync(CancellationToken cancellationToken) =>
+        await ReadJobHistoryOldestDailyRangeAsync(await ReadJobHistoryOldestHeadAsync(null, cancellationToken), cancellationToken);
+
+    /// <summary><see cref="ReadJobHistoryOldestDailyRangeAsync(CancellationToken)"/> from a head already read (#10112): a store whose rollup
+    /// is not a real aggregate, or whose raw holds no row, reads nothing more.</summary>
+    internal async Task<(DateTime Lo, DateTime Hi)?> ReadJobHistoryOldestDailyRangeAsync(JobHistoryOldestHead head, CancellationToken cancellationToken)
     {
-        await using (var probe = _dataSource.CreateCommand(JobHistoryOldestDailyIsAggregateSql))
+        if (!head.IsAggregate || head.RawOldestCollection is not { } rawOldestCollection)
         {
-            probe.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            if (await probe.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is not true)
-            {
-                return null;
-            }
+            return null;
         }
 
         await using var bounds = _dataSource.CreateCommand(JobHistoryOldestDailyBoundsSql);
         bounds.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await bounds.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0) || reader.IsDBNull(1))
         {
             return null;
         }
 
-        return JobHistoryOldestDailyRange(reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2));
+        return JobHistoryOldestDailyRange(reader.GetDateTime(0), reader.GetDateTime(1), rawOldestCollection);
     }
 
     /// <summary><see cref="ReadJobHistoryOldestDailyRangeAsync"/>'s rule on its three inputs, apart from the read: the rollup's first and

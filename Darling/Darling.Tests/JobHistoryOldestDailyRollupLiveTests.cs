@@ -140,6 +140,12 @@ VALUES (860000001, (now() AT TIME ZONE 'utc'), 8002, 'jh-oldest', 1, 'j', 'late 
             var one = await viewer.GetJobHistoryOldestRunsAsync(serverId, ct);
             Assert.Equal(oldest, Assert.Single(one).RunWall);
         }
+
+        /* #10112: and the whole "Data starts" read, which starts from one head statement now, is what the old statements one after another gave. */
+        foreach (int? scope in new int?[] { null }.Concat(expected.Keys.Select(k => (int?)k)))
+        {
+            Assert.Equal(await JobHistoryOldestRetainedOracle.ExpectedAsync(connection, viewer, scope, ct), await viewer.GetJobHistoryOldestRetainedAsync(scope, ct));
+        }
     }
 
     /// <summary>
