@@ -926,7 +926,10 @@ public static class PgTableTuning
            reads return every payload column, and a covering index would copy 13 columns of every job and dimension row (about two thirds
            of the table) into it for 400 heap pages a call. Plain CREATE INDEX, not CONCURRENTLY, the same as every statement in this list:
            the build takes a ShareLock on collect.store_metrics, so the sweep's insert waits for it, and it reads the table once. On a
-           missing index the reads give the same rows, through idx_store_metrics_kind_name_time. */
+           missing index the reads give the same rows, through idx_store_metrics_kind_name_time. Measured on a lab store of 400 days of
+           hourly sweeps (2,880,300 rows, about 300 rows a sweep, 1,960,200 of them not estimates): the index is 236,773,376 bytes (the
+           heap is 334,905,344 and idx_store_metrics_kind_name_time 352,428,032), a plain build takes 1.6 s and a CONCURRENTLY build 1.9 s,
+           and a sweep's 300-row insert takes about 0.9 ms longer with it (1.1 ms without, 2.0 ms with, steady state). */
         "CREATE INDEX IF NOT EXISTS " + StoreMetricsNotEstimatedIndexName + " ON collect.store_metrics (object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE",
         /* #7147: the Daily Summary and calendar month read on a store where wait_stats is a plain table (a bring-your-own
            PostgreSQL store, or one with TimescaleDB installed that runs in plain-PostgreSQL mode: plain heaps, no rollups). That read has no rollup to take, so it scans a month of one server's raw

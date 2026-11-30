@@ -68,9 +68,7 @@ CROSS JOIN
 ) AS o
 WHERE (date_trunc('day', $1::timestamp)::date - t::date) % 50 NOT IN (10, 11)
 AND   (o.name <> 'legacy' OR date_trunc('day', $1::timestamp)::date - t::date > {SeededDays - 60})
-ORDER BY t, o.kind, o.name;
-
-ANALYZE collect.store_metrics;";
+ORDER BY t, o.kind, o.name";
 
     internal static async Task<NpgsqlDataSource> SeededStoreAsync(string connectionString, CancellationToken ct)
     {
@@ -85,6 +83,9 @@ ANALYZE collect.store_metrics;";
         };
         seed.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
         await seed.ExecuteNonQueryAsync(ct);
+
+        await using var analyze = new NpgsqlCommand("ANALYZE collect.store_metrics", connection);
+        await analyze.ExecuteNonQueryAsync(ct);
         return NpgsqlDataSource.Create(connectionString);
     }
 }
