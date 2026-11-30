@@ -113,6 +113,8 @@ internal sealed class NoAnomalies : IAnomalyDetector
 }
 
 /// <summary>The scratch store, the two registered targets and the reply readers the #10096 time budget tests share.</summary>
+/* #1776 own-store: every store this helper opens is a database ScratchPostgres mints for the one test that asked,
+   and the test classes that call it are in the live-postgres collection. */
 internal static class TimeBudgetStore
 {
     internal const int SqlServerId = -1009601;
