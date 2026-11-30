@@ -2926,24 +2926,7 @@ WHERE NOT EXISTS
 
         await RestampLiveSightingsAsync(connection, cutoff, start, end, cancellationToken);
 
-        var rows = await WithSliceDeleteScanSettingAsync(
-            connection,
-            async (transaction, token) =>
-            {
-                /* #10099: the move runs under the join settings, so its slim insert reads the stamps once, hashed. A key whose last
-                   plain re-sighting came after its sighting row was written leaves with that later time. */
-                using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
-                {
-                    await joinSettings.ExecuteNonQueryAsync(token);
-                }
-
-                using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
-                move.Parameters.AddWithValue(cutoff);
-                move.Parameters.AddWithValue(start);
-                move.Parameters.AddWithValue(end);
-                return await move.ExecuteNonQueryAsync(token);
-            },
-            cancellationToken);
+        var rows = await MoveSightingsSliceAsync(connection, cutoff, start, end, cancellationToken);
 
         /* The slice moved every row below its end whose last_seen is under the cutoff, and no row at or past the cutoff. A one-day
            slice, or a backlog slice with fewer rows left than the cap, ends a day after its start, which can lie past the cutoff:
@@ -2966,6 +2949,35 @@ WHERE NOT EXISTS
 
         return (rows, new SightingsSliceCursor(movedThrough, backlog));
     }
+
+    /// <summary>
+    /// #10099: the move of one slice, the statement that deletes the expired sightings of <c>[start, end)</c> and appends their slim
+    /// rows (<see cref="QueryTagSlimSightings.MoveSliceSql"/>), in a transaction of its own under the scan setting and the join
+    /// settings, so its slim insert reads the stamps once, hashed. A key whose last plain re-sighting came after its sighting row was
+    /// written leaves with that later time. Returns the rows moved.
+    /// </summary>
+    internal static async Task<int> MoveSightingsSliceAsync(
+        NpgsqlConnection connection,
+        DateTime cutoff,
+        DateTime start,
+        DateTime end,
+        CancellationToken cancellationToken) =>
+        await WithSliceDeleteScanSettingAsync(
+            connection,
+            async (transaction, token) =>
+            {
+                using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    await joinSettings.ExecuteNonQueryAsync(token);
+                }
+
+                using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
+                move.Parameters.AddWithValue(cutoff);
+                move.Parameters.AddWithValue(start);
+                move.Parameters.AddWithValue(end);
+                return await move.ExecuteNonQueryAsync(token);
+            },
+            cancellationToken);
 
     /// <summary>
     /// #10099: lifts the rows of the live keys out of a purge slice before the move reads it: a sighting in <c>[start, end)</c> whose

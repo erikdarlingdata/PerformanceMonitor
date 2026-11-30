@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -77,6 +78,52 @@ public sealed class QueryTagSightingsRestampLiveTests
         }
 
         return moved;
+    }
+
+    private static QueryTagSighting SightingOf(string key) => new(QueryTagKeyKind.Hash, key, "Sales", null, "App", "svc", "H1", "select 1");
+
+    /// <summary>
+    /// The race between a slice's restamp and its move, run in order: the restamp has committed and found no live stamp for a key, the
+    /// writer then re-sights that key (its stamp moves to just now), and the move runs. The key's sighting row stays with its stamp
+    /// and leaves nothing behind in the slim table, the key that stayed cold moves with its own time, and the stamp table holds no
+    /// stamp without a sighting row, so the rule test read, which cuts its rows before it joins them, counts no orphan against its limit.
+    /// </summary>
+    [Fact]
+    public async Task AKeyReSightedBetweenTheRestampAndTheMove_StaysInTheSightings_WithItsStamp_AndLeavesNoOrphanStamp()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        /* Two keys with a sighting row each, in the slice, and no stamp for either: the one that is re-sighted and the one that stays cold. */
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK"), SightingOf("0xJ")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
+        var coldSeen = (await ReadAsync(store, Wide, ct)).Single(r => r.Key == "0xJ").LastSeen;
+
+        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK")], null, ct);
+        var stamped = Assert.Single(await ReadAsync(store, Stamps, ct));
+        Assert.Equal("0xK", stamped.Key);
+
+        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, ct));
+
+        Assert.Equal(["0xK"], (await ReadAsync(store, Wide, ct)).Select(r => r.Key).ToArray());
+        var slim = Assert.Single(await ReadAsync(store, Slim, ct));
+        Assert.Equal("0xJ", slim.Key);
+        Assert.Equal(coldSeen, slim.LastSeen);
+        Assert.Equal(["0xK"], (await ReadAsync(store, Stamps, ct)).Select(r => r.Key).ToArray());
+        Assert.Equal(0, await CountAsync(
+            store,
+            $"SELECT count(*) FROM {Stamps} AS p WHERE NOT EXISTS (SELECT 1 FROM {Wide} AS w WHERE w.server_id = p.server_id AND w.key_kind = p.key_kind AND w.key = p.key)",
+            ct));
+
+        var read = Assert.Single(await new QueryTagRuleStore(postgres).ReadSightingsAsync(1, DateTimeOffset.UtcNow.AddDays(-30), 100, ct));
+        Assert.Equal("0xK", read.Key);
+        Assert.Equal(stamped.LastSeen, read.LastSeen);
     }
 
     private static async Task<long> WideUpdatesAsync(string connectionString, CancellationToken ct)
