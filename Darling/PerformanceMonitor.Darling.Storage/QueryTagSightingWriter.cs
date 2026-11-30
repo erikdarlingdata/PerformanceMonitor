@@ -111,7 +111,7 @@ public static class QueryTagSightingWriter
     /// survives it takes its sample from the parameter array by ordinal.</para>
     /// <para><b><c>seen_count</c> is a lower bound.</b> It adds the flush's buffered count only on a write that happens
     /// anyway. A flush whose re-sighting writes nothing drops its count. Nothing reads the column.</para>
-    /// The time source is the statement's own <c>now()</c>, reached through the column default and read as <c>EXCLUDED.last_seen</c> (the insert list leaves <c>last_seen</c> out). That is the same clock as the stored value, and it keeps the comparison <c>timestamptz</c> against <c>timestamptz</c>.</para>
+    /// <para>The time source is the statement's own <c>now()</c>, reached through the column default and read as <c>EXCLUDED.last_seen</c> on a fill (the insert list leaves <c>last_seen</c> out), the same clock as the stored value.</para>
     /// </summary>
     internal const string UpsertSql = """
 INSERT INTO collect.query_tag_sightings AS t
