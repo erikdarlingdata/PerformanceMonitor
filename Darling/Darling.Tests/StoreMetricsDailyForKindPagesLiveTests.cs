@@ -101,8 +101,8 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
 {
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>Heap blocks the whole-window kind statements touch on the seed is several times this, and the probes touch a quarter of it.</summary>
-    private const long HeapBlockBar = 3000;
+    /// <summary>The per-day probes touch a few heap blocks a day for each of the two statements, and the whole-window kind statements touch one for each hourly row (several times the probes' count on the seed). The bar sits between the two.</summary>
+    private const long HeapBlockBar = 5000;
 
     private static async Task<(long Heap, long? PartialScans)> CountersAsync(NpgsqlDataSource dataSource, CancellationToken ct)
     {
