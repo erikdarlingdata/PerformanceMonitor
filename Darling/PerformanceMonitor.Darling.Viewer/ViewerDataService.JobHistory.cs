@@ -448,8 +448,10 @@ SELECT
     /// [$1, $2) and raw <c>job_history</c> for every collection before $1 or from $2 on. The caller picks $1 and $2 so that every bucket in the
     /// range is whole in raw's retention and in the rollup: $1 is the first bucket after the day of raw's oldest row (and no earlier than the
     /// rollup's first), $2 the end of the rollup's last bucket. The two raw reads are plain ranges on <c>collection_time</c>, which exclude
-    /// every chunk inside [$1, $2), and each reads the one edge day, or the one open day, not the whole store. Joined to <c>servers</c>
-    /// as the read it replaces is.</summary>
+    /// every chunk inside [$1, $2), and each reads the one edge day, or the one open day, not the whole store. The open side (#10112) takes
+    /// each server's oldest run by an ordered one-row read on <c>(server_id, run_datetime)</c>, not a grouped minimum over every row from
+    /// $2 on: the grouped read costs the width of the window the rollup lags behind. A server whose rows from $2 on all have no run gives
+    /// no run, as the minimum did. Joined to <c>servers</c> as the read it replaces is.</summary>
     public const string JobHistoryOldestRunsFleetRollupSql = @"
 SELECT s.server_id, m.oldest_run
 FROM servers AS s
@@ -462,7 +464,12 @@ JOIN
         UNION ALL
         SELECT server_id, min(run_datetime) FROM job_history WHERE collection_time < $1 GROUP BY server_id
         UNION ALL
-        SELECT server_id, min(run_datetime) FROM job_history WHERE collection_time >= $2 GROUP BY server_id
+        SELECT sv.server_id, r.run_datetime
+        FROM servers AS sv
+        CROSS JOIN LATERAL
+        (
+            SELECT run_datetime FROM job_history WHERE server_id = sv.server_id AND collection_time >= $2 ORDER BY run_datetime ASC LIMIT 1
+        ) AS r
     ) AS u
     GROUP BY u.server_id
 ) AS m ON m.server_id = s.server_id";
