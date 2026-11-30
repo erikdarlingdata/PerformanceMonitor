@@ -69,7 +69,7 @@ sudo /opt/darling-new/upgrade-darling.sh --source PerformanceMonitorDarling-linu
 - `--check` stops after the pre-flight, so it does not make the checks that need the service stopped and started. Only the real run checks that no process is left running from `/opt/darling` after the stop. Only it runs the health check. Only it ends with "The config, the secret files and the keys in /etc/darling are as they were." The `--check` output ends with "Nothing was changed, and the service was not stopped." and has no such line.
 - An upgrade to the version that is already installed says so and goes on.
 - Each run that gets past the pre-flight leaves `/opt/darling/upgrade-run.json`, the record that `upgrade-darling.ps1` writes on Windows ([#9432](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9432)). The service reads it at its start and every 5 minutes and stores it in `collect.upgrade_runs`: `in_progress` when the new build starts, then `succeeded`, or `failed` with the first error. The row stays `in_progress` until the first 5-minute store pass after the run ends. `--check` writes none. `--rollback` writes a record of its own run ([#9821](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9821)), with its own run id, into the folder of the build it puts back. That build stores it as one more row, `in_progress` and then `succeeded` or `failed`. In that row `target_build` is the build that is back and `rollback_folder` is `/opt/darling.failed`, the folder that holds the build the rollback replaced, so the newest row names the build that runs. The record also names the run that the rollback steps back from ([#9940](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9940)): `stepped_back_run_id`, with `stepped_back_state`, `stepped_back_ended_utc` and `stepped_back_exit_code` as that run's own `upgrade-run.json` last had them. That file moves to `/opt/darling.failed` with its build, where no service reads it, so the build that is put back closes that run's row when the row is still `in_progress`. The row becomes `succeeded` or `failed` with the end time and exit code from the file. When the file names the run and does not say how it ended, the row becomes `stepped_back` and its `ended_at` is the start of the rollback. A row that already has its end is not changed, and with no `upgrade-run.json` to read the record names no run. An upgrade does the same for the run it replaces ([#10057](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10057)). When `/opt/darling` holds a record, the upgrade's record names that run with the same four fields. So a rollback or an upgrade that a new upgrade follows within 5 minutes is closed too. A build that does not know the four fields ignores them, so that run's row stays `in_progress` and `get_service_starts` reads it as ended. A build older than 3.14.0 stores no upgrade runs and ignores the file. A record that cannot be written is a warning, and the rollback goes on. The service cannot remove a file from `/opt/darling`, which only root can write, so the record stays until the next upgrade replaces the folder. For a `failed` run, and for a run that started more than 7 days ago, the service logs one warning after each start that it could not remove the file, and the store keeps one row for the run.
-- `--rollback` goes back to `/opt/darling.previous` by hand. It runs from the extracted copy, as the next bullet says. It uses up the rollback copy, as the automatic rollback after a failed start does. The build that was in `/opt/darling.previous` is then in `/opt/darling`, `/opt/darling.previous` is gone, and the build it replaced is in `/opt/darling.failed`, where an earlier build of that name is removed first. A second `--rollback` stops with nothing to go back to, and going forward again is a new upgrade from a tarball. The store is not rolled back: read [Rolling back to an older build](admin.md#rolling-back-to-an-older-build) first.
+- `--rollback` goes back to `/opt/darling.previous` by hand. It runs from the extracted copy, as the next bullet says. It uses up the rollback copy, as the automatic rollback after a failed start does. The build that was in `/opt/darling.previous` is then in `/opt/darling`, `/opt/darling.previous` is gone, and the build it replaced is in `/opt/darling.failed`, where an earlier build of that name is removed first. A second `--rollback` stops with nothing to go back to, and going forward again is a new upgrade from a tarball. It works on a service that is already stopped. The store is not rolled back: read [Rolling back to an older build](admin.md#rolling-back-to-an-older-build) first. To roll back past V326, follow [Rolling back past V326](#rolling-back-past-v326).
 - `/opt/darling-new` is the folder that you extracted the new tarball into. The upgrade puts the new build in `/opt/darling` (from the tarball with `--source`, from the folder the script runs from without it) and leaves `/opt/darling-new` where it is. `--rollback` runs from that copy, `sudo /opt/darling-new/upgrade-darling.sh --rollback`, because the scripts refuse to run from `/opt/darling`. Remove the folder when you no longer want that rollback. Once it is gone, `--rollback` needs the tarball extracted to `/opt/darling-new` again. Use the same `tar -xzf` line as the Upgrade block, because the script needs `darling-script-lib.sh` beside it. It still needs `/opt/darling.previous`, the build it goes back to, so remove that folder only when you are sure you will not go back. The first line of the Upgrade block removes it and makes it again before the next extract, so an old copy never mixes with the new files.
 - A unit that you wrote by hand is kept. Each upgrade warns about it twice: the unit is not the tarball's, and it sets no `DARLING_STOPPED_MARKER`. The unit of [step 8](#step-8-write-the-unit-and-start-the-service) has no sandbox lines and no stopped marker. With it the service runs without the unit's sandbox (described above). The health check then sees only whether the process stays up, and not whether a startup failure stopped collection. `--replace-unit` switches to the tarball's unit, which has both, and keeps yours as `darling.service.previous`. When that upgrade fails, the rollback puts yours back. `--rollback` leaves the unit as it is. `--check` shows both warnings, so you see them before the run.
 
@@ -81,6 +81,38 @@ sudo /opt/darling-new/upgrade-darling.sh --source PerformanceMonitorDarling-linu
 [Service]
 ReadWritePaths=/your/folder
 ```
+
+### Rolling back past V326
+
+A build older than V326 needs two foreign keys that V326 drops ([#10025](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10025)). The V326 entry in [Rolling back to an older build](admin.md#rolling-back-to-an-older-build) says why. Put the keys back before `--rollback`, with the service stopped, in this order ([#10072](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10072)):
+
+1. Stop the service, and leave it stopped:
+
+   ```bash
+   sudo systemctl stop darling
+   ```
+
+2. Put the two keys back as `darling`, the role that owns the store tables. `postgres` connects without the `darling` password and takes that role with `SET ROLE`:
+
+   ```bash
+   sudo -u postgres psql -X -d darling
+   ```
+
+   ```sql
+   SET ROLE darling;
+   ALTER TABLE collect.query_text_dim_seen ADD CONSTRAINT query_text_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_text_dim (digest) ON DELETE CASCADE NOT VALID;
+   ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
+   ```
+
+   Leave psql with `\q`. A database or owner with another name takes that name in `-d` and `SET ROLE`.
+
+3. Roll back. `--rollback` starts the older build:
+
+   ```bash
+   sudo /opt/darling-new/upgrade-darling.sh --rollback
+   ```
+
+The keys are added `NOT VALID`, so `convalidated` is false for both in `pg_constraint`. That is expected. The next upgrade to V326 or later drops them again at its first start.
 
 ## Step 1: Prerequisites
 
