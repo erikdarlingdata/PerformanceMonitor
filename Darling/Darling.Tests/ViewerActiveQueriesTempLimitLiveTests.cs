@@ -195,7 +195,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         var bodySucceeded = false;
         try
         {
-            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var end = LiveClock.AnchoredEnd();
             using (var connection = await OpenAndResetAsync(cs!, ct))
             {
                 await SeedAsync(connection, end, ct);
@@ -248,7 +248,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         var bodySucceeded = false;
         try
         {
-            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var end = LiveClock.AnchoredEnd();
             using (var connection = await OpenAndResetAsync(cs!, ct))
             {
                 await SeedAsync(connection, end, ct);
@@ -281,7 +281,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         var bodySucceeded = false;
         try
         {
-            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var end = LiveClock.AnchoredEnd();
             using (var connection = await OpenAndResetAsync(cs!, ct))
             {
                 await SeedAsync(connection, end, ct);
@@ -334,7 +334,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         var bodySucceeded = false;
         try
         {
-            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var end = LiveClock.AnchoredEnd();
             using (var connection = await OpenAndResetAsync(cs!, ct))
             {
                 await SeedAsync(connection, end, ct);
