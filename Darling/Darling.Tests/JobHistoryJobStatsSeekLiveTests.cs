@@ -283,7 +283,7 @@ job_stats AS (
             /* The reader also cuts the rows exactly after the SQL, so a bound the SQL lost shows only through the cap: a small cap filled by
                the runs after the end leaves nothing once they are cut. */
             var capped = await DarlingJobHistoryReader.GetWithoutSummaryAsync(dataSource, sinceUtc, serverId, 3, 120, filter, ct);
-            Assert.Equal(serverId is null ? AllServerIds.Length * 3 : 3, capped.Count);
+            Assert.Equal(3, capped.Count);
             Assert.All(capped, r => Assert.True(r.RunDateTimeUtc <= until, $"{label}: capped job {r.JobId} ran at {r.RunDateTimeUtc:o}, after the end"));
 
             var boundedStats = await DarlingJobHistoryReader.GetJobStatsAsync(dataSource, sinceUtc, serverId, 5000, 120, rollup: false, filter, ct);
