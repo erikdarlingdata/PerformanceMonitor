@@ -24,8 +24,8 @@ namespace Darling.Tests;
 /// #10099: the purge's handling of a sighting whose last plain re-sighting is in the stamp table
 /// (<c>collect.query_tag_sighting_stamps</c>). A live key's row is restamped out of the expired slice, a key that went cold after its
 /// stamp moves with the stamp's time on its slim row and its sighting row is not rewritten, the rest of the slice moves as it did,
-/// the restamp runs a chunk at a time with each chunk committed, and the joins plan as one hash of the stamps over a bitmap scan of
-/// the slice. The pairs class (<see cref="QueryTagSightingsMovePairsLiveTests"/>) covers the settings that combine.
+/// the restamp runs a chunk at a time with each chunk committed, and the joins plan as one hash join with one scan of the stamps
+/// over a bitmap scan of the slice. The pairs class (<see cref="QueryTagSightingsMovePairsLiveTests"/>) covers the settings that combine.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
 public sealed class QueryTagSightingsRestampLiveTests
@@ -295,13 +295,15 @@ public sealed class QueryTagSightingsRestampLiveTests
 
     /// <summary>
     /// The plan of the two statements that join the sighting rows to the stamps, under the settings the purge runs them with, read
-    /// as node types (not timings): the stamps are scanned once and hashed, the slice is a bitmap heap scan, and there is no nested
-    /// loop, no merge join and no index scan on the sighting table. The stamp table is small and the sighting table large on a real
-    /// store, which makes the planner's own pick a nested loop over the stamps with one probe a stamp into every day of the sightings;
-    /// this pins the shape the settings give, so a purge that stops setting them fails here and not on a store of the field's size.
+    /// as node types (not timings): the stamps are scanned once and joined by a hash join, the slice is a bitmap heap scan, and there
+    /// is no nested loop, no merge join and no index scan on the sighting table. The stamp table is small and the sighting table large
+    /// on a real store, where the planner's own pick can be a nested loop over the stamps with one probe a stamp into every day of the
+    /// sightings, and the purge's settings are what hold the hash join there. The tables here are small enough that the planner picks
+    /// the hash join without them, so this test pins the shape and fails on a statement that reads the stamps more than once (a
+    /// per-row subquery), and the lab's plans at 10,000,000 sightings show the settings at work.
     /// </summary>
     [Fact]
-    public async Task TheJoinsOfThePurge_PlanAsOneHashOfTheStamps_OverABitmapScanOfTheSlice()
+    public async Task TheJoinsOfThePurge_PlanAsOneHashJoinWithOneScanOfTheStamps_OverABitmapScanOfTheSlice()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;

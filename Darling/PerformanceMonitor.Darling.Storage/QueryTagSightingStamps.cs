@@ -102,11 +102,12 @@ WHERE t.last_seen < EXCLUDED.last_seen - $9::interval
 
     /// <summary>
     /// The settings a purge statement that joins the sighting rows to the stamps runs under, on top of the scan setting of the
-    /// slice delete (<c>enable_indexscan = off</c>): no nested loop and no merge join, so the stamps are read once and hashed and the
-    /// slice's rows are probed against the hash, never the other way round (a nested loop outer over the stamps probes the
-    /// sightings identity index once a stamp, into a heap of every day), and a <c>work_mem</c> that holds the stamp hash and
-    /// keeps the slice's bitmap exact (a bitmap over the one-day slice of a lab store went lossy at the default 4 MB: 203,075
-    /// lossy heap blocks and 1,041,864 rows rechecked). <c>SET LOCAL</c>, so they end with the purge's transaction.
+    /// slice delete (<c>enable_indexscan = off</c>): no nested loop and no merge join, so the stamps are read once and joined to the
+    /// slice by a hash join, never a nested loop outer over the stamps that probes the sightings identity index once a stamp into a
+    /// heap of every day, and a <c>work_mem</c> that holds the hash (the stamps for a day, the rows of a chunk for a chunk, whichever
+    /// the planner finds smaller) and keeps the slice's bitmap exact (a bitmap over the one-day slice of a lab store went lossy at
+    /// the default 4 MB: 203,075 lossy heap blocks and 1,041,864 rows rechecked). <c>SET LOCAL</c>, so they end with the purge's
+    /// transaction.
     /// </summary>
     public const string SliceJoinSettingsSql = "SET LOCAL enable_nestloop = off; SET LOCAL enable_mergejoin = off; SET LOCAL work_mem = '128MB'";
 
@@ -116,7 +117,7 @@ WHERE t.last_seen < EXCLUDED.last_seen - $9::interval
     /// its row again. <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the chunk's start and end. A sighting whose stamp is under the
     /// cutoff is not rewritten: it expires, and the move gives its slim row the later of the two times
     /// (<see cref="QueryTagSlimSightings.MoveSliceSql"/>). The join is on the seven-part identity alone and the stamp side is read
-    /// once: with <see cref="SliceJoinSettingsSql"/> it plans as a hash of the live stamps probed by the chunk's bitmap heap scan.
+    /// once: with <see cref="SliceJoinSettingsSql"/> it plans as a hash join of the live stamps and the chunk's bitmap heap scan.
     /// A key is rewritten once in the retention period, where a sighting row moved every <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>.
     /// </summary>
     public const string RestampLiveSql = """
