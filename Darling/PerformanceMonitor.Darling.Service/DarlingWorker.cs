@@ -492,6 +492,17 @@ public sealed partial class DarlingWorker : BackgroundService
                 logger,
                 ct) ? 1 : 0),
 
+        /* collect.export_straggler_count, the SECURITY DEFINER count the export's straggler guard reads before a window: the export's login sees
+           NULL state, backend_xid and xact_start for the collectors' sessions, so its own pg_stat_activity count is always 0. Runs as the store
+           owner, the role the collectors write as. EXECUTE is revoked from PUBLIC and granted to no Darling role; the export's deployment grants
+           it to its login. Healed hourly like the reader above. Ungated: plain SQL over pg_stat_activity. */
+        new("export straggler count", StoreObjectConvergenceStage.Ungated, StoreObjectChangeSignal.InPlace,
+            async (connection, logger, ct) => await ExportStragglerCountFunction.CreateAsync(
+                connection,
+                PgSchemaGenerator.CollectSchema,
+                logger,
+                ct) ? 1 : 0),
+
         /* #3573 and the composer's covering indexes: CREATE INDEX IF NOT EXISTS (a catalog check) and the
            per-table autovacuum overrides, plus the catalog-FILTERED hypertable insert-tuning sweep, which
            finds nothing once every hypertable carries the reloption. Wrapped whole rather than per-statement
