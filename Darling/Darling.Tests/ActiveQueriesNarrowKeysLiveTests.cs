@@ -25,7 +25,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #10128: the MCP and web Active Queries read takes its page by narrow keys, so the page sort holds no query text. A top-N sort over the page's wide rows keeps up to
 /// twice the page's rows before it prunes, and when a heap scan or bitmap heap scan feeds it out of order and that outgrows <c>work_mem</c>, it writes the whole window
-/// to temp. The read now sorts the four sort columns, the head-blocker flag and <c>collection_id</c> for the page, then reads the page's columns for those rows alone.
+/// to temp. The read now sorts the four sort columns and <c>collection_id</c> for the page (<c>page AS MATERIALIZED</c>), then reads the page's columns in one scan of the window: the window's bounds, the population,
+/// <c>collection_time</c> at or after the page's oldest capture and <c>collection_id = ANY</c> of the page's ids. No join to the page and no per-row lookup, so over compressed chunks nothing decompresses a batch
+/// per row, and the one sort over wide rows holds exactly the page's rows. The plan-shape test reads <c>EXPLAIN (ANALYZE, VERBOSE)</c> of the new statement under the default and the unordered feed: every Sort that outputs
+/// the query text takes in at most the rows the statement returns, and no Nested Loop has a scan of the table on its inner side.
 /// <para>The settings the tests depend on, each pair covered here. Planner: <c>enable_indexscan</c> and <c>enable_bitmapscan</c> on (the default feed) and both off (an unordered
 /// feed that reaches the page sort in heap order). <c>max_parallel_workers_per_gather</c> is 0 in every session so no Gather Merge moves the sort. <c>work_mem</c>: 64MB (nothing
 /// spills) and 160kB (the current statement's page sort of 200 rows of about 1.45 KB does not fit). <c>temp_file_limit</c>: unset and 256kB. The page cap: 25 for the oracle and 200
@@ -367,7 +370,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
     private static async Task<JsonElement> PlanAsync(Session session, string sql, Setting setting, int cap, bool analyze, CancellationToken ct)
     {
         await using var connection = await session.OpenAsync(ConnectionString!, ct);
-        var options = analyze ? "ANALYZE, BUFFERS, FORMAT JSON" : "VERBOSE, FORMAT JSON";
+        var options = analyze ? "ANALYZE, VERBOSE, BUFFERS, FORMAT JSON" : "VERBOSE, FORMAT JSON";
         await using var command = new NpgsqlCommand($"EXPLAIN ({options}) " + QueryTagReadJoin.Apply(sql, ServerId, setting.Tags), connection);
         AddParameters(command, setting, cap);
         var json = (string)(await command.ExecuteScalarAsync(ct))!;
@@ -561,10 +564,56 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         }
     }
 
-    /* The page's sort holds no wide column and its key fetch uses the table's index: no Sort node outputs the query text or a plan, whatever feeds it, and under the default
-       feed the lookup of the page's columns is an index scan of idx_query_snapshots_time below the inner side of a nested loop. */
+    /// <summary>A node that reads the table: a scan of <c>query_snapshots</c> or of one of its chunks (compressed or not).</summary>
+    private static bool ScansTheTable(JsonElement node) =>
+        node.TryGetProperty("Relation Name", out var relation)
+        && relation.GetString() is { } name
+        && (name == "query_snapshots" || name.StartsWith("_hyper_", StringComparison.Ordinal) || name.StartsWith("compress_hyper_", StringComparison.Ordinal));
+
+    /// <summary>The rows a Sort takes in: its child's actual rows across its loops.</summary>
+    private static double SortInputRows(JsonElement sort)
+    {
+        var child = sort.GetProperty("Plans").EnumerateArray().First();
+        return child.GetProperty("Actual Rows").GetDouble() * child.GetProperty("Actual Loops").GetDouble();
+    }
+
+    private static bool OutputsQueryText(JsonElement sort) =>
+        string.Join(", ", sort.GetProperty("Output").EnumerateArray().Select(o => o.GetString())).Contains("query_text", StringComparison.Ordinal);
+
+    /// <summary>What the plan shape forbids in <paramref name="plan"/>, as one line per breach: a Sort that outputs the query text over more rows than the statement returns, and a Nested Loop whose inner side scans the table.</summary>
+    private static List<string> ShapeBreaches(JsonElement plan)
+    {
+        var returned = plan.GetProperty("Actual Rows").GetDouble() * plan.GetProperty("Actual Loops").GetDouble();
+        var breaches = new List<string>();
+        foreach (var node in Nodes(plan))
+        {
+            var type = node.GetProperty("Node Type").GetString()!;
+            if (type.EndsWith("Sort", StringComparison.Ordinal))
+            {
+                if (OutputsQueryText(node) && SortInputRows(node) > returned)
+                {
+                    breaches.Add($"a {type} outputs query_text over {SortInputRows(node)} rows, the statement returns {returned}");
+                }
+            }
+            else if (type == "Nested Loop")
+            {
+                foreach (var inner in node.GetProperty("Plans").EnumerateArray().Where(p => p.TryGetProperty("Parent Relationship", out var rel) && rel.GetString() == "Inner"))
+                {
+                    foreach (var scan in Nodes(inner).Where(ScansTheTable))
+                    {
+                        breaches.Add($"a Nested Loop probes the table on its inner side ({scan.GetProperty("Node Type").GetString()} of {scan.GetProperty("Relation Name").GetString()})");
+                    }
+                }
+            }
+        }
+
+        return breaches;
+    }
+
+    /* The page's rows are read in one scan, not one probe per row: whatever feeds it, every Sort that outputs the query text takes in at most the rows the statement returns, and no
+       Nested Loop has a scan of the table on its inner side (the per-row probe that decompresses one batch per row over compressed chunks). The blocker flags are subplans, not joins. */
     [Fact]
-    public async Task TheNewStatementsSortsHoldNoWideColumn_AndItsKeyFetchUsesTheIndex()
+    public async Task TheNewStatementsWideSortsHoldOnlyThePageRows_AndItNeverProbesTheTablePerRow()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
@@ -576,29 +625,16 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
             var wide = Settings(end, tagId).First(s => s.Label == Wide);
+            var sawWideSort = false;
             foreach (var session in new[] { Reference, Unordered })
             {
-                var plan = await PlanAsync(session, NewStatement, wide, Cap, analyze: false, ct);
-                var sorts = Nodes(plan).Where(n => n.GetProperty("Node Type").GetString()!.EndsWith("Sort", StringComparison.Ordinal)).ToList();
-                Assert.NotEmpty(sorts);
-                foreach (var sort in sorts)
-                {
-                    var output = string.Join(", ", sort.GetProperty("Output").EnumerateArray().Select(o => o.GetString()));
-                    foreach (var wideColumn in new[] { "query_text", "query_plan", "live_query_plan" })
-                    {
-                        Assert.False(output.Contains(wideColumn, StringComparison.Ordinal), $"{session.Name}: a {sort.GetProperty("Node Type").GetString()} outputs {wideColumn}: {output}");
-                    }
-                }
+                var plan = await PlanAsync(session, NewStatement, wide, Cap, analyze: true, ct);
+                var breaches = ShapeBreaches(plan);
+                Assert.True(breaches.Count == 0, $"{session.Name}: {string.Join("; ", breaches)}");
+                sawWideSort |= Nodes(plan).Any(n => n.GetProperty("Node Type").GetString()!.EndsWith("Sort", StringComparison.Ordinal) && OutputsQueryText(n));
             }
 
-            var defaultPlan = await PlanAsync(Reference, NewStatement, wide, Cap, analyze: false, ct);
-            Assert.Contains(Nodes(defaultPlan), n =>
-                n.GetProperty("Node Type").GetString() == "Nested Loop"
-                && n.GetProperty("Plans").EnumerateArray().Any(inner =>
-                    inner.TryGetProperty("Parent Relationship", out var parent) && parent.GetString() == "Inner"
-                    && Nodes(inner).Any(m =>
-                        m.GetProperty("Node Type").GetString() == "Index Scan"
-                        && m.TryGetProperty("Index Name", out var index) && index.GetString() == "idx_query_snapshots_time")));
+            Assert.True(sawWideSort, "the statement's own sort of the page's rows must be in a plan, or the row bound proves nothing");
             bodySucceeded = true;
         }
         finally

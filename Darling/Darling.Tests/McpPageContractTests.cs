@@ -150,12 +150,6 @@ public sealed class McpPageContractTests
     /// elsewhere WOULD be a defect.</summary>
     private static readonly Regex LiteralLimit = new(@"\bLIMIT\s+\d+\b", RegexOptions.Compiled);
 
-    /// <summary>The one-row key fetch that closes a lateral join (<c>LIMIT 1) AS x ON TRUE</c>): it reads the wide
-    /// columns of exactly the row a page key names and keeps the planner from pulling the lookup up into a join over
-    /// the window. It bounds a lookup, not the page, so it is stripped by its exact closing shape rather than by
-    /// number.</summary>
-    private static readonly Regex LateralKeyFetchLimit = new(@"\bLIMIT 1\s*\)\s*AS x ON TRUE", RegexOptions.Compiled);
-
     private static readonly Regex ParameterLimit = new(@"\bLIMIT \$\d+\s*$", RegexOptions.Compiled);
 
     /// <summary>The page-contract keys a tool body emits: its count, its bounds, its ordering, and (#5711) the
@@ -205,7 +199,7 @@ public sealed class McpPageContractTests
     {
         foreach (var (name, sql) in PagedReads)
         {
-            var body = LateralKeyFetchLimit.Replace(sql.Replace("LIMIT 1), 0)", string.Empty, StringComparison.Ordinal), string.Empty);
+            var body = sql.Replace("LIMIT 1), 0)", string.Empty, StringComparison.Ordinal);
             Assert.False(LiteralLimit.IsMatch(body),
                 $"{name} caps with a literal the caller cannot see: {LiteralLimit.Match(body).Value}");
             Assert.True(ParameterLimit.IsMatch(sql.TrimEnd()),
@@ -398,11 +392,6 @@ public sealed class McpPageContractTests
         Assert.Matches(LiteralLimit, "        ORDER BY event_time DESC\n        LIMIT 200\n");
         Assert.DoesNotMatch(LiteralLimit, "        ORDER BY event_time DESC\n        LIMIT $4\n");
         Assert.Matches(ParameterLimit, "        LIMIT $4");
-
-        /* Only the lateral key fetch's closing shape is exempt: a one-row limit that ends a page, or any other number closing a lateral, still trips the literal match. */
-        Assert.Matches(LateralKeyFetchLimit, "                AND   r.collection_id = k.collection_id\n                LIMIT 1\n            ) AS x ON TRUE\n");
-        Assert.DoesNotMatch(LateralKeyFetchLimit, "        ORDER BY event_time DESC\n        LIMIT 1\n");
-        Assert.DoesNotMatch(LateralKeyFetchLimit, "        ORDER BY event_time DESC\n        LIMIT 200\n            ) AS x ON TRUE\n");
 
         var keys = KeysOf("deadlocks_returned = page.Count,\n truncated,\n oldest_returned_deadlock_time = x,\n newest_returned_deadlock_time = y,\n order = \"deadlock_time_desc\",");
         Assert.Equal(

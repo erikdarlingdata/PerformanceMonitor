@@ -173,9 +173,11 @@ public sealed partial class ViewerDataService
     /// <para>The pre-cap count is its own aggregate over the same population (<c>matched_count</c>, built from <see cref="QuerySnapshotPopulation"/> as the page is), and the page is a plain top-N
     /// <c>ORDER BY ... LIMIT</c> over narrow keys only: the four sort columns and <c>collection_id</c>, the id the collector stamps on every row. No node holds the window's wide rows: the aggregate keeps one counter,
     /// and the top-N sort keeps at most the newest <see cref="MaxLatestQuerySnapshotRows"/> keys, however the scan feeds it and however wide the query text is. A window aggregate over the grid's columns would hold every matched row, query text
-    /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The grid's columns are then read for the page's rows alone, one lookup per key through
-    /// <c>(server_id, collection_time)</c>, as a nested loop with the page as its outer side (<c>LIMIT 1</c> keeps the lookup from being pulled up into a join the planner could hash), so the rows leave in the page's order and no sort ever holds a wide row.
-    /// The count rides on each row as a scalar subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
+    /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The grid's columns are then read for the page's rows in one more scan of the same window:
+    /// the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound, so the scan keeps the window's chunk exclusion and its index range on
+    /// <c>collection_time</c> and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a batch, and the planner prices each at the same
+    /// cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows (and the boundary capture's) and not on every row of the span. The scan's sort holds exactly the page's rows,
+    /// ordered as the page is, with no <c>LIMIT</c>. The count rides on each row as a scalar subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
         WITH heads AS (
@@ -190,26 +192,20 @@ public sealed partial class ViewerDataService
         matched_count AS (
             SELECT COUNT(*) AS total_count
             {QuerySnapshotPopulation}
-        )
-        SELECT
-            w.*,
-            (SELECT total_count FROM matched_count) AS total_count
-        FROM (
-            SELECT collection_time, cpu_time_ms, session_id, request_id, collection_id
+        ),
+        page AS MATERIALIZED (
+            SELECT collection_time, collection_id
             {QuerySnapshotPopulation}
             ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
             LIMIT {MaxLatestQuerySnapshotRows}
-        ) AS page
-        CROSS JOIN LATERAL (
-            SELECT
-        {QuerySnapshotColumns}
-            FROM query_snapshots
-            WHERE server_id = $1
-            AND   collection_time = page.collection_time
-            AND   collection_id = page.collection_id
-            LIMIT 1
-        ) AS w
-        ORDER BY page.collection_time DESC, page.cpu_time_ms DESC, page.session_id, page.request_id
+        )
+        SELECT
+        {QuerySnapshotColumns},
+            (SELECT total_count FROM matched_count) AS total_count
+        {QuerySnapshotPopulation}
+        AND   collection_time >= (SELECT min(collection_time) FROM page)
+        AND   collection_id = ANY (ARRAY(SELECT collection_id FROM page))
+        ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
         """;
 
     /// <summary>
