@@ -251,8 +251,11 @@ public sealed class ViewerStoreHealthRefreshTests
 
             await tab.RefreshAsync(force: true);
 
-            /* The strip is back on the last refresh that worked. The table rows are gone, so the read time it gives is the index rows' alone. */
-            Assert.Equal(stamp.Replace(", tables and indexes read ", ", indexes read ", StringComparison.Ordinal), tab.LastRefreshedIndicator.Text);
+            /* #10091: the strip is not left saying "Refreshing". The table rows of the last good read stay, and it says so and when that read was. */
+            Assert.Single(tab.TablesDataGrid.Items);
+            Assert.Equal(
+                "Tables are from the last good read, taken " + ViewerTimeHelper.RefreshedStamp(reads.ReadAt, ViewerTimeHelper.CurrentDisplayMode) + ". The live read failed.",
+                tab.LastRefreshedIndicator.Text);
         });
     }
 
