@@ -163,6 +163,13 @@ public static class DarlingJobHistoryReader
     /// <summary>The job-history statement's text scoped to one server.</summary>
     public static readonly string ServerSql = BuildJobHistorySql(scopedToServer: true);
 
+    /// <summary>
+    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own. Raw chunks compress after 7 days and
+    /// the read's collection floor is a day before the window, so a window under 6 days touches uncompressed chunks only. A longer window
+    /// keeps one aggregate per server, because a probe per job decompresses a server's batches once per job.
+    /// </summary>
+    public static readonly TimeSpan PairProbesMaxWindow = TimeSpan.FromDays(6);
+
     /// <summary>How far back from the store's clock the narrow-first read looks (#8549).</summary>
     public static readonly TimeSpan NarrowReadSpan = TimeSpan.FromDays(2);
 
@@ -220,7 +227,8 @@ public static class DarlingJobHistoryReader
         NpgsqlDataSource dataSource, DateTime sinceUtc, int? serverId, int limit, int commandTimeoutSeconds,
         JobHistoryFilter? filter, bool rollup, CancellationToken cancellationToken)
     {
-        var sql = BuildJobHistorySql(serverId.HasValue, filter, narrowFirst: UsesNarrowFirstRead(sinceUtc, filter), rollup: rollup);
+        var sql = BuildJobHistorySql(serverId.HasValue, filter, narrowFirst: UsesNarrowFirstRead(sinceUtc, filter), rollup: rollup,
+            pairProbes: DateTime.UtcNow - sinceUtc < PairProbesMaxWindow);
         var clocks = await DarlingServerClocksReader.GetAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
 
         var rows = new List<DarlingJobHistoryRow>();
@@ -547,7 +555,7 @@ ORDER BY jh.category_name";
     /// server's newest runs are the page already, so the one-server read carries every column and has no lookup.
     /// </para>
     /// </summary>
-    public static string BuildJobHistorySql(bool scopedToServer, JobHistoryFilter? filter = null, bool narrowFirst = false, bool rollup = false, bool jobStatsOnly = false)
+    public static string BuildJobHistorySql(bool scopedToServer, JobHistoryFilter? filter = null, bool narrowFirst = false, bool rollup = false, bool jobStatsOnly = false, bool pairProbes = true)
     {
         var serverFilter = scopedToServer ? "AND   jh.server_id = $2" : string.Empty;
         var floorParam = scopedToServer ? "$3" : "$2";
@@ -664,10 +672,16 @@ ORDER BY jh.category_name";
 {baseCutSql}
 ),";
 
-        /* #9110: with the summary, job_stats reads whole days from it and only the rest from job_history. */
+        /* #9110: with the summary, job_stats reads whole days from it and only the rest from job_history.
+           #10112: the average is read only for a job the page can flag. The flag needs it for a step-0 row over 60 seconds and nowhere else
+           (the statement returns the last success and the flag, never the average), so a job with no such row on the page takes its newest
+           success alone (LIMIT 1 on the same index) and not every success of the window. On recent chunks whose visibility map is not set
+           each success read is a heap fetch, and the busiest jobs are the short ones. A job with no success in the window has no row, as
+           before (HAVING). The job_stats-only read keeps every average, so the tests can compare it with the summary's. */
         var jobStatsSql = rollup
             ? BuildRollupJobStatsSql(floorParam, statsUntilSql, filter?.StatsUntilParam(firstFilterParam))
-            : $@"job_stats AS (
+            : !pairProbes
+            ? $@"job_stats AS (
     SELECT
         so.server_id,
         js.job_id,
@@ -688,6 +702,37 @@ ORDER BY jh.category_name";
         AND   jh.collection_time >= {floorParam}
         AND   jh.run_datetime > $1 + make_interval(mins => so.offset_minutes){statsUntilSql}
         GROUP BY jh.job_id
+    ) AS js
+)"
+            : $@"job_stats AS (
+    SELECT
+        b.server_id,
+        b.job_id,
+        js.avg_success_duration,
+        js.last_success_run_local
+    FROM (
+        SELECT server_id, job_id, {(jobStatsOnly ? "true" : "bool_or(step_id = 0 AND run_duration_seconds > 60)")} AS can_flag
+        FROM base
+        GROUP BY server_id, job_id
+    ) AS b
+    JOIN server_offsets AS so ON so.server_id = b.server_id
+    CROSS JOIN LATERAL (
+        SELECT
+            AVG(w.run_duration_seconds) FILTER (WHERE b.can_flag) AS avg_success_duration,
+            MAX(w.run_datetime) AS last_success_run_local
+        FROM (
+            SELECT jh.run_datetime, jh.run_duration_seconds
+            FROM job_history AS jh
+            WHERE jh.server_id = b.server_id
+            AND   jh.job_id = b.job_id
+            AND   jh.step_id = 0
+            AND   jh.run_status = 1
+            AND   jh.collection_time >= {floorParam}
+            AND   jh.run_datetime > $1 + make_interval(mins => so.offset_minutes){statsUntilSql}
+            ORDER BY jh.run_datetime DESC
+            LIMIT CASE WHEN b.can_flag THEN NULL ELSE 1 END
+        ) AS w
+        HAVING count(*) > 0
     ) AS js
 )";
 

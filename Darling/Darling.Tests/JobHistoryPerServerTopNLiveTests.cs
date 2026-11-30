@@ -441,7 +441,7 @@ public sealed class JobHistoryPerServerTopNLiveTests
                either bare or wrapped in an offset expression like
                "((jh.run_datetime - make_interval(...)))", so match either shape with a regex instead of a
                literal substring. */
-            var sortKeyOnRunDatetime = new Regex(@"Sort Key:.*jh\.run_datetime", RegexOptions.Singleline);
+            var sortKeyOnRunDatetime = new Regex(@"Sort Key:[^\n]*jh\.run_datetime");
             Assert.False(sortKeyOnRunDatetime.IsMatch(newPlan),
                 $"expected no Sort node driving the per-server top-N:\n{newPlan}");
 

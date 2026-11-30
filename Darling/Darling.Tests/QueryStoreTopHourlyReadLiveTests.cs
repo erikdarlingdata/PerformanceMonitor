@@ -32,8 +32,8 @@ namespace Darling.Tests;
 public sealed class QueryStoreTopHourlyReadLiveTests
 {
     private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the hourly summary read's live pins (each mints its own scratch database).";
-    private static readonly DateTime FirstHour = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
-    private static readonly DateTime LastHour = new(2026, 1, 14, 11, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime FirstHour = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
+    internal static readonly DateTime LastHour = new(2026, 1, 14, 11, 0, 0, DateTimeKind.Unspecified);
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -123,7 +123,7 @@ public sealed class QueryStoreTopHourlyReadLiveTests
 
     /// <summary>The hourly summary and the ledger for every hour of the seed, as the builder leaves them: one row per (hour, key) from the wide
     /// rows with the read's expressions, every pair's <c>built_seq</c> and <c>top_built_seq</c> level with its <c>late_seq</c>, and an hours row.</summary>
-    private const string BuildHoursSql = @"
+    internal const string BuildHoursSql = @"
 INSERT INTO collect.query_store_top_hourly
 (hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name, wide_rows,
  execution_count_sum, avg_duration_us_wsum, avg_cpu_time_us_wsum, avg_logical_io_reads_wsum, avg_logical_io_writes_wsum,

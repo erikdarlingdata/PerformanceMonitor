@@ -186,6 +186,57 @@ job_stats AS (
         Assert.Equal(oldBoundedRows, newBoundedRows);
     }
 
+    /// <summary>
+    /// #10112: the statement reads a job's average only when a run on the page can be flagged, and its last success from one probe of the newest
+    /// success. A one-server read, with and without an end instant, still returns the pre-#6798 statement's rows digit for digit, over the same
+    /// store: the flagged failure, the job flagged by none, the step row over a minute, and the three server offsets.
+    /// </summary>
+    [Fact]
+    public async Task TheOneServerRead_EqualsThePreFixStatement()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #6798 job-history live tests (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PrepareAsync(connection, scratch.ConnectionString, ct);
+
+        var now = AnchoredNow();
+        var sinceUtc = now.AddHours(-24);
+        await SeedAsync(connection, now, ct);
+
+        var flagged = new List<string>();
+        foreach (var serverId in AllServerIds)
+        {
+            foreach (var limit in new[] { 100, 5000 })
+            {
+                var shipped = DarlingJobHistoryReader.BuildJobHistorySql(scopedToServer: true);
+                var newRows = await ReadRawAsync(connection, shipped, sinceUtc, limit, null, ct, serverId);
+                var oldRows = await ReadRawAsync(connection, WithOldJobStats(shipped, floorParam: "$3"), sinceUtc, limit, null, ct, serverId);
+                Assert.True(newRows.Count > 0, "the one-server read returned no rows");
+                Assert.Equal(oldRows, newRows);
+                flagged.AddRange(newRows.Where(r => r.Contains("|long=True", StringComparison.Ordinal)));
+            }
+
+            var filter = new JobHistoryFilter { UntilUtc = now.AddHours(-6) };
+            var shippedBounded = DarlingJobHistoryReader.BuildJobHistorySql(scopedToServer: true, filter);
+            var oldBounded = WithOldJobStats(shippedBounded, filter.StatsClause(5), "$3");
+            var newBoundedRows = await ReadRawAsync(connection, shippedBounded, sinceUtc, 5000, filter, ct, serverId);
+            var oldBoundedRows = await ReadRawAsync(connection, oldBounded, sinceUtc, 5000, filter, ct, serverId);
+            Assert.True(newBoundedRows.Count > 0, "the bounded one-server read returned no rows");
+            Assert.Equal(oldBoundedRows, newBoundedRows);
+        }
+
+        /* The read flags the long run of job_1 and the failure of job_7, and no run of job_6 or job_9. */
+        Assert.Contains(flagged, r => r.Contains("|job_1|", StringComparison.Ordinal));
+        Assert.Contains(flagged, r => r.Contains("|job_7|", StringComparison.Ordinal));
+        Assert.DoesNotContain(flagged, r => r.Contains("|job_6|", StringComparison.Ordinal) || r.Contains("|job_9|", StringComparison.Ordinal));
+    }
+
     private static bool SeeksTheIndexOnTheJob(string plan)
     {
         var lines = plan.Split('\n');
@@ -212,13 +263,13 @@ job_stats AS (
     /// are cut to LF first: <c>.gitattributes</c> checks the reader out CRLF on Windows, so the shipped literal carries CRLF there
     /// and LF here, and a search for an LF anchor in CRLF text finds nothing (the round 1 CI failure).
     /// </summary>
-    private static string WithOldJobStats(string shipped, string statsUntilSql = "")
+    private static string WithOldJobStats(string shipped, string statsUntilSql = "", string floorParam = "$2")
     {
         shipped = ToLf(shipped);
         var start = shipped.IndexOf("job_stats AS (", StringComparison.Ordinal);
         var end = start < 0 ? -1 : shipped.IndexOf("\nSELECT\n    base.server_id", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start, "the shipped statement no longer has the job_stats CTE this test swaps");
-        var old = ToLf(OldJobStatsCte).TrimEnd();
+        var old = ToLf(OldJobStatsCte).TrimEnd().Replace("jh.collection_time >= $2", "jh.collection_time >= " + floorParam, StringComparison.Ordinal);
         const string WindowLine = "AND   jh.run_datetime >= $1 + make_interval(mins => so.offset_minutes)\n";
         Assert.Contains(WindowLine, old, StringComparison.Ordinal);
         old = old.Replace(WindowLine, WindowLine[..^1] + statsUntilSql + "\n", StringComparison.Ordinal);
@@ -289,6 +340,22 @@ job_stats AS (
             }
 
             await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_4", 0, 1, 40, ++instance, now.AddHours(-30), offset);
+
+            /* #10112: the statement reads a job's average only when a run on the page can be flagged (a job outcome over 60 seconds). job_6
+               runs over a minute every time and its newest run is under twice its average (flagged by none). job_7 succeeds in 10 seconds and
+               its newest outcome is a 120-second failure (flagged: the flag does not look at the status). job_8's only run over a minute is a
+               step row, which is never flagged. job_9 has two long successes and its newest is under twice their average. */
+            for (var hours = 0; hours < 12; hours += 3)
+            {
+                var utc = now.AddHours(-hours).AddMinutes(-2);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_6", 0, 1, hours == 0 ? 130L : 100L, ++instance, utc, offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_7", 0, hours == 0 ? 0 : 1, hours == 0 ? 120L : 10L, ++instance, utc, offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_8", 0, 1, 20L, ++instance, utc, offset);
+            }
+
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_8", 1, 1, 300L, ++instance, now.AddMinutes(-1), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_9", 0, 1, 500L, ++instance, now.AddHours(-2), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_9", 0, 1, 900L, ++instance, now.AddMinutes(-4), offset);
         }
 
         await using var analyze = new NpgsqlCommand("ANALYZE job_history", connection);
@@ -323,10 +390,15 @@ job_stats AS (
 
     /// <summary>Every column of every row, in the statement's order, as one string per row.</summary>
     private static async Task<List<string>> ReadRawAsync(
-        NpgsqlConnection connection, string sql, DateTime sinceUtc, int limit, JobHistoryFilter? filter, CancellationToken ct)
+        NpgsqlConnection connection, string sql, DateTime sinceUtc, int limit, JobHistoryFilter? filter, CancellationToken ct, int? serverId = null)
     {
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DarlingMcpTestData.Naive(sinceUtc) });
+        if (serverId.HasValue)
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId.Value });
+        }
+
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(sinceUtc) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
         if (filter is not null)
