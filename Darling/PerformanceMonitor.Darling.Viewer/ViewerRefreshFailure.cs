@@ -53,19 +53,22 @@ internal static class ViewerRefreshFailure
     }
 
     /// <summary>The log line: tab, read, time, then each exception in the chain by type and message. A failure that is not the store's, the
-    /// driver's, a timeout or a cancellation ends with the Viewer method that threw it, so a client fault says where it came from.</summary>
+    /// driver's, a timeout or a cancellation ends with the Viewer method that threw it, so a client fault says where it came from, and its
+    /// messages are joined onto the one line (an argument exception's message carries a second line of its own).</summary>
     internal static string LogLine(string tab, string? read, long elapsedMs, Exception failure, bool retried = false)
     {
+        var clientFault = !IsStoreFailure(failure);
         var line = new StringBuilder();
         line.Append('[').Append(tab).Append("] refresh failed: ").Append(read ?? "no single read").Append(" ran ")
             .Append(elapsedMs).Append(" ms").Append(retried ? " (after one retry)" : "").Append(". ");
         var depth = 0;
         for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
         {
-            line.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(e.Message);
+            var message = clientFault ? string.Join(' ', e.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) : e.Message;
+            line.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(message);
         }
 
-        if (!IsStoreFailure(failure) && ThrowingMethod(failure) is { } thrower)
+        if (clientFault && ThrowingMethod(failure) is { } thrower)
         {
             line.Append(" at ").Append(thrower);
         }

@@ -252,7 +252,11 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.Equal("[alias] refresh failed: no single read ran 5 ms. InvalidOperationException: client fault at ViewerServerTab.RefreshActiveInnerTabUnderDispatcherContextAsync", clientLine);
         Assert.EndsWith(" at ViewerServerTab.RefreshActiveInnerTabUnderDispatcherContextAsync", wrappedLine, StringComparison.Ordinal);
         Assert.DoesNotContain('\n', clientLine);
+        Assert.DoesNotContain('\r', clientLine);
+        /* An argument exception's message has a second line of its own, which the client fault's line joins onto the one line. */
         Assert.DoesNotContain('\n', wrappedLine);
+        Assert.DoesNotContain('\r', wrappedLine);
+        Assert.Contains("Actual value was -1. at ", wrappedLine, StringComparison.Ordinal);
 
         Assert.Equal("[alias] refresh failed: no single read ran 5 ms. NpgsqlException: driver fault", ViewerRefreshFailure.LogLine("alias", null, 5, driver));
         Assert.Equal("[alias] refresh failed: no single read ran 5 ms. InvalidOperationException: wrapper <- IOException: transport fault", ViewerRefreshFailure.LogLine("alias", null, 5, transport));
