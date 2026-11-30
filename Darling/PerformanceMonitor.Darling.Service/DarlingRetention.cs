@@ -2924,9 +2924,10 @@ WHERE NOT EXISTS
             backlog = reader.GetBoolean(2);
         }
 
+        var stampBound = await ReadRestampBoundAsync(connection, cancellationToken);
         await RestampLiveSightingsAsync(connection, cutoff, start, end, cancellationToken);
 
-        var rows = await MoveSightingsSliceAsync(connection, cutoff, start, end, cancellationToken);
+        var rows = await MoveSightingsSliceAsync(connection, cutoff, start, end, stampBound, cancellationToken);
 
         /* The slice moved every row below its end whose last_seen is under the cutoff, and no row at or past the cutoff. A one-day
            slice, or a backlog slice with fewer rows left than the cap, ends a day after its start, which can lie past the cutoff:
@@ -2956,36 +2957,49 @@ WHERE NOT EXISTS
     /// settings, so its slim insert reads the stamps once, hashed. A key whose last plain re-sighting came after its sighting row was
     /// written leaves with that later time. The transaction first takes <see cref="QueryTagSightingStamps.MoveLockSql"/>, which
     /// waits for the stamp transactions of the sighting writer in flight and keeps the writer from stamping until the move commits,
-    /// and then restamps the whole slice once (<see cref="QueryTagSightingStamps.RestampLiveSql"/>): a key a flush stamped after the
-    /// chunk that covered its row is lifted out of the slice here and so is not deleted. Every stamp there will be for a row of the
-    /// slice is committed when the restamp reads, and none is written for a row the delete removes. Returns the rows moved.
+    /// and then restamps the stamps written since the chunked restamp began (<see cref="QueryTagSightingStamps.RestampSinceSql"/>,
+    /// <paramref name="stampBound"/> from <see cref="ReadRestampBoundAsync"/>): a key a flush stamped after the chunk that covered its
+    /// row is lifted out of the slice here and so is not deleted. Every stamp there will be for a row of the slice is committed when
+    /// the restamp reads, and none is written for a row the delete removes. Returns the rows moved.
     /// </summary>
     internal static async Task<int> MoveSightingsSliceAsync(
         NpgsqlConnection connection,
         DateTime cutoff,
         DateTime start,
         DateTime end,
+        DateTime stampBound,
         CancellationToken cancellationToken) =>
         await WithSliceDeleteScanSettingAsync(
             connection,
             async (transaction, token) =>
             {
-                using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
-                {
-                    await joinSettings.ExecuteNonQueryAsync(token);
-                }
-
                 using (var moveLock = new NpgsqlCommand(QueryTagSightingStamps.MoveLockSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
                 {
                     await moveLock.ExecuteNonQueryAsync(token);
                 }
 
-                using (var lift = new NpgsqlCommand(QueryTagSightingStamps.RestampLiveSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                using (var sinceSettings = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    await sinceSettings.ExecuteNonQueryAsync(token);
+                }
+
+                using (var lift = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
                 {
                     lift.Parameters.AddWithValue(cutoff);
                     lift.Parameters.AddWithValue(start);
                     lift.Parameters.AddWithValue(end);
+                    lift.Parameters.AddWithValue(stampBound);
                     await lift.ExecuteNonQueryAsync(token);
+                }
+
+                using (var sinceSettingsEnd = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsEndSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    await sinceSettingsEnd.ExecuteNonQueryAsync(token);
+                }
+
+                using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    await joinSettings.ExecuteNonQueryAsync(token);
                 }
 
                 using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
@@ -2995,6 +3009,20 @@ WHERE NOT EXISTS
                 return await move.ExecuteNonQueryAsync(token);
             },
             cancellationToken);
+
+    /// <summary>
+    /// #10099: the store's clock less the sighting writer's backdate and the longest stamp transaction
+    /// (<see cref="QueryTagSightingStamps.RestampBoundSql"/>), read before the chunked restamp of a slice starts. The move's restamp reads
+    /// only the stamps at or past it: a stamp that commits after this moment is at or past it, and every stamp below it committed before
+    /// the chunked restamp began and was read there.
+    /// </summary>
+    internal static async Task<DateTime> ReadRestampBoundAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var read = new NpgsqlCommand(QueryTagSightingStamps.RestampBoundSql, connection) { CommandTimeout = DeleteTimeoutSeconds };
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingBackdate });
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = TimeSpan.FromSeconds(QueryTagSightingStamps.StampTransactionSeconds) });
+        return (DateTime)(await read.ExecuteScalarAsync(cancellationToken))!;
+    }
 
     /// <summary>
     /// #10099: lifts the rows of the live keys out of a purge slice before the move reads it: a sighting in <c>[start, end)</c> whose

@@ -104,12 +104,13 @@ public sealed class QueryTagSightingsRestampLiveTests
         await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
         var coldSeen = (await ReadAsync(store, Wide, ct)).Single(r => r.Key == "0xJ").LastSeen;
 
+        var bound = await DarlingRetention.ReadRestampBoundAsync(store, ct);
         Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
         await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK")], null, ct);
         var stamped = Assert.Single(await ReadAsync(store, Stamps, ct));
         Assert.Equal("0xK", stamped.Key);
 
-        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, ct));
+        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, bound, ct));
 
         Assert.Equal(["0xK"], (await ReadAsync(store, Wide, ct)).Select(r => r.Key).ToArray());
         var slim = Assert.Single(await ReadAsync(store, Slim, ct));
@@ -160,7 +161,7 @@ public sealed class QueryTagSightingsRestampLiveTests
             await transaction.CommitAsync(ct);
         }
 
-        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, ct));
+        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, await DarlingRetention.ReadRestampBoundAsync(store, ct), ct));
         Assert.Empty(await ReadAsync(store, Wide, ct));
         Assert.Empty(await ReadAsync(store, Stamps, ct));
         var slim = (await ReadAsync(store, Slim, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
@@ -173,6 +174,46 @@ public sealed class QueryTagSightingsRestampLiveTests
         Assert.Equal("0xK", again.Key);
         Assert.True(again.LastSeen > cutoff);
         Assert.Empty(await ReadAsync(store, Stamps, ct));
+    }
+
+    /// <summary>
+    /// The move's restamp reads only the stamps at or past the bound the pass took before its chunked restamp. A stamp one second past
+    /// the bound (a flush that committed during the chunked restamp, as the bound allows for) lifts its row. A stamp one second below it
+    /// is left to the chunked restamp, which read every stamp committed before it began, so the move reads it only for the slim row's
+    /// time. A key with no stamp moves with its own time.
+    /// </summary>
+    [Fact]
+    public async Task AStampJustPastTheBound_IsLiftedByTheMovesRestamp_AndOneJustBelowItIsNot()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xA"), SightingOf("0xB"), SightingOf("0xC")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - interval '7 days 6 hours'", ct);
+        var coldSeen = (await ReadAsync(store, Wide, ct)).Single(r => r.Key == "0xC").LastSeen;
+
+        var bound = await DarlingRetention.ReadRestampBoundAsync(store, ct);
+        var inside = bound.AddSeconds(1);
+        var below = bound.AddSeconds(-1);
+        string Stamp(string key, DateTime at) =>
+            $"INSERT INTO {Stamps} (server_id, key_kind, key, database_name, application_name, login_name, host_name, last_seen) VALUES (1, 'hash', '{key}', 'Sales', 'App', 'svc', 'H1', '{at:O}'::timestamptz)";
+        await ExecAsync(store, Stamp("0xA", inside), ct);
+        await ExecAsync(store, Stamp("0xB", below), ct);
+
+        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, bound, ct));
+
+        var kept = Assert.Single(await ReadAsync(store, Wide, ct));
+        Assert.Equal("0xA", kept.Key);
+        Assert.Equal(new DateTimeOffset(inside), kept.LastSeen);
+        var slim = (await ReadAsync(store, Slim, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        Assert.Equal(["0xB", "0xC"], slim.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new DateTimeOffset(below), slim["0xB"]);
+        Assert.Equal(coldSeen, slim["0xC"]);
     }
 
     private static async Task<long> WideUpdatesAsync(string connectionString, CancellationToken ct)
