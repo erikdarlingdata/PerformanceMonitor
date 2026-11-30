@@ -65,30 +65,33 @@ public sealed class ChartRenderHelper
     {
         state.Pending = true;
         var plot = chart.Plot;
-        EventHandler<ScottPlot.RenderPack> starting = null!;
-        starting = (_, _) =>
+        var applied = false;
+        var recorded = false;
+        // ScottPlot's render hooks are plain delegate fields, so a handler is not taken off: a flag makes it run once, and the next Reset drops the plot with it.
+        plot.RenderManager.RenderStarting += (_, _) =>
         {
-            if (plot.PlottableList.Count == 0)
+            if (applied || plot.PlottableList.Count == 0)
             {
-                return; // a render before the caller drew anything
+                return; // already applied, or a render before the caller drew anything
             }
 
-            plot.RenderManager.RenderStarting -= starting;
+            applied = true;
             state.Pending = false;
             if (state.User is { } user)
             {
                 plot.Axes.SetLimits(user);
             }
-
-            EventHandler<ScottPlot.RenderDetails> finished = null!;
-            finished = (_, _) =>
-            {
-                plot.RenderManager.RenderFinished -= finished;
-                state.Program = plot.Axes.GetLimits();
-            };
-            plot.RenderManager.RenderFinished += finished;
         };
-        plot.RenderManager.RenderStarting += starting;
+        plot.RenderManager.RenderFinished += (_, _) =>
+        {
+            if (recorded || !applied)
+            {
+                return;
+            }
+
+            recorded = true;
+            state.Program = plot.Axes.GetLimits();
+        };
     }
 
     /// <summary>
