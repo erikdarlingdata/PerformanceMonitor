@@ -104,6 +104,8 @@ WHERE i % 2 = 0;";
     internal static Reply Parse(string text) => new(text, JsonDocument.Parse(text).RootElement);
 }
 
+/* #1776 own-store: the test mints its own scratch store database through ScratchPostgres. */
+
 /// <summary>
 /// #10085 against a real store: the default call over a full window of connection minutes is held to the 32,768-byte MCP budget, or says it was cut.
 /// This class reads the tool through its public signature only.
