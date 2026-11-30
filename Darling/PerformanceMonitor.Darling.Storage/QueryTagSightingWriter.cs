@@ -281,7 +281,7 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                        this batch would stamp) makes the batch skip its stamps, and one that has finished is visible to the stamp
                        statement. The skipped keys are stamped by their next flush. */
                     await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
-                    if ((bool)(await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!)
+                    if (await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
                     {
                         await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
                         stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });

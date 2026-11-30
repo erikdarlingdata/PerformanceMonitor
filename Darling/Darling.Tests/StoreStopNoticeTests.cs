@@ -283,8 +283,9 @@ public sealed class StoreStopNoticeTests
     [Fact]
     public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstBatch_CountsOnlyTheUnwrittenRows()
     {
-        /* A batch is two statements: the sighting upsert and the stamp statement of the same rows (#10099). */
-        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 2);
+        /* A batch is the sighting upsert and the stamp transaction (#10099): its BEGIN, the gate, the stamp statement and its COMMIT. This store
+           answers the gate with no row, so the gate reads as closed and the stamp statement is skipped, which makes a batch four statements. */
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 4);
         await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
         var logger = new CapturingTestLogger();
         var notice = new StoreStopNotice(logger);
@@ -306,8 +307,8 @@ public sealed class StoreStopNoticeTests
     }
 
     /// <summary>
-    /// A store that goes down between the two statements of a batch (#10099): the batch's rows count as not written, so they are
-    /// flushed again, and the notice counts every row from that batch on.
+    /// A store that goes down between a batch's sighting upsert and its stamp transaction (#10099): the batch's rows count as not written,
+    /// so they are flushed again, and the notice counts every row from that batch on.
     /// </summary>
     [Fact]
     public async Task SightingsFlushAtStop_StoreGoesDownBetweenTheTwoStatementsOfABatch_CountsTheBatchAsUnwritten()
