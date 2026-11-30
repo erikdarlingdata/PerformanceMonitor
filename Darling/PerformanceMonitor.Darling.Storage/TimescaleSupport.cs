@@ -12981,7 +12981,7 @@ LEFT JOIN LATERAL (
 
         /* The one inline cold path: a cold view with no floor to serve (a store's first probe, before the warm-up lands; a
            view that was empty and now has rows; a new view; a changed hypertable or database) is measured on the calling
-           thread, one statement per view, to completion. #5818: it had a 5 s budget, and a view the budget did not reach
+           thread, one statement per view (up to RollupColdMeasureParallelism of them at once, #10098), to completion. #5818: it had a 5 s budget, and a view the budget did not reach
            was served a null floor, which routes a past-horizon window to raw as if raw covered it and makes the hourly
            route's empty answer say the rollup materialized nothing; under CI load the first probe ran out of it. Which
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
@@ -12999,32 +12999,28 @@ LEFT JOIN LATERAL (
                 inlineHook = cache.InlineMeasureHook;
             }
 
-            foreach (var job in cold.ToArray())
+            /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its last
+               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, the drain
+               measures it, and the answer is pending. */
+            var inlineJobs = cold
+                .Where(job => !lastFloor.Contains(job.View)
+                    && !held.Contains(job.View)
+                    && (inlineViews is null || inlineViews.Contains(job.View)))
+                .ToArray();
+
+            /* #10098: up to RollupColdMeasureParallelism views at once, each on its own connection from the same data source.
+               A cold first probe costs about the slowest view, not the sum of them. Results are applied after every measure
+               finished, so the plain dictionaries below are never written from two threads. */
+            foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
             {
-                /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its
-                   last measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays
-                   cold, the drain measures it, and the answer is pending. */
-                if (lastFloor.Contains(job.View)
-                    || held.Contains(job.View)
-                    || (inlineViews is not null && !inlineViews.Contains(job.View)))
+                if (measure.Failure is null)
                 {
-                    continue;
+                    cold.Remove(measure.Job);
+                    newEntries[measure.Job.View] = measure.Entry!.Value;
                 }
-
-                try
+                else
                 {
-                    if (inlineHook is not null)
-                    {
-                        await inlineHook(job.View, cancellationToken);
-                    }
-
-                    var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, inlineLogger, cancellationToken);
-                    cold.Remove(job);
-                    newEntries[job.View] = entry;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    RecordRollupFloorFailure(cache, job, ex, inlineLogger);
+                    RecordRollupFloorFailure(cache, measure.Job, measure.Failure, inlineLogger);
                 }
             }
         }
@@ -13090,6 +13086,59 @@ LEFT JOIN LATERAL (
         }
 
         return new RollupCoverage(floors, rawOldest, availability, ceilings) { FloorsPending = floorsPending };
+    }
+
+    /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
+    /// the bound is also the connections one coverage probe holds for them.</summary>
+    internal const int RollupColdMeasureParallelism = 4;
+
+    /// <summary>One inline floor measure's outcome: the entry it wrote, or the failure it hit (never a cancellation, which propagates).</summary>
+    private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
+
+    /// <summary>
+    /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
+    /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
+    /// propagates once every started measure has ended. A view's failure is returned for the caller to record, and does not stop
+    /// the others. <paramref name="hook"/> is awaited with each view's name just before its measure, inside the bound.
+    /// </summary>
+    private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupFloorJob[] jobs,
+        ILogger? logger,
+        Func<string, CancellationToken, Task>? hook,
+        CancellationToken cancellationToken)
+    {
+        if (jobs.Length == 0)
+        {
+            return Array.Empty<ColdFloorMeasure>();
+        }
+
+        using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
+        var measures = jobs.Select(async job =>
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (hook is not null)
+                {
+                    await hook(job.View, cancellationToken);
+                }
+
+                var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken);
+                return new ColdFloorMeasure(job, entry, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new ColdFloorMeasure(job, null, ex);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToArray();
+
+        return await Task.WhenAll(measures);
     }
 
     /// <summary>#5808: the views in <paramref name="jobs"/> the inline path must not measure: queued for the drain, being

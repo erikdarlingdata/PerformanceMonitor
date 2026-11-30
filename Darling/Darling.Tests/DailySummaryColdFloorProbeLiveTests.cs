@@ -234,6 +234,114 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
     }
 
     [Fact]
+    public async Task TheColdViews_AreMeasuredFourAtATime_NeverMore_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            /* Every measure is held at the hook until the test lets it go, so the number in flight is the number the bound
+               allows, read from counters and not from a clock. */
+            var inFlight = 0;
+            var maxInFlight = 0;
+            var started = 0;
+            using var release = new SemaphoreSlim(0);
+            TimescaleSupport.UseRollupFloorInlineHook(dataSource, async (_, hookCt) =>
+            {
+                var now = Interlocked.Increment(ref inFlight);
+                int seen;
+                do
+                {
+                    seen = Volatile.Read(ref maxInFlight);
+                }
+                while (now > seen && Interlocked.CompareExchange(ref maxInFlight, now, seen) != seen);
+
+                Interlocked.Increment(ref started);
+                try
+                {
+                    await release.WaitAsync(hookCt);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref inFlight);
+                }
+            });
+
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var probe = TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            await TestWait.UntilAsync(() => Volatile.Read(ref started) >= TimescaleSupport.RollupColdMeasureParallelism, "the first measures to reach the hook", TimeSpan.FromSeconds(60), ct);
+            Assert.Equal(TimescaleSupport.RollupColdMeasureParallelism, Volatile.Read(ref inFlight));
+            Assert.False(probe.IsCompleted);
+
+            release.Release(1000);
+            var coverage = await probe;
+
+            Assert.True(Volatile.Read(ref started) > TimescaleSupport.RollupColdMeasureParallelism, "more cold views than the bound, so the bound was exercised");
+            Assert.Equal(TimescaleSupport.RollupColdMeasureParallelism, Volatile.Read(ref maxInFlight));
+            Assert.False(coverage.FloorsPending, "every cold view was measured on the calling thread");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AColdViewThatFails_IsRecorded_AndTheOthersAreStillMeasured_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var seenViews = new ConcurrentQueue<string>();
+            string? failing = null;
+            TimescaleSupport.UseRollupFloorInlineHook(dataSource, (view, _) =>
+            {
+                seenViews.Enqueue(view);
+                if (Interlocked.CompareExchange(ref failing, view, null) is null)
+                {
+                    throw new InvalidOperationException("the store refused this view's measure");
+                }
+
+                return Task.CompletedTask;
+            });
+
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.NotNull(failing);
+            Assert.True(seenViews.Count > 1, "the other cold views were still measured");
+            Assert.True(coverage.FloorsPending, "the failed view has no floor yet, so the answer is pending and not cached");
+
+            await TimescaleSupport.RollupFloorDrainFor(dataSource);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task AViewTheStoreDoesNotHave_IsNeverMeasured_AndAViewWithAFloorIsNotMeasuredAgain_AgainstDevPostgres()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
