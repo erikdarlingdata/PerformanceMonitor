@@ -80,4 +80,76 @@ public sealed class DataGridFilterManagerSelectionTests
         Assert.Null(gone);
         Assert.Null(changed);
     }
+
+    [Fact]
+    public void UpdateData_KeepsEverySelectedRowOfAnExtendedGrid_AndDropsTheOnesThatLeft()
+    {
+        var (expected, actual, current, expectedCurrent) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Rows((51, "SELECT 1", 10), (52, "SELECT 2", 20), (53, "SELECT 3", 30), (54, "SELECT 4", 40), (55, "SELECT 5", 50)));
+            grid.SelectedItem = grid.Items[3];
+            grid.SelectedItems.Add(grid.Items[0]);
+            grid.SelectedItems.Add(grid.Items[2]);
+            grid.SelectedItems.Add(grid.Items[4]);
+
+            /* Session 55 left the data, 52 was never selected, and the rest come back as new objects. */
+            var refreshed = Rows((56, "SELECT 6", 60), (51, "SELECT 1", 10), (52, "SELECT 2", 20), (53, "SELECT 3", 30), (54, "SELECT 4", 40));
+            manager.UpdateData(refreshed);
+
+            return (new[] { refreshed[1], refreshed[3], refreshed[4] },
+                    grid.SelectedItems.Cast<Row>().ToArray(),
+                    grid.SelectedItem as Row,
+                    refreshed[4]);
+        });
+
+        Assert.Equal(expected.Length, actual.Length);
+        Assert.All(expected, row => Assert.Contains(row, actual));
+        Assert.Same(expectedCurrent, current);
+    }
+
+    [Fact]
+    public void UpdateData_KeepsTheVerticalScrollOffset()
+    {
+        var (before, after) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.Width = 400;
+            grid.Height = 200;
+            var manager = new DataGridFilterManager<Row>(grid);
+            var data = Enumerable.Range(0, 300).Select(i => (i, "SELECT " + i, (long)i)).ToArray();
+            manager.UpdateData(Rows(data));
+            grid.Measure(new System.Windows.Size(400, 200));
+            grid.Arrange(new System.Windows.Rect(0, 0, 400, 200));
+            grid.UpdateLayout();
+
+            var scroll = FindScrollViewer(grid);
+            scroll!.ScrollToVerticalOffset(100);
+            grid.UpdateLayout();
+            var offset = scroll.VerticalOffset;
+
+            manager.UpdateData(Rows(data));
+            grid.UpdateLayout();
+            return (offset, FindScrollViewer(grid)!.VerticalOffset);
+        });
+
+        Assert.True(before > 0);
+        Assert.Equal(before, after);
+    }
+
+    private static ScrollViewer? FindScrollViewer(System.Windows.DependencyObject root)
+    {
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer)
+                return viewer;
+            if (FindScrollViewer(child) is { } found)
+                return found;
+        }
+
+        return null;
+    }
 }

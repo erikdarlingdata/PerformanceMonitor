@@ -328,24 +328,67 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         return key.Count == 0 ? null : key.ToArray();
     }
 
+    /// <summary>Row keys compare by their values in order, so a set of them finds the new rows without a scan per saved key.</summary>
+    private sealed class RowKeyComparer : IEqualityComparer<object?[]>
+    {
+        public static readonly RowKeyComparer Instance = new();
+
+        public bool Equals(object?[]? x, object?[]? y) => x is not null && y is not null && x.SequenceEqual(y);
+
+        public int GetHashCode(object?[] key)
+        {
+            var hash = new HashCode();
+            foreach (var value in key)
+                hash.Add(value);
+            return hash.ToHashCode();
+        }
+    }
+
     private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
     {
         var savedSorts = _dataGrid.Items.SortDescriptions.ToList();
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
+        var multi = _dataGrid.SelectionMode != DataGridSelectionMode.Single;
+        HashSet<object?[]>? selectedKeys = null;
+        if (multi && _dataGrid.SelectedItems.Count > 1)
+        {
+            selectedKeys = new HashSet<object?[]>(RowKeyComparer.Instance);
+            foreach (var item in _dataGrid.SelectedItems)
+            {
+                if (item is T row && RowKey(row) is { } key)
+                    selectedKeys.Add(key);
+            }
+        }
 
         _dataGrid.ItemsSource = newSource;
 
-        /* The selected row survives the swap as the new row that shows the same values; the scroll position is the grid's own. */
-        if (selectedKey is not null && newSource is not null)
+        /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
+           grid's SelectedItem. A single-row selection keeps the first match only. The scroll position is the grid's own. */
+        if ((selectedKey is not null || selectedKeys is not null) && newSource is not null)
         {
+            T? current = default;
+            var others = new List<T>();
             foreach (var item in newSource)
             {
-                if (item is T row && RowKey(row) is { } key && key.SequenceEqual(selectedKey))
+                if (item is not T row || RowKey(row) is not { } key)
+                    continue;
+
+                if (current is null && selectedKey is not null && key.SequenceEqual(selectedKey))
                 {
-                    _dataGrid.SelectedItem = row;
-                    break;
+                    current = row;
+                    if (selectedKeys is null)
+                        break;
+                }
+                else if (selectedKeys is not null && selectedKeys.Contains(key))
+                {
+                    others.Add(row);
                 }
             }
+
+            if (current is not null)
+                _dataGrid.SelectedItem = current;
+            foreach (var row in others)
+                _dataGrid.SelectedItems.Add(row);
         }
 
         if (savedSorts.Count > 0)
