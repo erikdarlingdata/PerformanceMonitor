@@ -419,7 +419,7 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
         CancellationToken cancellationToken, int topN = 10)
     {
         var cutoff = cutoffUtc;
-        var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, cancellationToken, route, nowUtc);
+        var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, route, nowUtc, cancellationToken);
 
         var kept = HighImpactScorer.Score(rows, topN);
         if (kept.Count == 0)
@@ -459,7 +459,7 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
     /// </summary>
     public static Task<List<HighImpactQuery>> ReadCandidatesAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        ReadRoutedCandidatesAsync(dataSource, serverId, cutoffUtc, topN, commandTimeoutSeconds, cancellationToken, route: null, nowUtc: DateTime.UtcNow);
+        ReadRoutedCandidatesAsync(dataSource, serverId, cutoffUtc, topN, commandTimeoutSeconds, route: null, nowUtc: DateTime.UtcNow, cancellationToken);
 
     /// <summary>
     /// <see cref="ReadCandidatesAsync"/> over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is
@@ -467,8 +467,8 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
     /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff.
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken,
-        HighImpactRoute? route, DateTime nowUtc)
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, HighImpactRoute? route, DateTime nowUtc,
+        CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(route is null ? HighImpactQueriesSql : HighImpactQueriesSqlFor(route));
         command.CommandTimeout = commandTimeoutSeconds;

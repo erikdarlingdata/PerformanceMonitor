@@ -188,7 +188,7 @@ ORDER BY total_worker_time DESC, query_hash";
                     var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
                     Assert.NotNull(route);
                     var oracle = await RunRawOracleAsync(connection, cutoff, topN, ct);
-                    var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, ct, route, Now));
+                    var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
                     Assert.Equal(oracle, hourly);
 
                     Assert.Contains(hourly, r => r.Hash == "0xMEM");
@@ -231,7 +231,7 @@ ORDER BY total_worker_time DESC, query_hash";
             {
                 var (cutoff, topN) = cases[i];
                 var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
-                var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, ct, route, Now));
+                var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
 
                 /* The grant of a hash whose last hour is below the retention line is the one documented difference. */
                 var expected = oracles[i].Select(r => r.Hash == "0xANCIENT" ? r with { PeakMemoryMb = 0m } : r).ToArray();
@@ -263,7 +263,7 @@ ORDER BY total_worker_time DESC, query_hash";
             var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
 
             var rawAll = await RunRawOracleAsync(connection, cutoff, 50, ct);
-            var hourlyAll = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 50, 60, ct, route, Now));
+            var hourlyAll = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 50, 60, route, Now, ct));
             Assert.Equal(1.0m, rawAll.Single(r => r.Hash == "0xMIXED").CpuMs);
             Assert.Equal(1.7m, hourlyAll.Single(r => r.Hash == "0xMIXED").CpuMs);
             Assert.Equal(5, hourlyAll.Single(r => r.Hash == "0xMIXED").Executions);
@@ -271,7 +271,7 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.Equal(99_000_000m / 1024m, hourlyAll.Single(r => r.Hash == "0xOLDMEM").PeakMemoryMb);
 
             var rawOne = await RunRawOracleAsync(connection, cutoff, 1, ct);
-            var hourlyOne = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 1, 60, ct, route, Now));
+            var hourlyOne = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 1, 60, route, Now, ct));
             Assert.Contains(rawOne, r => r.Hash == "0xOLDMEM");
             Assert.DoesNotContain(hourlyOne, r => r.Hash == "0xOLDMEM");
             Assert.Contains(hourlyOne, r => r.Hash == "0xMEM");
