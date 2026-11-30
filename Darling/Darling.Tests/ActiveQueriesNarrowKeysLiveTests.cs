@@ -562,7 +562,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
     }
 
     /* The page's sort holds no wide column and its key fetch uses the table's index: no Sort node outputs the query text or a plan, whatever feeds it, and under the default
-       feed the lookup of the page's columns is an index scan of idx_query_snapshots_time on the inner side of a nested loop. */
+       feed the lookup of the page's columns is an index scan of idx_query_snapshots_time below the inner side of a nested loop. */
     [Fact]
     public async Task TheNewStatementsSortsHoldNoWideColumn_AndItsKeyFetchUsesTheIndex()
     {
@@ -593,9 +593,12 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
 
             var defaultPlan = await PlanAsync(Reference, NewStatement, wide, Cap, analyze: false, ct);
             Assert.Contains(Nodes(defaultPlan), n =>
-                n.GetProperty("Node Type").GetString() == "Index Scan"
-                && n.TryGetProperty("Index Name", out var index) && index.GetString() == "idx_query_snapshots_time"
-                && n.TryGetProperty("Parent Relationship", out var parent) && parent.GetString() == "Inner");
+                n.GetProperty("Node Type").GetString() == "Nested Loop"
+                && n.GetProperty("Plans").EnumerateArray().Any(inner =>
+                    inner.TryGetProperty("Parent Relationship", out var parent) && parent.GetString() == "Inner"
+                    && Nodes(inner).Any(m =>
+                        m.GetProperty("Node Type").GetString() == "Index Scan"
+                        && m.TryGetProperty("Index Name", out var index) && index.GetString() == "idx_query_snapshots_time")));
             bodySucceeded = true;
         }
         finally
