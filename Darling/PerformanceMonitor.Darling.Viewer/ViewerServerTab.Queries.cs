@@ -268,7 +268,8 @@ public partial class ViewerServerTab
                ViewerDataService.GetTopQueriesByCpuTierAsync) — the raw-floor banner (#4231 stage 1/2) and this
                tier disclosure are independent facts, so both may show at once (a window aged past raw AND
                routed to hourly). */
-            UpdateTruncationBanner(QueryStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), HourlyServedOf(read.Tier, read.HourlyFirstBucket));
+            var served = QueryStatsHourlyServedOnLoad(read, startUtc, endUtc, out _queryStatsSlicerReadsRollup);
+            UpdateTruncationBanner(QueryStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
             await LoadQueryStatsSlicerAsync(startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
         }
@@ -311,13 +312,48 @@ public partial class ViewerServerTab
     /// <summary>
     /// #5329: what an hourly-routed grid really covers, for <see cref="UpdateTruncationBanner"/>. The grid sums the rollup
     /// buckets this server holds, so its start is <paramref name="FirstBucket"/> (per server, null when none), not the raw
-    /// table's floor, which only the slicer and the comparison read.
+    /// table's floor, which the comparison reads and the slicer reads when it stays on raw.
+    ///
+    /// <para>#10111: <paramref name="SlicerReadsRollup"/> is true when the slicer above the grid reads the same rollup for the window's
+    /// whole hours (<see cref="ViewerDataService.QueryStatsSlicerReadsRollup"/>, <see cref="ViewerDataService.ProcStatsSlicerReadsRollup"/>).
+    /// That slicer starts where the grid starts, not at raw's floor.</para>
     /// </summary>
-    internal readonly record struct HourlyServed(DateTime? FirstBucket);
+    internal readonly record struct HourlyServed(DateTime? FirstBucket, bool SlicerReadsRollup = false);
+
+    /// <summary>#10111: whether the Top Queries strip in view read the hourly rollup, as its last load decided.</summary>
+    private bool _queryStatsSlicerReadsRollup;
+
+    /// <summary>#10111: whether the Top Procedures strip in view read the hourly rollup, as its last load decided.</summary>
+    private bool _procStatsSlicerReadsRollup;
 
     /// <summary>The <see cref="HourlyServed"/> of a routed read, or null for a raw one (whose banner names raw's floor).</summary>
-    internal static HourlyServed? HourlyServedOf(string tier, DateTime? firstBucket) =>
-        tier == "hourly" ? new HourlyServed(firstBucket) : null;
+    internal static HourlyServed? HourlyServedOf(string tier, DateTime? firstBucket, bool slicerReadsRollup = false) =>
+        tier == "hourly" ? new HourlyServed(firstBucket, slicerReadsRollup) : null;
+
+    /// <summary>#10111: what a Top Queries load tells its banner about the read. The strip above the grid was read for the load's window, so
+    /// whether it reads the hourly rollup is decided here from that window and returned in <paramref name="slicerReadsRollup"/>, for the slicer
+    /// changes that follow to carry (<see cref="QueryStatsHourlyServedOnSlicerChange"/>).</summary>
+    internal static HourlyServed? QueryStatsHourlyServedOnLoad(ViewerRoutedRead<ViewerQueryStatsRow> read, DateTime startUtc, DateTime endUtc, out bool slicerReadsRollup)
+    {
+        slicerReadsRollup = ViewerDataService.QueryStatsSlicerReadsRollup(read.Tier, read.IoRoute, startUtc, endUtc);
+        return HourlyServedOf(read.Tier, read.HourlyFirstBucket, slicerReadsRollup);
+    }
+
+    /// <summary>#10111: what a Top Queries slicer change tells its banner. The strip in view is the one the last load read, so its source is
+    /// the one that load decided (<paramref name="loadedSlicerReadsRollup"/>), not one worked out from the selection.</summary>
+    internal static HourlyServed? QueryStatsHourlyServedOnSlicerChange(ViewerRoutedRead<ViewerQueryStatsRow> read, bool loadedSlicerReadsRollup) =>
+        HourlyServedOf(read.Tier, read.HourlyFirstBucket, loadedSlicerReadsRollup);
+
+    /// <summary>#10111: <see cref="QueryStatsHourlyServedOnLoad"/> for the Top Procedures grid.</summary>
+    internal static HourlyServed? ProcStatsHourlyServedOnLoad(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc, out bool slicerReadsRollup)
+    {
+        slicerReadsRollup = ViewerDataService.ProcStatsSlicerReadsRollup(read.Tier, read.IoRoute, startUtc, endUtc);
+        return HourlyServedOf(read.Tier, read.HourlyFirstBucket, slicerReadsRollup);
+    }
+
+    /// <summary>#10111: <see cref="QueryStatsHourlyServedOnSlicerChange"/> for the Top Procedures grid.</summary>
+    internal static HourlyServed? ProcStatsHourlyServedOnSlicerChange(ViewerRoutedRead<ViewerProcedureStatsRow> read, bool loadedSlicerReadsRollup) =>
+        HourlyServedOf(read.Tier, read.HourlyFirstBucket, loadedSlicerReadsRollup);
 
     private async Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -335,7 +371,8 @@ public partial class ViewerServerTab
             SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
             /* #4231 stage 3b: an hourly-routed page holds no object_type/sql_handle/plan_handle — the raw-floor
                banner and this tier disclosure are independent facts, same reasoning as the Queries sub-tab. */
-            UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), HourlyServedOf(read.Tier, read.HourlyFirstBucket));
+            var served = ProcStatsHourlyServedOnLoad(read, startUtc, endUtc, out _procStatsSlicerReadsRollup);
+            UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
             await UpdateProcStatsLeftOutBannerAsync(read, startUtc, endUtc, timer);
             await LoadProcStatsSlicerAsync(startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
@@ -432,9 +469,10 @@ public partial class ViewerServerTab
            floor. The banner names that start and the bound that set it, and the slicer's start beside it when
            the slicer starts somewhere else.
            #8549: the slicer's start is its own source's. The interval table serves the Query Store slicer over a
-           window of seven days or more (slicerPlan is the plan that served it), and raw serves every other slicer
-           (slicerPlan is null), so the slicer's start is that plan's EffectiveStart or raw's floor. A slicer that
-           starts at the instant "Showing since" names is not named again.
+           window of seven days or more (slicerPlan is the plan that served it). The Top Queries and Top Procedures
+           slicers read the hourly rollup the grid reads when HourlyServed.SlicerReadsRollup says so, and raw
+           otherwise. So the slicer's start is that plan's EffectiveStart, the grid's first bucket, or raw's floor.
+           A slicer that starts at the instant "Showing since" names is not named again.
            #5329: the same shape when the HOURLY rollups served: the grid starts at this server's first bucket
            (the Query Stats / Procedure Stats arms' per-server probe), so "Showing since" names that start and raw's
            floor is named as the slicer's. An hourly read that found no bucket has no start to name (the grid is
@@ -453,8 +491,18 @@ public partial class ViewerServerTab
             var wideTruncated = RawWindowFloor.IsTruncated(servedStart, requestedStartUtc);
             /* The grid's start here is servedStart, so the floor is the slicer's alone: the interval table's start
                when that table served the slicer, raw's otherwise. A truncated one is named whether or not the grid
-               itself was cut. */
-            floor = slicerTableStart ?? floor;
+               itself was cut.
+               #10111: a slicer that reads the rollup the grid reads starts at the grid's first bucket, or at a raw row
+               before it in the partial hour at the window's start. Raw's floor is not its start, so it is not named as
+               one. With no bucket in the window that slicer shows raw rows only, and raw's floor stays its start. */
+            if (hourlyServed && hourly!.Value.SlicerReadsRollup && servedStart is { } gridStart)
+            {
+                floor = floor is { } rawFloor && rawFloor < gridStart ? rawFloor : gridStart;
+            }
+            else
+            {
+                floor = slicerTableStart ?? floor;
+            }
             var slicerTruncated = RawWindowFloor.IsTruncated(floor, requestedStartUtc);
             if (wideTruncated || slicerTruncated || !string.IsNullOrEmpty(tierSuffix))
             {
@@ -801,7 +849,7 @@ public partial class ViewerServerTab
             }
         }
 
-        _partialFailureText = ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", "slicer read", clock.ElapsedMilliseconds, failure, ViewerRefreshFailure.GridIsCurrent, retried);
+        _partialFailureText = ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", "slicer read", clock.ElapsedMilliseconds, failure, ViewerRefreshFailure.GridIsCurrent, retried, hasRange: true);
         return null;
     }
 
@@ -838,13 +886,15 @@ public partial class ViewerServerTab
             var rows = read.Rows;
             _queryStatsFilterMgr!.UpdateData(rows);
             UpdateQueryStatsEmptyMessage(rows.Count);
-            UpdateTruncationBanner(QueryStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), HourlyServedOf(read.Tier, read.HourlyFirstBucket));
+            /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
+            UpdateTruncationBanner(QueryStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
+                QueryStatsHourlyServedOnSlicerChange(read, _queryStatsSlicerReadsRollup));
             await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);
         }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Queries by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Queries by Duration", timer, ex, hasRange: true));
         }
     }
 
@@ -878,14 +928,16 @@ public partial class ViewerServerTab
             var read = dataReadTask.Result;
             var rows = read.Rows;
             _procStatsFilterMgr!.UpdateData(rows);
-            UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), HourlyServedOf(read.Tier, read.HourlyFirstBucket));
+            /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
+            UpdateTruncationBanner(ProcStatsTruncationBanner, await DataStartOrNullAsync(floorTask, "Procedure Stats"), e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
+                ProcStatsHourlyServedOnSlicerChange(read, _procStatsSlicerReadsRollup));
             await UpdateProcStatsLeftOutBannerAsync(read, e.StartUtc, e.EndUtc);
             await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
         }
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Procedures by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Procedures by Duration", timer, ex, hasRange: true));
         }
     }
 
@@ -953,7 +1005,7 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex, hasRange: true));
         }
     }
 

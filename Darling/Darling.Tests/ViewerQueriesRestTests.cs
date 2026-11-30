@@ -239,9 +239,7 @@ public sealed class ViewerQuerySnapshotsSqlTests
         Assert.Contains("query_plan IS NOT NULL AS has_query_plan", sql, StringComparison.Ordinal);
         Assert.Contains("live_query_plan IS NOT NULL AS has_live_query_plan", sql, StringComparison.Ordinal);
 
-        /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window; the trailing
-           window-function total backs the "showing newest 1,000 of N" note. */
-        Assert.Contains("COUNT(*) OVER () AS total_count", sql, StringComparison.Ordinal);
+        /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window. */
         Assert.Contains("LIMIT 1000", sql, StringComparison.Ordinal);
     }
 

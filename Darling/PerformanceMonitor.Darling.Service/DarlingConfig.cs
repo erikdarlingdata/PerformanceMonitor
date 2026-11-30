@@ -1761,11 +1761,12 @@ public sealed class McpConfig
     public bool AllowServerAdmin { get; set; }
 
     /// <summary>
-    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c> and
-    /// <c>submit_investigation_report</c>, which write investigation state, and the 13 Level 2 agent action tools. Every
-    /// action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
-    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 4 server actions (session
-    /// kill, plan force, unforce and evict) need a Level 3 request, the server's own action switch (default off) and a
+    /// Default OFF (#5632 Phase A, ruling R2). Offers <c>claim_investigation_request</c>,
+    /// <c>post_investigation_message</c> and <c>submit_investigation_report</c>, which write investigation state, and the 16 Level 2 agent action tools. Also offers the two change window tools
+    /// (#9485, #10130), <c>declare_change_window</c> and <c>clear_change_window</c>, which write a change window in the monitoring store and take
+    /// no <c>agent_action</c>. Every action call needs an <c>agent_action</c> argument and a live claim, and the actions also need
+    /// <c>agent_actions_enabled</c> (default on). The 9 store actions need a Level 2 route; the 7 server actions (session
+    /// kill, plan force, unforce and evict among them) need a Level 3 request, the server's own action switch (default off) and a
     /// remediation login reference. Served only when a bearer token
     /// resolves AND <see cref="AllowWrites"/> is off: one token cannot tell an agent from a person, so with both on the
     /// investigation tools stay off and the start logs one Critical line. File-only and restart-only, like
@@ -1777,8 +1778,9 @@ public sealed class McpConfig
     /// <summary>
     /// Default ON (#7414). Under <see cref="AllowInvestigations"/> an agent token may create, change, enable, disable and delete a mute or digest
     /// rule with no investigation claim, for one server or all servers and a named metric, each rule expiring within 7 days of its creation, with a
-    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It does not touch the claim-based
-    /// Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
+    /// reason, and journaled. Set false to refuse that path (the refusal names this setting) and write nothing. It also gates an agent token's
+    /// calls to the two change window tools (#9485, #10130): with it off they are still served and every call is refused. It does not touch the
+    /// claim-based Level 2 and 3 tools. Has no effect unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only, like it.
     /// </summary>
     [JsonPropertyName("allowAgentMuteRules")]
     public bool AllowAgentMuteRules { get; set; } = true;

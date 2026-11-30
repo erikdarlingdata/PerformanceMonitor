@@ -203,7 +203,7 @@ public sealed class ViewerStoreHealthSnapshotTests : IDisposable
             Assert.Empty(TableNamesContaining(tab, "saved_"));
             Assert.Equal("ix_saved", ((StoreIndexRow)tab.IndexesDataGrid.Items[0]).Index);
             Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + StampOf(storeMeasured) + ". Indexes are from the last measurement, 12 min ago. A live read is running…",
+                "Sizes are from the store's last measurement, taken " + StampOf(storeMeasured) + ", 3 min ago. Indexes are from the last measurement, 12 min ago. A live read is running…",
                 tab.LastRefreshedIndicator.Text);
 
             reads.Gate!.SetResult();
@@ -228,7 +228,8 @@ public sealed class ViewerStoreHealthSnapshotTests : IDisposable
             await UntilAsync(() => TableNamesContaining(tab, "store_").Length == 3 && tab.IndexesDataGrid.Items.Count == 1);
 
             Assert.Empty(TableNamesContaining(tab, "saved_"));
-            Assert.StartsWith("Sizes are from the store's last measurement, taken " + StampOf(measured) + ". Indexes are from the last measurement,", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+            Assert.StartsWith("Sizes are from the store's last measurement, taken " + StampOf(measured) + ", ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+            Assert.Contains(" ago. Indexes are from the last measurement,", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
 
             reads.Gate!.SetResult();
             await refresh;

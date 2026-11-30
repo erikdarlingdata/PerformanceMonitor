@@ -189,6 +189,56 @@ public sealed class RawWindowFloorViewerPortTests
         });
     }
 
+    /* #10111: a slicer that reads the rollup the grid reads starts where the grid starts, so raw's floor is not named as its
+       start. Each case sits beside the same inputs with a raw slicer, where the banner still names raw's floor. */
+    [Fact]
+    public void UpdateTruncationBanner_HourlyServed_WithARollupSlicer_DoesNotNameRawsFloorAsTheSlicers()
+    {
+        StaTestThread.Run(() =>
+        {
+            const string Suffix = " - aggregated hourly";
+
+            /* The grid starts a day in and raw's floor is four days in: one start, named once. */
+            var cut = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(cut, RequestedStart.AddDays(4), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddDays(1), SlicerReadsRollup: true));
+            var cutRawSlicer = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(cutRawSlicer, RequestedStart.AddDays(4), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddDays(1)));
+            Assert.StartsWith("Showing since ", cut.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("slicer", cut.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith(Suffix, cut.Text, StringComparison.Ordinal);
+            Assert.Equal(cut.Text.Replace(Suffix, string.Empty, StringComparison.Ordinal),
+                cutRawSlicer.Text[..cutRawSlicer.Text.IndexOf(" · slicer since ", StringComparison.Ordinal)]);
+
+            /* The usual month-wide read: a first bucket inside the slack and raw's floor four days in. The window is named and
+               no slicer start is. */
+            var usual = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(usual, RequestedStart.AddDays(4), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddHours(1), SlicerReadsRollup: true));
+            var usualRawSlicer = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(usualRawSlicer, RequestedStart.AddDays(4), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddHours(1)));
+            Assert.StartsWith("Showing 2", usual.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("since", usual.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(" · slicer since ", usualRawSlicer.Text, StringComparison.Ordinal);
+
+            /* Raw rows before the grid's first bucket (the partial hour at the window's start): the slicer starts at raw's floor,
+               inside the slack here, so nothing more is named. */
+            var rawFirst = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(rawFirst, RequestedStart.AddMinutes(20), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(RequestedStart.AddDays(1), SlicerReadsRollup: true));
+            Assert.StartsWith("Showing since ", rawFirst.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("slicer", rawFirst.Text, StringComparison.OrdinalIgnoreCase);
+
+            /* No bucket in the window: that slicer shows raw rows only, so raw's floor is its start and is named. */
+            var none = new TextBlock();
+            ViewerServerTab.UpdateTruncationBanner(none, RequestedStart.AddDays(4), RequestedStart, Suffix,
+                hourly: new ViewerServerTab.HourlyServed(null, SlicerReadsRollup: true));
+            Assert.StartsWith("Slicer since ", none.Text, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public void UpdateTruncationBanner_WideBranch_NamesTheSlicerFloor_WhetherOrNotTheGridWasCut()
     {

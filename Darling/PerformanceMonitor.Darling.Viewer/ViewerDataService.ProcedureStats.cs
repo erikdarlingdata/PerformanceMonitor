@@ -190,6 +190,25 @@ public sealed partial class ViewerDataService
         return read;
     }
 
+    /// <summary>#10111: the tier the Top Procedures grid reads for a window starting at <paramref name="startUtc"/>, as of
+    /// <paramref name="now"/>: Raw or Hourly (the Daily route is clamped to Hourly, as the MCP reader's twin does), decided over
+    /// the store's rollup availability and coverage. The grid and the slicer above it both ask here, so the strip never reads a
+    /// tier the grid below it did not (<see cref="ResolveQueryStatsTierAsync"/> is the Top Queries twin).</summary>
+    internal async Task<(RollupAvailability Rollups, RollupCoverage Coverage, RetentionTier Tier)> ResolveProcedureStatsTierAsync(
+        DateTime now, DateTime startUtc, CancellationToken cancellationToken)
+    {
+        var (rollups, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
+        var routedTier = RetentionTierRouter.Resolve(
+            now, startUtc, rollups.ProcedureGrainHourly, dailyAvailable: false,
+            coverage.For(TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsDailyView));
+        if (routedTier == RetentionTier.Daily)
+        {
+            routedTier = RetentionTier.Hourly;
+        }
+
+        return (rollups, coverage, routedTier);
+    }
+
     private async Task<ViewerRoutedRead<ViewerProcedureStatsRow>> GetTopProceduresByCpuRoutedUntaggedAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
@@ -204,14 +223,7 @@ public sealed partial class ViewerDataService
             windowStartUtc: startUtc, logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
         var leftOut = DatabasesLeftOut.Distinct(databases.ExcludedNames);
 
-        var (rollups, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
-        var routedTier = RetentionTierRouter.Resolve(
-            now, startUtc, rollups.ProcedureGrainHourly, dailyAvailable: false,
-            coverage.For(TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsDailyView));
-        if (routedTier == RetentionTier.Daily)
-        {
-            routedTier = RetentionTier.Hourly;
-        }
+        var (rollups, coverage, routedTier) = await ResolveProcedureStatsTierAsync(now, startUtc, cancellationToken);
 
         ViewerRoutedRead<ViewerProcedureStatsRow> read;
         if (routedTier == RetentionTier.Hourly)
@@ -634,6 +646,10 @@ public sealed partial class ViewerDataService
     /// <see cref="SlicerBuckets"/> picks for the window ($5 minutes, on the grid every width of it divides: a minute over a
     /// short window, an hour over a day). The distinct-count is over object_name.
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    ///
+    /// <para>#10111: a zero-interval row (the first sample after a restart or a plan-cache clear) is left out. Its delta is not the
+    /// work of any interval, the hourly rollups leave it out, and so the strip reads the same whether a bucket comes from raw rows or
+    /// from a rollup (<see cref="BuildProcStatsSlicerHourlySql"/>).</para>
     /// </summary>
     public const string ProcStatsSlicerSql = $"""
         SELECT
@@ -650,13 +666,150 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         GROUP BY 1
         ORDER BY bucket
         """;
 
-    /// <summary>Procedure-stats slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it.</summary>
+    /// <summary>
+    /// Procedure-stats slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it.
+    ///
+    /// <para>#10111: the slicer reads the tier the grid below it reads (<see cref="ResolveProcedureStatsTierAsync"/>). A window the grid
+    /// routes to the hourly rollup, drawn by the hour, reads the io hourly rollup for its whole hours when that rollup covers the window
+    /// (<see cref="IoHourlyCoversWindow"/>), and raw rows only for the partial hours at its edges, so a month-wide strip does not read a
+    /// month of raw rows. Every bucket equals what <see cref="ProcStatsSlicerSql"/> answers over the same rows, and the rollup also
+    /// answers the hours raw no longer holds. A window drawn by the minute (two hours or less), a window the rollup does not cover,
+    /// and a window with no whole hour keep the raw read.</para>
+    /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
-        => await ReadQueryStatsSlicerAsync(ProcStatsSlicerSql, serverId, startUtc, endUtc, databaseNames, cancellationToken);
+    {
+        if (SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes)
+        {
+            var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
+            if (tier == RetentionTier.Hourly
+                && IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc))
+            {
+                var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+                var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, startUtc);
+                if (ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } whole)
+                {
+                    return await ReadProcStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, whole, databaseNames, cancellationToken);
+                }
+            }
+        }
+
+        return await ReadQueryStatsSlicerAsync(ProcStatsSlicerSql, serverId, startUtc, endUtc, databaseNames, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10111: the whole hours of (<paramref name="startUtc"/>, <paramref name="endUtc"/>] the hourly rollup answers exactly as the raw
+    /// read does: from the first hour boundary AFTER the start (the raw read leaves out a row stamped on the start itself, and a rollup
+    /// bucket that begins on the start would count it) to the last boundary at or before the end, and no later than the hour the
+    /// rollup's materialization <paramref name="ceiling"/> falls in. The partial hours at either side are the strip's raw edges. Null
+    /// when no whole hour is left, so the strip reads the window from raw.
+    /// </summary>
+    internal static (DateTime Start, DateTime End)? ProcSlicerWholeHours(DateTime startUtc, DateTime endUtc, DateTime? ceiling)
+    {
+        var start = SlicerBuckets.Floor(startUtc, SlicerHourlyMinutes).AddMinutes(SlicerHourlyMinutes);
+        var end = SlicerBuckets.Floor(endUtc, SlicerHourlyMinutes);
+        if (ceiling is { } c && c < end)
+        {
+            end = SlicerBuckets.Floor(c, SlicerHourlyMinutes);
+        }
+
+        return end > start ? (start, end) : null;
+    }
+
+    /// <summary>
+    /// #10111: whether <see cref="GetProcStatsSlicerDataAsync"/> reads the hourly rollup over this window, told from what the grid's
+    /// read of the same window reports (its tier and whether the io hourly rollup covers the window), so the banner knows the
+    /// slicer's source without waiting for the slicer's read. The rollup's ceiling is not known here: a ceiling that leaves no whole
+    /// hour leaves the grid no bucket either, and the banner then names raw's floor.
+    /// </summary>
+    internal static bool ProcStatsSlicerReadsRollup(string tier, bool ioRoute, DateTime startUtc, DateTime endUtc) =>
+        tier == "hourly"
+        && ioRoute
+        && SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes
+        && ProcSlicerWholeHours(startUtc, endUtc, ceiling: null) is not null;
+
+    /// <summary>A procedure did work in the row: the rule <see cref="ProcStatsSlicerSql"/> counts procedures by (#5449).</summary>
+    private const string ProcSlicerRawWorkedSql =
+        "(COALESCE(delta_execution_count, 0) > 0 OR COALESCE(delta_worker_time, 0) > 0 OR COALESCE(delta_elapsed_time, 0) > 0)";
+
+    /// <summary>
+    /// #10111: the slicer's hourly-route statement over <paramref name="fromClause"/> (the io hourly rollup, spliced through
+    /// <see cref="RollupCoverage.StitchedRelationSql"/>). Three parts, each stored row in at most one: raw rows in the partial hour at
+    /// the window's start (($2, $6)), rollup buckets in the whole hours ([$6, $7)), and raw rows from the last whole hour to the
+    /// window's end ([$7, $3], which also holds the hours past the rollup's ceiling). The rollup leaves a zero-interval row out, so
+    /// both raw parts leave it out too, as <see cref="ProcStatsSlicerSql"/> does: a bucket reads the same whichever part it comes
+    /// from. A rollup bucket counts as work when the largest delta in it is above zero, which is the raw rule over the rows it sums.
+    /// The columns are the ones <see cref="ProcStatsSlicerSql"/> answers, in the same order. $1 server_id, $4 database names,
+    /// $5 bucket minutes.
+    /// </summary>
+    internal static string BuildProcStatsSlicerHourlySql(string fromClause) => $"""
+        WITH parts AS
+        (
+            SELECT
+                collection_time AS t, object_name, {ProcSlicerRawWorkedSql} AS worked,
+                delta_worker_time AS cpu, delta_elapsed_time AS elapsed,
+                delta_logical_reads AS reads, delta_logical_writes AS writes, delta_physical_reads AS physical
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time < $6
+            AND   sample_interval_seconds IS DISTINCT FROM 0
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            UNION ALL
+            SELECT
+                bucket, object_name,
+                (COALESCE(execution_count_max, 0) > 0 OR COALESCE(worker_time_max, 0) > 0 OR COALESCE(elapsed_time_max, 0) > 0),
+                worker_time_sum, elapsed_time_sum,
+                logical_reads_sum, logical_writes_sum, physical_reads_sum
+            FROM {fromClause}
+            WHERE server_id = $1
+            AND   bucket >= $6
+            AND   bucket < $7
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            UNION ALL
+            SELECT
+                collection_time, object_name, {ProcSlicerRawWorkedSql},
+                delta_worker_time, delta_elapsed_time,
+                delta_logical_reads, delta_logical_writes, delta_physical_reads
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time >= $7
+            AND   collection_time <= $3
+            AND   sample_interval_seconds IS DISTINCT FROM 0
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+        )
+        SELECT
+            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket,
+            COUNT(DISTINCT object_name) FILTER (WHERE worked) AS proc_count,
+            COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
+            COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
+            COALESCE(SUM(reads), 0) AS total_reads,
+            COALESCE(SUM(writes), 0) AS total_writes,
+            COALESCE(SUM(physical), 0) AS total_physical_reads
+        FROM parts
+        GROUP BY 1
+        ORDER BY bucket
+        """;
+
+    /// <summary>#10111: <see cref="BuildProcStatsSlicerHourlySql"/> read with the whole hours <paramref name="whole"/> and an hourly bucket.</summary>
+    internal async Task<List<TimeSliceBucket>> ReadProcStatsSlicerHourlyAsync(
+        string fromClause, int serverId, DateTime startUtc, DateTime endUtc, (DateTime Start, DateTime End) whole,
+        IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(BuildProcStatsSlicerHourlySql(fromClause));
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddServerWindowParameters(command, serverId, startUtc, endUtc);
+        command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = SlicerHourlyMinutes });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        return await ReadSlicerBucketsAsync(reader, cancellationToken);
+    }
 }

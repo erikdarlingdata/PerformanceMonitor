@@ -176,20 +176,17 @@ public sealed class ViewerDataStartBannerTests : IDisposable
             @"UpdateTruncationBanner\(CurrentWaitsTruncationBanner,\s*await DataStartOrNullAsync\(dataStartTask,\s*""Current Waits""\),\s*startUtc\);"));
     }
 
-    /* The Queries tab's three raw-table grids (Top Queries, Top Procedures, Query Store) start their window-floor probe
-       beside the grid read, ask it about the window the grid draws, and compare the answer with that window's start: the
-       toolbar's range on a load (startUtc), the slicer's selection on a drag (e.StartUtc). Both await the probe through the
-       same catch as the two surfaces above, so a probe that throws costs the grid its banner and not the slicer and the
-       comparison loads that follow it. The tail is what the call passes after the start: the hourly-tier suffix on Top
-       Queries and Top Procedures, the interval-table plans (the grid's and the slicer's) on a Query Store load, the grid's plan and the last load's slicer plan on a Query Store slicer drag. Top Procedures names the databases its read left out (#6651) between the banner
-       and the next call. */
-    private const string HourlyTail = @",\s*HourlyBannerSuffix\(read\.Tier, read\.IoRoute, read\.HourlyEdgesNote\),\s*HourlyServedOf\(read\.Tier, read\.HourlyFirstBucket\)";
+    /* The Query Store grid on the Queries tab starts its window-floor probe beside the grid read, asks it about the window the
+       grid draws, and compares the answer with that window's start: the toolbar's range on a load (startUtc), the slicer's
+       selection on a drag (e.StartUtc). Both await the probe through the same catch as the two surfaces above, so a probe that
+       throws costs the grid its banner and not the slicer and the comparison loads that follow it. The tail is what the call
+       passes after the start: the interval-table plans (the grid's and the slicer's) on a load, the grid's plan and the last
+       load's slicer plan on a drag. The Top Queries and Top Procedures banners are covered by a rendered test of their
+       load and slicer-change paths (ViewerHourlyServedBannerCallSiteTests). */
     private const string WidePlanTail = @",\s*widePlan: widePlan,\s*slicerPlan: slicerPlan";
     private const string SlicerDragPlanTail = @",\s*widePlan: widePlan,\s*slicerPlan: _queryStoreSlicerPlan";
 
     [Theory]
-    [InlineData("GetQueryStatsWindowFloorAsync", "QueryStats", "Query Stats", HourlyTail)]
-    [InlineData("GetProcedureStatsWindowFloorAsync", "ProcStats", "Procedure Stats", HourlyTail)]
     [InlineData("GetQueryStoreWindowFloorAsync", "QueryStore", "Query Store", WidePlanTail)]
     public void QueriesTab_RangeLoad_AsksAboutTheToolbarWindow_AndComparesWithItsStart(string probe, string grid, string surface, string tail)
     {
@@ -201,8 +198,6 @@ public sealed class ViewerDataStartBannerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("GetQueryStatsWindowFloorAsync", "QueryStats", "Query Stats", HourlyTail)]
-    [InlineData("GetProcedureStatsWindowFloorAsync", "ProcStats", "Procedure Stats", HourlyTail)]
     [InlineData("GetQueryStoreWindowFloorAsync", "QueryStore", "Query Store", SlicerDragPlanTail)]
     public void QueriesTab_SlicerDrag_AsksAboutTheSelection_AndComparesWithItsStart(string probe, string grid, string surface, string tail)
     {

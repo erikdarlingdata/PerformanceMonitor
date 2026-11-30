@@ -38,6 +38,7 @@ public sealed class TuningHourlyCreateLiveTests
         PgTableTuning.ProcedureStatsRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         "idx_store_metrics_kind_name_time",
+        PgTableTuning.StoreMetricsNotEstimatedIndexName,
     };
 
     /// <summary>

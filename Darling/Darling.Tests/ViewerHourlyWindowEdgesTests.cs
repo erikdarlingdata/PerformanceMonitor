@@ -260,7 +260,7 @@ public sealed class ViewerHourlyWindowEdgesTests
     }
 
     [Fact]
-    public void ServiceReader_DelegatesItsCeilingToTheSharedRule_AndTheTabShowsTheNote()
+    public void ServiceReader_DelegatesItsCeilingToTheSharedRule()
     {
         var reader = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Service", Path.Combine("Mcp", "DarlingDataReader.cs")));
         var at = reader.IndexOf("private static DateTime? HourlyEndCeiling(", StringComparison.Ordinal);
@@ -268,10 +268,6 @@ public sealed class ViewerHourlyWindowEdgesTests
         var declaration = reader.Substring(at, 220);
         Assert.Contains("coverage.HourlyEndCeiling(legacy, startUtc)", declaration, StringComparison.Ordinal);
         Assert.DoesNotContain("StitchFloor(", declaration, StringComparison.Ordinal);
-
-        var tab = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer", "ViewerServerTab.Queries.cs"));
-        Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(
-            tab, @"HourlyBannerSuffix\(read\.Tier, read\.IoRoute, read\.HourlyEdgesNote\), HourlyServedOf\(read\.Tier, read\.HourlyFirstBucket\)").Count);
     }
 
     private static string FindSource(string project, string file)

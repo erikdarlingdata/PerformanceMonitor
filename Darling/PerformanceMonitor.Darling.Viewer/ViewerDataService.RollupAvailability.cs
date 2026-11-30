@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -48,27 +49,58 @@ public sealed partial class ViewerDataService
     /// backwards on a backfill and forwards on a retention drop. Keeping the permanent-cache shortcut would
     /// pin a pre-backfill floor for the life of the viewer session.</para>
     /// </summary>
-    internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
+    internal ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
         CancellationToken cancellationToken)
+        => GetRollupAvailabilityAsync(null, cancellationToken);
+
+    /// <summary>
+    /// #10098: <see cref="GetRollupAvailabilityAsync(CancellationToken)"/> for a tab that reads the floors of
+    /// <paramref name="inlineViews"/> only (the Daily Summary, <see cref="TimescaleSupport.DailySummaryFloorViews"/>). A cold
+    /// view outside the set is neither measured on this call nor queued: the next caller that reads it measures it. Once the set's own floors are
+    /// measured, the answer is kept for this set only, for the re-probe interval, and never becomes the shared answer, so
+    /// another tab's own call still measures what that tab reads. Null measures every cold view inline.
+    /// </summary>
+    internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
+        IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
         if (_rollupsProbed && DateTime.UtcNow - _rollupProbeAtUtc < RollupReprobeInterval)
         {
             return (_rollups, _rollupCoverage);
         }
 
+        /* #10098: a tab that reads some floors only keeps its own answer once those floors are measured, for the same interval,
+           while views it does not read are still cold. The shared answer above is never handed a coverage that lacks
+           another tab's floors. */
+        if (inlineViews is not null && _scopedRollups is { } scoped && DateTime.UtcNow - scoped.AtUtc < RollupReprobeInterval
+            && string.Equals(scoped.ScopeKey, ScopeKeyOf(inlineViews), StringComparison.Ordinal))
+        {
+            return (scoped.Rollups, scoped.Coverage);
+        }
+
+        RollupAvailability rollups;
+        RollupCoverage coverage;
         try
         {
-            _rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
-            _rollupCoverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, _rollups, cancellationToken);
+            rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
+            coverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, rollups, inlineViews, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* A store hiccup mid-probe must not take the tab down — raw is the safe answer, and the
                re-probe interval retries soon. */
-            _rollups = RollupAvailability.None;
-            _rollupCoverage = RollupCoverage.Unknown;
+            rollups = RollupAvailability.None;
+            coverage = RollupCoverage.Unknown;
             _ = ex;
         }
+
+        if (inlineViews is not null && coverage.FloorsPending && !coverage.FloorsPendingFor(inlineViews))
+        {
+            _scopedRollups = new ScopedRollupAnswer(ScopeKeyOf(inlineViews), rollups, coverage, DateTime.UtcNow);
+            return (rollups, coverage);
+        }
+
+        _rollups = rollups;
+        _rollupCoverage = coverage;
 
         /* #5808: an answer with a floor still pending is used once and not cached: the next call re-probes (a catalog
            read) and picks up the floor the store's background drain measures. */
@@ -76,6 +108,13 @@ public sealed partial class ViewerDataService
         _rollupProbeAtUtc = DateTime.UtcNow;
         return (_rollups, _rollupCoverage);
     }
+
+    /// <summary>#10098: the answer of a probe that measured the floors of one set of views, kept apart from the all-views answer.</summary>
+    private sealed record ScopedRollupAnswer(string ScopeKey, RollupAvailability Rollups, RollupCoverage Coverage, DateTime AtUtc);
+
+    private volatile ScopedRollupAnswer? _scopedRollups;
+
+    private static string ScopeKeyOf(IReadOnlyCollection<string> views) => string.Join('|', views.OrderBy(view => view, StringComparer.Ordinal));
 
     /// <summary>
     /// #5329: whether the hourly route for a window starting at <paramref name="startUtc"/> can read the io hourly
