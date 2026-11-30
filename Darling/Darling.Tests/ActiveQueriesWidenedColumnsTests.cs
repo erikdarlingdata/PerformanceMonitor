@@ -76,7 +76,7 @@ public sealed class ActiveQueriesWidenedColumnsTests
     {
         var sql = DarlingSessionReader.ActiveQueriesSql;
         Assert.Contains("wait_resource,", sql);
-        Assert.Contains("CAST(percent_complete AS double precision) AS percent_complete", sql);
+        Assert.Contains("CAST(w.percent_complete AS double precision) AS percent_complete", sql);
         Assert.Contains("query_hash", sql);
     }
 }

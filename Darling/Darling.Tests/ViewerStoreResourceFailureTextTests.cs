@@ -16,7 +16,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10110: a refresh the store stopped for a resource (a read past <c>temp_file_limit</c>, a full disk, no memory, the statement time limit) says what the
-/// store ran out of and that a shorter range reads less, where every other failure keeps the plain "did not load" words.
+/// store ran out of, where every other failure keeps the plain "did not load" words. A tab with a range picker adds that a shorter range reads less. A tab
+/// with no range (Store Health and the other whole-store tabs) says the Viewer log has the details, since there is no range to shorten.
 /// </summary>
 [Collection("viewer-logger-statics")]
 public sealed class ViewerStoreResourceFailureTextTests
@@ -28,9 +29,22 @@ public sealed class ViewerStoreResourceFailureTextTests
     [InlineData("53100", "The snapshot did not load because the store ran out of disk space. Try a shorter range.")]
     [InlineData("53200", "The snapshot did not load because the store ran out of memory. Try a shorter range.")]
     [InlineData("57014", "The snapshot did not load because the store stopped the read at its statement time limit. Try a shorter range.")]
-    public void AStoreResourceError_NamesTheCauseAndTheShorterRange(string sqlState, string expected)
+    public void AStoreResourceError_OnATabWithARangePicker_NamesTheCauseAndTheShorterRange(string sqlState, string expected)
     {
-        Assert.Equal(expected, ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, Store(sqlState)));
+        Assert.Equal(expected, ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, Store(sqlState), hasRange: true));
+    }
+
+    [Theory]
+    [InlineData("53400", "The snapshot did not load because the store's temporary file limit was reached. The Viewer log has the details.")]
+    [InlineData("53100", "The snapshot did not load because the store ran out of disk space. The Viewer log has the details.")]
+    [InlineData("53200", "The snapshot did not load because the store ran out of memory. The Viewer log has the details.")]
+    [InlineData("57014", "The snapshot did not load because the store stopped the read at its statement time limit. The Viewer log has the details.")]
+    public void AStoreResourceError_OnATabWithNoRange_NamesTheCauseAndNoRange(string sqlState, string expected)
+    {
+        var text = ViewerRefreshFailure.PlainText("Store Health", "snapshot read", null, Store(sqlState));
+
+        Assert.Equal(expected, text);
+        Assert.DoesNotContain("range", text, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -40,18 +54,33 @@ public sealed class ViewerStoreResourceFailureTextTests
 
         Assert.Equal(
             "The snapshot did not load because the store's temporary file limit was reached. Try a shorter range.",
-            ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, wrapped));
+            ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, wrapped, hasRange: true));
+        Assert.Equal(
+            "The snapshot did not load because the store's temporary file limit was reached. The Viewer log has the details.",
+            ViewerRefreshFailure.PlainText("Store Health", "snapshot read", null, wrapped));
     }
 
     [Fact]
     public void ARefreshFailure_OnAStoreResourceError_ReportsTheSameWords_AndTheRestNoteFollows()
     {
-        var text = ViewerRefreshFailure.Report("srv: Queries > Active Queries", "snapshot read", 523, Store("53400"));
-        var chart = ViewerRefreshFailure.Report("srv: Queries > Top Queries by Duration", "slicer read", 523, Store("53400"), ViewerRefreshFailure.GridIsCurrent);
+        var text = ViewerRefreshFailure.Report("srv: Queries > Active Queries", "snapshot read", 523, Store("53400"), hasRange: true);
+        var chart = ViewerRefreshFailure.Report("srv: Queries > Top Queries by Duration", "slicer read", 523, Store("53400"), ViewerRefreshFailure.GridIsCurrent, hasRange: true);
+        var noRange = ViewerRefreshFailure.Report("Store Health", "snapshot read", 523, Store("53400"));
 
         Assert.Equal("The snapshot did not load because the store's temporary file limit was reached. Try a shorter range.", text);
         Assert.Equal(
             "The time-range chart did not load because the store's temporary file limit was reached. Try a shorter range. The grid is current.", chart);
+        Assert.Equal("The snapshot did not load because the store's temporary file limit was reached. The Viewer log has the details.", noRange);
+    }
+
+    /// <summary>A tab that does not say whether it has a range picker never promises one: the remedy is opt-in per call site.</summary>
+    [Fact]
+    public void ARefreshFailure_WithNoRangeSaid_NeverNamesARange()
+    {
+        var text = ViewerRefreshFailure.Report("Store Health", "snapshot read", 523, Store("53200"));
+
+        Assert.Equal("The snapshot did not load because the store ran out of memory. The Viewer log has the details.", text);
+        Assert.DoesNotContain(ViewerRefreshFailure.ShorterRange, text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -59,7 +88,10 @@ public sealed class ViewerStoreResourceFailureTextTests
     {
         Assert.Equal(
             "Overview did not load because the store ran out of memory. Try a shorter range.",
-            ViewerRefreshFailure.PlainText("Overview", null, null, Store("53200")));
+            ViewerRefreshFailure.PlainText("Overview", null, null, Store("53200"), hasRange: true));
+        Assert.Equal(
+            "Store Health did not load because the store ran out of memory. The Viewer log has the details.",
+            ViewerRefreshFailure.PlainText("Store Health", null, null, Store("53200")));
     }
 
     [Theory]

@@ -1095,13 +1095,14 @@ public sealed class McpPageContractTests
         /* #5245: the list form (one text[] at $5), the same statement for one name or several. */
         Assert.Contains("($5::text[] IS NULL OR w.database_name = ANY($5))", active, StringComparison.Ordinal);
         Assert.Contains("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) OVER () AS population_count", active, StringComparison.Ordinal);
+        /* #10110: the population count is its own aggregate over the same predicate as the page, not a window aggregate beside the wide rows. */
+        Assert.Contains("(SELECT total_count FROM matched_count) AS population_count", active, StringComparison.Ordinal);
+        Assert.DoesNotContain("OVER ()", active, StringComparison.Ordinal);
         /* The head-blocker keep: a WAITFOR row stays when a row in the SAME capture names it. */
         Assert.Contains("(w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)", active, StringComparison.Ordinal);
         Assert.Contains("h.collection_time = w.collection_time", active, StringComparison.Ordinal);
-        Assert.True(active.IndexOf("COUNT(*) OVER ()", StringComparison.Ordinal) < active.IndexOf("LIMIT $4", StringComparison.Ordinal),
-            "the population count must be computed above the cap, or it counts the page");
-    }
+        Assert.True(active.IndexOf("matched_count AS (", StringComparison.Ordinal) < active.IndexOf("LIMIT $4", StringComparison.Ordinal),
+            "the population count must be computed over the whole population, ahead of the cap, or it counts the page");    }
 
     /// <summary>
     /// No tool on either SKU reads a parameter as its absolute value. Three did (<c>hours_back</c> on the

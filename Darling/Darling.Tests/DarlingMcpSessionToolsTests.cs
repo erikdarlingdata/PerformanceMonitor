@@ -116,8 +116,8 @@ public sealed class DarlingMcpSessionToolsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #5235: the wait_type filter is a predicate in the <c>population</c> CTE, beside database_name and blocking_only,
-    /// so the <c>COUNT(*) OVER ()</c> behind total_snapshots and truncated, and the <c>LIMIT</c>, are measured on the
+    /// #5235: the wait_type filter is a predicate of the population, beside database_name and blocking_only, in the count
+    /// behind total_snapshots and truncated and in the page, so the count and the <c>LIMIT</c> are measured on the
     /// filtered rows. A predicate moved to the outer SELECT would shrink the page and leave the count at the whole
     /// window. It is an <c>upper()</c> equality (one value, so a % or _ in the input is literal) that also takes the
     /// name with a trailing space, which an older collector stored.
@@ -127,17 +127,18 @@ public sealed class DarlingMcpSessionToolsSurfaceAndSqlTests
     {
         var sql = DarlingSessionReader.ActiveQueriesSql;
         const string predicate = "($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))";
-        var predicateAt = sql.IndexOf(predicate, StringComparison.Ordinal);
-        Assert.True(predicateAt >= 0, "the wait_type predicate is not in the statement");
+        var countPredicateAt = sql.IndexOf(predicate, StringComparison.Ordinal);
+        var pagePredicateAt = sql.LastIndexOf(predicate, StringComparison.Ordinal);
+        Assert.True(countPredicateAt >= 0 && countPredicateAt < pagePredicateAt, "the wait_type predicate is not in both the count and the page");
 
-        var populationAt = sql.IndexOf("population AS (", StringComparison.Ordinal);
+        var countCteAt = sql.IndexOf("matched_count AS (", StringComparison.Ordinal);
+        var countUseAt = sql.IndexOf("(SELECT total_count FROM matched_count)", StringComparison.Ordinal);
         var blockingAt = sql.IndexOf("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", StringComparison.Ordinal);
-        var countAt = sql.IndexOf("COUNT(*) OVER ()", StringComparison.Ordinal);
         var limitAt = sql.IndexOf("LIMIT $4", StringComparison.Ordinal);
-        Assert.True(populationAt >= 0 && populationAt < blockingAt && blockingAt < predicateAt,
-            "the wait_type predicate must sit in the population CTE's WHERE, after database_name and blocking_only");
-        Assert.True(predicateAt < countAt && countAt < limitAt,
-            "the wait_type predicate must be applied before the population count and the cap, or they count the unfiltered window");
+        Assert.True(countCteAt >= 0 && countCteAt < blockingAt && blockingAt < countPredicateAt && countPredicateAt < countUseAt,
+            "the wait_type predicate must sit in the count's WHERE, after database_name and blocking_only");
+        Assert.True(countUseAt < pagePredicateAt && pagePredicateAt < limitAt,
+            "the wait_type predicate must be applied to the page before the cap, or the page is a cut of the unfiltered window");
         Assert.DoesNotContain("wait_type LIKE", sql, StringComparison.OrdinalIgnoreCase);
     }
 

@@ -306,7 +306,7 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Job History", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Job History", timer, ex, hasRange: true));
 
             LoadingMessage.Visibility = Visibility.Collapsed;
         }
@@ -375,7 +375,7 @@ public partial class JobHistoryTab : UserControl
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Job History", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Job History", timer, ex, hasRange: true));
             AgentStatusIndicator.Text = "";
         }
     }

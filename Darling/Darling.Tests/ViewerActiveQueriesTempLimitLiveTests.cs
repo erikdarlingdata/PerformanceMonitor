@@ -144,7 +144,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
     }
 
     /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked.</summary>
-    private static string SessionString(string cs, bool lowered) =>
+    internal static string SessionString(string cs, bool lowered) =>
         new NpgsqlConnectionStringBuilder(cs)
         {
             Options = lowered ? $"-c work_mem={WorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={WorkMem}",
@@ -295,7 +295,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             Assert.Equal("53400", failure.SqlState);
             Assert.Equal(
                 "The snapshot did not load because the store's temporary file limit was reached. Try a shorter range.",
-                ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, failure));
+                ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, failure, hasRange: true));
 
             await using var viewer = new ViewerDataService(lowered);
             var (total, rows) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, wide.Start, wide.End, cancellationToken: ct);
@@ -371,7 +371,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         return found;
     }
 
-    private static void Collect(JsonElement node, List<string> found)
+    internal static void Collect(JsonElement node, List<string> found)
     {
         var written = node.TryGetProperty("Temp Written Blocks", out var w) ? w.GetInt64() : 0;
         if (written > 0)
