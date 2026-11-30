@@ -507,6 +507,8 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
     }
 }
 
+/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres. */
+
 /// <summary>
 /// #10086 oracle: the summary reads each object's first and last day of the window through the edge-day statements, and an exact
 /// name reads its one object through the for-object statements. On the seeded store (<see cref="StoreMetricsBudgetSeed"/>) each

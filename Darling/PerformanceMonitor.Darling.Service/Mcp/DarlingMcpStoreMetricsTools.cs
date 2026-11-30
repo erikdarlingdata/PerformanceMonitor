@@ -98,7 +98,7 @@ public sealed class DarlingMcpStoreMetricsTools
         [Description("With table_activity: hours of activity to cover, ending at as_of (default now). Default 24; max 168.")] int hours_back = DarlingStoreTableActivityRead.DefaultHours,
         [Description("With table_activity: rank the tables by rows_written (default), blocks_read or blocks_hit.")] string? rank_by = null,
         [Description("With table_activity: the END of the hours_back window, ISO-8601 UTC (2026-08-18T14:30:00Z), default now. For a past hour set it to that hour's end and hours_back to 1. Refused without table_activity.")] string? as_of = null,
-        [Description("One section of the summary alone: query_store_compose, background_jobs, fastest_growing, objects, build_changes, daily_growth or wal. Default summary. Refused with object_kind, object_name and table_activity.")] string? view = null,
+        [Description("One summary section alone: query_store_compose, background_jobs, fastest_growing, objects, build_changes, daily_growth or wal. Default summary. Refused with object_kind, object_name, table_activity.")] string? view = null,
         CancellationToken cancellationToken = default) =>
         GetStoreMetrics(
             postgres, days_back, object_kind, object_name, limit, wal_hours_back, table_activity, hours_back, rank_by, as_of, view,
