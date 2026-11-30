@@ -170,8 +170,21 @@ public sealed class QueryTagMapBuilderLiveTests
     private static readonly string Backdate = string.Create(
         CultureInfo.InvariantCulture, $"interval '{(long)QueryTagSightingWriter.ReSightingBackdate.TotalSeconds} seconds'");
 
+    /* The stamp of a key as the rule test read returns it: the later of the sighting row's last_seen and the stamp row's. */
+    private static async Task<DateTimeOffset> ReadLastSeenAsync(Env env, string key)
+    {
+        var read = await new QueryTagRuleStore(env.Source).ReadSightingsAsync(Server, DateTimeOffset.UtcNow.AddDays(-1), 100, env.Ct);
+        return Assert.Single(read, r => r.Key == key).LastSeen;
+    }
+
+    private static async Task<DateTimeOffset> StampRowLastSeenAsync(Env env, string key)
+    {
+        await using var command = new NpgsqlCommand($"SELECT last_seen FROM collect.query_tag_sighting_stamps WHERE key = '{key}'", env.Store);
+        return new DateTimeOffset(((DateTime)(await command.ExecuteScalarAsync(env.Ct))!).ToUniversalTime());
+    }
+
     [Fact]
-    public async Task AReSightingOfARowOverTheRefreshWidthPastTheBackdatedStamp_MovesLastSeenToTheBackdatedStamp_AndOneWithinTheWidthDoesNot()
+    public async Task AReSightingOfARowOverTheRefreshWidthPastTheBackdatedStamp_MovesTheStampRowToTheBackdatedStamp_AndLeavesTheSightingRow_AndOneWithinTheWidthDoesNot()
     {
         await WithStoreAsync(async env =>
         {
@@ -181,13 +194,21 @@ public sealed class QueryTagMapBuilderLiveTests
 
             await SightAsync(env, HashSightings("0xAA", "App"));
             Assert.Equal(stored, await ScalarAsync(env, "SELECT last_seen::text FROM collect.query_tag_sightings WHERE key = '0xAA'"));
+            Assert.Equal("0", await ScalarAsync(env, "SELECT count(*) FROM collect.query_tag_sighting_stamps"));
 
             await ExecAsync(env, $"UPDATE collect.query_tag_sightings SET last_seen = now() - {Backdate} - interval '6 hours 1 minute'");
+            stored = await ScalarAsync(env, "SELECT last_seen::text FROM collect.query_tag_sightings WHERE key = '0xAA'");
             await SightAsync(env, HashSightings("0xAA", "App"));
 
-            Assert.Equal("2", await ScalarAsync(env, "SELECT seen_count FROM collect.query_tag_sightings WHERE key = '0xAA'"));
+            /* The move is on the stamp row, at the backdated stamp. The sighting row keeps its last_seen and its count. */
+            Assert.Equal("1", await ScalarAsync(env, "SELECT count(*) FROM collect.query_tag_sighting_stamps"));
             Assert.Equal("True", await ScalarAsync(
-                env, $"SELECT last_seen <= now() - {Backdate} AND last_seen > now() - {Backdate} - interval '1 minute' FROM collect.query_tag_sightings WHERE key = '0xAA'"));
+                env, $"SELECT last_seen <= now() - {Backdate} AND last_seen > now() - {Backdate} - interval '1 minute' FROM collect.query_tag_sighting_stamps WHERE key = '0xAA'"));
+            Assert.Equal(stored, await ScalarAsync(env, "SELECT last_seen::text FROM collect.query_tag_sightings WHERE key = '0xAA'"));
+            Assert.Equal("1", await ScalarAsync(env, "SELECT seen_count FROM collect.query_tag_sightings WHERE key = '0xAA'"));
+
+            /* The later of the two is the backdated stamp. */
+            Assert.Equal(await StampRowLastSeenAsync(env, "0xAA"), await ReadLastSeenAsync(env, "0xAA"));
         });
     }
 
@@ -203,6 +224,7 @@ public sealed class QueryTagMapBuilderLiveTests
             Assert.True(await PassAsync(env, builder));
             /* Past the six-hour refresh width, so a plain re-sighting of 0xBB is due its backdated move (#9456). */
             await ExecAsync(env, "UPDATE collect.query_tag_sightings SET last_seen = now() - interval '7 hours'");
+            var sightedBefore = await ScalarAsync(env, "SELECT last_seen::text FROM collect.query_tag_sightings WHERE key = '0xBB'");
 
             /* The next extend reads from the previous pass's clock less the overlap. */
             DateTime clock = await QueryTagMapStore.ClockAsync(env.Store, env.Ct);
@@ -210,7 +232,14 @@ public sealed class QueryTagMapBuilderLiveTests
 
             var changed = await QueryTagMapStore.ReadChangedKeysAsync(env.Store, Server, clock - QueryTagMapBuilder.ExtendOverlap, "", "", 100, env.Ct);
             Assert.Equal(new[] { "0xAA", "0xCC" }, changed.Select(c => c.Key).Order(StringComparer.Ordinal));
-            Assert.Equal("2", await ScalarAsync(env, "SELECT seen_count FROM collect.query_tag_sightings WHERE key = '0xBB'"));
+
+            /* The re-sighting of 0xBB moved its stamp row to the backdated stamp and left its sighting row alone: the row keeps its last_seen and its count,
+               so it is behind the cursor, and the later of the two stamps is the backdated one. */
+            Assert.Equal("1", await ScalarAsync(env, "SELECT seen_count FROM collect.query_tag_sightings WHERE key = '0xBB'"));
+            Assert.Equal(sightedBefore, await ScalarAsync(env, "SELECT last_seen::text FROM collect.query_tag_sightings WHERE key = '0xBB'"));
+            Assert.Equal("True", await ScalarAsync(
+                env, $"SELECT last_seen <= now() - {Backdate} AND last_seen > now() - {Backdate} - interval '1 minute' FROM collect.query_tag_sighting_stamps WHERE key = '0xBB'"));
+            Assert.Equal(await StampRowLastSeenAsync(env, "0xBB"), await ReadLastSeenAsync(env, "0xBB"));
 
             Assert.True(await PassAsync(env, builder));
             Assert.Equal(new[] { $"hash|0xAA|{apps}|rule", $"hash|0xBB|{apps}|rule", $"hash|0xCC|{apps}|rule" }, await MapAsync(env));

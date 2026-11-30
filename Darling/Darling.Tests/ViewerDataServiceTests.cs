@@ -735,6 +735,24 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.Equal("hasQueryTagSightingStamps", map.GetParameters()[^1].Name);
         Assert.Equal(326, (int)map.Invoke(null, allButV327)!);
 
+        /* #10099: the V327 arm needs V326's marks too, so a store that has the stamp table and holds a foreign key again (V326's mark unset) maps to 325. */
+        var v327WithKeyBack = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v327WithKeyBack[^2] = false;
+        Assert.Equal("hasPayloadDimensionSeenForeignKeyDropped", map.GetParameters()[^2].Name);
+        Assert.Equal(325, (int)map.Invoke(null, v327WithKeyBack)!);
+
+        /* #10099: the V327 arm also needs V325's sentinel, so a store that has the stamp table and V326's mark without V325's maps to 324. */
+        var v327WithoutV325 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v327WithoutV325[^3] = false;
+        Assert.Equal("hasQueryHeatmapHourly", map.GetParameters()[^3].Name);
+        Assert.Equal(324, (int)map.Invoke(null, v327WithoutV325)!);
+
+        /* #10099: the V327 arm also needs V322's marks, so a store that has the stamp table whose V322 index was put back by hand maps to 321. */
+        var v327WithoutV322 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v327WithoutV322[^6] = false;
+        Assert.Equal("hasHostHourlyHashIndexDropped", map.GetParameters()[^6].Name);
+        Assert.Equal(321, (int)map.Invoke(null, v327WithoutV322)!);
+
         /* #9043: the V281 sentinel (the Query Store text liveness table) is the one before the last, so a store that has every sentinel but
            that one and V282's is a V280 store and maps to 280, not 281. #8570: the V280 sentinel (the plan_correction recommendation index) is the one
            before it, so a store without it (and without V281's) is a V279 store. The V279 sentinel (the aggregate compression order history) is the one before it,
@@ -854,7 +872,7 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.True(v321Ordinal >= 0);
         withoutV321[v321Ordinal] = false;
         Assert.Equal(320, (int)map.Invoke(null, withoutV321)!);
-        Assert.Equal(326, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
+        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
 
         /* #9923: the V321 sentinel (the connection open columns on the slow read record) is the one before the last, so a store that has every sentinel but that one and V322's is a V320 store
            and maps to 320, not 321. Each sentinel below shifts one place from the end. */

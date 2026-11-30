@@ -1998,8 +1998,9 @@ SELECT
            mark too (rungs apply in order, so a store that ran V326 has run V325), and V322's marks as V325's arm does. A store at V326 or later that holds a key again maps
            to V325 until the service starts, and the service drops the keys on each start, so a restart of the service clears the connect gate for it. */
         /* V327 (#10099): the stamp table of the query-tag sightings, created on every store and never dropped. Table-existence sentinel, newest-first and the top
-           rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion. */
-        if (hasQueryTagSightingStamps)
+           rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion. The arm needs V326's marks too (rungs apply in order, so a store that ran V327
+           has run V326), so a store that has the stamp table and holds a foreign key again maps to V325 until the service starts and drops the key. */
+        if (hasQueryTagSightingStamps && hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return QueryTagSightingStamps.Version;
         }
