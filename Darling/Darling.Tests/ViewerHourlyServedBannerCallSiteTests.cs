@@ -80,8 +80,8 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
 
         var draws = QueryStatsDraws(ioRoute: true, WindowStart, WindowEnd);
 
-        Assert.True(draws.LoadDecidedRollup);
         AssertNamesNoSlicerStart(draws);
+        Assert.True(draws.LoadDecidedRollup);
     }
 
     [Fact]
@@ -91,8 +91,8 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
 
         var draws = ProcStatsDraws(ioRoute: true, WindowStart, WindowEnd);
 
-        Assert.True(draws.LoadDecidedRollup);
         AssertNamesNoSlicerStart(draws);
+        Assert.True(draws.LoadDecidedRollup);
     }
 
     /// <summary>The other value of each setting: a grid the io rollup did not serve leaves the strip on raw, so every draw names raw's floor as the slicer's start.</summary>
