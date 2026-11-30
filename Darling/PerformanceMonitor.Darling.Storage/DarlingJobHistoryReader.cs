@@ -669,26 +669,39 @@ ORDER BY jh.category_name";
             ? BuildRollupJobStatsSql(floorParam, statsUntilSql, filter?.StatsUntilParam(firstFilterParam))
             : $@"job_stats AS (
     SELECT
-        so.server_id,
-        js.job_id,
-        js.avg_success_duration,
-        js.last_success_run_local
-    FROM (SELECT server_id, array_agg(DISTINCT job_id) AS job_ids FROM base GROUP BY server_id) AS b
+        b.server_id,
+        b.job_id,
+        a.avg_success_duration,
+        l.last_success_run_local
+    FROM (
+        SELECT server_id, job_id, {(jobStatsOnly ? "true" : "bool_or(step_id = 0 AND run_duration_seconds > 60)")} AS can_flag
+        FROM base
+        GROUP BY server_id, job_id
+    ) AS b
     JOIN server_offsets AS so ON so.server_id = b.server_id
     CROSS JOIN LATERAL (
-        SELECT
-            jh.job_id,
-            AVG(jh.run_duration_seconds) AS avg_success_duration,
-            MAX(jh.run_datetime) AS last_success_run_local
+        SELECT jh.run_datetime AS last_success_run_local
         FROM job_history AS jh
         WHERE jh.server_id = b.server_id
-        AND   jh.job_id = ANY (b.job_ids)
+        AND   jh.job_id = b.job_id
         AND   jh.step_id = 0
         AND   jh.run_status = 1
         AND   jh.collection_time >= {floorParam}
         AND   jh.run_datetime > $1 + make_interval(mins => so.offset_minutes){statsUntilSql}
-        GROUP BY jh.job_id
-    ) AS js
+        ORDER BY jh.run_datetime DESC
+        LIMIT 1
+    ) AS l
+    LEFT JOIN LATERAL (
+        SELECT AVG(jh.run_duration_seconds) AS avg_success_duration
+        FROM job_history AS jh
+        WHERE b.can_flag
+        AND   jh.server_id = b.server_id
+        AND   jh.job_id = b.job_id
+        AND   jh.step_id = 0
+        AND   jh.run_status = 1
+        AND   jh.collection_time >= {floorParam}
+        AND   jh.run_datetime > $1 + make_interval(mins => so.offset_minutes){statsUntilSql}
+    ) AS a ON true
 )";
 
 
