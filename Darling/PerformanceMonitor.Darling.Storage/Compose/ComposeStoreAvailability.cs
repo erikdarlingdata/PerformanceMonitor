@@ -347,16 +347,27 @@ internal static class ComposeStoreAvailability
     private static bool IsPendingFor(RollupCoverage coverage, IReadOnlyCollection<string>? scope)
         => scope is null ? coverage.FloorsPending : coverage.FloorsPendingFor(scope);
 
-    /// <summary>How many probes <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/> has started
-    /// for <paramref name="postgres"/> — the figure a live test compares against the number of reads it raced
+    /// <summary>How many probes the gate has started for <paramref name="postgres"/>, the all-views entry and every scoped
+    /// entry together — the figure a live test compares against the number of reads it raced
     /// (#3905). Diagnostic; nothing reads it in production.</summary>
     internal static int ProbesStartedFor(NpgsqlDataSource postgres)
     {
+        var started = 0;
         var entry = s_entries.GetOrCreateValue(postgres);
         lock (entry)
         {
-            return entry.ProbesStarted;
+            started += entry.ProbesStarted;
         }
+
+        foreach (var scoped in s_scopedEntries.GetOrCreateValue(postgres).Values)
+        {
+            lock (scoped)
+            {
+                started += scoped.ProbesStarted;
+            }
+        }
+
+        return started;
     }
 
     private static async Task<(RollupAvailability Rollups, RollupCoverage Coverage)> ProbeAsync(
