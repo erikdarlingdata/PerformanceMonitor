@@ -46,16 +46,6 @@ public sealed class ReadAdmissionTests
     private static Task<ReadAdmissionTicket> AdmitApart(ReadAdmission admission, string route, string band = ReadWindowBand.None, CancellationToken cancellationToken = default) =>
         Task.Run(() => admission.AdmitAsync(ReadSurface.Mcp, route, band, cancellationToken));
 
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        for (var i = 0; i < 500 && !condition(); i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(condition(), "The admission did not reach the expected state in 5 seconds.");
-    }
-
     [Fact]
     public async Task AtLimitTwo_AThirdHeavyRead_WaitsThenRuns_WithItsQueueTime()
     {
@@ -67,7 +57,7 @@ public sealed class ReadAdmissionTests
         Assert.Equal(2, admission.Stats().Running);
 
         var third = AdmitApart(admission, HeavyRoute);
-        await WaitUntil(() => admission.Stats().Queued == 1);
+        await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "one read to queue", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(third.IsCompleted);
 
         first.Dispose();
@@ -117,7 +107,7 @@ public sealed class ReadAdmissionTests
         {
             waiting.Add(AdmitApart(admission, HeavyRoute));
             var expected = i + 1;
-            await WaitUntil(() => admission.Stats().Queued == expected);
+            await TestWait.UntilAsync(() => admission.Stats().Queued == expected, $"{expected} reads to queue", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
 
         var refused = await AdmitApart(admission, HeavyRoute);
@@ -166,7 +156,7 @@ public sealed class ReadAdmissionTests
         using var held = await AdmitApart(admission, HeavyRoute);
 
         var queued = AdmitApart(admission, HeavyRoute);
-        await WaitUntil(() => admission.Stats().Queued == 1);
+        await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "one read to queue", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         clock.Advance(TimeSpan.FromSeconds(10));
         var refused = await queued;
@@ -183,7 +173,7 @@ public sealed class ReadAdmissionTests
         using var leave = new CancellationTokenSource();
 
         var queued = AdmitApart(admission, HeavyRoute, cancellationToken: leave.Token);
-        await WaitUntil(() => admission.Stats().Queued == 1);
+        await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "one read to queue", TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         leave.Cancel();
 
         var left = await queued;

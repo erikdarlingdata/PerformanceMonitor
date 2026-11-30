@@ -795,29 +795,19 @@ public sealed class PersonalTokenWebRouteLiveTests : IClassFixture<PersonalToken
         var blocking = rig.Snapshot.RefreshAsync(otherOwner, NullLogger.Instance, CancellationToken.None);
         /* Read from another session: inside the lock's transaction pg_stat_activity is one cached snapshot. */
         var otherDatabase = new NpgsqlConnectionStringBuilder(other.ConnectionString).Database;
-        await WaitUntilAsync(async () => await rig.ScalarAsync(
-            $"SELECT count(*) FROM pg_stat_activity WHERE datname = '{otherDatabase}' AND wait_event_type = 'Lock'") != "0", ct);
+        await TestWait.UntilAsync(async () => await rig.ScalarAsync(
+            $"SELECT count(*) FROM pg_stat_activity WHERE datname = '{otherDatabase}' AND wait_event_type = 'Lock'") != "0", "the revoke to wait on the lock", TimeSpan.FromSeconds(15), ct);
 
         using var abort = new CancellationTokenSource();
         var revoke = rig.SendAsync("POST", "/api/mcp-tokens/" + id + "/revoke", vera, abort: abort.Token);
-        await WaitUntilAsync(async () => await rig.ScalarAsync($"SELECT count(*) FROM config.mcp_personal_token WHERE token_id = '{id}' AND revoked_at IS NOT NULL") == "1", ct);
+        await TestWait.UntilAsync(async () => await rig.ScalarAsync($"SELECT count(*) FROM config.mcp_personal_token WHERE token_id = '{id}' AND revoked_at IS NOT NULL") == "1", "the token row to be revoked", TimeSpan.FromSeconds(15), ct);
         await abort.CancelAsync();
         await lockTransaction.RollbackAsync(ct);
         await blocking;
         /* The test host answers an aborted request with an IOException. */
         await Assert.ThrowsAnyAsync<IOException>(() => revoke);
 
-        await WaitUntilAsync(() => Task.FromResult(rig.Snapshot.Check(value, DateTimeOffset.UtcNow).Outcome == PersonalTokenOutcome.Dead), ct);
-    }
-
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition, CancellationToken ct)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(15);
-        while (!await condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the condition did not hold within 15 seconds");
-            await Task.Delay(50, ct);
-        }
+        await TestWait.UntilAsync(() => Task.FromResult(rig.Snapshot.Check(value, DateTimeOffset.UtcNow).Outcome == PersonalTokenOutcome.Dead), "the snapshot to see the token as dead", TimeSpan.FromSeconds(15), ct);
     }
 
     [Fact]

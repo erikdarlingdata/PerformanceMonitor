@@ -343,7 +343,7 @@ public sealed class PerfmonRegroupLiveTests
            stalls between the first try's timeout and the release cannot cost the second try its lock wait: the pause between tries
            is 3 s, and the wait for the first try's line is 60 s, far above the 3 s it takes. */
         var compress = TimescaleSupport.CompressRegroupedChunkAsync(connection, logger, chunk.Name, 3, TimeSpan.FromSeconds(3), ct);
-        await WaitForAsync(() => logger.Lines.Any(line => line.Contains("not changed this pass", StringComparison.Ordinal)), 60, ct);
+        await TestWait.UntilAsync(() => logger.Lines.Any(line => line.Contains("not changed this pass", StringComparison.Ordinal)), "the pass to log that it changed nothing", TimeSpan.FromSeconds(60), ct);
         await holder.ReleaseAsync(ct);
         var compressed = await compress;
 
@@ -602,7 +602,7 @@ public sealed class PerfmonRegroupLiveTests
 
         using var stopping = new CancellationTokenSource();
         Assert.True(drain.StartIfIdle(stopping.Token));
-        await WaitForAsync(() => Volatile.Read(ref pauseRequested) > 0, 60, ct);
+        await TestWait.UntilAsync(() => Volatile.Read(ref pauseRequested) > 0, "the drain to request a pause", TimeSpan.FromSeconds(60), ct);
         stopping.Cancel();
 
         var finished = await Task.WhenAny(drain.Completion!, Task.Delay(TimeSpan.FromSeconds(10), ct));
@@ -1097,16 +1097,6 @@ public sealed class PerfmonRegroupLiveTests
         {
             Assert.Fail($"the drain had not finished {seconds} s into the run");
             return default;
-        }
-    }
-
-    private static async Task WaitForAsync(Func<bool> condition, int seconds, CancellationToken ct)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(seconds);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, $"the condition did not hold within {seconds} s");
-            await Task.Delay(50, ct);
         }
     }
 
