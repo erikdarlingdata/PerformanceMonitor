@@ -108,7 +108,16 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
 
     /* Sessions 1..10 per capture. Odd sessions are in AppDb, even in OtherDb. Session 9 is the monitor's own program, session 10 has no program name.
        Session 6 is an idle WAITFOR shell in every seventh capture and a head blocker (session 5 names it as its blocker) in captures 2 and 40. */
-    private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct) =>
+    private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
+    {
+        await InsertAsync(connection, end, ct);
+
+        /* The seed is analyzed before any statement runs, so the planner prices both statements from the table's real row counts and widths and every run
+           chooses the same plan. A freshly inserted table has no statistics, and the frozen statement's plan then depends on whether autovacuum has analyzed it. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_snapshots");
+    }
+
+    private static async Task InsertAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, elapsed_time_formatted, query_text, status, blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, reads, writes, logical_reads, granted_query_memory_gb, transaction_isolation_level, dop, parallel_worker_count, login_name, host_name, program_name, open_transaction_count, request_id)
 SELECT $1::bigint + c * 100 + s,
