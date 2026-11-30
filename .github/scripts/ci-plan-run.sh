@@ -50,6 +50,14 @@ if [ "${EVENT_NAME}" = "pull_request" ]; then
 fi
 echo "$(wc -l < changed.txt) changed file(s)"
 
+# #10053: the build jobs set DECIDE_ONLY=true. They ask only whether this run builds, from the same event, base, draft state, labels
+# and changed files, so they take no map and read no test source.
+if [ "${DECIDE_ONLY:-false}" = "true" ]; then
+  python -I .github/scripts/ci-plan.py --decide-only --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
+    --draft "${IS_DRAFT}" --labels "${LABELS}" --files-file changed.txt --github-output "${GITHUB_OUTPUT}"
+  exit 0
+fi
+
 # --map turns the map rule on for a pull request that is ready for review (#7728). Any failure of the map, its download,
 # its parse or its age, makes the plan run every class its areas select, and `why` says so.
 python -I .github/scripts/ci-plan.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \

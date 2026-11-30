@@ -328,12 +328,13 @@ jobs:
         with:
           fetch-depth: 2
 
-      # #10053: this job starts with the plan job and does not wait for it. These four steps run the plan job's own scripts on
-      # the same inputs (the same event, base, draft state, labels and changed files, and the same newest nightly map), so the
-      # answer to "does this run build" is the plan's. A run the plan answers run=false or build=false (a docs-only change, a
-      # merge-train pull request, an hourly run that already ran) ends here with a success and builds nothing. The verdict job
-      # compares this job's `built` output with the plan's build output, and a leg that needs a build that was not made fails
-      # on its origin-file check, so a disagreement is loud.
+      # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
+      # same inputs (the same event, base, draft state, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
+      # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
+      # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
+      # (a build with no test legs, harmless). The verdict job compares this job's `built` output with the plan's build output,
+      # and a leg that needs a build that was not made fails on its origin-file check, so a disagreement is loud.
       - name: Skip when the full suite already ran on this commit
         id: skip
         if: github.event_name == 'workflow_dispatch' && inputs.from_schedule == true
@@ -342,16 +343,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/ci-skip-check.sh
 
-      - name: Fetch the newest nightly test map
-        id: map
-        if: steps.skip.outputs.skip != 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true) || github.event_name == 'push')
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/ci-fetch-map.sh
-
-      - name: Plan the run from the changed files
+      - name: Decide whether this run builds
         id: plan
         if: steps.skip.outputs.skip != 'true'
         shell: bash
@@ -365,8 +357,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_FORCED: ${{ github.event.forced || 'false' }}
-          MAP_FILE: ${{ steps.map.outputs.map_file }}
-          MAP_ERROR: ${{ steps.map.outputs.map_error || 'the nightly test map was not fetched' }}
+          DECIDE_ONLY: 'true'
         run: bash .github/scripts/ci-plan-run.sh
 
       - name: Build only when the plan builds
@@ -441,7 +432,8 @@ jobs:
       # uploaded. A failure here fails this job, and the verdict job folds that into `CI result`. A pull request to dev
       # never sets the variable. ReleaseStatementGateWorkflowTests pins this step.
       - name: Statement filter release gate
-        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request' && github.base_ref == 'main'
+        # Needs no `go` condition: a pull request to main is planned as every area, so it always builds (#10053).
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         env:
           DARLING_RELEASE_CUT: '1'
         shell: pwsh
@@ -530,12 +522,13 @@ jobs:
         with:
           fetch-depth: 2
 
-      # #10053: this job starts with the plan job and does not wait for it. These four steps run the plan job's own scripts on
-      # the same inputs (the same event, base, draft state, labels and changed files, and the same newest nightly map), so the
-      # answer to "does this run build" is the plan's. A run the plan answers run=false or build=false (a docs-only change, a
-      # merge-train pull request, an hourly run that already ran) ends here with a success and builds nothing. The verdict job
-      # compares this job's `built` output with the plan's build output, and a leg that needs a build that was not made fails
-      # on its origin-file check, so a disagreement is loud.
+      # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
+      # same inputs (the same event, base, draft state, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
+      # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
+      # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
+      # (a build with no test legs, harmless). The verdict job compares this job's `built` output with the plan's build output,
+      # and a leg that needs a build that was not made fails on its origin-file check, so a disagreement is loud.
       - name: Skip when the full suite already ran on this commit
         id: skip
         if: github.event_name == 'workflow_dispatch' && inputs.from_schedule == true
@@ -544,16 +537,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/ci-skip-check.sh
 
-      - name: Fetch the newest nightly test map
-        id: map
-        if: steps.skip.outputs.skip != 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true) || github.event_name == 'push')
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/ci-fetch-map.sh
-
-      - name: Plan the run from the changed files
+      - name: Decide whether this run builds
         id: plan
         if: steps.skip.outputs.skip != 'true'
         shell: bash
@@ -567,8 +551,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_FORCED: ${{ github.event.forced || 'false' }}
-          MAP_FILE: ${{ steps.map.outputs.map_file }}
-          MAP_ERROR: ${{ steps.map.outputs.map_error || 'the nightly test map was not fetched' }}
+          DECIDE_ONLY: 'true'
         run: bash .github/scripts/ci-plan-run.sh
 
       - name: Build only when the plan builds
