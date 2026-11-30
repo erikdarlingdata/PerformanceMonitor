@@ -478,6 +478,18 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
+        await DismissSelectedAsync(selected);
+    }
+
+    /// <summary>Dismisses <paramref name="selected"/>, reloads, and says so in the status line. A failure shows plain words there (#10088)
+    /// and the driver's text goes to the Viewer log.</summary>
+    internal async Task DismissSelectedAsync(List<ViewerAlertRow> selected)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
             var affected = await _dataService.DismissAlertsAsync(selected);
@@ -494,7 +506,8 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"failed to dismiss selected alerts: {ex.Message}");
+            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss selected alerts",
+                "Could not dismiss the selected alerts, so they are still listed.", ex));
         }
     }
 
@@ -526,6 +539,17 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
+        await DismissAllAsync(allAlerts, dismissShownRows);
+    }
+
+    /// <summary>The write behind Dismiss All, after its confirmation. A failure shows plain words in the status line (#10088).</summary>
+    internal async Task DismissAllAsync(List<ViewerAlertRow> allAlerts, bool dismissShownRows)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
             var hoursBack = GetSelectedHoursBack();
@@ -545,7 +569,8 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"failed to dismiss all alerts: {ex.Message}");
+            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss all alerts",
+                "Could not dismiss the alerts, so they are still listed.", ex));
         }
     }
 
@@ -697,24 +722,36 @@ public partial class AlertsHistoryTab : UserControl
             dialog.Rule.ServerId = context.ServerId;
         }
 
+        await SaveMuteRuleAsync(dialog.Rule);
+    }
+
+    /// <summary>Saves <paramref name="rule"/> and reloads. A failure shows plain words in the status line (#10088).</summary>
+    internal async Task SaveMuteRuleAsync(MuteRule rule)
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
         try
         {
-            await _dataService.InsertMuteRuleAsync(dialog.Rule);
+            await _dataService.InsertMuteRuleAsync(rule);
             /* The "Log alert dismiss and mute actions" opt-in covers mute creation too. */
             if (LogDismissals)
             {
-                var expiry = dialog.Rule.ExpiresAtUtc.HasValue
-                    ? dialog.Rule.ExpiresAtUtc.Value.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                var expiry = rule.ExpiresAtUtc.HasValue
+                    ? rule.ExpiresAtUtc.Value.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
                     : "never";
                 ViewerLogger.Info("AlertsHistory",
-                    $"Created mute rule (server={dialog.Rule.ServerName ?? "any"}, metric={dialog.Rule.MetricName ?? "any"}, expires={expiry})");
+                    $"Created mute rule (server={rule.ServerName ?? "any"}, metric={rule.MetricName ?? "any"}, expires={expiry})");
             }
             await LoadAlertsAsync();
             StatusChanged?.Invoke($"mute rule created at {ViewerTimeHelper.RefreshedStamp()}");
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"mute rule save failed: {ex.Message}");
+            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
+                "Could not save the mute rule, so it was not applied.", ex));
         }
     }
 

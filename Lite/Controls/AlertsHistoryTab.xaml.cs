@@ -186,7 +186,7 @@ public partial class AlertsHistoryTab : UserControl
         return displayCount;
     }
 
-    private async System.Threading.Tasks.Task LoadAlertsAsync()
+    internal async System.Threading.Tasks.Task LoadAlertsAsync()
     {
         if (_dataService == null) return;
 
@@ -220,12 +220,25 @@ public partial class AlertsHistoryTab : UserControl
             UpdateStaleDataIndicator();
 
             PopulateServerFilter(alerts);
+            SetActionFailure(null);
         }
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to load alert history: {ex.Message}", ex);
+            SetActionFailure("The alerts could not be loaded, so the list may be out of date. The log has the reason.");
         }
     }
+
+    /// <summary>#10088: the one line this tab keeps for a failed load, dismiss or mute save, in plain words (the driver's text goes
+    /// to the log only). It stays until the next successful load, which passes null, or the next failure replaces it.</summary>
+    internal void SetActionFailure(string? text)
+    {
+        ActionFailureMessage.Text = text ?? "";
+        ActionFailureMessage.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>The text the failure line shows now, or null when it is hidden.</summary>
+    internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
 
     /// <summary>
     /// Each distinct server in <paramref name="rows"/> with its collected clock (#4766), or null where it has none
@@ -520,6 +533,7 @@ public partial class AlertsHistoryTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to dismiss selected alerts: {ex.Message}", ex);
+            SetActionFailure("The alerts could not be dismissed, so they are still listed. The log has the reason.");
         }
         finally
         {
@@ -600,6 +614,7 @@ public partial class AlertsHistoryTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to dismiss all alerts: {ex.Message}", ex);
+            SetActionFailure("The alerts could not be dismissed, so they are still listed. The log has the reason.");
         }
         finally
         {
@@ -704,9 +719,7 @@ public partial class AlertsHistoryTab : UserControl
         if (dialog.ShowDialog() == true)
         {
             if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            var saved = await MuteRuleService.AddRuleAsync(dialog.Rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
-            await LoadAlertsAsync();
+            await SaveMuteRuleAsync(dialog.Rule);
         }
     }
 
@@ -726,10 +739,27 @@ public partial class AlertsHistoryTab : UserControl
         if (dialog.ShowDialog() == true)
         {
             if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            var saved = await MuteRuleService.AddRuleAsync(dialog.Rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
-            await LoadAlertsAsync();
+            await SaveMuteRuleAsync(dialog.Rule);
         }
+    }
+
+    /// <summary>Saves a mute rule from either menu item. A refused save (false) gets the notice box. A save that throws (#10088)
+    /// gets the failure line and no reload, which would clear it. The list reloads after any save that returned.</summary>
+    internal async System.Threading.Tasks.Task SaveMuteRuleAsync(MuteRule rule)
+    {
+        if (MuteRuleService == null) return;
+        try
+        {
+            var saved = await MuteRuleService.AddRuleAsync(rule);
+            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("AlertsHistory", $"Failed to save mute rule: {ex.Message}", ex);
+            SetActionFailure("The mute rule could not be saved, so it was not applied. The log has the reason.");
+            return;
+        }
+        await LoadAlertsAsync();
     }
 
     #endregion

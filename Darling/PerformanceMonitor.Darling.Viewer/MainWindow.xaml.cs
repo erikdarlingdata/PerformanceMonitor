@@ -935,15 +935,16 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ViewerLogger.Warn("AlertToasts", $"Snooze of {metricName} on {serverName} was not saved: {ex.Message}");
-            StatusText.Text = $"Snooze not saved: {metricName} on {serverName} will keep alerting ({ex.Message})";
+            /* #10088: plain words through the tab status path, which keeps the line until the next one replaces it. */
+            OnServerTabStatusChanged(ViewerRefreshFailure.ActionFailed("AlertToasts", $"Snooze of {metricName} on {serverName}",
+                $"Could not snooze {metricName} on {serverName}, so it will keep alerting.", ex));
             return;
         }
 
         _viewerMuteRules.Add(rule);
-        StatusText.Text =
+        OnServerTabStatusChanged(
             $"Snoozed {metricName} on {serverName} for {label}: tray toasts stop now; the service applies it within "
-            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})";
+            + $"{ViewerDataService.ServiceReloadTickSeconds} s ({ViewerTimeHelper.RefreshedStamp()})");
     }
 
     /// <summary>

@@ -101,6 +101,9 @@
             </StackPanel>
             <TextBlock x:Name="DismissWaitIndicator" Text="Waiting for the local database..." Margin="10,0,0,0"
                        VerticalAlignment="Center" Foreground="{DynamicResource WarningTextBrush}" Visibility="Collapsed"/>
+            <!-- #10088: a failed load, dismiss or mute save says so here and stays until the next success. -->
+            <TextBlock x:Name="ActionFailureMessage" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
+                       Foreground="{DynamicResource WarningTextBrush}" FontWeight="SemiBold" Visibility="Collapsed"/>
             <TextBlock x:Name="AlertCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        Style="{DynamicResource PanelSubtitleText}"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
