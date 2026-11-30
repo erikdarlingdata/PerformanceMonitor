@@ -122,33 +122,19 @@ public partial class JobHistoryTab : UserControl
     private DateTime _oldestRetainedReadUtc = DateTime.MinValue;
     private DateTime? _oldestRetainedUtc;
 
-    /// <summary>Is the picker's "Data starts" read for this scope still within <see cref="ViewerServerTab.ServerDataStartMaxAge"/>?</summary>
-    private bool PickerDataStartCached(int? serverId) =>
-        _oldestRetainedScope == serverId && DateTime.UtcNow - _oldestRetainedReadUtc < ViewerServerTab.ServerDataStartMaxAge;
-
-    /// <summary>
-    /// Starts the read behind the picker's "Data starts" note (<see cref="ViewerDataService.GetJobHistoryOldestRetainedAsync"/>), or
-    /// returns null for a scope whose read is still within its life. The load starts it beside the page's read and awaits it after the
-    /// bind (#10112: the first open waited out the read's statements in series after the grid was on screen).
-    /// </summary>
-    private Task<DateTime?>? StartPickerDataStartRead(int? serverId, ViewerLoadTimer timer, CancellationToken cancellationToken) =>
-        _dataService == null || PickerDataStartCached(serverId)
-            ? null
-            : ViewerServerTab.Timed(timer, "oldest retained read", _dataService.GetJobHistoryOldestRetainedAsync(serverId, cancellationToken));
-
     /// <summary>
     /// Points the picker's "Data starts" note at the oldest job history the store holds for the scope on screen (the picked server's
-    /// own, or the fleet's at All Servers), from the read <see cref="StartPickerDataStartRead"/> started, or from the last read when it
-    /// started none. The note previews
+    /// own, or the fleet's at All Servers, <see cref="ViewerDataService.GetJobHistoryOldestRetainedAsync"/>). The note previews
     /// whatever range a reader types, so it cannot take the "Showing since" probe's floor: a probe reads the oldest row inside the
     /// window it was asked about, which for a covered window is the window's own start, not where the data starts. One read per
     /// scope, at most once per <see cref="ViewerServerTab.ServerDataStartMaxAge"/>, as the server tab keeps its data start: the
     /// start only moves later, when old rows are purged. A read that fails hides the note (null makes no claim) and leaves the read
     /// time old, so the next load reads again. A load a newer one has superseded writes nothing.
     /// </summary>
-    private async Task RefreshPickerDataStartAsync(int? serverId, int gen, Task<DateTime?>? read)
+    private async Task RefreshPickerDataStartAsync(int? serverId, int gen, ViewerLoadTimer? timer = null, CancellationToken cancellationToken = default)
     {
-        if (read is null)
+        if (_dataService == null) return;
+        if (_oldestRetainedScope == serverId && DateTime.UtcNow - _oldestRetainedReadUtc < ViewerServerTab.ServerDataStartMaxAge)
         {
             TimeRangePickerControl.DataStartUtc = _oldestRetainedUtc;
             return;
@@ -157,7 +143,7 @@ public partial class JobHistoryTab : UserControl
         DateTime? oldest;
         try
         {
-            oldest = await read;
+            oldest = await ViewerServerTab.Timed(timer, "oldest retained read", _dataService.GetJobHistoryOldestRetainedAsync(serverId, cancellationToken));
         }
         catch
         {
@@ -223,15 +209,15 @@ public partial class JobHistoryTab : UserControl
                never the grid. */
             var nowUtc = windowEndUtc;
             var sinceUtc = windowStartUtc;
-            /* The read, the data-start probe, the picker's "Data starts" read (#10112) and (on a load that refreshes them) the two choices
-               reads (servers, categories) run together: priced as five. */
+            /* The read, the data-start probe and (on a load that refreshes them) the two choices reads (servers, categories) run together:
+               priced as four. */
             /* The choices are keyed on what identifies the window and the server (JobHistoryChoicesKey), not on its span: a live window
                with a fixed start (Today, Month to Date, "since X") grows its span on every refresh, which would read them every time. */
             var choicesKey = JobHistoryChoicesKey.For(
                 ViewerTimeRangeWindow.StartSlides(TimeRangePickerControl.Value, DateTime.UtcNow, PickerZone()),
                 windowStartUtc, windowEndUtc, windowIsLive, serverId);
             var refreshChoices = _choicesFreshness.NeedsRead(choicesKey, DateTime.UtcNow);
-            using var readFanOut = ViewerReadFanOut.Of(5);
+            using var readFanOut = ViewerReadFanOut.Of(4);
             var dataStartTask = ViewerServerTab.Timed(timer, "data start read", _dataService.GetJobHistoryDataStartAsync(serverId, sinceUtc, nowUtc, loadToken));
 
             /* #5562 R6: a range that ended in the past sends its end to the read, so the end bound is applied before the row cap.
@@ -255,9 +241,6 @@ public partial class JobHistoryTab : UserControl
                the page alone. */
             _dataService.ShareJobHistoryCapPerServer = true;
             var readTask = ViewerServerTab.Timed(timer, "job history read", _dataService.GetJobHistoryAsync(sinceUtc, serverId, RowCap, untilUtc: windowIsLive ? null : windowEndUtc, runStatus: statusFilter, category: categoryFilter, cancellationToken: loadToken));
-            /* #10112: the picker's "Data starts" read starts here, beside the page read, and is awaited after the bind, where it was read
-               before: the load ends at the longer of the two, not at their sum. A scope read within its life starts none. */
-            var pickerStartRead = StartPickerDataStartRead(serverId, timer, loadToken);
             await ViewerServerTab.AwaitReadWatchingProbeAsync(readTask, dataStartTask, "Job History");
             var all = await readTask;
             readFanOut.Release();
@@ -312,7 +295,7 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all);
-            await RefreshPickerDataStartAsync(serverId, gen, pickerStartRead);
+            await RefreshPickerDataStartAsync(serverId, gen, timer, loadToken);
             await choicesApplied;
             /* #8549: the grid's rows are measured and drawn after this method's own code, so the clock waits for that pass and the line names it. */
             await timer.SettleLayoutAsync(Dispatcher);
