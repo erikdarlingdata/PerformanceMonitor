@@ -182,7 +182,7 @@ internal static class ComposeStoreAvailability
     /// </summary>
     internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsForStoreAsync(
         object storeKey, NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => await GetMeasuredRollupsForStoreAsync(storeKey, postgres, ProbeAsync, cancellationToken);
+        => await GetMeasuredRollupsForStoreAsync(storeKey, postgres, DailySummaryProbeAsync, cancellationToken);
 
     /// <summary><see cref="GetMeasuredRollupsForStoreAsync(object, NpgsqlDataSource, CancellationToken)"/> with the probe, the clock and
     /// the gates substitutable (<paramref name="gates"/> null is the service's shared set).</summary>
@@ -314,6 +314,20 @@ internal static class ComposeStoreAvailability
     {
         var rollups = await TimescaleSupport.DetectRollupsAsync(postgres, cancellationToken);
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(postgres, rollups, cancellationToken);
+        return (rollups, coverage);
+    }
+
+    /// <summary>
+    /// #10098: the probe behind the daily-summary reader's store gate. It measures on the calling thread only the floors the
+    /// daily summary statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>) and leaves every other cold view to
+    /// the background drain, which the answer reports as <see cref="RollupCoverage.FloorsPending"/>. The statement names no
+    /// floor of those views, so a first read waits on four sorts, not on every rollup's.
+    /// </summary>
+    private static async Task<(RollupAvailability Rollups, RollupCoverage Coverage)> DailySummaryProbeAsync(
+        NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        var rollups = await TimescaleSupport.DetectRollupsAsync(postgres, cancellationToken);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(postgres, rollups, TimescaleSupport.DailySummaryFloorViews, cancellationToken);
         return (rollups, coverage);
     }
 

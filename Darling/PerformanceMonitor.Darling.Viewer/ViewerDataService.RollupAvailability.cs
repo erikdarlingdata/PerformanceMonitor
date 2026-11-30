@@ -48,8 +48,18 @@ public sealed partial class ViewerDataService
     /// backwards on a backfill and forwards on a retention drop. Keeping the permanent-cache shortcut would
     /// pin a pre-backfill floor for the life of the viewer session.</para>
     /// </summary>
-    internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
+    internal ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
         CancellationToken cancellationToken)
+        => GetRollupAvailabilityAsync(null, cancellationToken);
+
+    /// <summary>
+    /// #10098: <see cref="GetRollupAvailabilityAsync(CancellationToken)"/> for a tab that reads the floors of
+    /// <paramref name="inlineViews"/> only (the Daily Summary, <see cref="TimescaleSupport.DailySummaryFloorViews"/>). A cold
+    /// view outside the set is measured by the store's background drain, not on this call, and the answer is pending, so it
+    /// is not cached and another tab's own call measures what that tab reads. Null measures every cold view inline.
+    /// </summary>
+    internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
+        IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
         if (_rollupsProbed && DateTime.UtcNow - _rollupProbeAtUtc < RollupReprobeInterval)
         {
@@ -59,7 +69,7 @@ public sealed partial class ViewerDataService
         try
         {
             _rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
-            _rollupCoverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, _rollups, cancellationToken);
+            _rollupCoverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, _rollups, inlineViews, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

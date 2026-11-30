@@ -1,0 +1,275 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10098 against a REAL TimescaleDB: the coverage probe a Daily Summary read runs measures on the calling thread only the floors
+/// that statement reads (<see cref="TimescaleSupport.DailySummaryFloorViews"/>), the background drain fills every other cold view,
+/// and every other caller still measures every cold view inline. The store holds populated query rollups, so a view the probe
+/// measures has a real floor to find.
+///
+/// <para>The count is the views the calling thread measures: the inline hook is awaited with each view's name just before the
+/// measure, so no timer is read and no statement text is matched.</para>
+///
+/// <para><b>#1776 own-store</b>: every test mints its own scratch database through <see cref="ScratchPostgres"/> and works only
+/// inside it, so it never races the shared store.</para>
+/// </summary>
+public sealed class DailySummaryColdFloorProbeLiveTests
+{
+    private const int ServerId = -100981;
+    private const string ServerName = "p10098-cold-floor-probe";
+    private const string Db = "ColdFloorDb";
+
+    private static readonly DateTime D0 = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
+
+    private sealed class Capture : ILogger
+    {
+        public readonly List<string> Lines = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Lines)
+            {
+                Lines.Add(formatter(state, exception));
+            }
+        }
+
+        public string[] Snapshot()
+        {
+            lock (Lines)
+            {
+                return Lines.ToArray();
+            }
+        }
+    }
+
+    /// <summary>A migrated TimescaleDB scratch store with the continuous aggregates built, six days of query_stats rows planted and
+    /// the query and database rollups over them refreshed, so those views hold buckets and the rest of the 21 stay empty.</summary>
+    private static async Task SeedAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live cold floor probe test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        for (var i = 0; i < 6; i++)
+        {
+            var day = D0.AddDays(i);
+            await PlantAsync(connection, day, "P10098Q1", 1000, 10, 3600, ct);
+            await PlantAsync(connection, day.AddHours(1).AddMinutes(5), "P10098Q2", 2000, 20, 3600, ct);
+        }
+
+        var end = D0.AddDays(6);
+        foreach (var view in new[]
+        {
+            TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView,
+            TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIntervalDailyView,
+            TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbDailyView,
+        })
+        {
+            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            refresh.Parameters.AddWithValue(D0);
+            refresh.Parameters.AddWithValue(end);
+            await refresh.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static async Task PlantAsync(NpgsqlConnection connection, DateTime at, string hash, long workerUs, long executions, int intervalSeconds, CancellationToken ct)
+    {
+        await using var insert = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+     delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
+        insert.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        insert.Parameters.AddWithValue(DarlingMcpTestData.TruncateToSeconds(at));
+        insert.Parameters.AddWithValue(ServerId);
+        insert.Parameters.AddWithValue(ServerName);
+        insert.Parameters.AddWithValue(Db);
+        insert.Parameters.AddWithValue(hash);
+        insert.Parameters.AddWithValue("0x" + hash);
+        insert.Parameters.AddWithValue(workerUs);
+        insert.Parameters.AddWithValue(executions);
+        insert.Parameters.AddWithValue(intervalSeconds);
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    private static string[] MeasuredViews(Capture capture)
+        => capture.Snapshot()
+            .Where(line => line.Contains("measured from its data", StringComparison.Ordinal))
+            .Select(line => line.Split(' ')[4])
+            .ToArray();
+
+    [Fact]
+    public async Task TheDailySummaryProbe_MeasuresOnlyItsFloorsInline_AndTheDrainFillsTheOthers_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var capture = new Capture();
+            var inline = new ConcurrentQueue<string>();
+            TimescaleSupport.UseRollupFloorLogger(dataSource, capture);
+            TimescaleSupport.UseRollupFloorInlineHook(dataSource, (view, _) =>
+            {
+                inline.Enqueue(view);
+                return Task.CompletedTask;
+            });
+
+            var subset = TimescaleSupport.DailySummaryFloorViews.ToHashSet(StringComparer.Ordinal);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            Assert.True(
+                rollups.QueryGrainHourly && rollups.QueryGrainDaily && rollups.QueryGrainIntervalHourly && rollups.QueryGrainIntervalDaily && rollups.DbGrainHourly,
+                "the store holds the query and database rollups");
+
+            var first = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+
+            var outside = inline.Where(v => !subset.Contains(v)).ToArray();
+            Assert.True(
+                outside.Length == 0,
+                $"the calling thread measured {inline.Count} views and {outside.Length} of them are outside the Daily Summary's four: {string.Join(", ", outside)}");
+            foreach (var view in subset)
+            {
+                Assert.NotNull(first.FloorOf(view));
+            }
+
+            /* The other views are cold and not read by the statement: the answer is pending, so nobody caches it. */
+            Assert.True(first.FloorsPending);
+
+            await TimescaleSupport.RollupFloorDrainFor(dataSource);
+            var inlineAfterFirst = inline.Count;
+            var second = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+            Assert.False(second.FloorsPending, "after the drain every present view has a floor or a measured 'no rows'");
+            Assert.Equal(inlineAfterFirst, inline.Count);
+
+            var measured = MeasuredViews(capture);
+            Assert.Equal(measured.Length, measured.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains(measured, v => !subset.Contains(v));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task EveryOtherCaller_StillMeasuresEveryColdViewInline_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var inline = new ConcurrentQueue<string>();
+            TimescaleSupport.UseRollupFloorInlineHook(dataSource, (view, _) =>
+            {
+                inline.Enqueue(view);
+                return Task.CompletedTask;
+            });
+
+            var subset = TimescaleSupport.DailySummaryFloorViews.ToHashSet(StringComparer.Ordinal);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Contains(inline, v => !subset.Contains(v));
+            Assert.False(coverage.FloorsPending, "every cold view was measured on the calling thread, so none is pending");
+            foreach (var view in subset)
+            {
+                Assert.NotNull(coverage.FloorOf(view));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AViewTheStoreDoesNotHave_IsNeverMeasured_AndAViewWithAFloorIsNotMeasuredAgain_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cold floor probe test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var inline = new ConcurrentQueue<string>();
+            TimescaleSupport.UseRollupFloorInlineHook(dataSource, (view, _) =>
+            {
+                inline.Enqueue(view);
+                return Task.CompletedTask;
+            });
+
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct) with { QueryGrainIntervalHourly = false };
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+            Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, inline);
+            Assert.Null(coverage.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
+
+            /* A view whose floor the cache holds is not measured on the next probe: the inline count does not move. */
+            var afterFirst = inline.Count;
+            _ = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, TimescaleSupport.DailySummaryFloorViews, ct);
+            Assert.Equal(afterFirst, inline.Count);
+
+            await TimescaleSupport.RollupFloorDrainFor(dataSource);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
+}
