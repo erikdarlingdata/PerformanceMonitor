@@ -43,8 +43,11 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
     private const int Captures = 400;
     private const int SessionsPerCapture = 10;
     private const int CaptureSpacingSeconds = 10;
-    private const string WorkMem = "3MB";
+    private const string WorkMem = "4MB";
     private const string LoweredTempFileLimit = "1MB";
+
+    /* The work_mem PgLogEventsTempLimitLiveTests reads its sessions under, through SessionString. */
+    private const string PgLogEventsWorkMem = "3MB";
 
     /* The window-aggregate form of the read, kept as the oracle: COUNT(*) OVER () over the grid's columns, then the top-N sort. */
     private static readonly string DevStatement = $"""
@@ -156,8 +159,19 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked.</summary>
+    /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked. The session <see cref="PgLogEventsTempLimitLiveTests"/> reads under.</summary>
     internal static string SessionString(string cs, bool lowered) =>
+        new NpgsqlConnectionStringBuilder(cs)
+        {
+            Options = lowered ? $"-c work_mem={PgLogEventsWorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={PgLogEventsWorkMem}",
+        }.ConnectionString;
+
+    /// <summary>
+    /// The session this class runs its statements under. <c>work_mem</c> is large enough that the new statement's top-N sort of the newest 1,000 wide rows stays
+    /// in memory under every plan the store can choose for it, whether an index scan feeds the sort in order or a heap scan feeds it unordered, and small
+    /// enough that the dev statement's window aggregate, which holds all of the wide window's rows, still spills. A lowered <c>temp_file_limit</c> stops that spill.
+    /// </summary>
+    private static string ViewerSession(string cs, bool lowered) =>
         new NpgsqlConnectionStringBuilder(cs)
         {
             Options = lowered ? $"-c work_mem={WorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={WorkMem}",
@@ -231,7 +245,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
+            var unset = ViewerSession(cs!, lowered: false);
             var sawOverCap = false;
             var sawUnderCap = false;
             foreach (var setting in Settings(end))
@@ -284,7 +298,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            await using var viewer = new ViewerDataService(SessionString(cs!, lowered: false));
+            await using var viewer = new ViewerDataService(ViewerSession(cs!, lowered: false));
             var (total, rows) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-2), end, includeMonitor: true, cancellationToken: ct);
 
             var heads = rows.Where(r => r.SessionId == 6 && r.QueryText.StartsWith("WAITFOR", StringComparison.Ordinal)).Select(r => r.CollectionTime).OrderBy(t => t).ToArray();
@@ -317,8 +331,8 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
-            var lowered = SessionString(cs!, lowered: true);
+            var unset = ViewerSession(cs!, lowered: false);
+            var lowered = ViewerSession(cs!, lowered: true);
             var wide = Settings(end).First(s => s.Label.StartsWith("window over the cap, database filter off, include monitor off", StringComparison.Ordinal));
 
             var failure = await Assert.ThrowsAsync<PostgresException>(() => RunAsync(lowered, DevStatement, wide, ct));
@@ -380,7 +394,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
+            var unset = ViewerSession(cs!, lowered: false);
             var wide = Settings(end).First(s => s.Label.StartsWith("window over the cap, database filter off, include monitor off", StringComparison.Ordinal));
             var dev = await TempWritingNodesAsync(unset, DevStatement, wide, ct);
             var fix = await TempWritingNodesAsync(unset, ViewerDataService.LatestQuerySnapshotsSql, wide, ct);
