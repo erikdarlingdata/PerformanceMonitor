@@ -271,7 +271,7 @@ public sealed class ViewerHourlyWindowEdgesTests
 
         var tab = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer", "ViewerServerTab.Queries.cs"));
         Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(
-            tab, @"HourlyBannerSuffix\(read\.Tier, read\.IoRoute, read\.HourlyEdgesNote\), HourlyServedOf\(read\.Tier, read\.HourlyFirstBucket\)").Count);
+            tab, @"HourlyBannerSuffix\(read\.Tier, read\.IoRoute, read\.HourlyEdgesNote\),\s+HourlyServedOf\(read\.Tier, read\.HourlyFirstBucket, _(queryStats|procStats)SlicerReadsRollup\)").Count);
     }
 
     private static string FindSource(string project, string file)
