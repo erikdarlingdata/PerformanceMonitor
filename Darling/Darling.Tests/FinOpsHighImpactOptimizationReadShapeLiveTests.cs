@@ -31,6 +31,14 @@ namespace Darling.Tests;
 /// compares the answer with the statement as it stood before the fix (kept here as the oracle) or reads the plan's counters.
 /// The seed carries text and plans in every stored form: inline on the row (before the dimensions), in the dimension by digest,
 /// and plans as gzip bytes.
+///
+/// <para>The reader's clock is pinned (#10132). The sample lookup reads the newest 24 hours before the reader's own clock
+/// (<see cref="DarlingFinOpsHighImpactReader.SpanStart"/>), and the frozen statement has no such span: it picks the busiest row of
+/// the whole window. The seed ends at <see cref="LiveClock.AnchoredEnd"/>, so a reader that follows the real clock loses the oldest
+/// seeded rows from its span from 21:25 UTC on and every one of them from 22:00 UTC on, and picks a different row than the frozen
+/// statement does. The facts that compare the reader with the frozen statement read at <see cref="ReaderNow"/>, the seed's own end,
+/// which puts every seeded row in the span at any hour. One fact reads at six later instants and checks the span rule itself, the
+/// row each kept hash shows at each of them.</para>
 /// </summary>
 public sealed class FinOpsHighImpactOptimizationReadShapeLiveTests
 {
@@ -118,9 +126,32 @@ LIMIT $3";
     /* #5608: the seed ends at LiveClock.AnchoredEnd(), so its chunk layout (and so every plan read) is the same at any hour. */
     private static DateTime At => LiveClock.AnchoredEnd();
 
-    /* The window starts an hour before the first seeded row, and the hours the product reader looks back reach it from the real clock. */
+    /* The window starts an hour before the first seeded row. */
     private static DateTime Cutoff => At.AddHours(-1);
-    private static int HoursBack => (int)Math.Ceiling((DateTime.UtcNow - Cutoff).TotalHours);
+
+    /* The reader's clock for the facts that compare it with the frozen statement: the seed's end. The sample span is the 24 hours before
+       it, which starts before the window does, so the span is the whole window and every seeded row is inside it at any real hour. */
+    private static DateTime ReaderNow => At;
+
+    /// <summary>The shipped read over the window that starts at <see cref="Cutoff"/>, over the route the product resolves for it, with the reader's clock at <paramref name="readerNow"/>.</summary>
+    private static async Task<List<HighImpactQuery>> ReadHighImpactAsync(NpgsqlDataSource dataSource, DateTime readerNow, int topN, CancellationToken ct)
+    {
+        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, Cutoff, ct);
+        return await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(dataSource, ServerId, Cutoff, readerNow, route, 60, ct, topN);
+    }
+
+    /// <summary>The plan the seed stores for hash number <paramref name="h"/> on sample row <paramref name="r"/>: inline text, a dimension text, a dimension gzip, or none.</summary>
+    private static string? SeededPlan(int h, int r)
+    {
+        var hash = "0xRS" + h.ToString("D3");
+        return (h % 4) switch
+        {
+            0 => "<ShowPlanXML inline=\"" + hash + r + "\"/>",
+            1 => "<ShowPlanXML dim=\"" + hash + r + "\"/>" + PlanPadding,
+            2 => "<ShowPlanXML gz=\"" + hash + r + "\"/>" + PlanPadding,
+            _ => null,
+        };
+    }
 
     private static async Task<(ScratchPostgres Scratch, NpgsqlDataSource DataSource)?> SeedAsync(CancellationToken ct)
     {
@@ -162,9 +193,9 @@ LIMIT $3";
                     byte[]? planDigest = null;
                     switch (h % 4)
                     {
-                        case 0: inlinePlan = "<ShowPlanXML inline=\"" + hash + r + "\"/>"; break;
+                        case 0: inlinePlan = SeededPlan(h, r); break;
                         case 1:
-                            var xml = "<ShowPlanXML dim=\"" + hash + r + "\"/>" + PlanPadding;
+                            var xml = SeededPlan(h, r)!;
                             planDigest = PayloadDimensions.Digest(xml);
                             await using (var dim = new NpgsqlCommand("INSERT INTO query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", c))
                             {
@@ -175,7 +206,7 @@ LIMIT $3";
                             }
                             break;
                         case 2:
-                            var gz = "<ShowPlanXML gz=\"" + hash + r + "\"/>" + PlanPadding;
+                            var gz = SeededPlan(h, r)!;
                             planDigest = PayloadDimensions.Digest(gz);
                             await using (var dim = new NpgsqlCommand("INSERT INTO query_plan_dim (digest, query_plan_gz, last_seen) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", c))
                             {
@@ -337,7 +368,7 @@ LIMIT $3";
             }
             var expected = HighImpactScorer.Score(oldRows, topN);
 
-            var actual = await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, HoursBack, 60, ct, topN);
+            var actual = await ReadHighImpactAsync(dataSource, ReaderNow, topN, ct);
 
             Assert.True(expected.Count > topN, "the seed must keep more than one measure's top rows");
             Assert.Equal(expected.Count, actual.Count);
@@ -365,6 +396,52 @@ LIMIT $3";
         }
     }
 
+    /// <summary>
+    /// The reader shows each kept hash's busiest row in the sample span, and its newest row of the window when no row is in the span. The
+    /// instants are the wall clock of the day after the seed's end, then one on the day after that: at 21:00 every seeded row is in the span,
+    /// at 21:33 and 21:59 the oldest rows have left it, and from 22:30 on none is in it.
+    /// </summary>
+    [Fact]
+    public async Task HighImpact_SampleIsTheBusiestRowInTheSpan_AndTheNewestRowWhenNoRowIsInIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var seeded = await SeedAsync(ct);
+        await using var scratch = seeded!.Value.Scratch;
+        await using var dataSource = seeded.Value.DataSource;
+
+        var plansByInstant = new List<string>();
+        foreach (var (hours, minutes) in new[] { (23, 0), (23, 33), (23, 59), (24, 30), (25, 59), (26, 30) })
+        {
+            var readerNow = At.AddHours(hours).AddMinutes(minutes);
+            var spanStart = DarlingFinOpsHighImpactReader.SpanStart(Cutoff, readerNow);
+            var rows = await ReadHighImpactAsync(dataSource, readerNow, 10, ct);
+            Assert.NotEmpty(rows);
+
+            foreach (var q in rows)
+            {
+                string? expected = null;
+                if (q.QueryHash != "0xRSNOTEXT")
+                {
+                    var h = int.Parse(q.QueryHash.AsSpan(4), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture);
+                    var inSpan = Enumerable.Range(0, 6).Where(r => At.AddMinutes(-r * 7) >= spanStart).ToList();
+                    /* The busiest row of the span (executions grow with the row number), else the newest row of the window. */
+                    var picked = inSpan.Count > 0 ? inSpan.Max() : 0;
+                    expected = SeededPlan(h, picked);
+                }
+
+                Assert.True(string.Equals(expected, q.QueryPlanXml, StringComparison.Ordinal),
+                    $"reader clock {readerNow:yyyy-MM-dd HH:mm}, {q.QueryHash}: expected plan '{Head(expected)}', got '{Head(q.QueryPlanXml)}'");
+            }
+
+            plansByInstant.Add(string.Join("|", rows.OrderBy(q => q.QueryHash, StringComparer.Ordinal).Select(q => q.QueryHash + "=" + Head(q.QueryPlanXml))));
+        }
+
+        /* The span moves the answer: the reader at 21:00 and at 21:33 shows a different row for the same hashes. */
+        Assert.NotEqual(plansByInstant[0], plansByInstant[1]);
+
+        static string Head(string? plan) => plan is null ? "<null>" : plan[..Math.Min(plan.Length, 40)];
+    }
+
     [Fact]
     public async Task HighImpact_RanksWithoutAnyPerHashLookup_AndLooksUpOnlyTheKeptHashes()
     {
@@ -378,7 +455,7 @@ LIMIT $3";
         Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2)));
 
         /* The kept rows: the lookup then runs once per kept hash, never once per hash in the window. */
-        var kept = (await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, HoursBack, 60, ct, topN: 2)).Select(q => q.QueryHash).ToArray();
+        var kept = (await ReadHighImpactAsync(dataSource, ReaderNow, 2, ct)).Select(q => q.QueryHash).ToArray();
         Assert.InRange(kept.Length, 2, HashCount / 2);
         var plan = await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, arrayParameter: string.Join(",", kept), sampleLookup: true);
         using var document = JsonDocument.Parse(plan);
