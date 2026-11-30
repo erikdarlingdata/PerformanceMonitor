@@ -104,7 +104,7 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, source) = await StartAsync(ct);
-        await using var _ = scratch;
+        await using var scratchLease = scratch;
         await using var __ = source;
         var ok = false;
         try
@@ -226,7 +226,7 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, source) = await StartAsync(ct);
-        await using var _ = scratch;
+        await using var scratchLease = scratch;
         await using var __ = source;
         var ok = false;
         try
