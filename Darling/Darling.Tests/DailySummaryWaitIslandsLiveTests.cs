@@ -37,9 +37,6 @@ namespace Darling.Tests;
 /// data's horizon in it or not (the year has them, the month does not), rollup coverage (daily only, daily and hourly, none: a plain
 /// store reads the raw statement and has no island), window edge (midnight, mid-day), and the reply budget (a cut reply and a whole
 /// one, whose counts add up).</para>
-///
-/// <para><b>Own store</b> (<c>#1776 own-store</c>): each test mints its own scratch database through <see cref="ScratchPostgres"/> and
-/// drops it whole.</para>
 /// </summary>
 public sealed class DailySummaryWaitIslandsLiveTests
 {
