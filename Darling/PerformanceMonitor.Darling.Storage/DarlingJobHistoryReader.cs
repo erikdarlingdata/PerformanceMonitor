@@ -164,9 +164,13 @@ public static class DarlingJobHistoryReader
     public static readonly string ServerSql = BuildJobHistorySql(scopedToServer: true);
 
     /// <summary>
-    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own. Raw chunks compress after 7 days and
-    /// the read's collection floor is a day before the window, so a window under 6 days touches uncompressed chunks only. A longer window
-    /// keeps one aggregate per server, because a probe per job decompresses a server's batches once per job.
+    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own. <c>job_history</c> compresses its
+    /// chunks after 31 hours (<see cref="TimescaleSupport.CompressAfterFor"/>) and the read's collection floor is a day before the window, so every
+    /// window reaches compressed chunks, the default 24 hours included. With real compression and recent chunks not yet vacuumed, the probes
+    /// measured fewer pages read, fewer heap fetches and less time than one aggregate per server at windows of 1, 3 and 5 days: the aggregate
+    /// reads every success of the window from heap pages, and the probes read one row for a job the page cannot flag. A compressed chunk's batches
+    /// are segmented by <c>server_id</c> only, so a probe per job decompresses a server's batches once per job. A window of 6 days or longer was
+    /// not measured with probes (the 30-day read, where they lost, is in <see cref="BuildJobHistorySql"/>) and keeps one aggregate per server.
     /// </summary>
     public static readonly TimeSpan PairProbesMaxWindow = TimeSpan.FromDays(6);
 
@@ -531,10 +535,12 @@ ORDER BY jh.category_name";
     /// ran it as a filter or a join, not as an index condition.
     /// </para>
     /// <para>
-    /// <b>Why one aggregate per server and not one per (server, job).</b> Past the compression boundary (7 days for
-    /// <c>job_history</c>) a compressed chunk keeps no rows in V220's index, and its batches are segmented by <c>server_id</c> only.
-    /// A per-job aggregate decompresses that server's batches on every compressed chunk once per job: on a 30-day read of a seeded
-    /// 40-server store it read 783,418 buffers and took 1.25 s, against 141,064 and 0.78 s for the old shape. One aggregate per
+    /// <b>Why one aggregate per server and not one per (server, job).</b> A compressed chunk (<c>job_history</c> compresses chunks after
+    /// 31 hours) keeps no rows in V220's index, and its batches are segmented by <c>server_id</c> only. A per-job aggregate
+    /// decompresses that server's batches on every compressed chunk once per job, so a window of <see cref="PairProbesMaxWindow"/> or longer,
+    /// which reads many compressed chunks, keeps one aggregate per server. Under it the probes read one or a few compressed chunks and measured
+    /// ahead of the aggregate (see <see cref="PairProbesMaxWindow"/>). On a 30-day read of a seeded
+    /// 40-server store the per-job aggregate read 783,418 buffers and took 1.25 s, against 141,064 and 0.78 s for the old shape. One aggregate per
     /// server decompresses each server's batches once, as before (145,573 buffers, 0.80 s). The GROUP BY keeps the old CTE's row set,
     /// one row per (server, job) with at least one successful outcome in the window, so the one LEFT JOIN onto <c>base</c> fans out
     /// no row and a job with no success lands on a NULL last success and a false long-running flag, as before. The values, the window
