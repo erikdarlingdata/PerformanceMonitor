@@ -1969,7 +1969,7 @@ jobs:
       # The v4 action installs cosign v3, which stores the signature as a Sigstore bundle referrer (#7037).
       # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the nightly image with the command above.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
         shell: bash
