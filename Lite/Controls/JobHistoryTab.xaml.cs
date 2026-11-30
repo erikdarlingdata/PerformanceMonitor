@@ -230,7 +230,7 @@ public partial class JobHistoryTab : UserControl
             /* #10112: the picker's "Data starts" read starts beside the page read and is awaited after the bind, where it was read before:
                the load ends at the longer of the two, not at their sum. */
             var service = _dataService;
-            var oldestRead = System.Threading.Tasks.Task.Run(() => service.GetOldestJobHistoryAsync(serverId, openTabClocks));
+            var oldestRead = ReadOldestJobHistoryAsync(service, serverId, openTabClocks);
 
             var (all, readClocks) = await readTask;
 
@@ -313,6 +313,25 @@ public partial class JobHistoryTab : UserControl
     }
 
     /// <summary>
+    /// The picker's "Data starts" read, started beside the grid's read (#10112). It never faults: a failure is logged here and answers
+    /// null, so a load that ends before it awaits the answer, because the grid's read threw or a newer load took over, leaves no
+    /// faulted task for <c>App.OnUnobservedTaskException</c> to log as a second Error.
+    /// </summary>
+    private static async System.Threading.Tasks.Task<DateTime?> ReadOldestJobHistoryAsync(
+        LocalDataService service, int? serverId, IReadOnlyDictionary<int, ServerClock>? openTabClocks)
+    {
+        try
+        {
+            return await System.Threading.Tasks.Task.Run(() => service.GetOldestJobHistoryAsync(serverId, openTabClocks));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Debug("JobHistory", $"The oldest job history read failed, the picker's note names the retention edge: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Points the picker's "Data starts" note at the oldest job history the store holds for the scope on screen (the picked server's
     /// own, or the fleet's at All Servers, <see cref="LocalDataService.GetOldestJobHistoryAsync"/>), else the archive's static
     /// retention edge. The note previews whatever range a reader types, so it cannot take the "Showing since" probe's floor: a
@@ -323,16 +342,8 @@ public partial class JobHistoryTab : UserControl
     private async System.Threading.Tasks.Task RefreshPickerDataStartAsync(System.Threading.Tasks.Task<DateTime?> read, int gen)
     {
         /* The read the load started beside the grid's read (#10112), on the load's one snapshot of the open tabs' clocks, the one the
-           grid's read took. */
-        DateTime? oldest = null;
-        try
-        {
-            oldest = await read;
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Debug("JobHistory", $"The oldest job history read failed, the picker's note names the retention edge: {ex.Message}");
-        }
+           grid's read took. It never faults (see ReadOldestJobHistoryAsync): a failed read answers null, the retention edge. */
+        var oldest = await read;
 
         if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
         RangePicker.DataStartUtc = LiteTimeRange.DataStartFor(oldest, DateTime.UtcNow);

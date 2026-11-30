@@ -105,6 +105,35 @@ VALUES (860000002, (now() AT TIME ZONE 'utc'), 8004, 'jh-oldest', 1, 'j', 'null 
         await AssertSameAnswersAsync(viewer, connection, ct);
     }
 
+    /* #10112: a rollup whose refresh has not reached the last week (a stopped service, a long backfill) leaves a wide open side: every day
+       after its last bucket reads raw, one ordered row per server. The answers, and the whole "Data starts" read against the old statements,
+       stay what the ordered reads on raw give, including a late older run collected inside that window. */
+    [Fact]
+    public async Task TheRollupRead_EqualsTheOrderedReads_WhenTheRollupLagsSeveralDaysBehindRaw()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = await BuildTimescaleStoreAsync(scratch, ct);
+        await SeedAsync(connection, ct);
+        await ExecuteAsync(connection, "CALL refresh_continuous_aggregate('collect.job_history_oldest_daily', NULL, (now() AT TIME ZONE 'utc') - interval '7 days')", ct);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var range = await viewer.ReadJobHistoryOldestDailyRangeAsync(ct);
+        Assert.NotNull(range);
+        Assert.True(range!.Value.Hi <= LiveClock.Now().Date.AddDays(-6), "the rollup stops at least six days behind raw");
+        await AssertSameAnswersAsync(viewer, connection, ct);
+
+        await ExecuteAsync(connection, @"
+INSERT INTO collect.job_history (job_history_id, collection_time, server_id, server_name, instance_id, job_id, job_name, run_datetime, run_status)
+VALUES (860000010, (now() AT TIME ZONE 'utc') - interval '1 day', 8002, 'jh-oldest', 1, 'j', 'late job', (now() AT TIME ZONE 'utc') - interval '300 days', 1)", ct);
+        var late = (await viewer.GetJobHistoryOldestRunsAsync(null, ct)).Single(r => r.ServerId == 8002).RunWall;
+        Assert.True(late < LiveClock.Now().AddDays(-250), "the older run in the days the rollup has not reached is the answer");
+        await AssertSameAnswersAsync(viewer, connection, ct);
+    }
+
     [Fact]
     public async Task OnAPlainStore_TheRollupIsThePlainView_AndTheNoteTakesTheOrderedReads()
     {

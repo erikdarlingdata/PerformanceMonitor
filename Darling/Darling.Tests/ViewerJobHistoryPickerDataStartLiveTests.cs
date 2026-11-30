@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -403,6 +404,62 @@ VALUES (1, $1, $2, $3, $4, $5)", connection);
         Assert.Null(await JobHistoryOldestRetainedOracle.ExpectedAsync(emptyOracle, emptyViewer, null, ct));
         Assert.Null(await emptyViewer.GetJobHistoryOldestRetainedAsync(null, ct));
         Assert.Null(await emptyViewer.GetJobHistoryOldestRetainedAsync(ServerA, ct));
+    }
+
+    /* #10112: the clocks are read only when a run is found. A store with no run answers null whatever the clocks read would do, and leaves
+       no read behind that nobody awaits: App.OnUnobservedTaskException logs a faulted one as an Error. The clocks relation is gone here, so
+       a read of it would fail. */
+    [Fact]
+    public async Task AStoreWithNoRun_AnswersNull_AndLeavesNoClocksReadUnobserved_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live Job History picker data-start tests.");
+
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var inner in args.Exception.Flatten().InnerExceptions)
+            {
+                if (inner.StackTrace?.Contains(nameof(DarlingServerClocksReader), StringComparison.Ordinal) == true)
+                {
+                    lock (unobserved)
+                    {
+                        unobserved.Add(inner);
+                    }
+                }
+            }
+        }
+
+        await using var empty = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(empty.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await using var drop = new NpgsqlCommand("DROP TABLE collect.server_properties CASCADE", connection);
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await using (var viewer = new ViewerDataService(empty.ConnectionString))
+            {
+                Assert.Null(await viewer.GetJobHistoryOldestRetainedAsync(null, ct));
+                Assert.Null(await viewer.GetJobHistoryOldestRetainedAsync(ServerA, ct));
+            }
+
+            await Task.Delay(500, ct);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(50, ct);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.Empty(unobserved);
     }
 
     /* The page's statement drives off job_history through active_servers; the note's read, on a store with no oldest-run rollup, reaches

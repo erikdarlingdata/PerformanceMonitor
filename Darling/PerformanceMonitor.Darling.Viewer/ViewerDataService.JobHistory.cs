@@ -497,14 +497,11 @@ FROM
     /// clock as stored and taken to UTC here, on the clock the grid takes that server's rows to UTC with
     /// (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/> over <see cref="GetServerClocksAsync"/>): the clock follows the
     /// server's time zone across a daylight-saving change, which one fixed offset cannot. One head read (the oldest collections and the
-    /// rollup's kind), the rollup's bounds when it is a real aggregate, the oldest runs, and the clocks beside them (#10112); the tab
-    /// caches the answer per scope. A read that fails throws; the caller keeps what it had.
+    /// rollup's kind), the rollup's bounds when it is a real aggregate, the oldest runs, and the clocks, read only when a run is found
+    /// (#10112); the tab caches the answer per scope. A read that fails throws; the caller keeps what it had.
     /// </summary>
     public async Task<DateTime?> GetJobHistoryOldestRetainedAsync(int? serverId, CancellationToken cancellationToken = default)
     {
-        /* #10112: the clocks need nothing the other reads give, so they are read beside them, not after. Awaited only when a run is found,
-           as before: a store with no run never waits on them. */
-        var clocksTask = GetServerClocksAsync(serverId, cancellationToken);
         var head = await ReadJobHistoryOldestHeadAsync(serverId, cancellationToken);
         DateTime? oldest = head.ScopeOldestCollection is { } collected ? DateTime.SpecifyKind(collected, DateTimeKind.Utc) : null;
 
@@ -512,7 +509,7 @@ FROM
 
         if (runs.Count > 0)
         {
-            var clocks = await clocksTask;
+            var clocks = await GetServerClocksAsync(serverId, cancellationToken);
             var nowUtc = DateTime.UtcNow;
             foreach (var (id, runWall) in runs)
             {
