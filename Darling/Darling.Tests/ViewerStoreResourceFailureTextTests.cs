@@ -79,6 +79,17 @@ public sealed class ViewerStoreResourceFailureTextTests
         Assert.Equal("Overview did not load. The Viewer log has the cause.", ViewerRefreshFailure.PlainText("Overview", null, null, new IOException("reset")));
     }
 
+    /// <summary>The driver reports a read the caller cancelled as an OperationCanceledException that carries the store's 57014, which is the caller's doing and not a time limit.</summary>
+    [Fact]
+    public void ACancelledRead_ThatCarriesTheStores57014_IsNotAStatementTimeLimit()
+    {
+        var cancelled = new OperationCanceledException("The read was cancelled.", Store("57014"));
+
+        Assert.Null(ViewerRefreshFailure.StoreResourceCause(cancelled));
+        Assert.Equal("The snapshot did not load.", ViewerRefreshFailure.PlainText("Queries > Active Queries", "snapshot read", null, cancelled));
+        Assert.NotNull(ViewerRefreshFailure.StoreResourceCause(Store("57014")));
+    }
+
     [Fact]
     public void TheStoreResourceCause_IsNull_ForAnythingButTheFourResourceErrors()
     {

@@ -115,12 +115,19 @@ internal static class ViewerRefreshFailure
     /// The store said it ran out of a resource for this read, in words a reader can act on, or null when the failure is anything else.
     /// 53400 is a configuration limit (the read passed <c>temp_file_limit</c>), 53100 a full disk, 53200 out of memory and 57014 a query the
     /// store stopped at its statement time limit. The exception chain is searched, so a wrapper around the store's own error still answers.
+    /// A cancelled read is never the store's doing: the driver reports a read the caller cancelled as an <see cref="OperationCanceledException"/>
+    /// that carries the store's own 57014 (query_canceled) inside it, so a cancellation anywhere above the store's error answers null.
     /// </summary>
     internal static string? StoreResourceCause(Exception failure)
     {
         var depth = 0;
         for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
         {
+            if (e is OperationCanceledException)
+            {
+                return null;
+            }
+
             if (e is Npgsql.PostgresException pg)
             {
                 switch (pg.SqlState)
