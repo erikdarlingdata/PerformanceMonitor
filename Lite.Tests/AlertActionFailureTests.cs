@@ -31,6 +31,7 @@ namespace Lite.Tests;
 public sealed class AlertActionFailureTests : IDisposable
 {
     private readonly string _tempDir;
+    private readonly List<DuckDbInitializer> _initializers = [];
 
     public AlertActionFailureTests()
     {
@@ -40,6 +41,8 @@ public sealed class AlertActionFailureTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var initializer in _initializers) initializer.Dispose();
+
         try
         {
             if (Directory.Exists(_tempDir))
@@ -55,6 +58,7 @@ public sealed class AlertActionFailureTests : IDisposable
     private LocalDataService BrokenService(string name)
     {
         var initializer = new DuckDbInitializer(Path.Combine(_tempDir, name + ".duckdb"));
+        _initializers.Add(initializer);
         return new LocalDataService(initializer);
     }
 
@@ -100,6 +104,7 @@ public sealed class AlertActionFailureTests : IDisposable
     public async Task AGoodLoad_ClearsTheFailureLine()
     {
         var initializer = new DuckDbInitializer(Path.Combine(_tempDir, "good.duckdb"));
+        _initializers.Add(initializer);
         await initializer.InitializeFromTemplateAsync();
         var good = new LocalDataService(initializer);
 
