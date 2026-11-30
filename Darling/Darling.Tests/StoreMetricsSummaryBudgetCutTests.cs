@@ -31,8 +31,10 @@ public sealed class StoreMetricsSummaryBudgetCutTests
     private static readonly string[] SectionOrder =
         { "query_store_compose", "background_jobs", "fastest_growing", "objects", "build_changes", "daily_growth", "wal" };
 
-    private const string SummaryNoteHead =
-        "TRUNCATED: the answer is over the 32,768-byte response budget, so whole rows were left off the end of the summary's section order "
+    /// <summary>The head of a whole summary's <c>budget_note</c> for the budget the cut applied.</summary>
+    private static string SummaryNoteHead(int budgetBytes = 32768) =>
+        $"TRUNCATED: the answer is over the {budgetBytes.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture)}-byte response budget, "
+        + "so whole rows were left off the end of the summary's section order "
         + "(query_store_compose, background_jobs, fastest_growing, objects, build_changes, daily_growth, wal). ";
 
     private static JsonArray SectionRows(string section, int count) =>
@@ -139,7 +141,7 @@ public sealed class StoreMetricsSummaryBudgetCutTests
 
         Assert.True(root["budget_truncated"]!.GetValue<bool>());
         Assert.Equal(
-            SummaryNoteHead + $"wal: {10 - wal.Count} of 10 points left out, the oldest (view \"wal\" returns the section alone, or a smaller wal_hours_back).",
+            SummaryNoteHead(budget) + $"wal: {10 - wal.Count} of 10 points left out, the oldest (view \"wal\" returns the section alone, or a smaller wal_hours_back).",
             root["budget_note"]!.GetValue<string>());
     }
 
@@ -228,7 +230,7 @@ public sealed class StoreMetricsSummaryBudgetCutTests
             "daily_growth: 150 of 399 points left out, the oldest (ask for a smaller days_back).",
             DarlingMcpStoreMetricsTools.SectionCutSentence(sections["daily_growth"], 150, 399, wholeSummary: false));
 
-        Assert.Equal(SummaryNoteHead + "a. b.", DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a.", "b." }, wholeSummary: true));
+        Assert.Equal(SummaryNoteHead() + "a. b.", DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a.", "b." }, wholeSummary: true));
         Assert.Equal(
             "TRUNCATED: the answer is over the 32,768-byte response budget, so whole rows were left off the end of the section. a.",
             DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false));
@@ -322,14 +324,15 @@ public sealed class StoreMetricsSummaryBudgetCutTests
         Assert.Equal("objects", payload["view"]!.GetValue<string>());
 
         var whole = DarlingMcpStoreMetricsTools.FitToBudget(payload, new[] { objects }, wholeSummary: false, budgetBytes: null);
+        var budget = Encoding.UTF8.GetByteCount(whole) - 1;
         var cut = JsonNode.Parse(DarlingMcpStoreMetricsTools.FitToBudget(
-            payload, new[] { objects }, wholeSummary: false, Encoding.UTF8.GetByteCount(whole) - 1))!;
+            payload, new[] { objects }, wholeSummary: false, budget))!;
         var kept = RowNames(cut, objects);
         Assert.InRange(kept.Count, 1, 4);
         Assert.Equal(NamesOf("objects", 0, kept.Count), kept);
         Assert.Equal(kept.Count, cut["objects_returned"]!.GetValue<int>());
         Assert.Equal(
-            "TRUNCATED: the answer is over the 32,768-byte response budget, so whole rows were left off the end of the section. "
+            $"TRUNCATED: the answer is over the {budget.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture)}-byte response budget, so whole rows were left off the end of the section. "
             + $"objects: {5 - kept.Count} of 5 objects left out (ask for fewer with limit, for one kind with object_kind, or for one object by an exact object_name).",
             cut["budget_note"]!.GetValue<string>());
 
