@@ -29,8 +29,8 @@ namespace Darling.Tests;
 /// newest 1,000 rows with a plain top-N sort.
 /// <para>The settings the read depends on, each pair covered here: window under the 1,000 row cap and over it, database filter on and off, include-monitor
 /// on and off, a <c>WAITFOR</c> head-blocker row present, and <c>temp_file_limit</c> lowered and unset. The seed is 400 captures of 10 sessions with
-/// incompressible query text, so a window's rows stay inline in the heap and the full window is several times the session's <c>work_mem</c> while the newest 1,000
-/// rows fit in it. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
+/// incompressible query text, so a window's rows stay inline in the heap. The session's <c>work_mem</c> is set so the sort that takes the newest 1,000 rows fits
+/// in it under any plan, while the full window does not. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ViewerActiveQueriesTempLimitLiveTests
@@ -43,7 +43,7 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
     private const int Captures = 400;
     private const int SessionsPerCapture = 10;
     private const int CaptureSpacingSeconds = 10;
-    private const string WorkMem = "4MB";
+    private const string WorkMem = "5MB";
     private const string LoweredTempFileLimit = "1MB";
 
     /* The work_mem PgLogEventsTempLimitLiveTests reads its sessions under, through SessionString. */
