@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -183,5 +184,92 @@ INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_
         using var inOther = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
             dataSource, object_kind: StoreSelfMetrics.OtherObjectKind, object_name: "zz_unenumerated_probe"));
         Assert.Equal("unenumerated_relation", inOther.RootElement.GetProperty("view").GetString());
+    }
+
+    /* #10086: the MCP response budget, as a literal so this file compiles at a commit that has no budget constant. */
+    private const int BudgetBytes = 32768;
+
+    private const string ManyPrefix = "zz_budget_probe_";
+
+    private const int ManyRelations = 700;
+
+    /* 700 empty tables whose names share a prefix: a short name matches all of them, each is about 80 bytes of answer, and every one is 0 bytes, so the answer's order is by name. */
+    private static async Task<NpgsqlDataSource> StoreWithManyRelationsAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var dataSource = await SeededStoreAsync(scratch, ct);
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await using var many = new NpgsqlCommand(
+            $"DO $$ BEGIN FOR i IN 1..{ManyRelations} LOOP EXECUTE format('CREATE TABLE collect.{ManyPrefix}%s (g integer)', lpad(i::text, 4, '0')); END LOOP; END $$", connection);
+        await many.ExecuteNonQueryAsync(ct);
+        return dataSource;
+    }
+
+    [Fact]
+    public async Task AnUnenumeratedNameMatchingManyRelations_FitsTheResponseBudget_AndKeepsTheLeadingRows_AgainstDevPostgres()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var dataSource = await StoreWithManyRelationsAsync(scratch, ct);
+
+        var json = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_name: ManyPrefix, limit: 1000);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        var flag = root.TryGetProperty("budget_truncated", out var truncatedFlag) ? truncatedFlag.ToString() : "absent";
+        Assert.True(bytes <= BudgetBytes,
+            $"the {ManyPrefix} un-enumerated answer is {bytes:N0} bytes, over the {BudgetBytes:N0}-byte response budget, and its budget_truncated is {flag}");
+        Assert.Equal("unenumerated_relation", root.GetProperty("view").GetString());
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(ManyRelations, root.GetProperty("relations_matched").GetInt32());
+
+        /* The leading rows are kept: the names run from 0001 with no gap, and the counts say how many that is. */
+        var kept = root.GetProperty("relations").EnumerateArray().Select(r => r.GetProperty("relation").GetString()).ToArray();
+        Assert.InRange(kept.Length, 1, ManyRelations - 1);
+        Assert.Equal(kept.Length, root.GetProperty("relations_returned").GetInt32());
+        Assert.True(root.GetProperty("truncated").GetBoolean());
+        for (var i = 0; i < kept.Length; i++)
+        {
+            Assert.Equal($"collect.{ManyPrefix}{i + 1:0000}", kept[i]);
+        }
+
+        var note = root.GetProperty("budget_note").GetString()!;
+        Assert.Contains($"over the {BudgetBytes:N0}-byte response budget", note, StringComparison.Ordinal);
+        Assert.Contains($"relations: {ManyRelations - kept.Length:N0} of {ManyRelations:N0} relations left out", note, StringComparison.Ordinal);
+        Assert.Contains("ask for fewer with limit", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheUnenumeratedAnswer_IsWholeWithNoBudget_AndWhenTheMatchFits_AgainstDevPostgres()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var dataSource = await StoreWithManyRelationsAsync(scratch, ct);
+
+        /* The web reads with no budget: every relation, no budget field. It is over the budget, which is what the MCP answer is cut from. */
+        var web = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+            dataSource, days_back: 30, object_kind: null, object_name: ManyPrefix, limit: 1000, wal_hours_back: 24,
+            table_activity: false, hours_back: 24, rank_by: null, as_of: null, summary_section: null, responseByteBudget: null, cancellationToken: ct);
+        Assert.True(Encoding.UTF8.GetByteCount(web) > BudgetBytes, "the seeded match is not over the budget, so it proves nothing");
+        using (var whole = JsonDocument.Parse(web))
+        {
+            Assert.Equal(ManyRelations, whole.RootElement.GetProperty("relations").GetArrayLength());
+            Assert.Equal(ManyRelations, whole.RootElement.GetProperty("relations_returned").GetInt32());
+            Assert.False(whole.RootElement.TryGetProperty("budget_truncated", out _));
+            Assert.False(whole.RootElement.TryGetProperty("budget_note", out _));
+        }
+
+        /* A limit that fits is whole under the budget too, with the field written false and no note. */
+        var small = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_name: ManyPrefix, limit: 50);
+        Assert.True(Encoding.UTF8.GetByteCount(small) <= BudgetBytes);
+        using var smallDocument = JsonDocument.Parse(small);
+        Assert.False(smallDocument.RootElement.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, smallDocument.RootElement.GetProperty("budget_note").ValueKind);
+        Assert.Equal(50, smallDocument.RootElement.GetProperty("relations").GetArrayLength());
     }
 }
