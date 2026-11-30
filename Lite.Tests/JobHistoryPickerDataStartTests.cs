@@ -173,6 +173,63 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
         });
     }
 
+    /* #10112: the picker's read starts beside the grid's read and is awaited after the bind. A load whose grid read throws ends before that
+       await, and App.OnUnobservedTaskException logs a faulted task nobody awaited as an Error: a second Error line for one failure. The
+       store here has no job history relation, so both reads fail. */
+    [Fact]
+    public async Task ALoadWhoseGridReadThrows_LeavesThePickersReadFault_Observed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _initializer = new DuckDbInitializer(Path.Combine(_tempDir, "empty.duckdb"));
+        var service = new LocalDataService(_initializer);
+
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var inner in args.Exception.Flatten().InnerExceptions)
+            {
+                if (inner.StackTrace?.Contains(nameof(LocalDataService.GetOldestJobHistoryAsync), StringComparison.Ordinal) == true)
+                {
+                    lock (unobserved)
+                    {
+                        unobserved.Add(inner);
+                    }
+                }
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            StaTestThread.Run(async () =>
+            {
+                var tab = Tab(service);
+                tab.RefreshJobs();
+
+                var deadline = DateTime.UtcNow + LoadLimit;
+                while (tab.LoadingMessage.Visibility == Visibility.Visible && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(25);
+                }
+
+                Assert.Equal(Visibility.Collapsed, tab.LoadingMessage.Visibility);
+            });
+
+            /* The unawaited read fails as fast as the grid's: the pause lets it settle before the collection that would report it. */
+            await Task.Delay(500, ct);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(50, ct);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.Empty(unobserved);
+    }
+
     [Fact]
     public async Task FourHoursInsideTheStoredHistory_ShowsNoNote()
     {
