@@ -281,9 +281,10 @@ public sealed class StoreStopNoticeTests
     /// notice counts only the rows that were not written.
     /// </summary>
     [Fact]
-    public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstStatement_CountsOnlyTheUnwrittenRows()
+    public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstBatch_CountsOnlyTheUnwrittenRows()
     {
-        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 1);
+        /* A batch is two statements: the sighting upsert and the stamp statement of the same rows (#10099). */
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 2);
         await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
         var logger = new CapturingTestLogger();
         var notice = new StoreStopNotice(logger);
@@ -300,8 +301,37 @@ public sealed class StoreStopNoticeTests
 
         notice.Report();
 
-        /* The only number in the line is the one row the second statement carried. */
+        /* The only number in the line is the one row the second batch carried. */
         Assert.Equal("1", new string(logger.Lines.Single().Where(char.IsDigit).ToArray()));
+    }
+
+    /// <summary>
+    /// A store that goes down between the two statements of a batch (#10099): the batch's rows count as not written, so they are
+    /// flushed again, and the notice counts every row from that batch on.
+    /// </summary>
+    [Fact]
+    public async Task SightingsFlushAtStop_StoreGoesDownBetweenTheTwoStatementsOfABatch_CountsTheBatchAsUnwritten()
+    {
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 1);
+        await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+        var logger = new CapturingTestLogger();
+        var notice = new StoreStopNotice(logger);
+        var rows = Enumerable.Range(0, QueryTagSightingWriter.RowsPerStatement + 1)
+            .Select(i => new QueryTagSightingWriter.CollapsedSighting { ServerId = 1, Kind = "hash", Key = "k" + i.ToString("D6", CultureInfo.InvariantCulture), Count = 1 })
+            .ToList();
+
+        var written = await QueryTagSightingWriter.WriteAsync(postgres, rows, logger, CancellationToken.None, stopNotice: notice);
+
+        Assert.Equal(0, written);
+        Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(1, notice.Count);
+        Assert.Equal(1, store.StatementsRefused);
+
+        notice.Report();
+
+        Assert.Equal(
+            (QueryTagSightingWriter.RowsPerStatement + 1).ToString(CultureInfo.InvariantCulture),
+            new string(logger.Lines.Single().Where(char.IsDigit).ToArray()));
     }
 
     /// <summary>

@@ -126,12 +126,15 @@ public sealed class StoreSqlClockDisciplineTests
     /// <c>QueryTagSightingWriter.cs:UpsertSql</c> is waived on its column TYPE (#8979):
     /// <c>query_tag_sightings.last_seen</c> is <c>timestamptz</c> (<c>QueryTagSchema.cs</c>), so its
     /// <c>now()</c> comparison has no session time zone shift. The scan keys on names, and
-    /// <c>last_seen</c> is naive in other tables.
+    /// <c>last_seen</c> is naive in other tables. <c>QueryTagSightingStamps.cs:StampSql</c> is waived on the same
+    /// ground (#10099): it compares <c>last_seen</c> of <c>query_tag_sightings</c> and of
+    /// <c>query_tag_sighting_stamps</c>, both <c>timestamptz</c>, with <c>now()</c>.
     /// </summary>
     private static readonly HashSet<string> Waived = new(StringComparer.Ordinal)
     {
         "DarlingModuleMap.cs:RefreshSql",
         "QueryTagSightingWriter.cs:UpsertSql",
+        "QueryTagSightingStamps.cs:StampSql",
     };
 
     [Fact]
