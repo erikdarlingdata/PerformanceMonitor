@@ -224,7 +224,9 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
     /// <summary>A session of the store with its planner and memory pinned: the feed, <c>work_mem</c> and <c>temp_file_limit</c>.</summary>
     private sealed record Session(string Name, string WorkMem, bool UnorderedFeed, string? TempFileLimit)
     {
-        public string ConnectionString(string cs)
+        /// <summary>The planner and <c>work_mem</c> pins in the connection's own session string. The <c>temp_file_limit</c> joins them only when asked: with index scans off, the
+        /// driver's own type-loading query at connect writes temp files too, so a lowered limit is set on the open connection by <see cref="OpenAsync"/> instead.</summary>
+        public string ConnectionString(string cs, bool withTempFileLimit = false)
         {
             var options = $"-c work_mem={WorkMem} -c max_parallel_workers_per_gather=0";
             if (UnorderedFeed)
@@ -232,18 +234,32 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
                 options += " -c enable_indexscan=off -c enable_bitmapscan=off";
             }
 
-            if (TempFileLimit is not null)
+            if (withTempFileLimit && TempFileLimit is not null)
             {
                 options += $" -c temp_file_limit={TempFileLimit}";
             }
 
             return new NpgsqlConnectionStringBuilder(cs) { Options = options }.ConnectionString;
         }
+
+        public async Task<NpgsqlConnection> OpenAsync(string cs, CancellationToken ct)
+        {
+            var connection = new NpgsqlConnection(ConnectionString(cs));
+            await connection.OpenAsync(ct);
+            if (TempFileLimit is not null)
+            {
+                await using var limit = new NpgsqlCommand($"SET temp_file_limit = '{TempFileLimit}'", connection);
+                await limit.ExecuteNonQueryAsync(ct);
+            }
+
+            return connection;
+        }
     }
 
     private static readonly Session Reference = new("default feed, work_mem 64MB", "64MB", UnorderedFeed: false, TempFileLimit: null);
     private static readonly Session Unordered = new("unordered feed, work_mem 160kB", "160kB", UnorderedFeed: true, TempFileLimit: null);
     private static readonly Session UnorderedLowered = new("unordered feed, work_mem 160kB, temp_file_limit 256kB", "160kB", UnorderedFeed: true, TempFileLimit: "256kB");
+    private static readonly Session ReaderLowered = new("default feed, work_mem 160kB, temp_file_limit 256kB", "160kB", UnorderedFeed: false, TempFileLimit: "256kB");
 
     /* Sessions 1..10 per capture. Odd sessions are in AppDb, even in OtherDb. Session 9 is the monitor's own program, session 10 has no program name.
        Session 6 is an idle WAITFOR shell in every seventh capture and a head blocker (session 5 names it as its blocker) in captures 2 and 40. Session 7
@@ -326,10 +342,9 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
     }
 
     /// <summary>Every column of every row, in the order the statement returned them.</summary>
-    private static async Task<List<object?[]>> RunAsync(string cs, string sql, Setting setting, int cap, CancellationToken ct)
+    private static async Task<List<object?[]>> RunAsync(Session session, string sql, Setting setting, int cap, CancellationToken ct)
     {
-        await using var connection = new NpgsqlConnection(cs);
-        await connection.OpenAsync(ct);
+        await using var connection = await session.OpenAsync(ConnectionString!, ct);
         await using var command = new NpgsqlCommand(QueryTagReadJoin.Apply(sql, ServerId, setting.Tags), connection);
         AddParameters(command, setting, cap);
         var rows = new List<object?[]>();
@@ -349,10 +364,9 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
     }
 
     /// <summary>The statement's plan as JSON from EXPLAIN, analyzed with buffers when <paramref name="analyze"/>, else verbose without running it.</summary>
-    private static async Task<JsonElement> PlanAsync(string cs, string sql, Setting setting, int cap, bool analyze, CancellationToken ct)
+    private static async Task<JsonElement> PlanAsync(Session session, string sql, Setting setting, int cap, bool analyze, CancellationToken ct)
     {
-        await using var connection = new NpgsqlConnection(cs);
-        await connection.OpenAsync(ct);
+        await using var connection = await session.OpenAsync(ConnectionString!, ct);
         var options = analyze ? "ANALYZE, BUFFERS, FORMAT JSON" : "VERBOSE, FORMAT JSON";
         await using var command = new NpgsqlCommand($"EXPLAIN ({options}) " + QueryTagReadJoin.Apply(sql, ServerId, setting.Tags), connection);
         AddParameters(command, setting, cap);
@@ -422,8 +436,8 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             {
                 foreach (var setting in Settings(end, tagId))
                 {
-                    var expected = await RunAsync(Reference.ConnectionString(cs!), CurrentStatement, setting, Cap, ct);
-                    var actual = await RunAsync(session.ConnectionString(cs!), NewStatement, setting, Cap, ct);
+                    var expected = await RunAsync(Reference, CurrentStatement, setting, Cap, ct);
+                    var actual = await RunAsync(session, NewStatement, setting, Cap, ct);
                     runs++;
                     AssertSameRows($"{setting.Label} ({session.Name})", expected, actual);
 
@@ -493,13 +507,13 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
             var wide = Settings(end, tagId).First(s => s.Label == Wide);
-            var current = TempWritingNodes(await PlanAsync(Unordered.ConnectionString(cs!), CurrentStatement, wide, SpillCap, analyze: true, ct));
+            var current = TempWritingNodes(await PlanAsync(Unordered, CurrentStatement, wide, SpillCap, analyze: true, ct));
             TestContext.Current.TestOutputHelper?.WriteLine("current temp-writing nodes: " + string.Join(", ", current));
             Assert.Contains(current, n => n.StartsWith("Sort ", StringComparison.Ordinal));
 
             foreach (var setting in Settings(end, tagId))
             {
-                var fix = TempWritingNodes(await PlanAsync(Unordered.ConnectionString(cs!), NewStatement, setting, SpillCap, analyze: true, ct));
+                var fix = TempWritingNodes(await PlanAsync(Unordered, NewStatement, setting, SpillCap, analyze: true, ct));
                 Assert.True(fix.Count == 0, $"{setting.Label}: the new statement wrote temp: {string.Join(", ", fix)}");
             }
 
@@ -526,14 +540,14 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
             var wide = Settings(end, tagId).First(s => s.Label == Wide);
-            var failure = await Assert.ThrowsAsync<PostgresException>(() => RunAsync(UnorderedLowered.ConnectionString(cs!), CurrentStatement, wide, SpillCap, ct));
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => RunAsync(UnorderedLowered, CurrentStatement, wide, SpillCap, ct));
             Assert.Equal("53400", failure.SqlState);
 
-            var expected = await RunAsync(Reference.ConnectionString(cs!), CurrentStatement, wide, SpillCap, ct);
-            var actual = await RunAsync(UnorderedLowered.ConnectionString(cs!), NewStatement, wide, SpillCap, ct);
+            var expected = await RunAsync(Reference, CurrentStatement, wide, SpillCap, ct);
+            var actual = await RunAsync(UnorderedLowered, NewStatement, wide, SpillCap, ct);
             AssertSameRows(wide.Label + " under the lowered limit", expected, actual);
 
-            await using var loweredSource = NpgsqlDataSource.Create(UnorderedLowered.ConnectionString(cs!));
+            await using var loweredSource = NpgsqlDataSource.Create(ReaderLowered.ConnectionString(cs!, withTempFileLimit: true));
             var page = await DarlingSessionReader.GetActiveQueriesAsync(
                 loweredSource, ServerId, wide.Start, wide.End, SpillCap, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: null, includeMonitor: false, ct);
             Assert.Equal(expected.Count, page.Rows.Count);
@@ -564,7 +578,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var wide = Settings(end, tagId).First(s => s.Label == Wide);
             foreach (var session in new[] { Reference, Unordered })
             {
-                var plan = await PlanAsync(session.ConnectionString(cs!), NewStatement, wide, Cap, analyze: false, ct);
+                var plan = await PlanAsync(session, NewStatement, wide, Cap, analyze: false, ct);
                 var sorts = Nodes(plan).Where(n => n.GetProperty("Node Type").GetString()!.EndsWith("Sort", StringComparison.Ordinal)).ToList();
                 Assert.NotEmpty(sorts);
                 foreach (var sort in sorts)
@@ -577,7 +591,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 }
             }
 
-            var defaultPlan = await PlanAsync(Reference.ConnectionString(cs!), NewStatement, wide, Cap, analyze: false, ct);
+            var defaultPlan = await PlanAsync(Reference, NewStatement, wide, Cap, analyze: false, ct);
             Assert.Contains(Nodes(defaultPlan), n =>
                 n.GetProperty("Node Type").GetString() == "Index Scan"
                 && n.TryGetProperty("Index Name", out var index) && index.GetString() == "idx_query_snapshots_time"

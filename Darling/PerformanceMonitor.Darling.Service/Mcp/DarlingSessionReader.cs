@@ -322,11 +322,11 @@ internal static class DarlingSessionReader
             p.has_live_query_plan
         FROM (
             SELECT
-                x.collection_time,
-                x.session_id,
+                k.collection_time,
+                k.session_id,
                 x.database_name,
                 x.status,
-                x.cpu_time_ms,
+                k.cpu_time_ms,
                 x.total_elapsed_time_ms,
                 x.elapsed_time_formatted,
                 x.logical_reads,
@@ -348,7 +348,7 @@ internal static class DarlingSessionReader
                 x.wait_resource,
                 CAST(x.percent_complete AS double precision) AS percent_complete,
                 x.query_hash,
-                x.request_id,
+                k.request_id,
                 (x.query_plan IS NOT NULL) AS has_query_plan,
                 (x.live_query_plan IS NOT NULL) AS has_live_query_plan
             FROM (
