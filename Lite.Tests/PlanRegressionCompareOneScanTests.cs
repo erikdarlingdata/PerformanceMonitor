@@ -326,8 +326,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
                     using var held = _duckDb.AcquireWriteLock(budget);
                     holdsWhenTheWriterGotIn = Volatile.Read(ref holds);
                 });
-                /* Up to 30 s, a hang guard only. */
-                TestWait.WaitUntil(() => _duckDb.ParkedWriterCountForTests > 0, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
+                /* Parked and queued on the lock: the parked count rises before the writer asks for the lock, and a hold that ends in between
+                   lets the next batch in first. Up to 30 s, a hang guard only. */
+                TestWait.WaitUntil(
+                    () => _duckDb.ParkedWriterCountForTests > 0 && DuckDbInitializer.WaitingWriteCountForTests > 0,
+                    TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the writer parked behind the pair read");
             },
         };
 
