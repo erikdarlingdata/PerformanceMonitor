@@ -50,6 +50,7 @@ The invariants agents most often miss:
 - **Lite parity**, claimed as checked. Verify the claim, not just its presence.
 - **Tests that pin spelling:** no assert on how SQL or source text is spelled.
 - **Bar moved:** scan each diff for a raised timeout or threshold, a new skipped test, a looser assert, a new warning suppression, or a source check or pin weakened. Each needs a PR body sentence saying why its rule no longer holds, or the PR goes back. A perf change names its row in `PERF-BARS.md`.
+- **Scale (#10075):** the change holds at 500 monitored servers on one store: no check-then-write race, no list that only grows, no query per item, no quadratic work on large input, no work every process repeats.
 - **Public text:** no attribution lines, no words the PR body must avoid (see "Finish" in `SKILL.md`).
 
 ## At each wave boundary

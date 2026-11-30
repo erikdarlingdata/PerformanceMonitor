@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using PerformanceMonitorLite.Services;
 using Xunit;
 using Loop = PerformanceMonitorLite.Services.CollectionBackgroundService.HousekeepingLoop;
@@ -46,15 +47,6 @@ public sealed class HousekeepingLoopTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(1, timeout.Token);
-        }
-    }
-
     private static Task Done => Task.CompletedTask;
 
     private static Step Instant(string name, Action onRun) => new(name, _ => { onRun(); return Task.CompletedTask; });
@@ -74,9 +66,9 @@ public sealed class HousekeepingLoopTests
         var tasks = CollectionBackgroundService.StartHousekeepingLoops(
             loops, Interval, () => true, Done, clock.Delay, (_, _, _) => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits == 1);
+        await TestWait.UntilAsync(() => clock.Waits == 1, "the loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref entered) == 1); /* the archive is now running and will not finish */
+        await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1, "the archive to start", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken); /* the archive is now running and will not finish */
 
         /* Five collection slots on the real wait, with a fake clock: each one arrives on time while the step is unresolved. */
         var now = T0;
@@ -124,10 +116,10 @@ public sealed class HousekeepingLoopTests
         Assert.Empty(order);
 
         firstRound.SetResult();
-        await WaitUntilAsync(() => clock.Waits == 1);
+        await TestWait.UntilAsync(() => clock.Waits == 1, "the loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Empty(order);
         clock.Release();
-        await WaitUntilAsync(() => { lock (order) return order.Count == 4; });
+        await TestWait.UntilAsync(() => { lock (order) return order.Count == 4; }, "4 step(s) to be recorded", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(["archival", "retention", "findings_cleanup", "dismissed_alerts_cleanup"], order);
 
         await stop.CancelAsync();
@@ -152,7 +144,7 @@ public sealed class HousekeepingLoopTests
         var ticking = CollectionBackgroundService.StartHousekeepingLoops(
             loops, Interval, () => true, Done, clock.Delay, (_, _, _) => { }, stop.Token);
         Assert.Equal(3, waiting.Length);
-        await WaitUntilAsync(() => clock.Waits == 3);
+        await TestWait.UntilAsync(() => clock.Waits == 3, "the loop to wait on its clock 3 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         await stop.CancelAsync();
         await Task.WhenAll(waiting.Concat(ticking)).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
@@ -180,17 +172,17 @@ public sealed class HousekeepingLoopTests
             loops, Interval, () => Volatile.Read(ref allowed), Done, clock.Delay,
             (loop, step, ex) => { lock (faults) faults.Add($"{loop}/{step}/{ex.Message}"); }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits == 1);
+        await TestWait.UntilAsync(() => clock.Waits == 1, "the loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release(); /* paused or database down: the gate refuses the tick */
-        await WaitUntilAsync(() => clock.Waits == 2);
+        await TestWait.UntilAsync(() => clock.Waits == 2, "the loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Empty(order);
         Assert.Empty(faults);
 
         Volatile.Write(ref allowed, true);
         clock.Release();
-        await WaitUntilAsync(() => { lock (order) return order.Count == 1; });
+        await TestWait.UntilAsync(() => { lock (order) return order.Count == 1; }, "1 step(s) to be recorded", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(["maintenance/archival/boom"], faults); /* the later step still ran, and the loop is waiting again */
-        await WaitUntilAsync(() => clock.Waits == 3);
+        await TestWait.UntilAsync(() => clock.Waits == 3, "the loop to wait on its clock 3 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         await stop.CancelAsync();
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);

@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Notifications;
@@ -547,15 +548,6 @@ public sealed class LitePileupCadenceTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!condition())
-        {
-            await Task.Delay(1, timeout.Token);
-        }
-    }
-
     [Fact]
     public async Task ThePassRunsOnItsOwnCadenceWhileACollectionCycleIsStillRunning()
     {
@@ -573,9 +565,9 @@ public sealed class LitePileupCadenceTests
 
         for (var i = 1; i <= 3; i++)
         {
-            await WaitUntilAsync(() => clock.Waits.Count == i);
+            await TestWait.UntilAsync(() => clock.Waits.Count == i, $"the pass loop to wait on its clock {i} time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             clock.Release();
-            await WaitUntilAsync(() => Volatile.Read(ref passes) == i);
+            await TestWait.UntilAsync(() => Volatile.Read(ref passes) == i, $"{i} pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
 
         Assert.False(slowCycle.Task.IsCompleted);
@@ -604,7 +596,7 @@ public sealed class LitePileupCadenceTests
         }
 
         var first = CollectionBackgroundService.RunExclusiveAsync(gate, Body);
-        await WaitUntilAsync(() => Volatile.Read(ref entered) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1, "the pass to start", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         var second = await CollectionBackgroundService.RunExclusiveAsync(gate, Body);
         Assert.False(second);
@@ -631,14 +623,14 @@ public sealed class LitePileupCadenceTests
             async _ => { Interlocked.Increment(ref passes); await release.Task; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 1, "1 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await Task.Delay(50); /* a pass still running: no second wait may start */
         Assert.Single(clock.Waits);
 
         release.SetResult();
-        await WaitUntilAsync(() => clock.Waits.Count == 2);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
         await loop;
     }
@@ -656,14 +648,14 @@ public sealed class LitePileupCadenceTests
             _ => { Interlocked.Increment(ref passes); return Task.CompletedTask; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => clock.Waits.Count == 2); /* ticked, gated, waiting again */
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken); /* ticked, gated, waiting again */
         Assert.Equal(0, passes);
 
         allowed = true;
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 1);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 1, "1 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         await stop.CancelAsync();
         await loop;
@@ -690,11 +682,11 @@ public sealed class LitePileupCadenceTests
             },
             clock.Delay, ex => faults.Add(ex.Message), stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => clock.Waits.Count == 2);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 2, "the pass loop to wait on its clock 2 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
-        await WaitUntilAsync(() => Volatile.Read(ref passes) == 2);
+        await TestWait.UntilAsync(() => Volatile.Read(ref passes) == 2, "2 pass(es) to run", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         Assert.Equal(new[] { "boom" }, faults);
 
@@ -714,7 +706,7 @@ public sealed class LitePileupCadenceTests
             _ => { Interlocked.Increment(ref passes); return Task.CompletedTask; },
             clock.Delay, _ => { }, stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
         await loop.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
@@ -734,7 +726,7 @@ public sealed class LitePileupCadenceTests
             async token => { inPass.SetResult(); await Task.Delay(Timeout.Infinite, token); },
             clock.Delay, _ => Interlocked.Increment(ref faults), stop.Token);
 
-        await WaitUntilAsync(() => clock.Waits.Count == 1);
+        await TestWait.UntilAsync(() => clock.Waits.Count == 1, "the pass loop to wait on its clock 1 time(s)", TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         clock.Release();
         await inPass.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
