@@ -164,15 +164,17 @@ public static class DarlingJobHistoryReader
     public static readonly string ServerSql = BuildJobHistorySql(scopedToServer: true);
 
     /// <summary>
-    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own. <c>job_history</c> compresses its
-    /// chunks after 31 hours (<see cref="TimescaleSupport.CompressAfterFor"/>) and the read's collection floor is a day before the window, so every
-    /// window reaches compressed chunks, the default 24 hours included. With real compression and recent chunks not yet vacuumed, the probes
-    /// measured fewer pages read, fewer heap fetches and less time than one aggregate per server at windows of 1, 3 and 5 days: the aggregate
-    /// reads every success of the window from heap pages, and the probes read one row for a job the page cannot flag. A compressed chunk's batches
-    /// are segmented by <c>server_id</c> only, so a probe per job decompresses a server's batches once per job. A window of 6 days or longer was
-    /// not measured with probes (the 30-day read, where they lost, is in <see cref="BuildJobHistorySql"/>) and keeps one aggregate per server.
+    /// The longest window (#10112) whose <c>job_stats</c> probes each (server, job) of the page on its own: the age at which
+    /// <c>job_history</c> compresses a chunk (<see cref="TimescaleSupport.CompressAfterFor"/>, 31 hours). The read's collection floor is a day
+    /// before the window, so even the default 24 hours reaches the newest compressed chunks. There the window starts after those chunks end, and a
+    /// run is never later than its collection, so a probe's index scan on a compressed chunk drops every batch on its <c>run_datetime</c> maximum
+    /// and its <c>job_id</c> bloom filter before decompressing one, and returns no rows cheaply. A window that starts earlier needs rows from
+    /// the compressed chunks, and a probe per job decompresses a server's batches once per job there (on a store whose recent chunks are
+    /// vacuumed the probes read more buffers than the aggregate at 5 days, and about three times more at the 30-day read in
+    /// <see cref="BuildJobHistorySql"/>), so it keeps one aggregate per server.
     /// </summary>
-    public static readonly TimeSpan PairProbesMaxWindow = TimeSpan.FromDays(6);
+    public static readonly TimeSpan PairProbesMaxWindow =
+        TimeSpan.FromDays(TimescaleSupport.CompressAfterDays) + TimeSpan.FromHours(TimescaleSupport.HeavyOffsetHoursFor("job_history"));
 
     /// <summary>How far back from the store's clock the narrow-first read looks (#8549).</summary>
     public static readonly TimeSpan NarrowReadSpan = TimeSpan.FromDays(2);
@@ -538,8 +540,8 @@ ORDER BY jh.category_name";
     /// <b>Why one aggregate per server and not one per (server, job).</b> A compressed chunk (<c>job_history</c> compresses chunks after
     /// 31 hours) keeps no rows in V220's index, and its batches are segmented by <c>server_id</c> only. A per-job aggregate
     /// decompresses that server's batches on every compressed chunk once per job, so a window of <see cref="PairProbesMaxWindow"/> or longer,
-    /// which reads many compressed chunks, keeps one aggregate per server. Under it the probes read one or a few compressed chunks and measured
-    /// ahead of the aggregate (see <see cref="PairProbesMaxWindow"/>). On a 30-day read of a seeded
+    /// which needs rows from compressed chunks, keeps one aggregate per server. Under it the window starts after the compressed chunks end, and the
+    /// probes measured ahead of the aggregate (see <see cref="PairProbesMaxWindow"/>). On a 30-day read of a seeded
     /// 40-server store the per-job aggregate read 783,418 buffers and took 1.25 s, against 141,064 and 0.78 s for the old shape. One aggregate per
     /// server decompresses each server's batches once, as before (145,573 buffers, 0.80 s). The GROUP BY keeps the old CTE's row set,
     /// one row per (server, job) with at least one successful outcome in the window, so the one LEFT JOIN onto <c>base</c> fans out
