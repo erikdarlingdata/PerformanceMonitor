@@ -73,17 +73,17 @@ public sealed class ChartRenderHelper
                 return; // a render before the caller drew anything
             }
 
-            plot.RenderManager.RenderStarting -= starting;
+            plot.RenderManager.RenderStarting -= starting!;
             state.Pending = false;
             if (state.User is { } user)
             {
                 plot.Axes.SetLimits(user);
             }
 
-            EventHandler<ScottPlot.RenderPack>? finished = null;
+            EventHandler<ScottPlot.RenderDetails>? finished = null;
             finished = (_, _) =>
             {
-                plot.RenderManager.RenderFinished -= finished;
+                plot.RenderManager.RenderFinished -= finished!;
                 state.Program = plot.Axes.GetLimits();
             };
             plot.RenderManager.RenderFinished += finished;
