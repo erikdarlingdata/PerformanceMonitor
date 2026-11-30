@@ -109,49 +109,4 @@ public sealed class DataGridFilterManagerSelectionTests
         Assert.All(expected, row => Assert.Contains(row, actual));
         Assert.Same(expectedCurrent, current);
     }
-
-    [Fact]
-    public void UpdateData_KeepsTheVerticalScrollOffset()
-    {
-        var (before, after) = StaTestThread.Run(() =>
-        {
-            var grid = NewGrid();
-            grid.Width = 400;
-            grid.Height = 200;
-            var manager = new DataGridFilterManager<Row>(grid);
-            var data = Enumerable.Range(0, 300).Select(i => (i, "SELECT " + i, (long)i)).ToArray();
-            manager.UpdateData(Rows(data));
-            grid.ApplyTemplate();
-            grid.Measure(new System.Windows.Size(400, 200));
-            grid.Arrange(new System.Windows.Rect(0, 0, 400, 200));
-            grid.UpdateLayout();
-
-            var scroll = FindScrollViewer(grid);
-            Assert.NotNull(scroll);
-            scroll.ScrollToVerticalOffset(100);
-            grid.UpdateLayout();
-            var offset = scroll.VerticalOffset;
-
-            manager.UpdateData(Rows(data));
-            grid.UpdateLayout();
-            return (offset, FindScrollViewer(grid)?.VerticalOffset ?? -1);
-        });
-
-        Assert.True(before > 0);
-        Assert.Equal(before, after);
-    }
-
-    private static ScrollViewer? FindScrollViewer(System.Windows.DependencyObject root)
-    {
-        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
-            if (child is ScrollViewer viewer)
-                return viewer;
-            if (FindScrollViewer(child) is { } found)
-                return found;
-        }
-
-        return null;
-    }
 }

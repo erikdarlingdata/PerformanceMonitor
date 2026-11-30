@@ -363,7 +363,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         _dataGrid.ItemsSource = newSource;
 
         /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
-           grid's SelectedItem. A single-row selection keeps the first match only. The scroll position is the grid's own. */
+           grid's SelectedItem. A single-row selection keeps the first match only. */
         if ((selectedKey is not null || selectedKeys is not null) && newSource is not null)
         {
             T? current = default;
