@@ -1227,6 +1227,32 @@ ORDER BY c.bucket";
         return holes.Count == 0;
     }
 
+    /// <summary>
+    /// The hole check a read makes before it trusts the hourly or daily rollup <paramref name="view"/> over <c>[from, to)</c>: the rollup's
+    /// registered target (<see cref="RollupCoverageProbeTargets"/>) through <see cref="HoleFreeThroughAsync"/>, on one connection from
+    /// <paramref name="dataSource"/>. True when every bucket of the range has a row in the rollup, or the raw source holds nothing for it.
+    /// A measured ceiling says the rollup was refreshed up to a bucket, not that every bucket below it was built.
+    /// With <paramref name="fromRawFloor"/> the range starts no earlier than the bucket that holds the oldest raw row: the buckets before it
+    /// have no raw rows to fall back to, so the rollup is the only answer for them whatever its state, and they are not probed.
+    /// </summary>
+    public static async Task<bool> RollupHoleFreeAsync(
+        NpgsqlDataSource dataSource, string view, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var target = RollupCoverageProbeTargets.Single(t => string.Equals(t.View, view, StringComparison.Ordinal));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (fromRawFloor)
+        {
+            var rawFloor = await RawFloorHorizonAsync(connection, target, DateTime.UtcNow, cancellationToken);
+            if (rawFloor > from)
+            {
+                from = rawFloor;
+            }
+        }
+
+        return await HoleFreeThroughAsync(connection, target, ("collect", view), from, to, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
+    }
+
     /// <summary>The hole buckets of one aggregate over <c>[from, to]</c> inclusive, oldest first.</summary>
     private static async Task<List<DateTime>> ScanHolesAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,

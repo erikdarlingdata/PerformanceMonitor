@@ -242,7 +242,7 @@ LIMIT $3";
         return command;
     }
 
-    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null)
+    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null, bool sampleLookup = false)
     {
         /* Serial, so a node's rows are not averaged over parallel workers. */
         await using var connection = await dataSource.OpenConnectionAsync(TestContext.Current.CancellationToken);
@@ -253,6 +253,13 @@ LIMIT $3";
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
         if (topN is int n) command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = n });
         if (arrayParameter is not null) command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = arrayParameter.Split(',') });
+        if (sampleLookup)
+        {
+            /* The sample lookup's span start and its per-hash last hours (#10095): the whole window, and no last hour measured. */
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = DBNull.Value });
+        }
+
         return (string)(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken))!;
     }
 
@@ -344,7 +351,8 @@ LIMIT $3";
                 Assert.Equal(e.TotalDurationMs, a.TotalDurationMs);
                 Assert.Equal(e.TotalReads, a.TotalReads);
                 Assert.Equal(e.TotalWrites, a.TotalWrites);
-                Assert.Equal(e.PeakMemoryMb, a.PeakMemoryMb);
+                /* The frozen statement reads a picked row with no grant as 0. The reader reads it as null (#10095): 0xRSNOTEXT's rows carry none. Every other hash carries a grant. */
+                Assert.Equal(e.QueryHash == "0xRSNOTEXT" ? null : e.PeakMemoryMb, a.PeakMemoryMb);
                 Assert.Equal(e.ImpactScore, a.ImpactScore);
                 Assert.Equal(e.SampleQueryText, a.SampleQueryText);
                 Assert.Equal(e.FullQueryText, a.FullQueryText);
@@ -372,7 +380,7 @@ LIMIT $3";
         /* The kept rows: the lookup then runs once per kept hash, never once per hash in the window. */
         var kept = (await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, HoursBack, 60, ct, topN: 2)).Select(q => q.QueryHash).ToArray();
         Assert.InRange(kept.Length, 2, HashCount / 2);
-        var plan = await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, arrayParameter: string.Join(",", kept));
+        var plan = await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactSampleLookupSql, cutoff, arrayParameter: string.Join(",", kept), sampleLookup: true);
         using var document = JsonDocument.Parse(plan);
         var inner = MaxLoops(document.RootElement[0].GetProperty("Plan"));
         Assert.True(inner > 0 && inner <= kept.Length, $"the lookup ran {inner} times for {kept.Length} kept hashes");

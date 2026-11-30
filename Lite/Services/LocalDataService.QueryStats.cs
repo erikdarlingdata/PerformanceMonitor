@@ -42,7 +42,8 @@ WHERE d.name = @database_name;", connection);
 
     /// <summary>
     /// Gets the Top Queries strip's buckets for a server over a time period, at the width <see cref="SlicerBuckets"/> picks for the
-    /// window: a minute over a short window, an hour over a day.
+    /// window: a minute over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so its
+    /// query is not counted and a bucket that holds only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -73,7 +74,8 @@ SELECT
 FROM v_query_stats
 WHERE server_id = $1
 AND   collection_time > $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 
@@ -1075,7 +1077,8 @@ OPTION(RECOMPILE);',
 
     /// <summary>
     /// Gets the Top Procedures strip's buckets for a server, at the width <see cref="SlicerBuckets"/> picks for the window: a minute
-    /// over a short window, an hour over a day.
+    /// over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so a bucket that holds
+    /// only restart rows is not drawn. A row with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -1108,7 +1111,8 @@ SELECT
 FROM v_procedure_stats
 WHERE server_id = $1
 AND   collection_time > $2
-AND   collection_time <= $3" + dbClause + @"
+AND   collection_time <= $3
+AND   sample_interval_seconds IS DISTINCT FROM 0" + dbClause + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
 

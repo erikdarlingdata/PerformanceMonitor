@@ -59,10 +59,13 @@ public sealed class ViewerIoRollupRouteTests
     public void HourlySql_CarriesTheThreeIoSumsOnlyWhenTheIoViewIsTheRelation()
     {
         const string From = "collect.query_stats_io_hourly AS f";
-        foreach (var (without, with) in new[]
+        /* The Top Queries grid adds its sums as double precision (#10111), the Top Procedures grid as numeric. Both hand back bigint. */
+        foreach (var (without, with, sumOf) in new (string, string, Func<string, string>)[]
         {
-            (ViewerDataService.BuildTopQueriesHourlySql(From), ViewerDataService.BuildTopQueriesHourlySql(From, withIo: true)),
-            (ViewerDataService.BuildTopProceduresHourlySql(From), ViewerDataService.BuildTopProceduresHourlySql(From, withIo: true)),
+            (ViewerDataService.BuildTopQueriesHourlySql(From), ViewerDataService.BuildTopQueriesHourlySql(From, withIo: true),
+                column => "CAST(SUM(CAST(" + column + " AS double precision)) AS bigint)"),
+            (ViewerDataService.BuildTopProceduresHourlySql(From), ViewerDataService.BuildTopProceduresHourlySql(From, withIo: true),
+                column => "CAST(SUM(" + column + ") AS bigint)"),
         })
         {
             Assert.DoesNotContain("logical_reads_sum", without, StringComparison.Ordinal);
@@ -70,9 +73,9 @@ public sealed class ViewerIoRollupRouteTests
             Assert.DoesNotContain("logical_writes_sum", without, StringComparison.Ordinal);
 
             /* Positions 5, 6 and 7 for queries (3, 4, 5 are executions and the two times); the reader reads them by position. */
-            Assert.Contains("CAST(SUM(logical_reads_sum) AS bigint)", with, StringComparison.Ordinal);
-            Assert.Contains("CAST(SUM(physical_reads_sum) AS bigint)", with, StringComparison.Ordinal);
-            Assert.Contains("CAST(SUM(logical_writes_sum) AS bigint)", with, StringComparison.Ordinal);
+            Assert.Contains(sumOf("logical_reads_sum"), with, StringComparison.Ordinal);
+            Assert.Contains(sumOf("physical_reads_sum"), with, StringComparison.Ordinal);
+            Assert.Contains(sumOf("logical_writes_sum"), with, StringComparison.Ordinal);
             Assert.True(
                 with.IndexOf("logical_reads_sum", StringComparison.Ordinal) < with.IndexOf("physical_reads_sum", StringComparison.Ordinal)
                 && with.IndexOf("physical_reads_sum", StringComparison.Ordinal) < with.IndexOf("logical_writes_sum", StringComparison.Ordinal));
@@ -84,7 +87,7 @@ public sealed class ViewerIoRollupRouteTests
         }
 
         /* No new ranking: the ORDER BY is untouched (both grids are "by Duration", so both arms rank by elapsed). */
-        Assert.Contains("ORDER BY SUM(elapsed_time_sum) DESC", ViewerDataService.BuildTopQueriesHourlySql(From, withIo: true), StringComparison.Ordinal);
+        Assert.Contains("ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC", ViewerDataService.BuildTopQueriesHourlySql(From, withIo: true), StringComparison.Ordinal);
         Assert.Contains("ORDER BY SUM(elapsed_time_sum) DESC", ViewerDataService.BuildTopProceduresHourlySql(From, withIo: true), StringComparison.Ordinal);
     }
 

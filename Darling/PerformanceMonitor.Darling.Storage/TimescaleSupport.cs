@@ -12430,6 +12430,14 @@ LEFT JOIN LATERAL (
         /// <summary>#5808: where a cold measure says which view it measured and why (the service log). Null logs nothing.</summary>
         public ILogger? Logger;
 
+        /// <summary>#10098 test seam: awaited with a view's name just before the calling thread measures that view, so a test
+        /// counts the inline measures and holds them. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineMeasureHook;
+
+        /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
+        /// holds the drain. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? DrainMeasureHook;
+
         /// <summary>#5808: when the chunk-catalog read started failing (null while it succeeds), and when that failure was
         /// last logged at Warning.</summary>
         public DateTime? CatalogFailingSince;
@@ -12681,7 +12689,30 @@ LEFT JOIN LATERAL (
     /// </summary>
     internal static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken = default)
-        => MeasureRollupCoverageAsync(dataSource, availability, now, cancellationToken);
+        => MeasureRollupCoverageAsync(dataSource, availability, now, null, cancellationToken);
+
+    /// <summary>
+    /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
+    /// stitch reads each one's interval successor. The wait rollups are read for their existence alone (<see cref="RollupAvailability"/>),
+    /// so no floor of theirs is needed. A probe that measures these four inline leaves every other cold view for the caller that
+    /// reads it.
+    /// </summary>
+    public static IReadOnlyCollection<string> DailySummaryFloorViews
+        => new[] { QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView };
+
+    /// <summary>
+    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
+    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
+    /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
+    /// <see cref="RollupCoverage.PendingViews"/>, and the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no
+    /// all-views caller caches it. The next caller that reads that view finds it not held and measures it on its own call. A view
+    /// outside the set that serves a last floor, or is aged, is queued for its re-measure as for any caller. The probe changes the
+    /// store's shared floor state only by floors it measured. Null measures every cold view inline, the behavior of the overload
+    /// without the set.
+    /// </summary>
+    public static Task<RollupCoverage> DetectRollupCoverageAsync(
+        NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
+        => MeasureRollupCoverageAsync(dataSource, availability, DateTime.UtcNow, inlineViews, cancellationToken);
 
     /// <summary>
     /// The coverage cycle behind <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>.
@@ -12713,7 +12744,7 @@ LEFT JOIN LATERAL (
     /// database, and refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
     /// </summary>
     private static async Task<RollupCoverage> MeasureRollupCoverageAsync(
-        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
         if (dataSource is null)
         {
@@ -12958,47 +12989,63 @@ LEFT JOIN LATERAL (
 
         /* The one inline cold path: a cold view with no floor to serve (a store's first probe, before the warm-up lands; a
            view that was empty and now has rows; a new view; a changed hypertable or database) is measured on the calling
-           thread, one statement per view, to completion. #5818: it had a 5 s budget, and a view the budget did not reach
+           thread, one statement per view (up to RollupColdMeasureParallelism of them at once, #10098), to completion. #5818: it had a 5 s budget, and a view the budget did not reach
            was served a null floor, which routes a past-horizon window to raw as if raw covered it and makes the hourly
            route's empty answer say the rollup materialized nothing; under CI load the first probe ran out of it. Which
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
-           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). The drain runs on the caller's data source,
+           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
+           the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
            so a caller that disposes it right after the probe would otherwise never see the floor land. */
-        if (cold.Any(j => !lastFloor.Contains(j.View)))
+        if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
             ILogger? inlineLogger;
             HashSet<string> held;
+            Func<string, CancellationToken, Task>? inlineHook;
             lock (cache.Lock)
             {
                 inlineLogger = cache.Logger;
                 held = RollupFloorViewsHeld(cache, cold);
+                inlineHook = cache.InlineMeasureHook;
             }
 
-            foreach (var job in cold.ToArray())
-            {
-                /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), or
-                   its last measure failed and its retry is not due. */
-                if (lastFloor.Contains(job.View) || held.Contains(job.View))
-                {
-                    continue;
-                }
+            /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its last
+               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, and the
+               answer is pending. */
+            var inlineJobs = cold
+                .Where(job => !lastFloor.Contains(job.View)
+                    && !held.Contains(job.View)
+                    && (inlineViews is null || inlineViews.Contains(job.View)))
+                .ToArray();
 
-                try
+            /* #10098: up to RollupColdMeasureParallelism views at once, each on its own connection from the same data source.
+               A cold first probe costs about the slowest view, not the sum of them. Results are applied after every measure
+               finished, so the plain dictionaries below are never written from two threads. */
+            foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
+            {
+                if (measure.Failure is null)
                 {
-                    var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, inlineLogger, cancellationToken);
-                    cold.Remove(job);
-                    newEntries[job.View] = entry;
+                    cold.Remove(measure.Job);
+                    newEntries[measure.Job.View] = measure.Entry!.Value;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                else
                 {
-                    RecordRollupFloorFailure(cache, job, ex, inlineLogger);
+                    RecordRollupFloorFailure(cache, measure.Job, measure.Failure, inlineLogger);
                 }
             }
         }
 
+        /* A caller that reads the floors of a set queues no cold view outside it that has no last floor to serve (#10098). Such a
+           view stays cold and unqueued, so a caller that reads it finds it not held and measures it on its own call. Queued
+           behind the serial drain it would be held and skipped by every all-views probe until the drain reached it, and each of
+           those probes would route on a null floor. A view that serves a last floor is queued as ever: it has a floor to route
+           on while the drain re-measures it. */
+        var queued = inlineViews is null
+            ? cold
+            : cold.Where(job => inlineViews.Contains(job.View) || lastFloor.Contains(job.View)).ToList();
+
         /* Always: with nothing new to queue it still restarts a drain that stopped on a disposed data source with work
            left in the queue. */
-        EnqueueRollupFloorWork(dataSource, cache, cold.Concat(aged), rawAged ? now : null, databaseOid);
+        EnqueueRollupFloorWork(dataSource, cache, queued.Concat(aged), rawAged ? now : null, databaseOid);
 
         /* Every view still in cold has no floor measured against the identity the catalog reports now: either none (its
            floor is not known yet) or its LAST floor, from a chunk that changed. Both answers are pending, so neither
@@ -13056,7 +13103,64 @@ LEFT JOIN LATERAL (
             }
         }
 
-        return new RollupCoverage(floors, rawOldest, availability, ceilings) { FloorsPending = floorsPending };
+        return new RollupCoverage(floors, rawOldest, availability, ceilings)
+        {
+            FloorsPending = floorsPending,
+            PendingViews = cold.Select(job => job.View).ToArray(),
+        };
+    }
+
+    /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
+    /// the bound is also the connections one coverage probe holds for them.</summary>
+    internal const int RollupColdMeasureParallelism = 4;
+
+    /// <summary>One inline floor measure's outcome: the entry it wrote, or the failure it hit (never a cancellation, which propagates).</summary>
+    private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
+
+    /// <summary>
+    /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
+    /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
+    /// propagates once every started measure has ended. A view's failure is returned for the caller to record, and does not stop
+    /// the others. <paramref name="hook"/> is awaited with each view's name just before its measure, inside the bound.
+    /// </summary>
+    private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupFloorJob[] jobs,
+        ILogger? logger,
+        Func<string, CancellationToken, Task>? hook,
+        CancellationToken cancellationToken)
+    {
+        if (jobs.Length == 0)
+        {
+            return Array.Empty<ColdFloorMeasure>();
+        }
+
+        using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
+        var measures = jobs.Select(async job =>
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (hook is not null)
+                {
+                    await hook(job.View, cancellationToken);
+                }
+
+                var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken);
+                return new ColdFloorMeasure(job, entry, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new ColdFloorMeasure(job, null, ex);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToArray();
+
+        return await Task.WhenAll(measures);
     }
 
     /// <summary>#5808: the views in <paramref name="jobs"/> the inline path must not measure: queued for the drain, being
@@ -13526,6 +13630,28 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#10098 test seam: sets the hook a store's inline measures await before each view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineMeasureHook = hook;
+        }
+    }
+
+    /// <summary>#10098 test seam: sets the hook the store's background drain awaits before it measures each view, or clears it with null.</summary>
+    internal static void UseRollupFloorDrainHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.DrainMeasureHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -13604,10 +13730,12 @@ LEFT JOIN LATERAL (
             RollupFloorJob job = default;
             DateTime? rawAt = null;
             ILogger? logger;
+            Func<string, CancellationToken, Task>? drainHook;
             var drained = false;
             lock (cache.Lock)
             {
                 logger = cache.Logger;
+                drainHook = cache.DrainMeasureHook;
                 if (cache.RawPendingAt is DateTime at)
                 {
                     rawAt = at;
@@ -13666,6 +13794,11 @@ LEFT JOIN LATERAL (
                     }
 
                     continue;
+                }
+
+                if (drainHook is not null)
+                {
+                    await drainHook(job.View, CancellationToken.None);
                 }
 
                 var measured = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, CancellationToken.None);
@@ -19337,6 +19470,21 @@ public sealed class RollupCoverage
     /// and gets the measured floor once the drain lands it.
     /// </summary>
     public bool FloorsPending { get; init; }
+
+    /// <summary>
+    /// #10098: the views behind <see cref="FloorsPending"/>, the ones with no floor measured against their current identity. A
+    /// caller that reads the floors of some views only asks <see cref="FloorsPendingFor"/>, so a view it does not read that the
+    /// drain is still measuring does not make its answer pending. Empty when nothing is pending, and also for a coverage built
+    /// with <see cref="FloorsPending"/> alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
+    /// </summary>
+    public IReadOnlyCollection<string> PendingViews { get; init; } = Array.Empty<string>();
+
+    /// <summary>#10098: whether any of <paramref name="views"/> still has no floor measured against its current identity.</summary>
+    public bool FloorsPendingFor(IReadOnlyCollection<string> views)
+    {
+        ArgumentNullException.ThrowIfNull(views);
+        return FloorsPending && (PendingViews.Count == 0 || PendingViews.Any(view => views.Contains(view)));
+    }
 
     /// <summary>
     /// THE HOURLY-TIER RELATION for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
