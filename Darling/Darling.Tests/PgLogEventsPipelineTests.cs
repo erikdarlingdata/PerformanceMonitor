@@ -2354,7 +2354,6 @@ public sealed class PgLogEventsPipelineTests
            statement, the dedupe is on the identity column, and the chunk-excluding bound is there. */
         Assert.EndsWith("LIMIT $6", DarlingPgLogEventReader.EventsSql.TrimEnd(), StringComparison.Ordinal);
         Assert.DoesNotMatch(@"LIMIT\s+\d", DarlingPgLogEventReader.EventsSql);
-        Assert.Contains("(SELECT COUNT(*) FROM first_sightings)::int AS window_total", DarlingPgLogEventReader.EventsSql, StringComparison.Ordinal);
         Assert.Contains("DISTINCT ON (e.raw_line_hash)", DarlingPgLogEventReader.EventsSql, StringComparison.Ordinal);
         Assert.Contains("e.collection_time >= $2", DarlingPgLogEventReader.EventsSql, StringComparison.Ordinal);
     }

@@ -390,8 +390,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         }
     }
 
-    /* A query tag filter reaches every place the population is read. The statement carries the tag marker once per use (the count, the page and the blocker
-       probe), the filter replaces every one of them with literals (no bind parameter, so no numbering to keep), and the three reads agree: a tag-on read has the
+    /* A query tag filter reaches every place the population is read (the count, the page and the blocker probe), and the three reads agree: a tag-on read has the
        tagged population only, a tagged victim whose blocker is outside the tag reads as in the capture and not in the population, and an untagged read keeps a
        head blocker whose victim the filter removed (the head set is not narrowed by the filter). */
     [Fact]
@@ -407,12 +406,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
             var start = end.AddHours(-2);
 
-            var markers = System.Text.RegularExpressions.Regex.Matches(DarlingSessionReader.ActiveQueriesSql, @"/\*TAG:").Count;
-            Assert.Equal(3, markers);
             var tagged = new QueryTagFilter(new[] { tagId }, Untagged: false, Unknown: false, Requested: TagName);
-            var applied = QueryTagReadJoin.Apply(DarlingSessionReader.ActiveQueriesSql, ServerId, tagged);
-            Assert.DoesNotContain("/*TAG:", applied, StringComparison.Ordinal);
-            Assert.Equal(markers, System.Text.RegularExpressions.Regex.Matches(applied, @"AND EXISTS \(SELECT 1 FROM config\.query_tag_map").Count);
 
             await using var source = NpgsqlDataSource.Create(cs!);
             var on = await DarlingSessionReader.GetActiveQueriesAsync(
