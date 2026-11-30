@@ -548,6 +548,7 @@ public sealed class ViewerStoreHealthRefreshTests
         {
             var lastCalls = 0;
             tab.LastSizesRead = () => { lastCalls++; return Task.FromResult<StoreLastSizesHealth?>(LastSizes(reads)); };
+            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
             reads.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var refresh = tab.RefreshAsync();
@@ -557,7 +558,7 @@ public sealed class ViewerStoreHealthRefreshTests
             Assert.Equal(1, lastCalls);
             Assert.Empty(tab.IndexesDataGrid.Items);
             Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ". A live read is running…",
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. A live read is running…",
                 tab.LastRefreshedIndicator.Text);
             var before = tab.TablesDataGrid.Items.Cast<StoreTableRow>().First(r => r.Table.Contains("store_things", StringComparison.Ordinal));
             tab.TablesDataGrid.SelectedItem = before;
@@ -578,54 +579,204 @@ public sealed class ViewerStoreHealthRefreshTests
         });
     }
 
-    /// <summary>#9374: the live reads start beside the last sizes read, so the first open costs the longer of the two and not their sum.</summary>
+    /* #10112: the first open paints the tables and the indexes from the store's last measurement and sizes nothing live before that. */
+
+    /// <summary>The store's last measured sizes with the index half: two tables and two indexes (the live reads answer one of each).</summary>
+    private static StoreLastSizesHealth LastSizesWithIndexes(ScriptedReads reads) =>
+        LastSizes(reads) with
+        {
+            Indexes = new StoreIndexHealth(
+                [IndexRow("ix_saved_a"), IndexRow("ix_saved_b")],
+                [new StoreIndexCoverageRow("collect", "parts", "ix_parts", true, 2, 2, 0, [], 0, [])],
+                ReadAtUtc: reads.ReadAt),
+        };
+
+    private static string[] IndexNames(StoreHealthTab tab) => [.. tab.IndexesDataGrid.Items.Cast<StoreIndexRow>().Select(r => r.Index).Order(StringComparer.Ordinal)];
+
+    /// <summary>Saved measurement present: no live read is called while the saved read is out, both grids paint from it, the live reads are
+    /// then called once each, and their rows replace the saved ones.</summary>
     [Fact]
-    public void TheFirstOpen_StartsTheLiveReads_BeforeTheLastSizesReadFinishes()
+    public void AFirstOpen_WithASavedMeasurement_CallsNoLiveReadBeforeThePaint_ThenTheLivePassReplacesBothGrids()
     {
         RunTab(async (tab, reads) =>
         {
             var lastRelease = new TaskCompletionSource<StoreLastSizesHealth?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var lastCalls = 0;
-            tab.LastSizesRead = () => { lastCalls++; return lastRelease.Task; };
+            (int Tables, int Indexes)? liveCallsAtThePaint = null;
+            tab.LastSizesRead = async () =>
+            {
+                lastCalls++;
+                var answer = await lastRelease.Task;
+                liveCallsAtThePaint = (reads.Tables, reads.Indexes);
+                return answer;
+            };
+            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
             reads.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var refresh = tab.RefreshAsync();
 
-            /* The last sizes read is still running, and the live tables, indexes and maintenance reads are already under way. */
-            await UntilAsync(() => reads.Tables == 1 && reads.Indexes == 1 && reads.Readiness == 1);
-            Assert.Equal(1, lastCalls);
+            /* The saved read is out and the maintenance check runs beside it. Nothing is sized live. */
+            Assert.Equal((1, 1), (lastCalls, reads.Readiness));
+            Assert.Equal((0, 0), (reads.Tables, reads.Indexes));
+            Assert.Equal("Loading store tables…", tab.HeaderText.Text);
+            Assert.Equal("Loading store indexes…", tab.IndexHeaderText.Text);
+
+            lastRelease.SetResult(LastSizesWithIndexes(reads));
+            await UntilAsync(() => tab.TablesDataGrid.Items.Count == 2 && tab.IndexesDataGrid.Items.Count == 2);
+
+            Assert.Equal((0, 0), liveCallsAtThePaint);
+            Assert.Equal(["ix_saved_a", "ix_saved_b"], IndexNames(tab));
+            Assert.Single(tab.CoverageDataGrid.Items);
+            Assert.Equal(
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. A live read is running…",
+                tab.LastRefreshedIndicator.Text);
+
+            /* The live pass follows the paint, once, and is held at its gate. */
+            await UntilAsync(() => reads.Tables == 1 && reads.Indexes == 1);
             Assert.False(refresh.IsCompleted);
 
-            lastRelease.SetResult(LastSizes(reads));
-            await UntilAsync(() => tab.TablesDataGrid.Items.Count == 2);
             reads.Gate.SetResult();
             await refresh;
 
+            Assert.Equal((1, 1, 1), (reads.Tables, reads.Indexes, lastCalls));
             Assert.Single(tab.TablesDataGrid.Items);
-            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+            Assert.Equal(["ix_things"], IndexNames(tab));
+            Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+            Assert.Contains(", tables and indexes read ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("last measurement", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
         });
     }
 
-    /// <summary>#9374: whichever read finishes first, a live result is never written over by the last sizes.</summary>
+    /// <summary>Saved measurement absent: the live reads wait for the saved read's answer, then run once each on the first open's clock.</summary>
     [Fact]
-    public void ALiveResultThatLandsBeforeTheLastSizes_IsNeverOverwrittenByThem()
+    public void AFirstOpen_WithNoSavedMeasurement_ReadsLiveOnceAfterTheAnswer_OnTheFirstOpensClock()
     {
         RunTab(async (tab, reads) =>
         {
+            var lines = new List<string>();
+            tab.SlowLoadSink = lines.Add;
+            tab.SlowLoadThresholdMs = 0;
             var lastRelease = new TaskCompletionSource<StoreLastSizesHealth?>(TaskCreationOptions.RunContinuationsAsynchronously);
             tab.LastSizesRead = () => lastRelease.Task;
 
             var refresh = tab.RefreshAsync();
-            await UntilAsync(() => tab.TablesDataGrid.Items.Count == 1 && tab.IndexesDataGrid.Items.Count == 1);
+            Assert.Equal((0, 0), (reads.Tables, reads.Indexes));
 
-            lastRelease.SetResult(LastSizes(reads));
+            lastRelease.SetResult(null);
             await refresh;
 
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
             Assert.Single(tab.TablesDataGrid.Items);
-            Assert.Equal("store_things", ((StoreTableRow)tab.TablesDataGrid.Items[0]).Table.Split('.')[^1]);
-            Assert.Equal("ix_things", ((StoreIndexRow)tab.IndexesDataGrid.Items[0]).Index);
             Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
-            Assert.DoesNotContain("last measurement", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+            var line = Assert.Single(lines);
+            Assert.Contains("store tables read", line, StringComparison.Ordinal);
+            Assert.Contains("store indexes read", line, StringComparison.Ordinal);
+            Assert.DoesNotContain(StoreHealthTab.LiveSizesSurface, line, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The first open's clock ends at the saved paint: its slow-load line holds the saved read and the maintenance check and no
+    /// live read, and the live pass writes its own line under its own name.</summary>
+    [Fact]
+    public void AFirstOpen_WithASavedMeasurement_EndsItsClockAtThePaint_AndTheLivePassLogsUnderItsOwnName()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var lines = new List<string>();
+            tab.SlowLoadSink = lines.Add;
+            tab.SlowLoadThresholdMs = 0;
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            var liveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            tab.TablesRead = async _ =>
+            {
+                reads.Tables++;
+                await liveGate.Task;
+                return new StoreHealthRead<IReadOnlyList<StoreTableHealthRow>>([TableRow("store_things")], reads.ReadAt);
+            };
+
+            var refresh = tab.RefreshAsync();
+            await UntilAsync(() => lines.Count == 1);
+
+            /* The live tables read is still out at its gate, and the first open's line is already written. */
+            Assert.Equal(1, reads.Tables);
+            Assert.False(refresh.IsCompleted);
+            Assert.Contains("store last sizes read", lines[0], StringComparison.Ordinal);
+            Assert.Contains("store maintenance check", lines[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("store tables read", lines[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("store indexes read", lines[0], StringComparison.Ordinal);
+            Assert.DoesNotContain(StoreHealthTab.LiveSizesSurface, lines[0], StringComparison.Ordinal);
+
+            liveGate.SetResult();
+            await refresh;
+
+            Assert.Equal(2, lines.Count);
+            Assert.Contains(StoreHealthTab.LiveSizesSurface, lines[1], StringComparison.Ordinal);
+            Assert.Contains("store tables read", lines[1], StringComparison.Ordinal);
+            Assert.Contains("store indexes read", lines[1], StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The Refresh button on a tab with nothing on screen sizes live and never reads the saved measurement.</summary>
+    [Fact]
+    public void TheRefreshButton_WithNothingOnScreen_SizesLive_AndNeverReadsTheSavedMeasurement()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var lastCalls = 0;
+            tab.LastSizesRead = () => { lastCalls++; return Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads)); };
+
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal(0, lastCalls);
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+            Assert.Equal(["ix_things"], IndexNames(tab));
+            Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The strip gives the measurement's age, fresh or stale, while the saved rows are on screen.</summary>
+    [Theory]
+    [InlineData(0, "under 1 min")]
+    [InlineData(12, "12 min")]
+    [InlineData(3065, "2 d 3 h")]
+    public void TheStrip_SaysHowOldTheSavedMeasurementIs_FreshOrStale(int minutesOld, string age)
+    {
+        RunTab(async (tab, reads) =>
+        {
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(minutesOld);
+            reads.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var refresh = tab.RefreshAsync();
+            await UntilAsync(() => tab.IndexesDataGrid.Items.Count == 2);
+
+            Assert.Equal(
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", " + age + " ago. A live read is running…",
+                tab.LastRefreshedIndicator.Text);
+
+            reads.Gate.SetResult();
+            await refresh;
+        });
+    }
+
+    /// <summary>A live indexes read that fails after the saved paint leaves the saved index rows and the strip's text.</summary>
+    [Fact]
+    public void AFailedLiveIndexesRead_KeepsTheSavedIndexRows_AndTheStripStillNamesTheMeasurement()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
+            tab.IndexesRead = _ => { reads.Indexes++; return Task.FromException<StoreIndexHealth>(new InvalidOperationException("scripted failure")); };
+
+            await tab.RefreshAsync();
+
+            Assert.Equal(1, reads.Indexes);
+            Assert.Single(tab.TablesDataGrid.Items);
+            Assert.Equal(["ix_saved_a", "ix_saved_b"], IndexNames(tab));
+            Assert.Equal(
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. The live read failed.",
+                tab.LastRefreshedIndicator.Text);
         });
     }
 
@@ -700,6 +851,7 @@ public sealed class ViewerStoreHealthRefreshTests
             var status = new List<string>();
             tab.StatusChanged += status.Add;
             tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
             tab.FreshFor = TimeSpan.Zero;
             reads.FailTables = true;
 
@@ -707,7 +859,7 @@ public sealed class ViewerStoreHealthRefreshTests
 
             Assert.Equal(2, tab.TablesDataGrid.Items.Count);
             Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ". The live read failed.",
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. The live read failed.",
                 tab.LastRefreshedIndicator.Text);
             Assert.Contains("The store tables did not load.", status);
             Assert.DoesNotContain(status, m => m.StartsWith("store health: refreshed", StringComparison.Ordinal));
@@ -755,7 +907,9 @@ public sealed class ViewerStoreHealthRefreshTests
 
             await tab.RefreshAsync();
 
-            var line = Assert.Single(lines);
+            /* The first open's line, then the live pass's own. */
+            Assert.Equal(2, lines.Count);
+            var line = lines[0];
             Assert.Contains("store last sizes read", line, StringComparison.Ordinal);
             Assert.Contains("sized 2 relations, from the store's last measurement taken ", line, StringComparison.Ordinal);
         });

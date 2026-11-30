@@ -28,12 +28,15 @@ public sealed record StoreIndexHealth(
 /// <summary>
 /// #9374: Store Health's first open from the store's last measured relation sizes: the tables rows and when the sizes were measured. The
 /// tables read says the store answered it now (<c>ReadAtUtc</c> is the call's time): only the sizes are from <see cref="MeasuredAtUtc"/>.
-/// Rows of this read are never put in the held cache. There are no index rows: the live indexes read runs beside this read and costs about as
-/// much, so reading them here too would double the store's index work and show nothing sooner.
+/// Rows of this read are never put in the held cache.
+/// <para>#10112: <see cref="Indexes"/> is the index half sized from the same measurement, with the partition coverage, so the first open
+/// paints both grids without sizing a relation. It is null when that half could not be read: the tables rows still show and the live
+/// indexes read fills the index grid.</para>
 /// </summary>
 public sealed record StoreLastSizesHealth(
     StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>> Tables,
-    DateTime MeasuredAtUtc);
+    DateTime MeasuredAtUtc,
+    StoreIndexHealth? Indexes = null);
 
 /// <summary>
 /// The reads the Store Health tab makes (#8787): the store's own tables and indexes, whether now is a safe time for maintenance, and a
@@ -103,7 +106,8 @@ public sealed partial class ViewerDataService
         ReadLastSizesHealthAsync(_dataSource, StoreRelationSizesStore.ReadLastSizesAsync, DateTime.UtcNow, cancellationToken);
 
     /// <summary>The read behind <see cref="GetStoreLastSizesHealthAsync"/> over <paramref name="readLastSizes"/>, as of <paramref name="asOfUtc"/>.
-    /// Only the tables read runs from the pass: the live indexes read runs beside this one, so the indexes are not read here.</summary>
+    /// #10112: the tables read and the indexes read both run from the pass, started together, so neither sizes a relation. The tab starts
+    /// its live reads only after this one answers.</summary>
     internal static async Task<StoreLastSizesHealth?> ReadLastSizesHealthAsync(
         NpgsqlDataSource store,
         Func<NpgsqlDataSource, CancellationToken, Task<MeasuredSizePass?>> readLastSizes,
@@ -118,14 +122,43 @@ public sealed partial class ViewerDataService
                 return null;
             }
 
-            var tables = await DarlingStoreTableHealthReader.GetAsync(store, asOfUtc, measured.Pass, cancellationToken);
+            var tables = DarlingStoreTableHealthReader.GetAsync(store, asOfUtc, measured.Pass, cancellationToken);
+            var indexes = ReadLastSizesIndexesAsync(store, measured.Pass, asOfUtc, cancellationToken);
+            await Task.WhenAll(tables, indexes);
             return new StoreLastSizesHealth(
-                new StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>>(tables, asOfUtc),
-                measured.MeasuredAtUtc);
+                new StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>>(await tables, asOfUtc),
+                measured.MeasuredAtUtc,
+                await indexes);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             ViewerLogger.Debug("StoreHealth", $"The store's last measured relation sizes could not be read ({ex.GetType().Name}); the live read runs instead.");
+            return null;
+        }
+    }
+
+    /// <summary>#10112: the index half from the store's last measured sizes: the index rows sized from <paramref name="pass"/>, then the
+    /// partition coverage (a catalog read that sizes nothing). Null when the index rows could not be read, so the tables rows of the same
+    /// measurement still show. A coverage read past its limit leaves the index rows with the reader's note, as the live read does.</summary>
+    private static async Task<StoreIndexHealth?> ReadLastSizesIndexesAsync(
+        NpgsqlDataSource store, DarlingStoreTableHealthReader.RelationSizePass pass, DateTime asOfUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var indexes = await DarlingStoreTableHealthReader.GetIndexesAsync(store, pass, cancellationToken);
+            try
+            {
+                var coverage = await DarlingStoreTableHealthReader.GetIndexCoverageAsync(store, cancellationToken);
+                return new StoreIndexHealth(indexes, coverage, ReadAtUtc: asOfUtc);
+            }
+            catch (StoreTableHealthTimeoutException ex)
+            {
+                return new StoreIndexHealth(indexes, Array.Empty<DarlingStoreTableHealthReader.StoreIndexCoverageRow>(), ex.Message, asOfUtc);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Debug("StoreHealth", $"The store's indexes could not be read from its last measured sizes ({ex.GetType().Name}); the live read fills them.");
             return null;
         }
     }
