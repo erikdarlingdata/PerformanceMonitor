@@ -413,10 +413,23 @@ INSERT INTO collect.query_store_self_keys (server_id, database_name, query_id) V
         }
     }
 
+    /// <summary>Raw Query Store rows inside the last 20 hours of the seeded week, in db1, Regular and module dbo.m1, so they pass each of
+    /// the three filters. The raw table is what a read over every database reads when its window is under
+    /// <see cref="DarlingDataReader.QueryStoreTopMinWindow"/>.</summary>
+    private const string RawRowsUnderADaySql = @"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT 1, TIMESTAMP '2026-01-13 20:30:00' + (i * interval '1 hour'), 1, 'srv1', 'db1', 9300 + i, 9300 + i,
+    'Regular', TIMESTAMP '2026-01-13 20:00:00' + (i * interval '1 hour'), 'dbo.m1', 'raw' || i, 10 + i, 500 + i, 300, 900, 700, NULL, 77 + i,
+    TIMESTAMP '2026-01-13 20:00:00' + (i * interval '1 hour')
+FROM generate_series(0, 5) AS i;";
+
     /// <summary>
     /// The window's length decides whether the daily statement runs at all: a window with whole built days inside it is answered by the
     /// daily statement (through its hourly edges), and its rows are the single aggregate's. A window under a day holds no whole day, so
-    /// the read takes no day from the summary and the ranking here is not in its statement. Each for every combination of the three filters.
+    /// the read returns rows with no day taken from the summary and the ranking here is not in its statement: from the raw table over
+    /// every database, from the interval table for a named one. Each for every combination of the three filters.
     /// </summary>
     [Theory]
     [MemberData(nameof(Filters))]
@@ -442,7 +455,13 @@ INSERT INTO collect.query_store_self_keys (server_id, database_name, query_id) V
             Assert.NotEmpty(expected);
             Assert.Equal(expected, QueryStoreTopDailyReadLiveTests.Format(week.Rows));
 
+            /* A read over every database under QueryStoreTopMinWindow never asks the gate and reads the raw table, and a read that names
+               its database is served by the interval table. The seed writes the interval table alone, so the raw table gets rows of this
+               window that pass each of the three filters. */
+            await QueryStoreTopDailyReadLiveTests.ExecAsync(connection, RawRowsUnderADaySql, ct);
             var underADay = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, End.AddHours(-20), End, QueryStoreTopDailyReadLiveTests.Top, db, outcome, module, ct);
+            Assert.NotEmpty(underADay.Rows);
+            Assert.Equal(db is null, underADay.Table is null);
             Assert.Null(underADay.DailySpan);
             Assert.Equal(0, underADay.DailyDaysUsed);
         }, withFixtures: false);
