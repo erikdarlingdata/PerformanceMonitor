@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// the query text takes in at most the rows the statement returns, and no Nested Loop has a scan of the table on its inner side.
 /// <para>The settings the tests depend on, each pair covered here. Planner: <c>enable_indexscan</c> and <c>enable_bitmapscan</c> on (the default feed) and both off (an unordered
 /// feed that reaches the page sort in heap order). <c>max_parallel_workers_per_gather</c> is 0 in every session so no Gather Merge moves the sort. <c>work_mem</c>: 64MB (nothing
-/// spills) and 160kB (the current statement's page sort of 200 rows of about 1.45 KB does not fit). <c>temp_file_limit</c>: unset and 256kB. The page cap: 25 for the oracle and 200
+/// spills) and 320kB (the current statement's sort of the window's up to 300 rows of about 1.45 KB does not fit, and the new statement's sort of the page's 100 does). <c>temp_file_limit</c>: unset and 256kB. The page cap: 25 for the oracle and 100
 /// for the spill tests, and the window is under the cap and over it. Every pair of the read's own settings (window, database filter, blocking_only, wait_type, include monitor, and the
 /// tag filter on, off and untagged) is read under all three sessions. The seed is 30 captures of 10 sessions with incompressible query text, so the rows stay inline in the heap.
 /// The current statement's text is kept here as the expected side. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
@@ -48,7 +48,7 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
     private const int SessionsPerCapture = 10;
     private const int CaptureSpacingSeconds = 10;
     private const int Cap = 25;
-    private const int SpillCap = 200;
+    private const int SpillCap = 100;
     private const string TagName = "ActiveQueriesNarrowKeysTag";
     private const string Wide = "window over the cap, database filter off, blocking_only off, wait_type off, include monitor off";
 
@@ -260,9 +260,9 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
     }
 
     private static readonly Session Reference = new("default feed, work_mem 64MB", "64MB", UnorderedFeed: false, TempFileLimit: null);
-    private static readonly Session Unordered = new("unordered feed, work_mem 160kB", "160kB", UnorderedFeed: true, TempFileLimit: null);
-    private static readonly Session UnorderedLowered = new("unordered feed, work_mem 160kB, temp_file_limit 256kB", "160kB", UnorderedFeed: true, TempFileLimit: "256kB");
-    private static readonly Session ReaderLowered = new("default feed, work_mem 160kB, temp_file_limit 256kB", "160kB", UnorderedFeed: false, TempFileLimit: "256kB");
+    private static readonly Session Unordered = new("unordered feed, work_mem 320kB", "320kB", UnorderedFeed: true, TempFileLimit: null);
+    private static readonly Session UnorderedLowered = new("unordered feed, work_mem 320kB, temp_file_limit 256kB", "320kB", UnorderedFeed: true, TempFileLimit: "256kB");
+    private static readonly Session ReaderLowered = new("default feed, work_mem 320kB, temp_file_limit 256kB", "320kB", UnorderedFeed: false, TempFileLimit: "256kB");
 
     /* Sessions 1..10 per capture. Odd sessions are in AppDb, even in OtherDb. Session 9 is the monitor's own program, session 10 has no program name.
        Session 6 is an idle WAITFOR shell in every seventh capture and a head blocker (session 5 names it as its blocker) in captures 2 and 40. Session 7
