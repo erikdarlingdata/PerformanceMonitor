@@ -109,4 +109,53 @@ public sealed class DataGridFilterManagerSelectionTests
         Assert.All(expected, row => Assert.Contains(row, actual));
         Assert.Same(expectedCurrent, current);
     }
+
+    [Fact]
+    public void UpdateData_PutsASelectAllBackAsOneSelectionChange()
+    {
+        const int rowCount = 3000;
+        var (expectedCount, actualCount, events, current, expectedCurrent) = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList());
+            grid.SelectedItem = grid.Items[10];
+            grid.SelectAll();
+
+            var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
+            var changes = 0;
+            grid.SelectionChanged += (_, _) => changes++;
+            manager.UpdateData(refreshed);
+
+            return (rowCount, grid.SelectedItems.Count, changes, grid.CurrentItem as Row, refreshed[10]);
+        });
+
+        Assert.Equal(expectedCount, actualCount);
+        Assert.True(events <= 1, $"{events} SelectionChanged events for one refresh");
+        Assert.Same(expectedCurrent, current);
+    }
+
+    [Fact]
+    public void Measure_PartialSelection()
+    {
+        const int rowCount = 5000;
+        var ms = StaTestThread.Run(() =>
+        {
+            var grid = NewGrid();
+            grid.SelectionMode = DataGridSelectionMode.Extended;
+            var manager = new DataGridFilterManager<Row>(grid);
+            manager.UpdateData(Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList());
+            for (var i = 0; i < rowCount; i += 2)
+                grid.SelectedItems.Add(grid.Items[i]);
+
+            var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            manager.UpdateData(refreshed);
+            sw.Stop();
+            return (sw.ElapsedMilliseconds, grid.SelectedItems.Count);
+        });
+
+        Assert.Fail($"MEASURED {ms.Item1} ms, selected {ms.Item2}");
+    }
 }
