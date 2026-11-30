@@ -511,6 +511,36 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
     }
 
+    /// <summary>
+    /// The fixed cost of one cost statement, in times the database list took in the same hold. At field size on the Windows build box
+    /// (3.6 million rows of 80 databases in 17 derived files, at 2, 4 and 8 threads) the list took 37 to 67 ms and the statement for
+    /// the two smallest databases about 250 ms, 4 to 7 times the list. Eight, so the estimate errs long.
+    /// </summary>
+    internal const double PlanRegressionStatementFixedListTimes = 8;
+
+    /// <summary>
+    /// The cost of the cost statement's rows, in times the database list took to read the same rows. On the same store the statement
+    /// took 12 to 15 times the list per row. Twenty, so the estimate errs long.
+    /// </summary>
+    internal const double PlanRegressionStatementRowListTimes = 20;
+
+    /// <summary>
+    /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994): the rows whose statement
+    /// is expected to end inside <paramref name="target"/>, counted from the start of the hold. Nothing has been read at a known rate
+    /// yet, so the statement's time is estimated from the list's: a fixed <see cref="PlanRegressionStatementFixedListTimes"/> list
+    /// times, plus <see cref="PlanRegressionStatementRowListTimes"/> list times for every <paramref name="listedRows"/> rows. Both
+    /// factors are above what was measured, so the batch is smaller than it could be, never larger. Zero when even the fixed cost does
+    /// not fit: the batch is then the largest database alone.
+    /// </summary>
+    internal static long FirstBatchRows(long listedRows, TimeSpan listTime, TimeSpan heldSoFar, TimeSpan target)
+    {
+        if (listTime <= TimeSpan.Zero) return long.MaxValue;
+        var listTimes = (target - heldSoFar).TotalSeconds / listTime.TotalSeconds - PlanRegressionStatementFixedListTimes;
+        if (!(listTimes > 0)) return 0;
+        var rows = listedRows * (listTimes / PlanRegressionStatementRowListTimes);
+        return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+    }
+
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
         rows.OrderByDescending(r => key(r).LostCpu)
             .ThenByDescending(r => key(r).Factor)
@@ -548,14 +578,55 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// The same read, and when <paramref name="reducedWindows"/> is set (#9994) each hold's statements read a
     /// <see cref="QueryStoreReducedSource"/> built for those windows, in one read transaction per hold, instead of every raw row.
     /// The database list is built for <paramref name="window"/>, and each batch's statement for the windows the statement filters on.
+    /// <para>
+    /// With <paramref name="firstBatchInListHold"/> (#9994) the list and the first batch share one hold, one read transaction and one
+    /// source, built for the windows the statement filters on: a row the statement can return is a row of that source inside
+    /// <paramref name="window"/>, so the list names its database. The first batch takes databases, largest first, while their rows fit
+    /// <see cref="FirstBatchRows"/>, and always at least one. When it takes every listed database and <paramref name="onlyDatabases"/>
+    /// is null, it is one statement with no database predicate, and the read is that statement under one hold. A read that does not
+    /// fit goes on in batches, each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the
+    /// whole hold before it.
+    /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
-        TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows)
+        TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
+        bool firstBatchInListHold = false)
     {
         var time = default(PlanRegressionStatementTime);
-        List<PlanRegressionDatabase> databases;
+        var rows = new List<T>();
+        var target = holdTarget ?? PlanRegressionHoldTarget;
+        var pending = new List<PlanRegressionDatabase>();
+        var readBatches = false;
+        var budget = 0L;
+        var first = true;
+
+        void Listed(List<PlanRegressionDatabase> databases)
+        {
+            if (onlyDatabases is not null) databases = databases.Where(d => onlyDatabases.Contains(d.Name)).ToList();
+            readBatches = databases.Count > 1;
+            /* Largest first, name second, so the order is the same every time. */
+            if (readBatches) pending = databases.OrderByDescending(d => d.Rows).ThenBy(d => d.Name, StringComparer.Ordinal).ToList();
+        }
+
+        /* The next batch: databases while their rows fit the budget, and always at least one. Null, for every database, when the read
+           is not in batches. */
+        (List<string>? Databases, long Rows) NextBatch()
+        {
+            if (!readBatches) return (null, 0);
+            var batch = new List<string>();
+            long batchRows = 0;
+            do
+            {
+                batch.Add(pending[0].Name);
+                batchRows += pending[0].Rows;
+                pending.RemoveAt(0);
+            }
+            while (pending.Count > 0 && batchRows + pending[0].Rows <= budget);
+            return (batch, batchRows);
+        }
+
         {
             var waitStarted = Stopwatch.GetTimestamp();
             using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
@@ -565,45 +636,46 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             await connection.OpenAsync(context.CancellationToken);
 
             var statementFrom = Stopwatch.GetTimestamp();
+            var firstBatchRows = 0L;
             if (reducedWindows is null)
             {
-                databases = await ReadPlanRegressionDatabasesAsync(connection, context, plan, window);
+                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
+            }
+            else if (!firstBatchInListHold)
+            {
+                var scan = window ?? PlanRegressionCostWindow.Exact(context);
+                Listed(await QueryStoreReducedSource.RunAsync(
+                    connection, duckDb, plan, context.ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
+                    source => ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source), context.CancellationToken));
             }
             else
             {
-                var scan = window ?? PlanRegressionCostWindow.Exact(context);
-                databases = await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
-                    source => ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source), context.CancellationToken);
+                rows.AddRange(await QueryStoreReducedSource.RunAsync(
+                    connection, duckDb, plan, context.ServerId, reducedWindows,
+                    async source =>
+                    {
+                        var listFrom = Stopwatch.GetTimestamp();
+                        Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
+                        budget = FirstBatchRows(pending.Sum(d => d.Rows), Stopwatch.GetElapsedTime(listFrom), Stopwatch.GetElapsedTime(heldFrom), target);
+                        var (batch, batchRows) = NextBatch();
+                        firstBatchRows = batchRows;
+                        /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
+                        if (pending.Count == 0 && onlyDatabases is null) batch = null;
+                        return await readOne(connection, batch, source);
+                    },
+                    context.CancellationToken));
+                first = false;
             }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
+            if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
 
-        if (onlyDatabases is not null) databases = databases.Where(d => onlyDatabases.Contains(d.Name)).ToList();
-
-        var rows = new List<T>();
-        var target = holdTarget ?? PlanRegressionHoldTarget;
-        var readBatches = databases.Count > 1;
-        /* Largest first, name second, so the first batch is the one that sets the rate and the order is the same every time. */
-        var pending = readBatches ? databases.OrderByDescending(d => d.Rows).ThenBy(d => d.Name, StringComparer.Ordinal).ToList() : new List<PlanRegressionDatabase>();
-        var budget = 0L;
-        var first = true;
         while (first || pending.Count > 0)
         {
-            var batch = new List<string>();
-            long batchRows = 0;
-            if (readBatches)
-            {
-                /* The first batch is the largest database alone: nothing is known yet of how fast a row reads. */
-                do
-                {
-                    batch.Add(pending[0].Name);
-                    batchRows += pending[0].Rows;
-                    pending.RemoveAt(0);
-                }
-                while (pending.Count > 0 && batchRows + pending[0].Rows <= budget);
-            }
+            /* With a hold of its own for the list, the first batch is the largest database alone: nothing is known yet of how fast a
+               row reads. */
+            var (batch, batchRows) = NextBatch();
 
             if (!first) betweenReads?.Invoke();
             first = false;
@@ -616,11 +688,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             await connection.OpenAsync(context.CancellationToken);
 
             var statementFrom = Stopwatch.GetTimestamp();
-            var batchDatabases = readBatches ? batch : null;
             rows.AddRange(reducedWindows is null
-                ? await readOne(connection, batchDatabases, null)
+                ? await readOne(connection, batch, null)
                 : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne(connection, batchDatabases, source), context.CancellationToken));
+                    connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne(connection, batch, source), context.CancellationToken));
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             var held = Stopwatch.GetElapsedTime(heldFrom);
             if (held > time.Held) time.Held = held;
@@ -732,7 +803,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// #9994: reads the cost statement's rows for two windows of one server in one scan and keeps each window's rows under its own key, so
     /// the two fact passes that follow (a compare's baseline and comparison) are answered from the keep and the archive is read once, not
     /// once per window. Each window's kept rows are the rows its own statement returns (<see cref="PlanRegressionCostPairSql"/>). The scan
-    /// reads the databases in batches, each under a hold of its own that aims for <see cref="PlanRegressionComparePairHoldTarget"/>.
+    /// lists the databases and reads as many as <see cref="PlanRegressionComparePairHoldTarget"/> is expected to allow under one hold,
+    /// with one <see cref="QueryStoreReducedSource"/>: every database, as one statement, when they all fit. The databases that do not
+    /// fit are read in batches, each under a hold of its own that aims for the same target.
     /// Returns false, and reads nothing, when the keep already holds either window (the other then costs one statement on its own),
     /// or when the two cannot share a statement: different servers, different secondary-replica scopes (a failover between the windows),
     /// or one window. A read that fails is reported and returns false: each fact pass then runs its own statement.
@@ -766,7 +839,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     return ReadRankedPlanRegressionPairAsync(connection, first, plan, databases, both, firstScan, secondScan, source);
                 },
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
-                [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)]);
+                [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
+                firstBatchInListHold: true);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);

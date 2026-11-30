@@ -19,7 +19,7 @@ namespace Lite.Tests;
 /// statement or in batches of databases, with the 100-row cut. Each case is one way the newest rows, the pending rows or the derived
 /// files can lag the raw rows, or one way an interval can sit across a window edge.
 /// </summary>
-public sealed class PlanRegressionReducedSourceTests : IDisposable
+public sealed partial class PlanRegressionReducedSourceTests : IDisposable
 {
     private const int ServerId = 9994;
     private const string Table = "query_store_stats";
@@ -865,6 +865,40 @@ FROM range(4000) AS r(i)";
         Assert.Equal(full.Where(r => r.Row.Candidate.DatabaseName == "Db1").Select(r => (r.Window, r.Row.Candidate.QueryId)).Order(), db1.Rows.Select(r => (r.Window, r.Row.Candidate.QueryId)).Order());
         Assert.True(every.Scanned - db1.Scanned >= 8000,
             $"the batch of Db1 took {db1.Scanned} rows out of its scans ({db1.Scans}), the read of every database {every.Scanned} ({every.Scans})");
+    }
+
+    /// <summary>
+    /// #9994: a compare's two-window read whose databases all fit the hold target runs its statement once, under the hold that listed
+    /// the databases: the lock is never let go inside the read. Counted, never timed, with a target no read of this store reaches.
+    /// Three databases, the newest table merged, and the old rows in an archive file with its derived file.
+    /// </summary>
+    [Fact]
+    public async Task ACompareReadThatFitsTheHoldTarget_RunsItsStatementOnce_UnderTheHoldThatListedTheDatabases()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(5, "Db3", 350_000));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+        Assert.NotEmpty(Directory.GetFiles(Path.Combine(store.ArchivePath, QueryStoreDerivedFiles.DirectoryName), "*.parquet"));
+
+        var statements = 0;
+        var lockReleases = 0;
+        var collector = new DuckDbFactCollector(store)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            PlanRegressionHoldTargetForTests = TimeSpan.FromHours(1),
+            InPlanRegressionComparePairHoldForTests = () => statements++,
+            AfterPlanRegressionDatabaseReadForTests = () => lockReleases++,
+        };
+
+        Assert.True(await collector.ReadPlanRegressionCostForBothAsync(Context(Now.AddHours(-2)), Context(Now)));
+
+        Assert.Equal(1, statements);
+        Assert.Equal(0, lockReleases);
     }
 
     private static long Scalar(DuckDbInitializer store, string sql)

@@ -22,8 +22,8 @@ namespace PerformanceMonitorLite.Database;
 /// <summary>
 /// What the PLAN_REGRESSION cost statement reads in place of <c>v_query_store_stats</c> (#9994 part 2): the newest row of every Query
 /// Store interval, plus the raw rows of the intervals the window cuts through, so the statement does not read and group every raw row of
-/// its window. It is built per batch, in one read transaction on the batch's connection (<see cref="RunAsync{T}"/>: BEGIN, the
-/// pre-queries here, the statement, COMMIT), so the pre-queries and the statement see one snapshot.
+/// its window. It is built per hold of the read lock, in one read transaction on the hold's connection (<see cref="RunAsync{T}"/>:
+/// BEGIN, the pre-queries here, the hold's statements, COMMIT), so the pre-queries and the statements see one snapshot.
 ///
 /// <para><b>One rule for the hot store and for every archive file</b> (<see cref="QueryStoreIntervalNewestSql"/>). Each newest row carries
 /// bounds over its interval's rows. For a window (S, E) an interval is exact when every row passes the statement's filter
@@ -87,6 +87,29 @@ internal sealed class QueryStoreReducedSource
 
     /// <summary>The marker the cost statement carries in front of each read of <c>v_query_store_stats</c> the source can replace.</summary>
     internal const string Marker = "/*QSS*/v_query_store_stats";
+
+    /// <summary>
+    /// A test seam, per async flow: what the sources built on the flow cost. <see cref="Builds"/> is the sources built,
+    /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through, and
+    /// <see cref="DerivedFileReads"/> the reads of every derived file: one for each place a statement reads a source that holds
+    /// derived files.
+    /// </summary>
+    internal sealed class ReadTally
+    {
+        internal int Builds;
+        internal int KeyReads;
+        internal int DerivedFileReads;
+    }
+
+    private static readonly AsyncLocal<ReadTally?> s_tally = new();
+
+    /// <summary>Starts a tally for the sources built on this async flow from here on.</summary>
+    internal static ReadTally TallyForTests()
+    {
+        var tally = new ReadTally();
+        s_tally.Value = tally;
+        return tally;
+    }
 
     /// <summary>
     /// Runs <paramref name="run"/> with a source built for <paramref name="windows"/>, inside one read transaction on
@@ -155,6 +178,9 @@ internal sealed class QueryStoreReducedSource
             }
         }
 
+        var tally = s_tally.Value;
+        if (tally is not null) Interlocked.Increment(ref tally.Builds);
+
         var hotOnly = plan.IsHot("query_store_stats");
         var derived = new List<string>();
         var unmatched = new List<string>();
@@ -191,6 +217,7 @@ internal sealed class QueryStoreReducedSource
 
             if (candidates.Count > 0)
             {
+                if (tally is not null) Interlocked.Increment(ref tally.KeyReads);
                 using var cmd = connection.CreateCommand();
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                 var tests = new List<string>();
@@ -378,6 +405,14 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         ON {KeyJoin("q", "k")}
     WHERE q.server_id = $1 AND q.{Regular} AND q.collection_time BETWEEN {Literal(_fileLowestFirst[w]!.Value)} AND {Literal(_windows[w].End)}");
                 }
+            }
+        }
+
+        if (s_tally.Value is { } tally && !_hotOnly && _derived.Count > 0)
+        {
+            for (var at = sql.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = sql.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref tally.DerivedFileReads);
             }
         }
 
