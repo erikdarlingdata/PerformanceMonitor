@@ -136,8 +136,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// #10084: the whole hours the hourly rollup serves in a window that starts inside the raw tier. <see cref="HourlyRelation"/> is the
     /// one hourly FROM item (aliased <c>f</c>), <see cref="HoursFrom"/> the first hour boundary the rollup is read from and
     /// <see cref="HoursTo"/> the hour boundary the raw rows take over at. Both are on the hour and <c>HoursFrom &lt; HoursTo</c>.
+    /// <see cref="HourlyView"/> is the continuous aggregate <see cref="HourlyRelation"/> reads, which the hole probe scans.
     /// </summary>
-    internal sealed record RawTierHourlyPlan(string HourlyRelation, DateTime HoursFrom, DateTime HoursTo);
+    internal sealed record RawTierHourlyPlan(string HourlyRelation, DateTime HoursFrom, DateTime HoursTo, string HourlyView);
 
     /// <summary>
     /// #10084: where the hourly rollup can stand in for the raw rows of a window that starts inside the raw tier. Null (read raw only)
@@ -175,7 +176,21 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
         var from = HourAtOrAfter(start > floor ? start : floor);
         var to = HourAtOrBefore(windowEnd < ceiling ? windowEnd : ceiling);
-        return to > from ? new RawTierHourlyPlan(relation, from, to) : null;
+        return to > from ? new RawTierHourlyPlan(relation, from, to, view) : null;
+    }
+
+    /// <summary>
+    /// #10084: true when every hour in <c>[plan.HoursFrom, plan.HoursTo)</c> has a bucket in the hourly rollup, or the raw rows hold
+    /// nothing for it either: the repair pass's own hole scan (<see cref="TimescaleSupport.HoleFreeThroughAsync"/>), one range probe per
+    /// hour. A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage
+    /// inside the raw tier leaves hours the rollup lacks and the raw rows still hold. The plan is read only when this is true.
+    /// </summary>
+    internal static async Task<bool> RawTierHourlyHasNoHoleAsync(NpgsqlDataSource postgres, RawTierHourlyPlan plan, CancellationToken cancellationToken)
+    {
+        var target = TimescaleSupport.RollupCoverageProbeTargets.Single(t => string.Equals(t.View, plan.HourlyView, StringComparison.Ordinal));
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        return await TimescaleSupport.HoleFreeThroughAsync(
+            connection, target, ("collect", plan.HourlyView), plan.HoursFrom, plan.HoursTo, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
     }
 
     /// <summary>The hour boundary at or before <paramref name="instant"/>, as a naive UTC value.</summary>
@@ -682,7 +697,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// The plan-cache source: the hourly tier <paramref name="tier"/> names, with whole closed days from the daily tier when every guard
     /// holds (<see cref="PlanDailyMid"/>, <see cref="DailyHasNoHoleAsync"/>) and the newest hours the rollup has not built from the raw rows.
     /// When <paramref name="tier"/> is raw because the window starts inside the raw tier, the whole hours the rollup holds are read from it
-    /// and the raw rows only around them (<see cref="PlanRawTierHourly"/>). <c>ReadHourly</c> says whether the rollup was read.
+    /// and the raw rows only around them (<see cref="PlanRawTierHourly"/>), unless the rollup lacks an hour in that range
+    /// (<see cref="RawTierHourlyHasNoHoleAsync"/>), when the raw rows are read alone. <c>ReadHourly</c> says whether the rollup was read.
     /// </summary>
     private static async Task<(List<FleetRow> Rows, int Pairs, bool ReadHourly)> ReadPlanCacheSourceAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, RetentionTier tier, bool hourlyAvailable, string hash, DateTime start, DateTime windowEnd, int limit,
@@ -700,7 +716,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             /* #10084: raw by age, on a store that has the rollup. A raw tier that is the answer for another reason (no rollup, or a window
                older than the raw tier that the rollup does not reach) keeps the raw-only read. */
             var hours = hourlyAvailable && DurationTrendRouting.ShouldUseRawTier(start, now) ? PlanRawTierHourly(coverage, start, windowEnd) : null;
-            if (hours is not null)
+            if (hours is not null && await RawTierHourlyHasNoHoleAsync(postgres, hours, cancellationToken))
             {
                 var (hourRows, hourPairs) = await ReadFleetAsync(
                     postgres, BuildRawTierSql(hours.HourlyRelation), PlanCacheSource, hash, start, windowEnd, hours.HoursTo, limit, cancellationToken,

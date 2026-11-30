@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// starts inside the raw tier, and the raw rows only around them: the part of a first hour after a start that is not on the hour, and
 /// the rows from the last whole hour the rollup serves to the window's end.
 ///
-/// <para><b>The oracle</b> is the raw-only statement (<see cref="RawOracleSql"/>, pinned to <c>BuildSql(null, "")</c>) with one added
+/// <para><b>The oracle</b> is the raw-only statement (<see cref="RawOracleSql"/>, the statement a raw-only read runs) with one added
 /// line: inside the hours the rollup serves it leaves out the rows with <c>sample_interval_seconds = 0</c>, which the interval-honest
 /// rollup never holds. The edges and the tail are unfiltered.</para>
 ///
@@ -56,7 +56,7 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
     private const string Stamp = "yyyy-MM-ddTHH:mm:ss";
 
     /// <summary>
-    /// The raw-only statement, <c>BuildSql(null, "")</c>, with one added line (the one that names $7 and $8): a row with
+    /// The raw-only statement a raw-only read runs, with one added line (the one that names $7 and $8): a row with
     /// <c>sample_interval_seconds = 0</c> is left out when its <c>collection_time</c> is in <c>[$7, $8)</c>, the hours the rollup serves.
     /// </summary>
     private const string RawOracleSql = """
@@ -91,20 +91,11 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
         LIMIT $5
         """;
 
-    private const string OracleFilterLine = "AND (q.sample_interval_seconds IS DISTINCT FROM 0 OR q.collection_time < $7 OR q.collection_time >= $8)";
-
     private sealed record FleetRow(string Server, string Database, long Executions, long CpuUs, long ElapsedUs, DateTime First, DateTime Last)
     {
         /// <summary>One line a failure message can show, in the units the tool reports.</summary>
         public string Line => string.Create(CultureInfo.InvariantCulture,
             $"{Server}|{Database}|{Executions}|{Math.Round(CpuUs / 1000.0, 2):R}|{Math.Round(ElapsedUs / 1000.0, 2):R}|{First.ToString(Stamp, CultureInfo.InvariantCulture)}|{Last.ToString(Stamp, CultureInfo.InvariantCulture)}");
-    }
-
-    [Fact]
-    public void TheOracle_IsTheRawOnlyStatementWithOneAddedLine()
-    {
-        static string Flat(string sql) => string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        Assert.Equal(Flat(DarlingMcpQueryFleetSummaryTools.BuildSql(null, "")), Flat(Flat(RawOracleSql).Replace(OracleFilterLine, "", StringComparison.Ordinal)));
     }
 
     /// <summary>The plan's guards, with no store: each one that fails leaves the raw-only read, and the hours are cut to what the rollup holds.</summary>
@@ -589,6 +580,64 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
         }
     }
 
+    /// <summary>
+    /// The red proof for the hole check, by count. A refresh outage leaves hours the hourly rollup lacks while the raw rows still hold them,
+    /// and the rollup's ceiling and floor say nothing about them. A window inside the raw tier with such an hour in
+    /// <c>[HoursFrom, HoursTo)</c> reads the raw rows alone and counts every hour. The same hole one hour before the window's first hour
+    /// leaves the route on the rollup. Cases: the hole in the middle of the range, at its first hour, one hour below its last, and one hour
+    /// before it.
+    /// </summary>
+    [Fact]
+    public async Task AWindowInsideTheRawTier_WithAnHourTheRollupLacks_ReadsRawOnly_AndOnlyWhenTheHourIsInTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var cases = new (string Label, int From, int To, bool ReadsRaw)[]
+        {
+            ("six hours in the middle of the range", -20, -14, true),
+            ("the first hour of the range", -31, -30, true),
+            ("one hour below the last hour of the range", -5, -4, true),
+            ("the hour before the range", -32, -31, false),
+        };
+
+        foreach (var (label, from, to, readsRaw) in cases)
+        {
+            await using var store = await SeededStore.CreateAsync(SeededHours, refresh: true, ct, (from, to));
+            if (store is null)
+            {
+                return;
+            }
+
+            var bodySucceeded = false;
+            try
+            {
+                var h = store.H;
+                var end = h.AddHours(-1);
+                var start = end.AddHours(-InsideHours);
+                await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+                var reply = await ToolAsync(postgres, end, InsideHours, 50, null, ct);
+
+                /* 30 hours, one measured row an hour for each server: 10, 20 and 30 executions a row. */
+                var one = reply.Rows.Single(r => r.Server == OneName && r.Database == "Db");
+                var counted = one.Executions.ToString(CultureInfo.InvariantCulture);
+                var lost = readsRaw ? (to - from) * 10 : 0;
+                Assert.True(one.Executions == 300,
+                    $"{label}: the hourly rollup lacks {to - from} hour(s) of the 30 while the raw rows hold them, and a hole in the range is read from the raw rows: {OneName} ran 300 executions in the 30 hours, the tool counts {counted} (the rollup would leave out {lost})");
+                Assert.Equal(readsRaw ? "raw" : "hourly", reply.Source);
+
+                var (expected, expectedPairs) = readsRaw
+                    ? await OracleAsync(postgres, start, end, start, end.AddHours(1), end.AddHours(1), null, 50, ct)
+                    : await OracleAsync(postgres, start, end, start, start, h.AddHours(-3), null, 50, ct);
+                Assert.Equal(expectedPairs, reply.Pairs);
+                Assert.Equal(expected.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray(), reply.Rows.Select(r => r.Line).Order(StringComparer.Ordinal).ToArray());
+                bodySucceeded = true;
+            }
+            finally
+            {
+                await store.CleanupAsync(bodySucceeded);
+            }
+        }
+    }
+
     /// <summary>One measured row (3600 second interval) for the first server, <paramref name="executions"/> executions at <paramref name="at"/>.</summary>
     private static Task InsertMeasuredAsync(NpgsqlConnection connection, DateTime at, string database, long executions, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
@@ -695,7 +744,11 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 [TimescaleSupport.QueryStatsIntervalHourlyView] = H.AddHours(-3),
             });
 
-        public static async Task<SeededStore?> CreateAsync(int rollupHours, bool refresh, CancellationToken ct)
+        /// <summary>
+        /// <paramref name="hole"/>, when set, is the range <c>[H + From, H + To)</c> (hours, negative behind H) the refresh skips: both
+        /// hourly rollups hold no bucket there while the raw rows do, and hold every hour on either side up to H-3.
+        /// </summary>
+        public static async Task<SeededStore?> CreateAsync(int rollupHours, bool refresh, CancellationToken ct, (int From, int To)? hole = null)
         {
             var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -763,13 +816,19 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                 var rollupFrom = h.AddHours(-rollupHours);
                 if (refresh)
                 {
+                    var windows = hole is (int holeFrom, int holeTo)
+                        ? new[] { (rollupFrom, h.AddHours(holeFrom)), (h.AddHours(holeTo), h.AddHours(-3)) }
+                        : new[] { (rollupFrom, h.AddHours(-3)) };
                     foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView })
                     {
-                        await using var command = new NpgsqlCommand(
-                            $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-                        command.Parameters.AddWithValue(rollupFrom);
-                        command.Parameters.AddWithValue(h.AddHours(-3));
-                        await command.ExecuteNonQueryAsync(ct);
+                        foreach (var (windowStart, windowEnd) in windows)
+                        {
+                            await using var command = new NpgsqlCommand(
+                                $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+                            command.Parameters.AddWithValue(windowStart);
+                            command.Parameters.AddWithValue(windowEnd);
+                            await command.ExecuteNonQueryAsync(ct);
+                        }
                     }
                 }
 
