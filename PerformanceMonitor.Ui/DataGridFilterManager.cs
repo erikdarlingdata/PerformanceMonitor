@@ -344,13 +344,21 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         }
     }
 
+    /// <summary>MultiSelector's protected SetSelectedItems replaces the whole selection with one SelectionChanged. The grid is built by
+    /// XAML, so no subclass can call it directly.</summary>
+    private static readonly System.Reflection.MethodInfo? SetSelectedItemsMethod = typeof(System.Windows.Controls.Primitives.MultiSelector)
+        .GetMethod("SetSelectedItems", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
     private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
     {
         var savedSorts = _dataGrid.Items.SortDescriptions.ToList();
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
         var multi = _dataGrid.SelectionMode != DataGridSelectionMode.Single;
         HashSet<object?[]>? selectedKeys = null;
-        if (multi && _dataGrid.SelectedItems.Count > 1)
+        /* Ctrl+A then a refresh puts the selection back with one SelectAll, which raises one SelectionChanged. An Add per row raises
+           one each, and a handler that walks the selection per event costs rows times rows (#10089). */
+        var allSelected = multi && _dataGrid.SelectedItems.Count > 1 && _dataGrid.SelectedItems.Count == _dataGrid.Items.Count;
+        if (multi && !allSelected && _dataGrid.SelectedItems.Count > 1)
         {
             selectedKeys = new HashSet<object?[]>(RowKeyComparer.Instance);
             foreach (var item in _dataGrid.SelectedItems)
@@ -364,7 +372,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
 
         /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
            grid's SelectedItem. A single-row selection keeps the first match only. */
-        if ((selectedKey is not null || selectedKeys is not null) && newSource is not null)
+        if ((selectedKey is not null || selectedKeys is not null || allSelected) && newSource is not null)
         {
             T? current = default;
             var others = new List<T>();
@@ -385,10 +393,27 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
                 }
             }
 
-            if (current is not null)
-                _dataGrid.SelectedItem = current;
-            foreach (var row in others)
-                _dataGrid.SelectedItems.Add(row);
+            if (allSelected)
+            {
+                _dataGrid.SelectAll();
+                if (current is not null && !ReferenceEquals(_dataGrid.CurrentItem, current))
+                    _dataGrid.CurrentItem = current;
+            }
+            else if (others.Count > 0 && SetSelectedItemsMethod is not null)
+            {
+                /* A partial selection goes in as one change too: an Add per row took 633 ms for 2,500 of 5,000 rows with no handler
+                   attached. The current row leads the list, so it stays the SelectedItem. */
+                if (current is not null)
+                    others.Insert(0, current);
+                SetSelectedItemsMethod.Invoke(_dataGrid, new object[] { others });
+            }
+            else
+            {
+                if (current is not null)
+                    _dataGrid.SelectedItem = current;
+                foreach (var row in others)
+                    _dataGrid.SelectedItems.Add(row);
+            }
         }
 
         if (savedSorts.Count > 0)

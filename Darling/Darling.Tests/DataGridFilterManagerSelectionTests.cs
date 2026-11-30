@@ -150,12 +150,13 @@ public sealed class DataGridFilterManagerSelectionTests
                 grid.SelectedItems.Add(grid.Items[i]);
 
             var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
+            var ev = 0; grid.SelectionChanged += (_, _) => ev++;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             manager.UpdateData(refreshed);
             sw.Stop();
-            return (sw.ElapsedMilliseconds, grid.SelectedItems.Count);
+            return (sw.ElapsedMilliseconds, grid.SelectedItems.Count, ev, ReferenceEquals(grid.SelectedItem, refreshed[0]));
         });
 
-        Assert.Fail($"MEASURED {ms.Item1} ms, selected {ms.Item2}");
+        Assert.Fail($"MEASURED {ms.Item1} ms, selected {ms.Item2}, events {ms.Item3}, selectedItemIsFirst {ms.Item4}");
     }
 }
