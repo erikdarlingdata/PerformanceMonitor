@@ -36,7 +36,7 @@ internal static class ViewerRefreshFailure
     internal static string Report(string tab, string? read, long elapsedMs, Exception failure, string? restNote = null, bool retried = false)
     {
         ViewerLogger.Warn(LogSource, LogLine(tab, read, elapsedMs, failure, retried));
-        return PlainText(tab, read, restNote);
+        return PlainText(tab, read, restNote, failure);
     }
 
     /// <summary><see cref="Report"/> for a load on a <see cref="ViewerLoadTimer"/>: the read that failed and its own time come from the clock's tracked reads, and a failure no tracked read carries names no read and gives the clock's total.</summary>
@@ -89,11 +89,14 @@ internal static class ViewerRefreshFailure
     /// chart did not load."; any other named read says "The &lt;read&gt; did not load."; with no read named the tab itself did not load.
     /// <paramref name="restNote"/> follows when the rest of the tab is current. The Viewer log holds the cause.
     /// </summary>
-    internal static string PlainText(string tab, string? read, string? restNote = null)
+    internal static string PlainText(string tab, string? read, string? restNote = null, Exception? failure = null)
     {
+        var cause = failure is null ? null : StoreResourceCause(failure);
         if (string.IsNullOrWhiteSpace(read))
         {
-            return $"{tab} did not load. The Viewer log has the cause.";
+            return cause is null
+                ? $"{tab} did not load. The Viewer log has the cause."
+                : $"{tab} did not load because {cause}. {ShorterRange}";
         }
 
         var what = read switch
@@ -101,6 +104,39 @@ internal static class ViewerRefreshFailure
             "slicer read" => "The time-range chart",
             _ => "The " + (read.EndsWith(" read", StringComparison.Ordinal) ? read[..^" read".Length] : read),
         };
-        return string.IsNullOrEmpty(restNote) ? $"{what} did not load." : $"{what} did not load. {restNote}";
+        var failed = cause is null ? $"{what} did not load." : $"{what} did not load because {cause}. {ShorterRange}";
+        return string.IsNullOrEmpty(restNote) ? failed : $"{failed} {restNote}";
+    }
+
+    /// <summary>The remedy a store resource failure names: the read grows with the window, so a narrower window reads less.</summary>
+    private const string ShorterRange = "Try a shorter range.";
+
+    /// <summary>
+    /// The store said it ran out of a resource for this read, in words a reader can act on, or null when the failure is anything else.
+    /// 53400 is a configuration limit (the read passed <c>temp_file_limit</c>), 53100 a full disk, 53200 out of memory and 57014 a query the
+    /// store stopped at its statement time limit. The exception chain is searched, so a wrapper around the store's own error still answers.
+    /// </summary>
+    internal static string? StoreResourceCause(Exception failure)
+    {
+        var depth = 0;
+        for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
+        {
+            if (e is Npgsql.PostgresException pg)
+            {
+                switch (pg.SqlState)
+                {
+                    case Npgsql.PostgresErrorCodes.ConfigurationLimitExceeded:
+                        return "the store's temporary file limit was reached";
+                    case Npgsql.PostgresErrorCodes.DiskFull:
+                        return "the store ran out of disk space";
+                    case Npgsql.PostgresErrorCodes.OutOfMemory:
+                        return "the store ran out of memory";
+                    case Npgsql.PostgresErrorCodes.QueryCanceled:
+                        return "the store stopped the read at its statement time limit";
+                }
+            }
+        }
+
+        return null;
     }
 }

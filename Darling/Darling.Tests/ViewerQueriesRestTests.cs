@@ -240,8 +240,10 @@ public sealed class ViewerQuerySnapshotsSqlTests
         Assert.Contains("live_query_plan IS NOT NULL AS has_live_query_plan", sql, StringComparison.Ordinal);
 
         /* #4239: the Active-Queries grid caps to the newest 1,000 rows of the matched window; the trailing
-           window-function total backs the "showing newest 1,000 of N" note. */
-        Assert.Contains("COUNT(*) OVER () AS total_count", sql, StringComparison.Ordinal);
+           total_count, read from its own aggregate over the same filters, backs the "showing newest 1,000 of N" note. A window function over the
+           wide rows holds the whole window and passes the store's temp_file_limit (#10110). */
+        Assert.Contains("(SELECT total_count FROM matched_count) AS total_count", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("OVER ()", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 1000", sql, StringComparison.Ordinal);
     }
 

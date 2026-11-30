@@ -152,13 +152,15 @@ public sealed partial class ViewerDataService
     /// A <c>WAITFOR</c> row stays when another row of the SAME capture names it as its blocker: the classic head
     /// blocker is a session sitting in <c>WAITFOR</c> with an open transaction, and the grid keeps it so the row a
     /// victim's blocking session id points at is on the grid. Same capture, not same window, because session ids are reused.
+    ///
+    /// <para>The pre-cap count is its own aggregate over the same filters (<c>matched_count</c>), and the rows are a plain top-N
+    /// <c>ORDER BY ... LIMIT</c>, so no node holds the window's wide rows: the aggregate keeps one counter, and the top-N sort keeps at most the
+    /// newest <see cref="MaxLatestQuerySnapshotRows"/> rows. A window aggregate over the grid's columns would hold every matched row, query text
+    /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The count rides on each row as a scalar
+    /// subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
-        SELECT
-        {QuerySnapshotColumns},
-            COUNT(*) OVER () AS total_count
-        FROM query_snapshots
-        LEFT JOIN (
+        WITH heads AS (
             SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session
             FROM query_snapshots
             WHERE server_id = $1
@@ -166,7 +168,25 @@ public sealed partial class ViewerDataService
             AND   collection_time <= $3
             AND   blocking_session_id > 0
             AND   blocking_session_id <> session_id
-        ) AS h
+        ),
+        matched_count AS (
+            SELECT COUNT(*) AS total_count
+            FROM query_snapshots
+            LEFT JOIN heads AS h
+              ON  h.head_time = query_snapshots.collection_time
+              AND h.head_session = query_snapshots.session_id
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+            AND   (query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+        )
+        SELECT
+        {QuerySnapshotColumns},
+            (SELECT total_count FROM matched_count) AS total_count
+        FROM query_snapshots
+        LEFT JOIN heads AS h
           ON  h.head_time = query_snapshots.collection_time
           AND h.head_session = query_snapshots.session_id
         WHERE server_id = $1
