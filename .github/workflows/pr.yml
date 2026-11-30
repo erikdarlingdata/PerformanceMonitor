@@ -402,8 +402,6 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
 
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
@@ -604,8 +602,6 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
 
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
