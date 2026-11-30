@@ -1,0 +1,346 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10099: the purge's handling of a sighting whose last plain re-sighting is in the stamp table
+/// (<c>collect.query_tag_sighting_stamps</c>). A live key's row is restamped out of the expired slice, a key that went cold after its
+/// stamp moves with the stamp's time on its slim row and its sighting row is not rewritten, the rest of the slice moves as it did,
+/// the restamp runs a chunk at a time with each chunk committed, and the joins plan as one hash of the stamps over a bitmap scan of
+/// the slice. The pairs class (<see cref="QueryTagSightingsMovePairsLiveTests"/>) covers the settings that combine.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
+public sealed class QueryTagSightingsRestampLiveTests
+{
+    private const string Wide = "collect.query_tag_sightings";
+    private const string Stamps = "collect.query_tag_sighting_stamps";
+    private const string Slim = "collect.query_tag_sightings_slim";
+    private const int CutoffDaysBack = 5;
+
+    private static DateTime Cutoff => DateTime.UtcNow.AddDays(-CutoffDaysBack);
+
+    /* The slice the probe would find: the day that starts 8 days back, which is wholly under the cutoff 5 days back. */
+    private static (DateTime Start, DateTime End) Slice(DateTime now) => (now.AddDays(-8), now.AddDays(-7));
+
+    private static async Task SeedAsync(NpgsqlConnection store, string wideRows, string stampRows, CancellationToken ct)
+    {
+        if (wideRows.Length > 0)
+        {
+            await ExecAsync(store, "INSERT INTO " + Wide + " (server_id, key_kind, key, first_seen, last_seen) " + wideRows, ct);
+        }
+
+        if (stampRows.Length > 0)
+        {
+            await ExecAsync(store, "INSERT INTO " + Stamps + " (server_id, key_kind, key, last_seen) " + stampRows, ct);
+        }
+    }
+
+    private static async Task<List<(string Key, DateTimeOffset LastSeen)>> ReadAsync(NpgsqlConnection store, string table, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand($"SELECT key, last_seen FROM {table} ORDER BY key", store);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var rows = new List<(string, DateTimeOffset)>();
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((reader.GetString(0), new DateTimeOffset(reader.GetDateTime(1).ToUniversalTime())));
+        }
+
+        return rows;
+    }
+
+    private static async Task<long> PurgeSliceAsync(NpgsqlConnection store, DateTime cutoff, CancellationToken ct)
+    {
+        var (moved, cursor) = await DarlingRetention.ExecuteSightingsMoveSliceAsync(store, cutoff, null, ct);
+        for (var i = 0; i < 4 && cursor is not null; i++)
+        {
+            var (more, next) = await DarlingRetention.ExecuteSightingsMoveSliceAsync(store, cutoff, cursor, ct);
+            moved += more;
+            cursor = next;
+        }
+
+        return moved;
+    }
+
+    private static async Task<long> WideUpdatesAsync(string connectionString, CancellationToken ct)
+    {
+        await using var c = new NpgsqlConnection(connectionString);
+        await c.OpenAsync(ct);
+        return await CountAsync(c, $"SELECT n_tup_upd FROM pg_stat_user_tables WHERE relid = '{Wide}'::regclass", ct);
+    }
+
+    /// <summary>
+    /// A live key in an expired slice is kept and carries its stamp's time, a key that went cold after its stamp moves out with the
+    /// stamp's time on its slim row, and a key with no stamp moves with its own time. The sighting rows written by the whole purge
+    /// are the live keys' alone: the key that went cold is deleted, not rewritten first.
+    /// </summary>
+    [Fact]
+    public async Task ALiveKey_IsKeptWithItsStampsTime_AndAKeyThatWentColdMovesWithTheStampsTime_WithoutARewrite()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+
+        /* Three live keys (the sighting row eight days old, the stamp an hour old) spread over the slice so they fall in different
+           chunks, one key whose stamp is seven days old (under the cutoff, newer than its row, behind the point the slice moves through), one with no stamp. */
+        await SeedAsync(
+            store,
+            "SELECT 1, 'hash', k.key, now() - interval '9 days', now() - k.age FROM (VALUES ('live1', interval '7 days 23 hours'), ('live2', interval '7 days 12 hours'), ('live3', interval '7 days 1 hour'), "
+            + "('stamped-cold', interval '7 days 6 hours'), ('cold', interval '7 days 3 hours')) AS k(key, age)",
+            "SELECT 1, 'hash', k.key, now() - k.age FROM (VALUES ('live1', interval '1 hour'), ('live2', interval '2 hours'), ('live3', interval '3 hours'), ('stamped-cold', interval '7 days')) AS k(key, age)",
+            ct);
+        var wideBefore = (await ReadAsync(store, Wide, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        var stamps = (await ReadAsync(store, Stamps, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        await store.CloseAsync();
+        await store.DisposeAsync();
+
+        long updatesBefore = await WideUpdatesAsync(scratch.ConnectionString, ct);
+        var cutoff = Cutoff;
+        long moved;
+        await using (var purgeSource = NpgsqlDataSource.Create(scratch.ConnectionString))
+        {
+            await using var purge = await purgeSource.OpenConnectionAsync(ct);
+            moved = await PurgeSliceAsync(purge, cutoff, ct);
+        }
+
+        Assert.Equal(2, moved);
+        await using var after = await OpenStoreAsync(scratch, ct);
+
+        /* The live keys stay, one new version each, at the time of their stamps. */
+        var wide = await ReadAsync(after, Wide, ct);
+        Assert.Equal(["live1", "live2", "live3"], wide.Select(r => r.Key).ToArray());
+        foreach (var (key, lastSeen) in wide)
+        {
+            Assert.Equal(stamps[key], lastSeen);
+            Assert.True(lastSeen > cutoff, $"{key} was restamped past the cutoff");
+        }
+
+        /* Two keys moved, and their slim rows say when each was last seen: the later of its two times. */
+        var slim = (await ReadAsync(after, Slim, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        Assert.Equal(["cold", "stamped-cold"], slim.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Assert.Equal(wideBefore["cold"], slim["cold"]);
+        Assert.Equal(stamps["stamped-cold"], slim["stamped-cold"]);
+        Assert.True(stamps["stamped-cold"] > wideBefore["stamped-cold"]);
+
+        /* The stamps of the two keys that moved are gone and the live keys keep theirs. */
+        Assert.Equal(["live1", "live2", "live3"], (await ReadAsync(after, Stamps, ct)).Select(r => r.Key).ToArray());
+
+        await after.CloseAsync();
+        long updatesAfter = await WideUpdatesAsync(scratch.ConnectionString, ct);
+        Assert.Equal(3, updatesAfter - updatesBefore);
+    }
+
+    /// <summary>
+    /// With stamps present for live keys, for keys that went cold and for keys that have no sighting row, the slice still moves every
+    /// cold row: the rows of a day over several restamp chunks, the live ones restamped once and never moved.
+    /// </summary>
+    [Fact]
+    public async Task TheSlice_StillMovesItsColdRows_WhenStampsArePresent_AndRestampsEachLiveKeyOnce()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        var now = DateTime.UtcNow;
+
+        /* 240 rows, one every six minutes through the day. Every fourth is live, every fourth after it went cold after its stamp.
+           500 more stamps belong to keys with no sighting row. */
+        await SeedAsync(
+            store,
+            "SELECT 1, 'hash', 'k' || g, now() - interval '9 days', now() - interval '8 days' + g * interval '6 minutes' FROM generate_series(0, 239) AS g",
+            "SELECT 1, 'hash', 'k' || g, CASE WHEN g % 4 = 0 THEN now() - interval '30 minutes' ELSE now() - interval '8 days' + g * interval '6 minutes' + interval '5 minutes' END FROM generate_series(0, 239) AS g WHERE g % 4 IN (0, 1) "
+            + "UNION ALL SELECT 1, 'hash', 'other' || g, now() - interval '1 hour' FROM generate_series(1, 500) AS g",
+            ct);
+        var wideBefore = (await ReadAsync(store, Wide, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        var stampBefore = (await ReadAsync(store, Stamps, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        Assert.Equal(240, wideBefore.Count);
+        Assert.Equal(620, stampBefore.Count);
+        var cutoff = Cutoff;
+        var slice = Slice(now);
+
+        /* The restamp alone, over the day: the 60 live keys, in six chunks, and a second run finds nothing left to do. */
+        Assert.Equal(60, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, slice.Start, slice.End.AddHours(1), ct));
+        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, slice.Start, slice.End.AddHours(1), ct));
+
+        Assert.Equal(180, await PurgeSliceAsync(store, cutoff, ct));
+
+        /* The 60 live keys stay at the time of their stamps and are not moved. */
+        var wide = await ReadAsync(store, Wide, ct);
+        Assert.Equal(60, wide.Count);
+        foreach (var (key, lastSeen) in wide)
+        {
+            Assert.Equal(stampBefore[key], lastSeen);
+        }
+
+        /* The other 180 keys moved, each with the later of its two times: the 60 that went cold after their stamp the stamp's, the
+           other 120 their own. */
+        var slim = await ReadAsync(store, Slim, ct);
+        Assert.Equal(180, slim.Count);
+        foreach (var (key, lastSeen) in slim)
+        {
+            var expected = stampBefore.TryGetValue(key, out var stamped) && stamped > wideBefore[key] ? stamped : wideBefore[key];
+            Assert.Equal(expected, lastSeen);
+        }
+
+        Assert.Equal(60, slim.Count(r => stampBefore.ContainsKey(r.Key)));
+
+        /* The stamps of the keys that moved are pruned. The live keys keep theirs, and so do the stamps of keys with no sighting row,
+           which are not below the point this slice moved through. */
+        Assert.Equal(60 + 500, await CountAsync(store, $"SELECT count(*) FROM {Stamps}", ct));
+    }
+
+    /// <summary>
+    /// The restamp commits a chunk at a time, so a chunk that cannot finish does not undo the chunks before it: a lock held on a
+    /// live key of the third chunk stops the restamp there, the first chunk's key is already restamped and visible to another
+    /// session, and a rerun after the lock goes restamps only what is left.
+    /// </summary>
+    [Fact]
+    public async Task AChunkThatCannotFinish_LeavesTheEarlierChunksRestamped_AndTheNextRunFinishesTheRest()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var holder = await OpenStoreAsync(scratch, ct);
+        await using var watcher = await OpenStoreAsync(scratch, ct);
+        var now = DateTime.UtcNow;
+        var slice = Slice(now);
+
+        /* The slice starts 8 days back: 'early' is 1 hour into it (chunk 1), 'late' is 9 hours into it (chunk 3). */
+        await SeedAsync(
+            store,
+            "SELECT 1, 'hash', k.key, now() - interval '9 days', now() - interval '8 days' + k.at FROM (VALUES ('early', interval '1 hour'), ('late', interval '9 hours')) AS k(key, at)",
+            "SELECT 1, 'hash', k.key, now() - interval '1 hour' FROM (VALUES ('early'), ('late')) AS k(key)",
+            ct);
+        Assert.Equal(2, await CountAsync(store, $"SELECT count(*) FROM {Wide} WHERE last_seen < now() - interval '7 days'", ct));
+
+        await using var hold = await holder.BeginTransactionAsync(ct);
+        await ExecInAsync(holder, $"SELECT 1 FROM {Wide} WHERE key = 'late' FOR UPDATE", ct, hold);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var running = DarlingRetention.RestampLiveSightingsAsync(store, Cutoff, slice.Start, slice.End, cancel.Token);
+        await TestWait.UntilAsync(
+            async () => await CountAsync(watcher, $"SELECT count(*) FROM {Wide} WHERE key = 'early' AND last_seen > now() - interval '2 hours'", ct) == 1,
+            "the first chunk's key to be restamped and visible to another session while the third chunk waits on its lock",
+            TimeSpan.FromSeconds(60),
+            ct);
+        Assert.False(running.IsCompleted, "the restamp finished past a locked row");
+
+        await cancel.CancelAsync();
+        var failure = await Record.ExceptionAsync(() => running);
+        Assert.NotNull(failure);
+        await hold.RollbackAsync(ct);
+
+        Assert.Equal(1, await CountAsync(watcher, $"SELECT count(*) FROM {Wide} WHERE key = 'early' AND last_seen > now() - interval '2 hours'", ct));
+        Assert.Equal(1, await CountAsync(watcher, $"SELECT count(*) FROM {Wide} WHERE key = 'late' AND last_seen < now() - interval '7 days'", ct));
+
+        /* The rerun finds the first chunk done and restamps the one row left. */
+        Assert.Equal(1, await DarlingRetention.RestampLiveSightingsAsync(store, Cutoff, slice.Start, slice.End, ct));
+        Assert.Equal(0, await CountAsync(store, $"SELECT count(*) FROM {Wide} WHERE last_seen < now() - interval '7 days'", ct));
+    }
+
+    private static async Task ExecInAsync(NpgsqlConnection connection, string sql, CancellationToken ct, NpgsqlTransaction? transaction)
+    {
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /* The node types of a plan, and the relation each scan reads. */
+    private static void Walk(JsonElement node, List<(string Type, string? Relation, string? JoinType)> into)
+    {
+        var type = node.GetProperty("Node Type").GetString()!;
+        string? relation = node.TryGetProperty("Relation Name", out var r) ? r.GetString() : null;
+        string? join = node.TryGetProperty("Join Type", out var j) ? j.GetString() : null;
+        into.Add((type, relation, join));
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                Walk(child, into);
+            }
+        }
+    }
+
+    private static async Task<List<(string Type, string? Relation, string? JoinType)>> PlanOfAsync(
+        NpgsqlConnection store, NpgsqlTransaction transaction, string sql, DateTime cutoff, (DateTime Start, DateTime End) slice, CancellationToken ct)
+    {
+        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + sql, store, transaction);
+        explain.Parameters.AddWithValue(cutoff);
+        explain.Parameters.AddWithValue(slice.Start);
+        explain.Parameters.AddWithValue(slice.End);
+        using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(ct))!);
+        var nodes = new List<(string, string?, string?)>();
+        Walk(plan.RootElement[0].GetProperty("Plan"), nodes);
+        return nodes;
+    }
+
+    /// <summary>
+    /// The plan of the two statements that join the sighting rows to the stamps, under the settings the purge runs them with, read
+    /// as node types (not timings): the stamps are scanned once and hashed, the slice is a bitmap heap scan, and there is no nested
+    /// loop, no merge join and no index scan on the sighting table. The stamp table is small and the sighting table large on a real
+    /// store, which makes the planner's own pick a nested loop over the stamps with one probe a stamp into every day of the sightings;
+    /// this pins the shape the settings give, so a purge that stops setting them fails here and not on a store of the field's size.
+    /// </summary>
+    [Fact]
+    public async Task TheJoinsOfThePurge_PlanAsOneHashOfTheStamps_OverABitmapScanOfTheSlice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        var now = DateTime.UtcNow;
+
+        /* Ten days of rows written in time order, 2,000 a day, and a stamp for every fourth, refreshed statistics for both tables. */
+        await SeedAsync(
+            store,
+            "SELECT 7, 'hash', 'k' || g, t.at, t.at FROM generate_series(0, 19999) AS g "
+            + "CROSS JOIN LATERAL (SELECT now() - interval '10 days' + g * interval '43.2 seconds' AS at) AS t ORDER BY g",
+            "SELECT 7, 'hash', 'k' || g, now() - interval '1 hour' FROM generate_series(0, 19999, 4) AS g",
+            ct);
+        await ExecAsync(store, $"ANALYZE {Wide}", ct);
+        await ExecAsync(store, $"ANALYZE {Stamps}", ct);
+        var slice = (now.AddDays(-9), now.AddDays(-8));
+        var cutoff = Cutoff;
+
+        foreach (var (name, sql) in new[] { ("restamp", QueryTagSightingStamps.RestampLiveSql), ("move", QueryTagSlimSightings.MoveSliceSql) })
+        {
+            var nodes = await DarlingRetention.WithSliceDeleteScanSettingAsync(
+                store,
+                async (transaction, token) =>
+                {
+                    await using (var settings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, store, transaction))
+                    {
+                        await settings.ExecuteNonQueryAsync(token);
+                    }
+
+                    return await PlanOfAsync(store, transaction, sql, cutoff, slice, token);
+                },
+                ct);
+
+            string shape = name + ": " + string.Join(" > ", nodes.Select(n => n.Type + (n.Relation is null ? string.Empty : " on " + n.Relation)));
+            Assert.True(nodes.Any(n => n.Type == "Hash Join"), "no hash join. " + shape);
+            Assert.False(nodes.Any(n => n.Type is "Nested Loop" or "Merge Join"), "a nested loop or merge join. " + shape);
+            Assert.Contains(nodes, n => n.Type == "Bitmap Heap Scan" && n.Relation == "query_tag_sightings");
+            Assert.DoesNotContain(nodes, n => n.Type is "Index Scan" or "Index Only Scan" && n.Relation == "query_tag_sightings");
+            Assert.Equal(1, nodes.Count(n => n.Relation == "query_tag_sighting_stamps"));
+        }
+    }
+}

@@ -192,6 +192,12 @@ WHERE b.server_id = $1 AND b.collector_name = '{MoveStateOwner}' AND b.state_key
     /// 402,467 rows in heap order in 4.91 s against 3.81 s (1.29 times slower). The setting is on for every slice: it gains
     /// 49.4 s on a day of the first kind and loses 1.10 s on a day of the second, and 27 of that store's 28 days are of the
     /// first kind. The statement's row count is the rows deleted, which is the rows inserted.
+    /// <para>#10099: a slim row carries the later of the sighting's own time and its stamp
+    /// (<see cref="QueryTagSightingStamps"/>), so a key whose last plain re-sighting came after its sighting row was written, and
+    /// went cold before the cutoff, leaves with its true last-seen and its sighting row is not rewritten first. A key whose stamp
+    /// is at or past the cutoff is not in the slice: <see cref="QueryTagSightingStamps.RestampLiveSql"/> lifted its row out of the
+    /// range before this statement. The left join reads the stamps once and hashes them under
+    /// <see cref="QueryTagSightingStamps.SliceJoinSettingsSql"/>, which the purge sets for this statement.</para>
     /// </summary>
     public const string MoveSliceSql = """
 WITH moved AS (
@@ -201,7 +207,14 @@ WITH moved AS (
 )
 INSERT INTO collect.query_tag_sightings_slim
     (server_id, key_kind, key, application_name, login_name, host_name, database_name, object_name, last_seen)
-SELECT server_id, key_kind, key, application_name, login_name, host_name, database_name, object_name, last_seen
-FROM moved
+SELECT m.server_id, m.key_kind, m.key, m.application_name, m.login_name, m.host_name, m.database_name, m.object_name,
+       GREATEST(m.last_seen, p.last_seen)
+FROM moved AS m
+LEFT JOIN collect.query_tag_sighting_stamps AS p
+  ON p.server_id = m.server_id AND p.key_kind = m.key_kind AND p.key = m.key
+ AND COALESCE(p.application_name, '') = COALESCE(m.application_name, '')
+ AND COALESCE(p.login_name, '') = COALESCE(m.login_name, '')
+ AND COALESCE(p.host_name, '') = COALESCE(m.host_name, '')
+ AND COALESCE(p.database_name, '') = COALESCE(m.database_name, '')
 """;
 }

@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// fill (an object name or text sample it lacked) and of a fold by the retention purge. The stamp row here holds the last plain
 /// re-sighting, written at most once every <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>. Every reader of a
 /// sighting's last-seen reads both: the rule test read (<see cref="QueryTagRuleStore.ReadSightingsAsync"/>) and the retention
-/// purge (<see cref="FoldSliceSql"/>). The tag map's changed-keys read needs only inserts and fills, which stay on the sighting row.</para>
+/// purge (<see cref="RestampLiveSql"/> and <see cref="QueryTagSlimSightings.MoveSliceSql"/>). The tag map's changed-keys read needs only inserts and fills, which stay on the sighting row.</para>
 ///
 /// <para><b>The table stays as small as the keys still being seen.</b> One row an identity (the unique index), written only for an
 /// identity that has a sighting row, and the purge deletes every stamp below the point its move has passed (<see cref="PruneSql"/>).
@@ -92,23 +92,43 @@ WHERE t.last_seen < EXCLUDED.last_seen - $9::interval
 """;
 
     /// <summary>
-    /// Folds the stamps into the sighting rows of one purge slice: a sighting in the slice whose stamp is later takes the stamp.
-    /// <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the slice's start and end, as <see cref="QueryTagSlimSightings.MoveSliceSql"/>
-    /// takes them. The purge runs it in the move's transaction, before the move and under the same scan setting, so the slice's
-    /// heap pages are read once in block order and the stamps are hashed, not probed a row at a time. A key still being seen then
-    /// has a stamp at or past the cutoff and stays, and a key that expired later than its sighting row says moves on its true
-    /// last-seen: inside this slice with that stamp on its slim row, or in the slice that covers it.
+    /// The hours of <c>last_seen</c> one restamp statement covers. A purge slice is a day, and a day of live keys written two weeks
+    /// ago is thousands of cold wide-row writes (4.7 ms each on a lab store, 12,643 rows in 59.5 s), so the restamp runs a chunk
+    /// a statement and a transaction each: every statement stays far inside the purge's command timeout, the row locks of the live
+    /// keys (the keys the sighting writer touches every flush) are held for one chunk and not for the slice, and a chunk that
+    /// fails leaves the earlier chunks restamped, so the next pass has less to do and the purge moves forward.
     /// </summary>
-    public const string FoldSliceSql = """
+    public const int RestampChunkHours = 4;
+
+    /// <summary>
+    /// The settings a purge statement that joins the sighting rows to the stamps runs under, on top of the scan setting of the
+    /// slice delete (<c>enable_indexscan = off</c>): no nested loop and no merge join, so the stamps are read once and hashed and the
+    /// slice's rows are probed against the hash, never the other way round (a nested loop outer over the stamps probes the
+    /// sightings identity index once a stamp, into a heap of every day), and a <c>work_mem</c> that holds the stamp hash and
+    /// keeps the slice's bitmap exact (a bitmap over the one-day slice of a lab store went lossy at the default 4 MB: 203,075
+    /// lossy heap blocks and 1,041,864 rows rechecked). <c>SET LOCAL</c>, so they end with the purge's transaction.
+    /// </summary>
+    public const string SliceJoinSettingsSql = "SET LOCAL enable_nestloop = off; SET LOCAL enable_mergejoin = off; SET LOCAL work_mem = '128MB'";
+
+    /// <summary>
+    /// Restamps the live keys of one chunk of a purge slice: a sighting in the chunk whose stamp is at or past the cutoff takes the
+    /// stamp, which lifts its row out of the expired range, so a key still being seen is never moved and the next probe never meets
+    /// its row again. <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the chunk's start and end. A sighting whose stamp is under the
+    /// cutoff is not rewritten: it expires, and the move gives its slim row the later of the two times
+    /// (<see cref="QueryTagSlimSightings.MoveSliceSql"/>). The join is on the seven-part identity alone and the stamp side is read
+    /// once: with <see cref="SliceJoinSettingsSql"/> it plans as a hash of the live stamps probed by the chunk's bitmap heap scan.
+    /// A key is rewritten once in the retention period, where a sighting row moved every <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>.
+    /// </summary>
+    public const string RestampLiveSql = """
 UPDATE collect.query_tag_sightings AS w SET last_seen = p.last_seen
 FROM collect.query_tag_sighting_stamps AS p
-WHERE w.last_seen < $1 AND w.last_seen >= $2 AND w.last_seen < $3
+WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
+  AND p.last_seen >= $1
   AND p.server_id = w.server_id AND p.key_kind = w.key_kind AND p.key = w.key
   AND COALESCE(p.application_name, '') = COALESCE(w.application_name, '')
   AND COALESCE(p.login_name, '') = COALESCE(w.login_name, '')
   AND COALESCE(p.host_name, '') = COALESCE(w.host_name, '')
   AND COALESCE(p.database_name, '') = COALESCE(w.database_name, '')
-  AND p.last_seen > w.last_seen
 """;
 
     /// <summary>

@@ -712,11 +712,11 @@ public static class DarlingRetention
                horizon is never narrower than widestFactRetentionDays (QueryTagSightingsRetentionDays). last_seen is
                NOT NULL and defaulted, so no row can slip past the horizon by never being stamped. A plain re-sighting leaves the row
                as it is and moves the key's last-seen in collect.query_tag_sighting_stamps (QueryTagSightingStamps, #10099), so each
-               slice first folds the newer stamps of its rows into them (FoldSliceSql, in the move's transaction) and the move reads
-               every row at the later of its two times. A live key's stamp trails by at most
-               QueryTagSightingWriter.ReSightingRefreshWidth (6 hours, #9456) plus its backdate, against a cutoff at least a day
-               back, so a live key is never purged. A slice that moved rows then deletes the stamps below the point it moved through
-               (PruneSql), which holds the stamp table to the keys that still have a sighting row. Only this table and its stamps are aged: the
+               slice first restamps its live keys, chunk by chunk (RestampLiveSightingsAsync): a row whose stamp is at or past the cutoff
+               takes the stamp and leaves the range, and the move gives the slim row of any other key the later of its two times. A live
+               key's stamp trails by at most QueryTagSightingWriter.ReSightingRefreshWidth (6 hours, #9456) plus its backdate, against a
+               cutoff at least a day back, so a live key is never purged. A slice that moved rows then deletes the stamps below the point
+               it moved through (PruneSql), which holds the stamp table to the keys that still have a sighting row. Only this table and its stamps are aged: the
                tags, assignments and rules are configuration and the map is rebuilt from them, so retention never touches
                them. The cutoff is bound like the external alert purge below (the store's sessions are pinned to UTC).
                Failure-isolated like every sibling. */
@@ -2924,19 +2924,17 @@ WHERE NOT EXISTS
             backlog = reader.GetBoolean(2);
         }
 
+        await RestampLiveSightingsAsync(connection, cutoff, start, end, cancellationToken);
+
         var rows = await WithSliceDeleteScanSettingAsync(
             connection,
             async (transaction, token) =>
             {
-                /* #10099: a sighting was last seen at the later of its own stamp and its stamp row, so the slice's rows take their
-                   later stamps first, in the move's transaction and under its scan setting. A key still being seen then lies past
-                   the cutoff and stays, and the rows the move deletes carry their true last-seen to the slim table. */
-                using (var fold = new NpgsqlCommand(QueryTagSightingStamps.FoldSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                /* #10099: the move runs under the join settings, so its slim insert reads the stamps once, hashed. A key whose last
+                   plain re-sighting came after its sighting row was written leaves with that later time. */
+                using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
                 {
-                    fold.Parameters.AddWithValue(cutoff);
-                    fold.Parameters.AddWithValue(start);
-                    fold.Parameters.AddWithValue(end);
-                    await fold.ExecuteNonQueryAsync(token);
+                    await joinSettings.ExecuteNonQueryAsync(token);
                 }
 
                 using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
@@ -2967,6 +2965,47 @@ WHERE NOT EXISTS
         }
 
         return (rows, new SightingsSliceCursor(movedThrough, backlog));
+    }
+
+    /// <summary>
+    /// #10099: lifts the rows of the live keys out of a purge slice before the move reads it: a sighting in <c>[start, end)</c> whose
+    /// stamp is at or past the cutoff takes the stamp (<see cref="QueryTagSightingStamps.RestampLiveSql"/>). One chunk of
+    /// <see cref="QueryTagSightingStamps.RestampChunkHours"/> hours a statement, each in a transaction of its own under the scan
+    /// setting and the join settings, so a statement stays short, the row locks of keys the writer touches every flush are held for
+    /// one chunk, and a chunk that fails leaves the earlier ones restamped (a restamped row is out of the slice for good, so the next
+    /// pass has less to do and the purge moves forward). Returns the rows restamped.
+    /// </summary>
+    internal static async Task<long> RestampLiveSightingsAsync(
+        NpgsqlConnection connection,
+        DateTime cutoff,
+        DateTime start,
+        DateTime end,
+        CancellationToken cancellationToken)
+    {
+        long restamped = 0;
+        var chunk = TimeSpan.FromHours(QueryTagSightingStamps.RestampChunkHours);
+        for (var chunkStart = start; chunkStart < end; chunkStart += chunk)
+        {
+            var chunkEnd = chunkStart + chunk < end ? chunkStart + chunk : end;
+            restamped += await WithSliceDeleteScanSettingAsync(
+                connection,
+                async (transaction, token) =>
+                {
+                    using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                    {
+                        await joinSettings.ExecuteNonQueryAsync(token);
+                    }
+
+                    using var restamp = new NpgsqlCommand(QueryTagSightingStamps.RestampLiveSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
+                    restamp.Parameters.AddWithValue(cutoff);
+                    restamp.Parameters.AddWithValue(chunkStart);
+                    restamp.Parameters.AddWithValue(chunkEnd);
+                    return (long)await restamp.ExecuteNonQueryAsync(token);
+                },
+                cancellationToken);
+        }
+
+        return restamped;
     }
 
     /// <summary>
