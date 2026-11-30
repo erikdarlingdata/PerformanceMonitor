@@ -137,10 +137,10 @@ public sealed class DataGridFilterManagerSelectionTests
     }
 
     [Fact]
-    public void Measure_PartialSelection()
+    public void UpdateData_PutsAPartialSelectionBackAsAFewSelectionChanges_NotOnePerRow()
     {
         const int rowCount = 5000;
-        var ms = StaTestThread.Run(() =>
+        var (selected, events) = StaTestThread.Run(() =>
         {
             var grid = NewGrid();
             grid.SelectionMode = DataGridSelectionMode.Extended;
@@ -150,14 +150,13 @@ public sealed class DataGridFilterManagerSelectionTests
                 grid.SelectedItems.Add(grid.Items[i]);
 
             var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
-            var ev = 0; grid.SelectionChanged += (_, e) => ev += e.AddedItems.Count > 0 ? 1 : 0;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var changes = 0;
+            grid.SelectionChanged += (_, e) => changes += e.AddedItems.Count > 0 ? 1 : 0;
             manager.UpdateData(refreshed);
-            sw.Stop();
-            return (sw.ElapsedMilliseconds, grid.SelectedItems.Count, ev, ReferenceEquals(grid.SelectedItem, refreshed[0]));
+            return (grid.SelectedItems.Count, changes);
         });
 
-        var names = string.Join(",", typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethods(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.DeclaredOnly).Where(m=>m.Name.Contains("Selected")||m.Name.Contains("Update")).Select(m=>m.Name+(m.IsPublic?"+":m.IsFamily?"#":"-")));
-        Assert.Fail($"{names} MEASURED {ms.Item1} ms, selected {ms.Item2}, events {ms.Item3}, selectedItemIsFirst {ms.Item4}");
+        Assert.Equal(rowCount / 2, selected);
+        Assert.True(events <= 2, $"{events} SelectionChanged events for one refresh");
     }
 }
