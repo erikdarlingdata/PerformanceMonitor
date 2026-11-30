@@ -390,6 +390,66 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         }
     }
 
+    /* A query tag filter reaches every place the population is read. The statement carries the tag marker once per use (the count, the page and the blocker
+       probe), the filter replaces every one of them with literals (no bind parameter, so no numbering to keep), and the three reads agree: a tag-on read has the
+       tagged population only, a tagged victim whose blocker is outside the tag reads as in the capture and not in the population, and an untagged read keeps a
+       head blocker whose victim the filter removed (the head set is not narrowed by the filter). */
+    [Fact]
+    public async Task ATagFilter_IsAppliedAtEveryMarker_AndTheCountThePageAndTheBlockerProbeAllHonorIt()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var tagId = await OpenAndSeedAsync(cs!, end, ct);
+            var start = end.AddHours(-2);
+
+            var markers = System.Text.RegularExpressions.Regex.Matches(DarlingSessionReader.ActiveQueriesSql, @"/\*TAG:").Count;
+            Assert.Equal(3, markers);
+            var tagged = new QueryTagFilter(new[] { tagId }, Untagged: false, Unknown: false, Requested: TagName);
+            var applied = QueryTagReadJoin.Apply(DarlingSessionReader.ActiveQueriesSql, ServerId, tagged);
+            Assert.DoesNotContain("/*TAG:", applied, StringComparison.Ordinal);
+            Assert.Equal(markers, System.Text.RegularExpressions.Regex.Matches(applied, @"AND EXISTS \(SELECT 1 FROM config\.query_tag_map").Count);
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var on = await DarlingSessionReader.GetActiveQueriesAsync(
+                source, ServerId, start, end, 26, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: tagged, includeMonitor: true, ct);
+            Assert.Equal(2L * Captures, on.PopulationCount);
+            Assert.NotEmpty(on.Rows);
+            Assert.All(on.Rows, r => Assert.Contains(r.QueryHash, new[] { "hash-3", "hash-5" }));
+
+            var victim = on.Rows.Single(r => r.SessionId == 5 && r.BlockingSessionId == 6);
+            Assert.True(victim.BlockerInCapture);
+            Assert.False(victim.BlockerInPopulation);
+            var monitorVictim = on.Rows.Single(r => r.SessionId == 3 && r.BlockingSessionId == 9);
+            Assert.True(monitorVictim.BlockerInCapture);
+            Assert.False(monitorVictim.BlockerInPopulation);
+
+            var off = await DarlingSessionReader.GetActiveQueriesAsync(
+                source, ServerId, start, end, 26, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: null, includeMonitor: true, ct);
+            var offVictim = off.Rows.Single(r => r.SessionId == 5 && r.BlockingSessionId == 6);
+            Assert.True(offVictim.BlockerInCapture);
+            Assert.True(offVictim.BlockerInPopulation);
+
+            var untaggedFilter = new QueryTagFilter(Array.Empty<int>(), Untagged: true, Unknown: false, Requested: null);
+            var un = await DarlingSessionReader.GetActiveQueriesAsync(
+                source, ServerId, start, end, 26, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: untaggedFilter, includeMonitor: true, ct);
+            Assert.All(un.Rows, r => Assert.DoesNotContain(r.QueryHash, new[] { "hash-3", "hash-5" }));
+            Assert.Contains(un.Rows, r => r.SessionId == 6 && r.IsHeadBlocker);
+            var unsetSession = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: false);
+            var expected = await RunAsync(unsetSession, DevStatement, new Setting("untagged", start, end, null, false, null, true, untaggedFilter), ct);
+            Assert.Equal((long)expected[0][PopulationCountColumn]!, un.PopulationCount);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /* The cause, by plan node: at the dev statement the nodes that hold the wide rows write the temp files, and at the new statement no node writes any
        (the head-blocker DISTINCT, the count aggregate and the blocker probes included). */
     [Fact]
