@@ -68,9 +68,9 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
                    MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
             FROM query_stats AS q
             WHERE q.query_hash = $1
-            AND   q.collection_time > $4
+            AND   q.collection_time >= $4
             AND   q.collection_time <= $3
-            AND   q.collection_time >= $2
+            AND   q.collection_time > $2
             AND   (q.sample_interval_seconds IS DISTINCT FROM 0 OR q.collection_time < $7 OR q.collection_time >= $8)
             GROUP BY q.server_id, q.database_name
         ),
@@ -505,6 +505,98 @@ public sealed class QueryFleetSummaryRawTierHourlyLiveTests
             await store.CleanupAsync(bodySucceeded);
         }
     }
+
+    /// <summary>
+    /// The hourly tier by age (a window that starts before the raw tier): the rollup is read below its measured ceiling and the raw rows from
+    /// the ceiling on, so a raw row exactly at the ceiling instant is counted once, from raw. The ceiling is H-3, the hour the refresh stops
+    /// before, so the rollup holds no bucket for that row. The pair has one row at the ceiling (6 executions) and one half an hour after it (2).
+    /// </summary>
+    [Fact]
+    public async Task ARowExactlyAtTheCeilingInstant_OfAWindowOlderThanTheRawTier_IsCountedOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(SeededHours, refresh: true, ct);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var h = store.H;
+            await InsertMeasuredAsync(store.Connection, h.AddHours(-3), "Ceiling", 6, ct);
+            await InsertMeasuredAsync(store.Connection, h.AddHours(-3).AddMinutes(30), "Ceiling", 2, ct);
+
+            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+            var reply = await ToolAsync(postgres, h.AddHours(-1), OutsideHours, 50, null, ct);
+
+            Assert.Equal("hourly", reply.Source);
+            var pair = reply.Rows.SingleOrDefault(r => r.Server == OneName && r.Database == "Ceiling");
+            var counted = pair is null ? "no row" : pair.Executions.ToString(CultureInfo.InvariantCulture);
+            Assert.True(pair is not null && pair.Executions == 8,
+                $"a raw row exactly at the hourly rollup's ceiling is read from the raw rows, once: {OneName} ran 8 executions at and after the ceiling, the tool counts {counted} (a row exactly at the ceiling is in neither arm)");
+            Assert.Equal(8 * UsPerExecution, pair!.CpuUs);
+            Assert.Equal(h.AddHours(-3), pair.First);
+            Assert.Equal(h.AddHours(-3), pair.Last);
+
+            /* The rows around it are unchanged: the pair that runs every hour counts its 150 hours once. */
+            Assert.Equal(150 * 10, reply.Rows.Single(r => r.Server == OneName && r.Database == "Db").Executions);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// The raw-only read (a rollup with no measured ceiling) counts the rows in (start, end]: a row exactly at the start is left out, the row
+    /// after it is counted, and a row exactly at the end is counted.
+    /// </summary>
+    [Fact]
+    public async Task TheRawOnlyRead_LeavesOutARowExactlyAtTheStart_AndCountsOneExactlyAtTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeededStore.CreateAsync(SeededHours, refresh: false, ct);
+        if (store is null)
+        {
+            return;
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var h = store.H;
+            await InsertMeasuredAsync(store.Connection, h.AddHours(-31), "StartEdge", 9, ct);
+            await InsertMeasuredAsync(store.Connection, h.AddHours(-31).AddMinutes(10), "StartEdge", 2, ct);
+            await InsertMeasuredAsync(store.Connection, h.AddHours(-1), "StartEdge", 4, ct);
+
+            await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
+            var reply = await ToolAsync(postgres, h.AddHours(-1), InsideHours, 50, null, ct);
+
+            Assert.Equal("raw", reply.Source);
+            var pair = reply.Rows.Single(r => r.Server == OneName && r.Database == "StartEdge");
+            Assert.True(pair.Executions == 6,
+                $"the raw-only read counts (start, end]: the row exactly at the start (9) is left out, the row after it (2) and the row exactly at the end (4) are counted, the tool counts {pair.Executions}");
+            Assert.Equal(h.AddHours(-31), pair.First);
+            Assert.Equal(h.AddHours(-1), pair.Last);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await store.CleanupAsync(bodySucceeded);
+        }
+    }
+
+    /// <summary>One measured row (3600 second interval) for the first server, <paramref name="executions"/> executions at <paramref name="at"/>.</summary>
+    private static Task InsertMeasuredAsync(NpgsqlConnection connection, DateTime at, string database, long executions, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                  delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, total_logical_reads, min_dop, max_dop,
+                  query_plan_hash, sample_interval_seconds)
+              VALUES ($1, $2, $3, $4, $5, $6, '0xH10084', $7, $8, $9, 100, 100, 1, 1, '0xPLAN10084', 3600)",
+            CollectionIdGenerator.Next(), at, One, OneName, database, Hash, executions, executions * UsPerExecution, executions * 2 * UsPerExecution);
 
     private sealed record ToolReply(string Source, int Pairs, IReadOnlyList<FleetRow> Rows);
 

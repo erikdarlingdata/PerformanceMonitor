@@ -75,8 +75,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <summary>
     /// The fleet statement. <paramref name="hourlyRelation"/> is the hourly FROM item (aliased <c>f</c>) or null when raw serves
     /// the whole window; <paramref name="ceilingClause"/> bounds the hourly side below the rollup's materialization ceiling.
-    /// $1 query_hash, $2/$3 window (naive UTC, start inclusive, end exclusive for the rollup and inclusive for raw as
-    /// <c>get_query_trend</c> reads them), $4 the instant raw takes over from the rollup, $5 the row cap. Rows: server_name,
+    /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over from the rollup, $5 the row cap. The rollup is read for the
+    /// buckets in <c>[$2, $4)</c> below $3, raw for the rows in <c>[$4, $3]</c> after $2, so a raw row exactly at $4 is in the raw arm and
+    /// an hour is never counted from both. With no rollup, or with $4 equal to $2, raw reads <c>($2, $3]</c>. Rows: server_name,
     /// display_name, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, pairs (the count of server and
     /// database pairs in the window, before the cap).
     /// </summary>
@@ -108,9 +109,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                    MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
             FROM query_stats AS q
             WHERE q.query_hash = $1
-            AND   q.collection_time > $4
+            AND   q.collection_time >= $4
             AND   q.collection_time <= $3
-            AND   q.collection_time >= $2
+            AND   q.collection_time > $2
             GROUP BY q.server_id, q.database_name
         ),
         pairs AS
@@ -194,8 +195,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <see cref="RawTierHourlyPlan.HoursTo"/>, $5 the row cap, $6 the server filter, $7 <see cref="RawTierHourlyPlan.HoursFrom"/>.
     /// <c>head</c> is the raw rows in <c>($2, $7)</c>, <c>hourly</c> the rollup buckets in <c>[$7, $4)</c>, <c>tail</c> the raw rows in
     /// <c>[$4, $3]</c>. The three ranges do not overlap and together are <c>($2, $3]</c>, the rows a raw-only read sums, plus the row
-    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty, and its chunks
-    /// are excluded when the statement is planned.
+    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty.
     /// </summary>
     public static string BuildRawTierSql(string hourlyRelation)
         => $"""
@@ -330,7 +330,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// #8570: the fleet statement with the closed whole days read from the daily rollup. Same parameters and rows as
     /// <see cref="BuildSql"/> plus $7 (<see cref="DailyMidPlan.DStart"/>) and $8 (<see cref="DailyMidPlan.DEnd"/>):
     /// <c>edge_start</c> is the hourly rows in <c>[$2, $7)</c>, <c>mid</c> the daily rows in <c>[$7, $8)</c>, <c>edge_end</c> the hourly
-    /// rows in <c>[$8, $3)</c> below the ceiling $4. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
+    /// rows in <c>[$8, $3)</c> below the ceiling $4, and <c>tail</c> the raw rows in <c>[$4, $3]</c> after $2, so a raw row exactly at the
+    /// ceiling is counted once, from raw. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
     /// the mid are two ordered LIMIT 1 probes of the hourly rollup inside its first and last daily day (one index step each). The pair's
     /// first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
     /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
@@ -381,9 +382,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                    MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
             FROM query_stats AS q
             WHERE q.query_hash = $1
-            AND   q.collection_time > $4
+            AND   q.collection_time >= $4
             AND   q.collection_time <= $3
-            AND   q.collection_time >= $2
+            AND   q.collection_time > $2
             GROUP BY q.server_id, q.database_name
         ),
         pairs AS
