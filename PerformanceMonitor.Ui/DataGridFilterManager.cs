@@ -405,11 +405,11 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             {
                 /* A partial selection goes in as one change too: an Add per row took 606 ms for 2,500 of 5,000 rows with no handler
                    attached. MultiSelector holds the SelectionChanged back between its protected Begin and End calls. */
+                if (current is not null)
+                    _dataGrid.SelectedItem = current;
                 BeginUpdateSelectedItems?.Invoke(_dataGrid, null);
                 try
                 {
-                    if (current is not null)
-                        _dataGrid.SelectedItem = current;
                     foreach (var row in others)
                         _dataGrid.SelectedItems.Add(row);
                 }
