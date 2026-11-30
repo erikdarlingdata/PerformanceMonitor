@@ -222,8 +222,14 @@ internal static class DarlingSessionReader
     /// <para><b>Nothing wide is held (#10110).</b> The count is its own aggregate (<c>matched_count</c>) over the population
     /// predicate, not a <c>COUNT(*) OVER ()</c> beside the rows: a window aggregate keeps every matched row, query text
     /// among them, in a tuplestore until the count is known, and a wide window passes the store's <c>temp_file_limit</c>
-    /// (53400). The page is a plain top-N sort over the base table with the same predicate, so only the newest <c>$4</c>
-    /// rows are ever held, and the two blocker flags are probes of the base table made for those rows alone, after the cap.
+    /// (53400). The page is a plain top-N sort over the base table with the same predicate, and it holds keys only: its output is <c>collection_time</c>
+    /// and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. The head-blocker flag is not in the page:
+    /// <c>is_head_blocker</c> is computed in the outer scan's join to <c>heads</c>. So the sort keeps at most the
+    /// newest <c>$4</c> narrow keys, however the scan feeds it and however wide the query text is. The page's columns are then read
+    /// for those rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound,
+    /// so the scan keeps the window's chunk exclusion and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a
+    /// batch, and the planner prices each at the same cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows and the boundary capture's, and the
+    /// scan's sort holds exactly the page's rows. The two blocker flags are probes of the base table made for those rows alone, after the cap.
     /// The head-blocker set is the one materialized CTE and holds keys only. The outer <c>ORDER BY</c> keeps the page in order
     /// and its <c>LIMIT</c> repeats the cap on the statement's own tail. The rows, their order and the counts are the
     /// same as a window aggregate over the whole population. Ties on the capture time and CPU break on session and request id,
@@ -266,6 +272,21 @@ internal static class DarlingSessionReader
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
             AND   {{PopulationPredicate("w", "h")}}
+        ),
+        page AS MATERIALIZED (
+            SELECT
+                w.collection_time,
+                w.collection_id
+            FROM query_snapshots AS w
+            LEFT JOIN heads AS h
+              ON  h.collection_time = w.collection_time
+              AND h.session_id = w.session_id
+            WHERE w.server_id = $1
+            AND   w.collection_time > $2
+            AND   w.collection_time <= $3
+            AND   {{PopulationPredicate("w", "h")}}
+            ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
+            LIMIT $4
         )
         SELECT
             p.collection_time,
@@ -354,9 +375,9 @@ internal static class DarlingSessionReader
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
+            AND   w.collection_time >= (SELECT min(collection_time) FROM page)
+            AND   w.collection_id = ANY (ARRAY(SELECT collection_id FROM page))
             AND   {{PopulationPredicate("w", "h")}}
-            ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
-            LIMIT $4
         ) AS p
         ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
         LIMIT $4
