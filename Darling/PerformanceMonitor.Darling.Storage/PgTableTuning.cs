@@ -477,6 +477,14 @@ public static class PgTableTuning
     public const string CpuWindowCoverIndexName = "idx_cpu_utilization_stats_window_cover";
 
     /// <summary>
+    /// #10086: the partial index over the <c>collect.store_metrics</c> rows that are not hourly catalog estimates:
+    /// <c>(object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE</c>. The store kind's daily reads
+    /// (<c>DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql</c>) take each day's newest exact row from it. The predicate is the
+    /// read's own, written as the same literal, so the planner can prove the index applies.
+    /// </summary>
+    public const string StoreMetricsNotEstimatedIndexName = "idx_store_metrics_not_estimated_kind_name_time";
+
+    /// <summary>
     /// #9171: the covering index for the dropped-database read (<c>QueryStoreBackfillState.LastSeenPerDatabaseSql</c>, run by
     /// <c>CurrentDatabaseScope.ReadDroppedAsync</c> for the top-queries reads): <c>(server_id, collection_time) INCLUDE (database_name)</c>.
     /// </summary>
@@ -906,6 +914,20 @@ public static class PgTableTuning
            StoreMetricsLatestSql below, the latest read went from 7,772 ms to 15 ms on the same seed with
            identical rows (251). */
         "CREATE INDEX IF NOT EXISTS idx_store_metrics_kind_name_time ON collect.store_metrics (object_kind, object_name, metric_time DESC)",
+        /* #10086: the store kind's daily reads (DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql, which get_store_metrics and
+           get_store_host call) keep one point a day: the day's newest EXACT row (size_estimated IS NOT TRUE), or its newest estimate when
+           the day has no exact row. The hourly sweep writes about 24 rows a day for the store kind, 23 of them estimates, and each sweep's
+           rows are spread over the heap (about 300 rows a sweep, one heap page each for one kind), so reading the kind's whole window
+           touched one page per hourly row: 9,688 heap pages at 400 days, read once per statement. idx_store_metrics_kind_name_time
+           cannot probe a day for the exact row, because size_estimated is not in it: the probe walks back over the day's estimate rows,
+           a heap fetch each, to reach it. This index holds only the rows that are not estimates, so a day's newest exact row is the first
+           entry the probe meets. The reads write the same literal predicate (size_estimated IS NOT TRUE), which is what lets the planner
+           prove the index applies. Results-invariant like #3934: no migration rung, built idempotently by the Tuning stage. No INCLUDE: the
+           reads return every payload column, and a covering index would copy 13 columns of every job and dimension row (about two thirds
+           of the table) into it for 400 heap pages a call. Plain CREATE INDEX, not CONCURRENTLY, the same as every statement in this list:
+           the build takes a ShareLock on collect.store_metrics, so the sweep's insert waits for it, and it reads the table once. On a
+           missing index the reads give the same rows, through idx_store_metrics_kind_name_time. */
+        "CREATE INDEX IF NOT EXISTS " + StoreMetricsNotEstimatedIndexName + " ON collect.store_metrics (object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE",
         /* #7147: the Daily Summary and calendar month read on a store where wait_stats is a plain table (a bring-your-own
            PostgreSQL store, or one with TimescaleDB installed that runs in plain-PostgreSQL mode: plain heaps, no rollups). That read has no rollup to take, so it scans a month of one server's raw
            wait_stats; the servers interleave in the heap by time, so with only the (server_id, collection_time) index it

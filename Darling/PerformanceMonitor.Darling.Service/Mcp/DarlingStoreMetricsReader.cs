@@ -233,6 +233,177 @@ AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
 
     /// <summary>
+    /// The names of the kind <c>$2</c> and its days (#10086), as the two CTEs the by-day kind reads share. <c>names</c> is the skip-scan
+    /// of <see cref="StoreMetricsLatestSql"/> confined to one kind. <c>days</c> runs from the window start <c>$1</c> (or the oldest
+    /// row of the table, whichever is later) to the kind's newest row, so a window start far in the past costs no more than the
+    /// retained rows do, and a kind with no row has no days.
+    /// </summary>
+    private const string KindNamesAndDaysCte = @"
+WITH RECURSIVE names AS (
+    (
+        SELECT object_name
+        FROM collect.store_metrics
+        WHERE object_kind = $2
+        ORDER BY object_name
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT next_name.object_name
+    FROM names
+    CROSS JOIN LATERAL
+    (
+        SELECT object_name
+        FROM collect.store_metrics
+        WHERE object_kind = $2
+        AND   object_name > names.object_name
+        ORDER BY object_name
+        LIMIT 1
+    ) AS next_name
+),
+days AS (
+    SELECT series.day
+    FROM generate_series(
+        greatest(date_trunc('day', $1::timestamp), date_trunc('day', (SELECT min(metric_time) FROM collect.store_metrics))),
+        date_trunc('day', (SELECT max(metric_time) FROM collect.store_metrics WHERE object_kind = $2)),
+        interval '1 day') AS series(day)
+)";
+
+    /// <summary>
+    /// <see cref="StoreMetricsDailyForKindSql"/> as one probe a day (#10086), for a store that has <see cref="StoreMetricsLatestIndexName"/>:
+    /// each (name, day) of the kind asks for the day's newest row that is not an estimate, and only when the day has none, for its newest
+    /// estimate, which is the order <see cref="StoreMetricsDailyForKindSql"/> sorts by. The exact probe writes the literal
+    /// <c>size_estimated IS NOT TRUE</c> so the planner can prove <see cref="PgTableTuning.StoreMetricsNotEstimatedIndexName"/> applies,
+    /// and the probe is one index descent whichever form the day's newest row has. The window start <c>$1</c> bounds the first day, so
+    /// that day holds only the rows the whole-window read sees. Same columns, the same row for each (name, day), the same order. The kind
+    /// read touched one heap page for each hourly row of the kind, which a cold store paid in disk reads. $1 window start (naive UTC),
+    /// $2 object kind.
+    /// </summary>
+    public const string StoreMetricsDailyForKindByDaySql = KindNamesAndDaysCte + @"
+SELECT
+    pick.object_kind,
+    pick.object_name,
+    pick.day,
+    pick.total_bytes,
+    pick.compressed_before_bytes,
+    pick.compressed_after_bytes,
+    pick.chunk_count,
+    pick.row_count,
+    pick.enabled_server_count,
+    pick.last_run_duration_ms,
+    pick.schedule_interval_ms,
+    pick.total_runs,
+    pick.total_failures,
+    pick.toast_bytes,
+    pick.toast_live_bytes,
+    pick.metric_time,
+    pick.size_estimated
+FROM names
+CROSS JOIN days
+CROSS JOIN LATERAL
+(
+    SELECT first_row.*
+    FROM
+    (
+        (
+            SELECT
+                object_kind,
+                object_name,
+                days.day AS day,
+                total_bytes,
+                compressed_before_bytes,
+                compressed_after_bytes,
+                chunk_count,
+                row_count,
+                enabled_server_count,
+                last_run_duration_ms,
+                schedule_interval_ms,
+                total_runs,
+                total_failures,
+                toast_bytes,
+                toast_live_bytes,
+                metric_time,
+                size_estimated
+            FROM collect.store_metrics
+            WHERE object_kind = $2
+            AND   object_name = names.object_name
+            AND   metric_time >= $1
+            AND   metric_time >= days.day
+            AND   metric_time <  days.day + interval '1 day'
+            AND   size_estimated IS NOT TRUE
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT
+                object_kind,
+                object_name,
+                days.day AS day,
+                total_bytes,
+                compressed_before_bytes,
+                compressed_after_bytes,
+                chunk_count,
+                row_count,
+                enabled_server_count,
+                last_run_duration_ms,
+                schedule_interval_ms,
+                total_runs,
+                total_failures,
+                toast_bytes,
+                toast_live_bytes,
+                metric_time,
+                size_estimated
+            FROM collect.store_metrics
+            WHERE object_kind = $2
+            AND   object_name = names.object_name
+            AND   metric_time >= $1
+            AND   metric_time >= days.day
+            AND   metric_time <  days.day + interval '1 day'
+            AND   size_estimated IS TRUE
+            ORDER BY metric_time DESC
+            LIMIT 1
+        )
+    ) AS first_row
+    LIMIT 1
+) AS pick
+ORDER BY pick.object_name, pick.day";
+
+    /// <summary>
+    /// <see cref="StoreMetricsDailyEstimatesForKindSql"/> as one probe a day (#10086), beside <see cref="StoreMetricsDailyForKindByDaySql"/>:
+    /// each (name, day) asks <see cref="StoreMetricsLatestIndexName"/> for the day's newest row that is an estimate. A day's newest row is
+    /// an estimate on all but the day the exact sweep is its last hour, so the probe is one descent and about one heap page a day.
+    /// $1 window start (naive UTC), $2 object kind.
+    /// </summary>
+    public const string StoreMetricsDailyEstimatesForKindByDaySql = KindNamesAndDaysCte + @"
+SELECT
+    pick.object_kind,
+    pick.object_name,
+    pick.day,
+    pick.total_bytes,
+    pick.metric_time
+FROM names
+CROSS JOIN days
+CROSS JOIN LATERAL
+(
+    SELECT
+        object_kind,
+        object_name,
+        days.day AS day,
+        total_bytes,
+        metric_time
+    FROM collect.store_metrics
+    WHERE object_kind = $2
+    AND   object_name = names.object_name
+    AND   metric_time >= $1
+    AND   metric_time >= days.day
+    AND   metric_time <  days.day + interval '1 day'
+    AND   size_estimated IS TRUE
+    ORDER BY metric_time DESC
+    LIMIT 1
+) AS pick
+ORDER BY pick.object_name, pick.day";
+
+    /// <summary>
     /// The newest ESTIMATE row of each object per day (#5857), beside <see cref="StoreMetricsDailySql"/>, which keeps
     /// the day's exact row when it has one. A growth must subtract like from like (an estimate reads a little low), and
     /// the window's end is the NEWEST row, so a day whose kept point is exact can still need its estimate row to be
@@ -2462,12 +2633,27 @@ ORDER BY object_kind, object_name, metric_time DESC";
         NpgsqlDataSource postgres, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
         ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailySql, StoreMetricsDailyEstimatesSql, null, null, cancellationToken);
 
-    /// <summary><see cref="GetDailyAsync"/> for only the rows of <paramref name="objectKind"/> (#9429), through <see cref="StoreMetricsDailyForKindSql"/>.</summary>
-    public static Task<List<StoreMetricDailyPoint>> GetDailyForKindAsync(
-        NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, CancellationToken cancellationToken = default) =>
-        ReadDailyAsync(
-            postgres, sinceUtc, StoreMetricsDailyForKindSql, StoreMetricsDailyEstimatesForKindSql,
-            objectKind ?? throw new ArgumentNullException(nameof(objectKind)), null, cancellationToken);
+    /// <summary>
+    /// <see cref="GetDailyAsync"/> for only the rows of <paramref name="objectKind"/> (#9429). A store that has
+    /// <see cref="StoreMetricsLatestIndexName"/> reads one probe a day per name (#10086, <see cref="StoreMetricsDailyForKindByDaySql"/>),
+    /// and a store without it reads the whole window of the kind (<see cref="StoreMetricsDailyForKindSql"/>), because a probe with no
+    /// index re-reads the table each time. The rows are the same either way.
+    /// </summary>
+    public static async Task<List<StoreMetricDailyPoint>> GetDailyForKindAsync(
+        NpgsqlDataSource postgres, DateTime sinceUtc, string objectKind, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(objectKind);
+        bool indexed;
+        await using (var probe = postgres.CreateCommand(StoreMetricsLatestIndexProbeSql))
+        {
+            probe.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            indexed = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        return indexed
+            ? await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyForKindByDaySql, StoreMetricsDailyEstimatesForKindByDaySql, objectKind, null, cancellationToken)
+            : await ReadDailyAsync(postgres, sinceUtc, StoreMetricsDailyForKindSql, StoreMetricsDailyEstimatesForKindSql, objectKind, null, cancellationToken);
+    }
 
     /// <summary><see cref="GetDailyAsync"/> for the one object of that kind and name (#10086), through <see cref="StoreMetricsDailyForObjectSql"/>.</summary>
     public static Task<List<StoreMetricDailyPoint>> GetDailyForObjectAsync(
