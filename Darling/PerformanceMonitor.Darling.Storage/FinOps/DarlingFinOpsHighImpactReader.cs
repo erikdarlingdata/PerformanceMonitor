@@ -136,6 +136,225 @@ WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
 OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
 ORDER BY total_worker_time DESC, query_hash";
 
+    /// <summary>How many of the window's newest hours the hourly route's grant pass reads from raw (<see cref="HighImpactQueriesSqlFor"/>).</summary>
+    public const int GrantSpanHours = 24;
+
+    /// <summary>
+    /// The hourly route of the high-impact read (#10095): <see cref="RelationSql"/> is the FROM item of the hourly rollup that keeps logical
+    /// reads and writes (<see cref="RollupCoverage.StitchedRelationSql"/> over <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>), read for
+    /// the whole hours in <c>[HourlyStartUtc, HourlyEndUtc)</c>. Raw rows answer the part of the window before the start and everything from
+    /// the end on. The end is the rollup's measured ceiling, so a bucket the rollup has not finished is never read.
+    /// </summary>
+    public sealed record HighImpactRoute(string RelationSql, DateTime HourlyStartUtc, DateTime HourlyEndUtc);
+
+    /// <summary>
+    /// The hourly route for a window that starts at <paramref name="cutoffUtc"/>, or null when the raw statement
+    /// (<see cref="HighImpactQueriesSql"/>) must answer: the store has no <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the rollup has no
+    /// measured floor or ceiling, or it holds no whole hour of the window. The rollup is read from the later of the window's first whole hour and
+    /// its own oldest bucket, so a rollup younger than the window still answers the hours it holds and raw answers the rest.
+    /// </summary>
+    public static HighImpactRoute? ResolveRoute(RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc)
+    {
+        ArgumentNullException.ThrowIfNull(coverage);
+        const string view = TimescaleSupport.QueryStatsIoHourlyView;
+        if (!rollups.Has(view)
+            || coverage.FloorOf(view) is not DateTime floor
+            || coverage.HourlyEndCeiling(view, cutoffUtc) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var firstWholeHour = CeilingHour(cutoffUtc);
+        var start = CeilingHour(floor) > firstWholeHour ? CeilingHour(floor) : firstWholeHour;
+        var end = FloorHour(ceiling);
+        return end > start
+            ? new HighImpactRoute(coverage.StitchedRelationSql(view, "f", cutoffUtc, RollupCoverage.StitchTier.Hourly), start, end)
+            : null;
+    }
+
+    /// <summary><see cref="ResolveRoute"/> over the store's cached rollup probe.</summary>
+    public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, DateTime cutoffUtc, CancellationToken cancellationToken)
+    {
+        var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dataSource, cancellationToken);
+        return ResolveRoute(rollups, coverage, cutoffUtc);
+    }
+
+    private static DateTime FloorHour(DateTime instant) =>
+        new(instant.Year, instant.Month, instant.Day, instant.Hour, 0, 0, instant.Kind);
+
+    private static DateTime CeilingHour(DateTime instant)
+    {
+        var floor = FloorHour(instant);
+        return floor == instant ? instant : floor.AddHours(1);
+    }
+
+    /// <summary>
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, the same ranks and the same order. $1 server_id,
+    /// $2 cutoff, $3 the scorer's per-measure keep count, $4 the first hour read from the rollup, $5 the rollup's ceiling, $6 where the grant
+    /// pass starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
+    ///
+    /// <para><b>Sums.</b> Three parts that never overlap: rollup buckets in <c>[$4, $5)</c>, raw rows in <c>[$2, $4)</c> (the partial first
+    /// hour, or the hours before a rollup that is younger than the window), and raw rows from <c>$5</c> on (the hours the rollup has not built).
+    /// The raw parts keep the raw statement's row rule. A rollup bucket is kept when it holds a sample that ran (<c>execution_count_max</c>
+    /// above zero), which is the bucket of every row the raw statement keeps.</para>
+    ///
+    /// <para><b>What differs from the raw statement.</b> (1) A kept bucket sums every sample in it that has an interval, so a sample with no
+    /// execution delta that shares its hour, database, hash and sql_handle with a sample that ran adds its own CPU, duration, reads and writes
+    /// (and a negative execution delta, if one is stored). The raw statement leaves that sample out. (2) The window reaches as far back as the
+    /// rollup does, where the raw statement stops at the oldest raw row. (3) The memory rank reads each hash's newest row from the raw rows of
+    /// the window's newest <see cref="GrantSpanHours"/> hours, in one grouped pass. A hash with no row there ranks on memory as 0. For a window of
+    /// <see cref="GrantSpanHours"/> hours or less that is every hash, so the rank is the raw statement's. (4) A kept hash with no row in that
+    /// span reads its grant from the raw rows of its last hour in the window, the same newest row the raw statement picks. When raw no longer
+    /// holds that hour the grant is 0. (5) Among rows equal on collection time, plan creation time and CPU delta, the grant is the largest one,
+    /// where the raw statement takes whichever the sort returns first.</para>
+    /// </summary>
+    public static string HighImpactQueriesSqlFor(HighImpactRoute route)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        return $@"
+WITH recent AS MATERIALIZED
+(
+    -- One pass over the newest raw rows: the sums of the hours past the rollup's ceiling ($5), and each hash's newest row in the grant
+    -- span ($6) as an array that sorts the way the raw statement orders its pick (collection time, plan creation time, CPU delta), with
+    -- the grant last. A missing creation time or CPU delta sorts below every real one, a missing grant reads -1.
+    SELECT query_hash, database_name,
+           COUNT(*) FILTER (WHERE collection_time >= $5) AS trailing_rows,
+           SUM(delta_execution_count) FILTER (WHERE collection_time >= $5) AS executions,
+           SUM(delta_worker_time) FILTER (WHERE collection_time >= $5) AS worker_time,
+           SUM(delta_elapsed_time) FILTER (WHERE collection_time >= $5) AS elapsed_time,
+           SUM(delta_logical_reads) FILTER (WHERE collection_time >= $5) AS logical_reads,
+           SUM(delta_logical_writes) FILTER (WHERE collection_time >= $5) AS logical_writes,
+           date_trunc('hour', MAX(collection_time)) AS seen_hour,
+           MAX(ARRAY[
+               CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
+               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $6) AS newest
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   collection_time >= LEAST($5, $6)
+    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    GROUP BY query_hash, database_name
+),
+parts AS
+(
+    SELECT f.query_hash, f.database_name,
+           f.execution_count_sum AS executions, f.worker_time_sum AS worker_time, f.elapsed_time_sum AS elapsed_time,
+           f.logical_reads_sum AS logical_reads, f.logical_writes_sum AS logical_writes, f.bucket AS seen_hour
+    FROM {route.RelationSql}
+    WHERE f.server_id = $1
+    AND   f.bucket >= $4{RollupCoverage.HourlyCeilingClause(5)}
+    AND   f.query_hash IS NOT NULL AND f.query_hash != ''
+    AND   f.execution_count_max > 0
+
+    UNION ALL
+
+    SELECT query_hash, database_name, delta_execution_count, delta_worker_time, delta_elapsed_time,
+           delta_logical_reads, delta_logical_writes, date_trunc('hour', collection_time)
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <  $4
+    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+
+    UNION ALL
+
+    SELECT query_hash, database_name, executions, worker_time, elapsed_time, logical_reads, logical_writes, seen_hour
+    FROM recent
+    WHERE trailing_rows > 0
+),
+per_database AS
+(
+    -- One group per (hash, database): its CPU subtotal picks the hash's database (#7695).
+    SELECT query_hash, database_name,
+           SUM(executions) AS executions,
+           SUM(worker_time) AS worker_time,
+           SUM(elapsed_time) AS elapsed_time,
+           SUM(logical_reads) AS logical_reads,
+           SUM(logical_writes) AS logical_writes,
+           MAX(seen_hour) AS seen_hour
+    FROM parts
+    GROUP BY query_hash, database_name
+),
+per_hash AS
+(
+    SELECT
+        query_hash,
+        (ARRAY_AGG(database_name ORDER BY worker_time DESC NULLS LAST, LOWER(database_name), database_name)
+            FILTER (WHERE database_name IS NOT NULL))[1] AS database_name,
+        SUM(executions) AS total_executions,
+        SUM(worker_time) AS total_worker_time,
+        SUM(elapsed_time) AS total_elapsed_time,
+        SUM(logical_reads) AS total_reads,
+        SUM(logical_writes) AS total_writes,
+        COUNT(DISTINCT database_name) AS database_count,
+        MAX(seen_hour) AS last_hour
+    FROM per_database
+    GROUP BY query_hash
+    HAVING SUM(executions) > 0
+),
+grants AS
+(
+    SELECT query_hash, MAX(newest) AS newest
+    FROM recent
+    WHERE newest IS NOT NULL
+    GROUP BY query_hash
+),
+ranked AS
+(
+    -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the way the scorer's
+    -- stable sort over this statement's final order does: more CPU first, then query_hash. The memory rank reads the grant span's grant.
+    SELECT h.*, g.newest,
+           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
+           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
+           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
+           ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_writes, 0) DESC, h.total_worker_time DESC, h.query_hash) AS writes_rank,
+           ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(g.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
+           ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
+    FROM per_hash AS h
+    LEFT JOIN grants AS g ON g.query_hash = h.query_hash
+),
+kept AS MATERIALIZED
+(
+    SELECT *
+    FROM ranked
+    WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
+    OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
+)
+SELECT
+    k.query_hash,
+    k.database_name,
+    k.total_executions,
+    k.total_worker_time / 1000.0 AS total_cpu_ms,
+    k.total_elapsed_time / 1000.0 AS total_duration_ms,
+    k.total_reads,
+    k.total_writes,
+    GREATEST(COALESCE(k.newest[4], o.max_grant_kb, 0), 0) / 1024.0 AS peak_memory_mb,
+    k.database_count
+FROM kept AS k
+-- A kept hash with no row in the grant span: its newest row is in its last hour of the window, so the probe reads that hour alone
+-- (one chunk, the batches of one hour), with the raw statement's row rule and order. At most one probe per kept hash.
+LEFT JOIN LATERAL
+(
+    SELECT qs.max_grant_kb
+    FROM collect.query_stats AS qs
+    WHERE qs.server_id = $1
+    AND   qs.query_hash = k.query_hash
+    AND   k.newest IS NULL
+    AND   qs.collection_time >= GREATEST(k.last_hour, $2)
+    AND   qs.collection_time <  k.last_hour + INTERVAL '1 hour'
+    AND   qs.delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_worker_time DESC NULLS LAST
+    LIMIT 1
+) AS o ON true
+ORDER BY k.total_worker_time DESC, k.query_hash";
+    }
+
     /// <summary>
     /// The sample text and stored plan for the kept query hashes, each from the hash's busiest row in the window (the
     /// same row choice the aggregate's per-hash lookups made before #6803). $1 server_id, $2 cutoff, $3 the kept
@@ -177,10 +396,30 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
 
     /// <summary>Reads the window's scorable query_hash aggregates for one server and returns the scored high-impact set.</summary>
     public static async Task<List<HighImpactQuery>> ReadAsync(
+        NpgsqlDataSource dataSource, int serverId, int hoursBack, int commandTimeoutSeconds, CancellationToken cancellationToken, int topN = 10) =>
+        (await ReadRoutedAsync(dataSource, serverId, hoursBack, commandTimeoutSeconds, cancellationToken, topN)).Rows;
+
+    /// <summary>
+    /// <see cref="ReadAsync"/> with the route that answered (#10095): the hourly rollup for the whole hours it has built when the store has one
+    /// with a measured floor and ceiling (<see cref="ResolveRouteAsync"/>), raw otherwise. A null route is the raw statement. The caller's
+    /// window notice needs it: a window the rollup answers reaches further back than raw does.
+    /// </summary>
+    public static async Task<(List<HighImpactQuery> Rows, HighImpactRoute? Route)> ReadRoutedAsync(
         NpgsqlDataSource dataSource, int serverId, int hoursBack, int commandTimeoutSeconds, CancellationToken cancellationToken, int topN = 10)
     {
-        var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
-        var rows = await ReadCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, cancellationToken);
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddHours(-hoursBack);
+        var route = await ResolveRouteAsync(dataSource, cutoff, cancellationToken);
+        return (await ReadWithRouteAsync(dataSource, serverId, cutoff, now, route, commandTimeoutSeconds, cancellationToken, topN), route);
+    }
+
+    /// <summary>The scored high-impact set for the window that starts at <paramref name="cutoffUtc"/>, over <paramref name="route"/> (null reads raw).</summary>
+    public static async Task<List<HighImpactQuery>> ReadWithRouteAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, HighImpactRoute? route, int commandTimeoutSeconds,
+        CancellationToken cancellationToken, int topN = 10)
+    {
+        var cutoff = cutoffUtc;
+        var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, cancellationToken, route, nowUtc);
 
         var kept = HighImpactScorer.Score(rows, topN);
         if (kept.Count == 0)
@@ -218,14 +457,31 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
     /// hash in the window: a hash outside every measure's top <paramref name="topN"/> is never kept, and the shares and
     /// percent ranks are computed over the kept set alone.
     /// </summary>
-    public static async Task<List<HighImpactQuery>> ReadCandidatesAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    public static Task<List<HighImpactQuery>> ReadCandidatesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        ReadRoutedCandidatesAsync(dataSource, serverId, cutoffUtc, topN, commandTimeoutSeconds, cancellationToken, route: null, nowUtc: DateTime.UtcNow);
+
+    /// <summary>
+    /// <see cref="ReadCandidatesAsync"/> over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is
+    /// given, the raw statement when it is null. <paramref name="nowUtc"/> places the grant span of the hourly statement: its newest
+    /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff.
+    /// </summary>
+    public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        HighImpactRoute? route, DateTime nowUtc)
     {
-        await using var command = dataSource.CreateCommand(HighImpactQueriesSql);
+        await using var command = dataSource.CreateCommand(route is null ? HighImpactQueriesSql : HighImpactQueriesSqlFor(route));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = topN });
+        if (route is not null)
+        {
+            var grantStart = nowUtc.AddHours(-GrantSpanHours);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(grantStart > cutoffUtc ? grantStart : cutoffUtc, DateTimeKind.Unspecified) });
+        }
 
         var rows = new List<HighImpactQuery>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
