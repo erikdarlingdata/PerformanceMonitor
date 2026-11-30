@@ -351,7 +351,8 @@ LIMIT $3";
                 Assert.Equal(e.TotalDurationMs, a.TotalDurationMs);
                 Assert.Equal(e.TotalReads, a.TotalReads);
                 Assert.Equal(e.TotalWrites, a.TotalWrites);
-                Assert.Equal(e.PeakMemoryMb, a.PeakMemoryMb);
+                /* The frozen statement reads a picked row with no grant as 0. The reader reads it as null (#10095): 0xRSNOTEXT's rows carry none. Every other hash carries a grant. */
+                Assert.Equal(e.QueryHash == "0xRSNOTEXT" ? null : e.PeakMemoryMb, a.PeakMemoryMb);
                 Assert.Equal(e.ImpactScore, a.ImpactScore);
                 Assert.Equal(e.SampleQueryText, a.SampleQueryText);
                 Assert.Equal(e.FullQueryText, a.FullQueryText);
