@@ -505,13 +505,23 @@ public static class PayloadDimensions
     /// delete by position skips it. When that stamp's dimension row was deleted all the same (the refresh skipped a row this
     /// batch held), <c>moved</c> deletes it by key, so no fresh stamp outlives its row and holds back the next insert of that
     /// content (<see cref="UpsertSql"/>'s pre-filter reads the stamp). <c>moved</c> runs no key lookup when <c>unstamped</c>
-    /// deleted every stamp, which is every batch that met no such refresh. The dimension row is locked before its stamp, the
-    /// order of <see cref="UpsertSql"/>.</para>
+    /// deleted as many stamps as <c>gone</c> deleted rows, which is every batch that met no such refresh. The dimension row is
+    /// locked before its stamp, the order of <see cref="UpsertSql"/>.</para>
+    ///
+    /// <para><b>No join between the deletes' outputs.</b> The planner estimates a few rows for every <c>DELETE</c> of a
+    /// position list, whatever the list holds, so a join of two of them plans as a nested loop that reads one output once per
+    /// row of the other: a batch of 25,000 rows compares the two 625 million times. So no step joins two deletes' outputs.
+    /// <c>moved</c> compares counts and groups the two outputs' digests (a digest <c>gone</c> returned and <c>unstamped</c> did
+    /// not is the only one that appears once, because <c>unstamped</c> deletes only stamps of digests <c>gone</c> returned and
+    /// a digest appears at most once in each), and the result reads <c>lone</c> on its own. The one join that takes a
+    /// delete's output, <c>gone</c>'s to <c>due</c>, has on its other side <c>due</c>, estimated from the stamp index.</para>
     ///
     /// <para><b>Stamps with no dimension row.</b> A delete of a dimension row that is not this statement's leaves the stamp
     /// (an operator's, an older build's after a rollback). <c>orphan</c> is the stamps of <c>stale</c> with no dimension row at
-    /// all, <c>more</c> takes one it reads past as it takes a due row, and <c>unstamped</c> deletes them with the rest. Such a
-    /// stamp takes a place under the cap and is returned like the stamp of a deleted row. So a run of them at the bottom of the
+    /// all, and <c>more</c> takes one it reads past as it takes a due row. <c>lone</c> deletes them by position, re-checking
+    /// each one's <c>last_seen</c> against the cutoff. They have no dimension row, so none is a digest <c>gone</c> returns, and
+    /// the stamps <c>lone</c> deletes are never the ones <c>unstamped</c> deletes. Such a stamp takes a place under the cap and
+    /// is returned like the stamp of a deleted row. So a run of them at the bottom of the
     /// stamp index costs a batch no more than its cap, the cursor moves past them, and the drain goes on to the due rows behind
     /// them. A batch that read past them without counting them would look every one of them up again on each pass, and a long
     /// run would outlast the statement timeout. The caller's row count of a pass includes them. Only a stamp of
@@ -580,27 +590,30 @@ public static class PayloadDimensions
             $"    RETURNING d.{DigestColumn}),\n" +
             $"unstamped AS (\n" +
             $"    DELETE FROM {seen} s\n" +
+            $"    WHERE s.ctid = ANY (ARRAY(SELECT due.seen_ctid FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}))\n" +
+            $"    AND   s.{LastSeenColumn} < $1\n" +
+            $"    RETURNING s.{DigestColumn}),\n" +
+            $"lone AS (\n" +
+            $"    DELETE FROM {seen} s\n" +
             $"    WHERE s.ctid = ANY (ARRAY(\n" +
-            $"        SELECT due.seen_ctid FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}\n" +
-            $"        UNION ALL\n" +
             $"        SELECT o.seen_ctid FROM orphan o\n" +
             $"        UNION ALL\n" +
             $"        SELECT m.seen_ctid FROM more m WHERE m.row_ctid IS NULL))\n" +
             $"    AND   s.{LastSeenColumn} < $1\n" +
-            $"    RETURNING s.{DigestColumn}, s.{LastSeenColumn}),\n" +
+            $"    RETURNING s.{LastSeenColumn}),\n" +
             $"moved AS (\n" +
             $"    DELETE FROM {seen} s\n" +
-            $"    WHERE EXISTS (\n" +
-            $"        SELECT 1 FROM gone g\n" +
-            $"        WHERE NOT EXISTS (SELECT 1 FROM unstamped u WHERE u.{DigestColumn} = g.{DigestColumn}))\n" +
+            $"    WHERE (SELECT count(*) FROM unstamped) < (SELECT count(*) FROM gone)\n" +
             $"    AND   s.{DigestColumn} = ANY (ARRAY(\n" +
-            $"        SELECT g.{DigestColumn} FROM gone g\n" +
-            $"        WHERE NOT EXISTS (SELECT 1 FROM unstamped u WHERE u.{DigestColumn} = g.{DigestColumn})))\n" +
+            $"        SELECT x.{DigestColumn} FROM (\n" +
+            $"            SELECT g.{DigestColumn} FROM gone g\n" +
+            $"            UNION ALL\n" +
+            $"            SELECT u.{DigestColumn} FROM unstamped u) AS x\n" +
+            $"        GROUP BY x.{DigestColumn} HAVING count(*) = 1))\n" +
             $"    RETURNING 1)\n" +
             $"SELECT due.{LastSeenColumn} FROM gone JOIN due ON due.{DigestColumn} = gone.{DigestColumn}\n" +
             $"UNION ALL\n" +
-            $"SELECT u.{LastSeenColumn} FROM unstamped u\n" +
-            $"WHERE NOT EXISTS (SELECT 1 FROM gone g WHERE g.{DigestColumn} = u.{DigestColumn})";
+            $"SELECT l.{LastSeenColumn} FROM lone l";
     }
 
     /// <summary>

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -37,6 +38,12 @@ namespace Darling.Tests;
 /// the batch deletes, so the test counts the scans of planning one batch alone (EXPLAIN, never run) and allows the drain
 /// that many a batch. The other tests are the stamps the cascade never met: a stamp with no
 /// dimension row, and a stamp refreshed alone while the batch holds its row.</para>
+///
+/// <para>The plan (#10025): the planner estimates one row for the output of every <c>DELETE</c> of a position list, so a batch
+/// that joins two such outputs plans a nested loop that reads one of them once per row of the other, and at a few due rows
+/// among many it does. The plan test seeds a store where about one row in twenty is due, runs <c>EXPLAIN (ANALYZE, FORMAT
+/// JSON)</c> of the shipped batch in a transaction it rolls back, and reads from the plan's nodes (counts, never a
+/// time) that no CTE scan ran more than once.</para>
 /// </summary>
 /* #1776 own-store: every fact mints its own scratch databases through ScratchPostgres and touches nothing on the shared one. */
 public sealed class PayloadDimensionGcWindowLiveTests
@@ -323,6 +330,115 @@ public sealed class PayloadDimensionGcWindowLiveTests
         Assert.Equal(new[] { first, second }, Assert.Single(batches));
         Assert.Empty(await DigestsAsync(writer, dimTable, ct));
         Assert.Empty(await StampDigestsAsync(writer, dimTable, ct));
+    }
+
+    /// <summary>
+    /// #10025: at a few due rows among many (one in twenty here, every statistic exact after the ANALYZE), the planner
+    /// estimates one row for the output of each <c>DELETE</c> of a position list. A batch that joins two of those outputs
+    /// plans a nested loop with a CTE scan on its inner side, which runs once per row of the outer side: at 25,000 rows a
+    /// batch that is hundreds of millions of comparisons. The shipped batch (both forms) runs under
+    /// <c>EXPLAIN (ANALYZE, FORMAT JSON)</c> in a transaction that is rolled back, and the plan must hold no CTE scan with
+    /// more than one loop. The check reads loop counts from the plan, never a time, and the statement must delete every due
+    /// row, so the plan is the one of a batch that did the work.
+    /// </summary>
+    [Theory]
+    [InlineData(PayloadDimensions.QueryTextDimTable)]
+    [InlineData(PayloadDimensions.QueryPlanDimTable)]
+    public async Task TheBatchPlan_RunsNoCteScanMoreThanOnce_WhenAFewRowsAmongManyAreDue(string dimTable)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(store, ct);
+
+        /* 24,000 rows, 1,200 of them due: every row is read by ANALYZE, so the estimates do not depend on a sample. The rows are
+           written in stamp order, the due ones first, so their stamps and their heap positions run together. */
+        const int Rows = 24000;
+        const int Due = 1200;
+        const int PlanCap = 1500;
+        var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Unspecified);
+        var cutoff = now.AddDays(-3);
+        await using (var seed = new NpgsqlCommand(
+            $"INSERT INTO collect.{dimTable} (digest, {PayloadDimensions.PayloadColumnOf(dimTable)}, last_seen)\n" +
+            "SELECT sha256(convert_to(p.payload, 'UTF8')), p.payload,\n" +
+            $"       CASE WHEN p.i <= {Due.ToString(CultureInfo.InvariantCulture)} THEN $1 + p.i * interval '1 second' ELSE $2 END\n" +
+            $"FROM (SELECT g AS i, 'gc-plan-shape-' || g AS payload FROM generate_series(1, {Rows.ToString(CultureInfo.InvariantCulture)}) AS g ORDER BY g) AS p",
+            connection))
+        {
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff.AddDays(-1) });
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now.AddHours(-1) });
+            Assert.Equal(Rows, await seed.ExecuteNonQueryAsync(ct));
+        }
+
+        await ExecuteAsync(connection, $"ANALYZE collect.{dimTable}", ct);
+        await ExecuteAsync(connection, $"ANALYZE {PayloadDimensionSeen.TableName(dimTable)}", ct);
+        Assert.Equal(Rows, (await StampDigestsAsync(connection, dimTable, ct)).Length);
+
+        foreach (var hasCursor in new[] { false, true })
+        {
+            string planJson;
+            await using (var transaction = await connection.BeginTransactionAsync(ct))
+            {
+                await using (var explain = new NpgsqlCommand(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) " + PayloadDimensions.CursoredDeleteSql(dimTable, PlanCap, hasCursor), connection, transaction) { CommandTimeout = 180 })
+                {
+                    explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff });
+                    if (hasCursor)
+                    {
+                        explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff.AddDays(-30) });
+                    }
+
+                    await using var reader = await explain.ExecuteReaderAsync(ct);
+                    Assert.True(await reader.ReadAsync(ct));
+                    planJson = reader.GetFieldValue<string>(0);
+                }
+
+                await transaction.RollbackAsync(ct);
+            }
+
+            var cteScans = new List<(string Name, long Loops)>();
+            long deletedRows = 0;
+            using (var plan = JsonDocument.Parse(planJson))
+            {
+                WalkPlan(plan.RootElement[0].GetProperty("Plan"), dimTable, cteScans, ref deletedRows);
+            }
+
+            var form = hasCursor ? "with" : "without";
+            Assert.True(cteScans.Count > 0, $"the batch's plan {form} a cursor holds no CTE scan, so its shape is not the one this test reads: {planJson}");
+            Assert.Equal(Due, deletedRows);
+            var repeated = cteScans.Where(c => c.Loops > 1).Select(c => $"CTE scan of {c.Name} ran {c.Loops.ToString("N0", CultureInfo.InvariantCulture)} times").ToList();
+            Assert.False(
+                repeated.Count > 0,
+                $"the batch {form} a cursor over {Rows.ToString("N0", CultureInfo.InvariantCulture)} rows with {Due.ToString("N0", CultureInfo.InvariantCulture)} due: {string.Join("; ", repeated)}");
+        }
+    }
+
+    /// <summary>
+    /// Reads every node of an <c>EXPLAIN (ANALYZE, FORMAT JSON)</c> plan: each CTE scan's CTE name and loop count, and the
+    /// rows the delete node of <paramref name="dimTable"/> returned. Both counts are read as numbers with a fraction, which
+    /// is how PostgreSQL 18 writes the rows of a node.
+    /// </summary>
+    private static void WalkPlan(JsonElement node, string dimTable, List<(string Name, long Loops)> cteScans, ref long deletedRows)
+    {
+        var nodeType = node.GetProperty("Node Type").GetString();
+        if (nodeType == "CTE Scan")
+        {
+            cteScans.Add((node.GetProperty("CTE Name").GetString()!, (long)Math.Round(node.GetProperty("Actual Loops").GetDouble())));
+        }
+        else if (nodeType == "ModifyTable"
+            && node.TryGetProperty("Operation", out var operation) && operation.GetString() == "Delete"
+            && node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == dimTable)
+        {
+            deletedRows += (long)Math.Round(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble());
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                WalkPlan(child, dimTable, cteScans, ref deletedRows);
+            }
+        }
     }
 
     /// <summary>
