@@ -143,6 +143,23 @@ public sealed partial class ViewerDataService
     private const int MaxLatestQuerySnapshotRows = 1000;
 
     /// <summary>
+    /// The rows of the Active-Queries grid population: the window at $1, $2 and $3, the database filter at $4, the include-monitor switch at $5, and the
+    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The matched count and the page both take their
+    /// rows through this one text, so the total always counts the rows the page is cut from. A head blocker is a membership test on the narrow
+    /// <c>heads</c> keys, not a join: the planner has no join to order, so it cannot hash or sort the window's wide rows to join them, whatever the table's
+    /// statistics say, and the only node that holds wide rows is the bounded top-N sort of the page.
+    /// </summary>
+    private const string QuerySnapshotPopulation = $"""
+        FROM query_snapshots
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   ($4::text[] IS NULL OR database_name = ANY($4))
+        AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        AND   (query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id) IN (SELECT head_time, head_session FROM heads))
+        """;
+
+    /// <summary>
     /// The Active-Queries grid read — Lite's <c>GetLatestQuerySnapshotsAsync</c> (v_query_snapshots,
     /// ORDER BY collection_time DESC, cpu_time_ms DESC, WAITFOR shells dropped) against the base
     /// <c>query_snapshots</c> table, capped to the newest <see cref="MaxLatestQuerySnapshotRows"/> (#4239) —
@@ -152,13 +169,15 @@ public sealed partial class ViewerDataService
     /// A <c>WAITFOR</c> row stays when another row of the SAME capture names it as its blocker: the classic head
     /// blocker is a session sitting in <c>WAITFOR</c> with an open transaction, and the grid keeps it so the row a
     /// victim's blocking session id points at is on the grid. Same capture, not same window, because session ids are reused.
+    ///
+    /// <para>The pre-cap count is its own aggregate over the same population (<c>matched_count</c>, built from <see cref="QuerySnapshotPopulation"/> as the page is), and the rows are a plain top-N
+    /// <c>ORDER BY ... LIMIT</c>, so no node holds the window's wide rows: the aggregate keeps one counter, and the top-N sort keeps at most the
+    /// newest <see cref="MaxLatestQuerySnapshotRows"/> rows. A window aggregate over the grid's columns would hold every matched row, query text
+    /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The count rides on each row as a scalar
+    /// subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
-        SELECT
-        {QuerySnapshotColumns},
-            COUNT(*) OVER () AS total_count
-        FROM query_snapshots
-        LEFT JOIN (
+        WITH heads AS (
             SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session
             FROM query_snapshots
             WHERE server_id = $1
@@ -166,15 +185,15 @@ public sealed partial class ViewerDataService
             AND   collection_time <= $3
             AND   blocking_session_id > 0
             AND   blocking_session_id <> session_id
-        ) AS h
-          ON  h.head_time = query_snapshots.collection_time
-          AND h.head_session = query_snapshots.session_id
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+        ),
+        matched_count AS (
+            SELECT COUNT(*) AS total_count
+            {QuerySnapshotPopulation}
+        )
+        SELECT
+        {QuerySnapshotColumns},
+            (SELECT total_count FROM matched_count) AS total_count
+        {QuerySnapshotPopulation}
         ORDER BY collection_time DESC, cpu_time_ms DESC, session_id, request_id
         LIMIT {MaxLatestQuerySnapshotRows}
         """;

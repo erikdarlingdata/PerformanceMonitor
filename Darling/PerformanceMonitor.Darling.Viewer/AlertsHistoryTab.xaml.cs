@@ -265,7 +265,7 @@ public partial class AlertsHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadAlertsAsync), gen)) return;
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Alert History", timer, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Alert History", timer, ex, hasRange: true));
         }
         finally
         {

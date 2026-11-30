@@ -510,7 +510,8 @@ LIMIT 1";
     /// count as <c>total_snapshots</c> beside the page — a total of a different population from the rows, and a
     /// page that could be empty while the window held matches. Here the filters are predicates, the population
     /// count is <c>COUNT(*) OVER ()</c> on the filtered rows above the cap (Darling's #3613 idiom), and the cap
-    /// is the caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred.</para>
+    /// is the caller's, fetched at <c>limit + 1</c> so truncation is observed rather than inferred. Rows tied on capture time and CPU come
+    /// back in <c>session_id, request_id</c> order, as Darling's twin orders them, so the cap cuts the same rows on every read.</para>
     ///
     /// <para><b>Head blockers are never stripped.</b> The WAITFOR trim exists to drop idle monitoring shells,
     /// but the classic head blocker IS a session sitting in <c>WAITFOR</c> with an open transaction, and it was
@@ -649,7 +650,7 @@ SELECT
     COUNT(*) OVER () AS population_count,
     p.request_id
 FROM population p
-ORDER BY p.collection_time DESC, p.cpu_time_ms DESC
+ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
 LIMIT $4";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         if (tags is not null)
