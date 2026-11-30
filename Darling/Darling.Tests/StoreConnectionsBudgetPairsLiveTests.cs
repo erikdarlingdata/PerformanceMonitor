@@ -10,8 +10,10 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -106,6 +108,34 @@ public sealed class StoreConnectionsBudgetPairsLiveTests
             Assert.True(both.Bytes <= 8_000);
             Assert.InRange(both.Minutes.Length, 1, 29);
             Assert.Equal((30, both.Minutes.Length, 30 - both.Minutes.Length), both.NoteCounts());
+        });
+    }
+
+    [Fact]
+    public async Task TheWebReadMirror_RunThroughItsRegistration_ReturnsEveryMinute_WithNoBudgetCut_AgainstDevPostgres()
+    {
+        await WithSeededStoreAsync(async (source, newest, ct) =>
+        {
+            /* The delegate the web /api/read dispatch calls, with the query string the page sends. */
+            var context = new DefaultHttpContext { RequestAborted = ct };
+            context.Request.QueryString = QueryString.Create("as_of", Seed.AsOf(newest));
+            var web = Seed.Parse(await DarlingWebEndpoints.BuildReadDispatch()["get_store_connections"](context, source, null!));
+
+            Assert.Equal("ok", web.Root.GetProperty("status").GetString());
+            Assert.False(web.Flag("budget_truncated"));
+            Assert.False(web.Flag("truncated"));
+            Assert.Null(web.Note);
+            Assert.Equal(Seed.Minutes, web.Minutes.Length);
+            Assert.Equal(Seed.Minutes, web.Root.GetProperty("minutes_returned").GetInt32());
+            for (var i = 0; i < web.Minutes.Length; i++)
+            {
+                Assert.Equal(newest.AddMinutes(-i), web.SampleTime(i));
+            }
+
+            /* The seeded window is over the MCP budget, so the page the mirror served is one the MCP tool would have cut. */
+            Assert.True(web.Bytes > Default, $"The mirror's page is {web.Bytes:#,0} bytes, not over the budget.");
+            var mcp = await ReadAsync(source, Seed.AsOf(newest), ct);
+            Assert.True(mcp.Flag("budget_truncated"));
         });
     }
 
