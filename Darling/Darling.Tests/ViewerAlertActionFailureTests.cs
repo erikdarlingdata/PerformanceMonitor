@@ -101,7 +101,7 @@ public sealed class ViewerAlertActionFailureTests
     }
 
     [Fact]
-    public void AReadOnlySeat_KeepsItsOwnWords_BecauseTheyNameTheFix()
+    public void AReadOnlyViewer_KeepsItsOwnWords_BecauseTheyNameTheFix()
     {
         var failure = new ViewerReadOnlyException(new InvalidOperationException("permission denied for table mute_rules"));
 

@@ -71,7 +71,7 @@ internal static class ViewerRefreshFailure
     /// <summary>
     /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported the way a failed refresh is: one warning line
     /// in the Viewer log with the exception chain, and the plain-words text the status bar shows in its place, never the driver's own
-    /// message. A read-only seat's <see cref="ViewerReadOnlyException"/> already carries fixed words that say how to get a write login,
+    /// message. A read-only viewer's <see cref="ViewerReadOnlyException"/> already carries fixed words that say how to get a write login,
     /// so its text is kept.
     /// </summary>
     /// <param name="source">The log source of the line.</param>
