@@ -42,6 +42,12 @@ public sealed class CompareOverlapTests : IDisposable
     /// <summary>How long a wait may take before the test fails instead of hanging. No test passes or fails by how fast a step is.</summary>
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(120);
 
+    /// <summary>
+    /// The plan fetch allowance a compare in these tests gets. The product's 3 s wall clock would make the number of fetches depend on how
+    /// fast the machine runs the steps between a compare's first and its last fetch, and a test that counts fetches must not (#10077).
+    /// </summary>
+    private static InteractivePlanFetchAllowance Allowance() => new(total: HangGuard);
+
     /// <summary>The end of the comparison window: the start of the last whole hour before one read of the clock, so every window is anchored and nothing is stored after it.</summary>
     private static readonly DateTime Anchor = HourAgo(DateTime.UtcNow.Ticks);
 
@@ -341,7 +347,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var plans = new GatedPlans { Hold = number => number == 1 ? release.Task : Task.CompletedTask };
         var together = new DuckDbFactCollector(_duckDb, null, plans, new PlanInputOutcomeCache()) { CostKeep = new PlanRegressionCostKeep() };
-        var allowance = new InteractivePlanFetchAllowance();
+        var allowance = Allowance();
         var facts = new List<Fact>();
         var pass = Task.Run(() => together.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts), token);
         try
@@ -365,7 +371,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             CostKeep = new PlanRegressionCostKeep(),
             FetchesPlanPairsInTurnForTests = true,
         };
-        var allowanceInTurn = new InteractivePlanFetchAllowance();
+        var allowanceInTurn = Allowance();
         var factsInTurn = new List<Fact>();
         await inTurn.CollectPlanRegressionFactsAsync(ComparisonWindow(allowanceInTurn), factsInTurn);
 
@@ -391,7 +397,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
                 CostKeep = new PlanRegressionCostKeep(),
                 FetchesPlanPairsInTurnForTests = inTurn,
             };
-            var allowance = new InteractivePlanFetchAllowance();
+            var allowance = Allowance();
             var facts = new List<Fact>();
             await collector.CollectPlanRegressionFactsAsync(ComparisonWindow(allowance), facts);
             return (allowance.Fetches, allowance.Left, plans.Starts, facts.Single(f => f.Key == "PLAN_REGRESSION").Metadata["inputs_unverified_count"]);
@@ -441,7 +447,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            call's three left. A second window that did not wait would take it for the pair the first window is already judging. */
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var plans = new GatedPlans { Hold = _ => release.Task };
-        var service = new AnalysisService(_duckDb, plans);
+        var service = new AnalysisService(_duckDb, plans) { InteractivePlanFetchTime = HangGuard };
         var secondWaits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         service.CollectorForTests.SecondWindowWaitsForFirstPlanCheckForTests = () => secondWaits.TrySetResult();
 
@@ -470,7 +476,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         /* The second window answered the first pair from what the first window judged: the same facts as the steps in turn. */
         ForgetEarlierReads();
         var plansInTurn = new GatedPlans();
-        var serviceInTurn = new AnalysisService(_duckDb, plansInTurn) { OverlapsCompareSteps = false };
+        var serviceInTurn = new AnalysisService(_duckDb, plansInTurn) { OverlapsCompareSteps = false, InteractivePlanFetchTime = HangGuard };
         serviceInTurn.CollectorForTests.FetchesPlanPairsInTurnForTests = true;
         var inTurn = await CompareAsync(serviceInTurn);
         Assert.Equal(plansInTurn.Started.ToArray(), fetched);
@@ -496,7 +502,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
             AnalysisService NewService()
             {
                 ForgetEarlierReads();
-                var service = new AnalysisService(_duckDb, plans) { OverlapsCompareSteps = overlap };
+                var service = new AnalysisService(_duckDb, plans) { OverlapsCompareSteps = overlap, InteractivePlanFetchTime = HangGuard };
                 service.CollectorForTests.FetchesPlanPairsInTurnForTests = !overlap;
                 return service;
             }

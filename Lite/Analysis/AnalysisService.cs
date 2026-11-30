@@ -192,6 +192,12 @@ public class AnalysisService
     /// </summary>
     internal bool OverlapsCompareSteps { get; init; } = true;
 
+    /// <summary>
+    /// A test seam: the wall clock of the one plan fetch allowance an interactive <see cref="ComparePeriodsAsync"/> makes. The default is
+    /// the production clock, 3 s, which a slow or busy machine can spend before a compare's second fetch starts (#10077).
+    /// </summary>
+    internal TimeSpan InteractivePlanFetchTime { get; init; } = InteractivePlanFetchAllowance.DefaultTotalTime;
+
     /// <summary>A test seam: the collector, for the hooks a test holds a step on (#9994).</summary>
     internal DuckDbFactCollector CollectorForTests => _collector;
 
@@ -804,7 +810,7 @@ public class AnalysisService
         CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false)
     {
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
-        var allowance = interactive ? new InteractivePlanFetchAllowance() : null;
+        var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         using var lockWaits = ReadLockWaitTally.Begin();
         var baselineContext = new AnalysisContext
