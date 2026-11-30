@@ -609,6 +609,18 @@ public partial class AlertsHistoryTab : UserControl
         ShowDetail(item);
     }
 
+    /* #10092: Enter on a row opens its details, as a double-click does. Handled, so the grid does not also move down a row. */
+    private void AlertsDataGrid_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (DataGridRowHit.RowToOpenOnEnter(e.Key, e.OriginalSource) is not { } row || row.DataContext is not ViewerAlertRow item)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ShowDetail(item);
+    }
+
     private void ViewAlertDetails_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem menuItem)
@@ -624,8 +636,17 @@ public partial class AlertsHistoryTab : UserControl
         ShowDetail(item);
     }
 
+    /// <summary>Test seam (#10092): when set, a row's details open through it instead of a modal window, which a test cannot show.</summary>
+    internal Action<ViewerAlertRow>? DetailOpener { get; set; }
+
     private async void ShowDetail(ViewerAlertRow item)
     {
+        if (DetailOpener is { } opener)
+        {
+            opener(item);
+            return;
+        }
+
         /* #7084 part 4: an engine alert's detail lists the findings that attached to it instead of paging, read when it
            opens. A failed read leaves the list off: the rest of the detail is the row's own and is complete without it. */
         IReadOnlyList<string>? attached = null;
