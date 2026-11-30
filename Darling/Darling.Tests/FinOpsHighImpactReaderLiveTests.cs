@@ -173,7 +173,7 @@ public sealed class FinOpsHighImpactReaderLiveTests
 
     private static void AssertRow(
         (string Hash, string Db, long Exec, decimal Cpu, decimal Dur, long Reads, long Writes, decimal Mem, decimal[] Shares, int Score) e,
-        string hash, string db, long exec, decimal cpu, decimal dur, long reads, long writes, decimal mem,
+        string hash, string db, long exec, decimal cpu, decimal dur, long reads, long writes, decimal? mem,
         decimal[] shares, int score, string sample, string full)
     {
         Assert.Equal(e.Hash, hash);
