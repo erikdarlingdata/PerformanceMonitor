@@ -69,6 +69,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
   - Answer a review's UNCOVERED line with a behaviour test, or one PR body sentence saying why none is needed. Name in the body any line your change leaves untested (a host loop, a write-back).
 - **Waits (#10075).** Wait on a condition with `TestWait.UntilAsync(condition, what, timeout, ct)`, never a fixed `Task.Delay` or `Thread.Sleep` before a check. Its timeout names what never came true, so `what` says what the test was waiting for.
 - **Loosening a bound (#10075).** Before you loosen a test's bound, timeout or retry count, run that test alone 5 times on a fresh database and put the measured cause in the PR body. A bound raised with no named cause can hide a regression.
+- **Settings that combine.** When a fix's behavior depends on several independent settings (for example store type, raw table or hypertable, default or custom retention, engine version), name those settings in the PR body and cover every pair of their values with a test. With 2 or 3 settings, write out the combinations by hand. No tool is needed.
 - **Live classes:**
   - Clean up through `LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, ...)`, with `bodySucceeded` set as the body's last statement.
   - A class that uses `ScratchPostgres` carries the `#1776 own-store` comment.
