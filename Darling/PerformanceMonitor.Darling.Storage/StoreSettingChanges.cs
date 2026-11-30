@@ -67,6 +67,13 @@ public sealed record StoreSettingChange(
 /// source file or line alone, or of the unit, refreshes the state and writes no row. A setting that was not in the state (an extension that
 /// loaded and added its own) joins it with no row, and one that left <c>pg_settings</c> leaves it.</para>
 ///
+/// <para><b>Source flips are not changes.</b> <c>pg_settings.source</c> is the source in the backend that answers, and the service reads on a pooled
+/// connection, so a setting a session level <c>SET</c> touched reads <c>session</c> on one backend and <c>override</c> on another with the value
+/// unchanged. No view gives the source independent of the backend. A move of the source between two of <see cref="ConnectionVaryingSourcesSql"/>
+/// with the value and <c>pending_restart</c> unchanged writes no row and leaves the state as it is, so a quiet minute still writes nothing. A move to
+/// or from any other source (default, configuration file, command line and the rest) is a change, as is any move of the value or of <c>pending_restart</c>.
+/// The read hides stored rows of that flip kind as well, so no migration rewrites history.</para>
+///
 /// <para><b>Baseline.</b> The first capture on a store, and the first after the rung, finds the state empty: it stores every setting and writes no
 /// change row. <see cref="StoreSettingCapture.IsBaseline"/> says so.</para>
 ///
@@ -130,6 +137,25 @@ CREATE TABLE IF NOT EXISTS collect.store_setting_changes
 CREATE INDEX IF NOT EXISTS ix_store_setting_changes_seen
     ON collect.store_setting_changes (seen_at DESC, change_id DESC);";
 
+    /// <summary>
+    /// The <c>pg_settings.source</c> values that belong to the answering backend and not to the server: a <c>SET</c> in the session, or a value the
+    /// server forced for it. The service reads on a pooled connection, so the same value comes back as <c>session</c> from one backend and
+    /// <c>override</c> from another. A move between two of them says nothing about the server, so it is not a change.
+    /// </summary>
+    public const string ConnectionVaryingSourcesSql = "('session', 'override')";
+
+    /// <summary>
+    /// SQL that is true for a source move between two <see cref="ConnectionVaryingSourcesSql"/>, here from the state's source (<c>s</c>) to the
+    /// reading's (<c>c</c>), for the change row. NULL-safe: a NULL source is not a connection-varying one, so a move from or to NULL is a change.
+    /// </summary>
+    private const string StateFlipSql = "coalesce(s.source IN " + ConnectionVaryingSourcesSql + " AND c.source IN " + ConnectionVaryingSourcesSql + ", false)";
+
+    /// <summary>The same test for the refresh of the state, whose old row is <c>o</c>.</summary>
+    private const string RefreshFlipSql = "coalesce(o.source IN " + ConnectionVaryingSourcesSql + " AND c.source IN " + ConnectionVaryingSourcesSql + ", false)";
+
+    /// <summary>The same test over a stored change row, for the read.</summary>
+    private const string StoredFlipSql = "coalesce(old_source IN " + ConnectionVaryingSourcesSql + " AND new_source IN " + ConnectionVaryingSourcesSql + ", false)";
+
     /// <summary>The server's own settings, one row each. A role that cannot read a value gets NULL for it.</summary>
     public const string ReadSettingsSql = @"
 SELECT name, setting, unit, source, sourcefile, sourceline, pending_restart
@@ -156,7 +182,8 @@ changed AS
            s.pending_restart, c.pending_restart
     FROM cur AS c
     JOIN collect.store_setting_state AS s ON s.setting_name = c.name
-    WHERE (s.setting, s.source, s.pending_restart) IS DISTINCT FROM (c.setting, c.source, c.pending_restart)
+    WHERE (s.setting, s.pending_restart) IS DISTINCT FROM (c.setting, c.pending_restart)
+       OR (s.source IS DISTINCT FROM c.source AND NOT " + StateFlipSql + @")
     RETURNING 1
 ),
 stored AS
@@ -167,8 +194,9 @@ stored AS
     FROM cur AS c
     LEFT JOIN collect.store_setting_state AS o ON o.setting_name = c.name
     WHERE o.setting_name IS NULL
-       OR (o.setting, o.unit, o.source, o.sourcefile, o.sourceline, o.pending_restart)
-          IS DISTINCT FROM (c.setting, c.unit, c.source, c.sourcefile, c.sourceline, c.pending_restart)
+       OR (o.setting, o.unit, o.sourcefile, o.sourceline, o.pending_restart)
+          IS DISTINCT FROM (c.setting, c.unit, c.sourcefile, c.sourceline, c.pending_restart)
+       OR (o.source IS DISTINCT FROM c.source AND NOT " + RefreshFlipSql + @")
     ON CONFLICT (setting_name) DO UPDATE
     SET setting = EXCLUDED.setting,
         unit = EXCLUDED.unit,
@@ -209,7 +237,8 @@ FROM collect.store_setting_state";
     /// <summary>
     /// The changes since a time, newest first, for one setting or all of them. <c>$1</c> the window start (naive UTC), <c>$2</c> the setting's name or
     /// NULL, <c>$3</c> the fetch size (the page's limit plus one). The name filter is in the WHERE, ahead of the LIMIT, and matches the whole name in
-    /// any case.
+    /// any case. A stored row whose value and <c>pending_restart</c> did not move and whose source only flipped between two
+    /// <see cref="ConnectionVaryingSourcesSql"/> is left out in the same WHERE, so older rows of that kind never crowd the real changes out of a page.
     /// </summary>
     public const string ListSql = @"
 SELECT change_id, seen_at, conf_load_time, setting_name, unit, old_value, new_value, old_source, new_source,
@@ -217,6 +246,9 @@ SELECT change_id, seen_at, conf_load_time, setting_name, unit, old_value, new_va
 FROM collect.store_setting_changes
 WHERE seen_at >= $1
   AND ($2::text IS NULL OR lower(setting_name) = lower($2::text))
+  AND NOT (old_value IS NOT DISTINCT FROM new_value
+           AND old_pending_restart IS NOT DISTINCT FROM new_pending_restart
+           AND " + StoredFlipSql + @")
 ORDER BY seen_at DESC, change_id DESC
 LIMIT $3";
 
