@@ -3512,6 +3512,73 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
+    /// The ranking of <see cref="QueryStoreTopDailyTableSql"/>, in two steps over <c>parts</c> (#10102). A long window on a large Query
+    /// Store unions the part rows of far more keys than the answer keeps, which is the candidate limit ($10) of them.
+    /// <c>top_keys</c> groups every part row by the read's keys with the duration sum alone, which is all the rank reads,
+    /// and keeps the limit's keys in the rank's own order (the key columns break ties). <c>ranked</c> then reads <c>parts</c> again and
+    /// computes the answer's columns for the rows of those keys only, so the six other weighted sums, the execution total and the three
+    /// maxima are held for the limit's keys and not for every key of the window. The duration sum is the same exact <c>numeric</c> sum
+    /// in both steps, so the kept keys, their values and their order are those of a single aggregate over every key.
+    /// <para><b>The filters.</b> The module test ($7) is a row test (<c>module_name</c> is not a key), so both steps carry it. The
+    /// monitor's own statements (<see cref="QueryStoreSelfStatement.RankedPartsSlot"/>) and the tag filter test key columns
+    /// (database, query id and query hash), so every row of a key passes or fails together and the slots stand in <c>top_keys</c>
+    /// alone, ahead of its limit.</para>
+    /// <para><b>The key match.</b> A key column can be NULL and two NULLs are one group, so the match is
+    /// <c>IS NOT DISTINCT FROM</c> on every key column. That operator cannot be hashed, so the first test repeats the query id match
+    /// as an equality the planner can hash on. It is implied by the query id's own test and drops no row.</para>
+    /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> because it is read twice: materialized, every part row would be written to a
+    /// work file before the first step. <c>ranked</c> has no ORDER BY or LIMIT of its own: it holds at most the limit's keys, and the
+    /// tail orders them.</para>
+    /// </summary>
+    internal const string QueryStoreTopDailyRankedSql = """
+        top_keys AS (
+            SELECT database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:parts*/
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            LIMIT $10
+        ),
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                plan_id,
+                query_hash,
+                execution_type_desc,
+                MAX(module_name) AS module_name,
+                replica_role,
+                CAST(SUM(ec) AS bigint) AS total_executions,
+                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
+                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
+                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
+                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
+                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
+                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(query_plan_hash) AS query_plan_hash
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM top_keys AS k
+                      WHERE COALESCE(k.query_id, -1) = COALESCE(parts.query_id, -1)
+                      AND   k.query_id IS NOT DISTINCT FROM parts.query_id
+                      AND   k.plan_id IS NOT DISTINCT FROM parts.plan_id
+                      AND   k.database_name IS NOT DISTINCT FROM parts.database_name
+                      AND   k.query_hash IS NOT DISTINCT FROM parts.query_hash
+                      AND   k.execution_type_desc IS NOT DISTINCT FROM parts.execution_type_desc
+                      AND   k.replica_role IS NOT DISTINCT FROM parts.replica_role
+                  )
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+        ),
+
+        """;
+
+    /// <summary>
     /// The long-window read (#5094): <see cref="QueryStoreTopTableSql"/>'s answer, with a run of whole UTC days taken
     /// from <c>collect.query_store_top_daily</c> instead of the wide table. $1 server_id, $2 the gate's
     /// <c>ReadStart</c>, $3 the window end (exclusive, as in the table read), $4 top, $5 database, $6 execution
@@ -3525,7 +3592,8 @@ internal static partial class DarlingDataReader
     /// execution-weighted sum <c>avg * execution_count</c> as <c>numeric</c> (the summary stores the same thing as
     /// <c>&lt;col&gt;_wsum</c>, V240, #7169). <c>ranked</c> then groups the unioned rows by the table read's own
     /// keys and computes <c>SUM(wsum) / NULLIF(SUM(ec), 0)</c>, which is the table read's execution-weighted mean of interval
-    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration. In the clean case it equals the table read bit for
+    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration (in two steps,
+    /// <see cref="QueryStoreTopDailyRankedSql"/>). In the clean case it equals the table read bit for
     /// bit: the weighted sum of the bigint-valued columns is a sum of integer products, exact in a double while it stays below
     /// 2^53; here it is an exact <c>numeric</c> sum that is converted to a double once and divided by the same
     /// execution total, so both are one correctly rounded division of the same two numbers. $7 filters the unioned rows before
@@ -3544,7 +3612,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopTableSql"/>.</para>
     /// </summary>
     public static readonly string QueryStoreTopDailyTableSql = $$"""
-        WITH parts AS (
+        WITH parts AS NOT MATERIALIZED (
             SELECT
                 database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
                 CAST(execution_count AS numeric) AS ec,
@@ -3584,34 +3652,8 @@ internal static partial class DarlingDataReader
         {{QueryStoreTopDailyDaysSql}}
             AND   ($6::text IS NULL OR execution_type_desc = $6)
         ),
-        ranked AS (
-            SELECT
-                database_name,
-                query_id,
-                plan_id,
-                query_hash,
-                execution_type_desc,
-                MAX(module_name) AS module_name,
-                replica_role,
-                CAST(SUM(ec) AS bigint) AS total_executions,
-                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
-                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
-                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
-                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
-                MAX(last_execution_time) AS last_execution_time,
-                MAX(query_plan_hash) AS query_plan_hash
-            FROM parts
-            WHERE ($7::text IS NULL OR module_name = $7)
-            /*SELFKEY:parts*/
-            /*TAG:hash:query_hash*/
-            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            LIMIT $10
-        ),
 
-        """ + QueryStoreTopTail;
+        """ + QueryStoreTopDailyRankedSql + QueryStoreTopTail;
 
     /// <summary>
     /// The days of <c>[$2, $3)</c> that have a built summary row for server $1 AND were built by a V240-or-newer builder
