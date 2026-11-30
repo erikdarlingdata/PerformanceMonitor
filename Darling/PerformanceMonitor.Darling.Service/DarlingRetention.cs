@@ -2924,6 +2924,17 @@ WHERE NOT EXISTS
             connection,
             async (transaction, token) =>
             {
+                /* #10099: a sighting was last seen at the later of its own stamp and its stamp row, so the slice's rows take their
+                   later stamps first, in the move's transaction and under its scan setting. A key still being seen then lies past
+                   the cutoff and stays, and the rows the move deletes carry their true last-seen to the slim table. */
+                using (var fold = new NpgsqlCommand(QueryTagSightingStamps.FoldSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    fold.Parameters.AddWithValue(cutoff);
+                    fold.Parameters.AddWithValue(start);
+                    fold.Parameters.AddWithValue(end);
+                    await fold.ExecuteNonQueryAsync(token);
+                }
+
                 using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
                 move.Parameters.AddWithValue(cutoff);
                 move.Parameters.AddWithValue(start);
@@ -2944,6 +2955,11 @@ WHERE NOT EXISTS
             record.Parameters.AddWithValue(DarlingObservability.FleetServerId);
             record.Parameters.AddWithValue(movedThrough);
             await record.ExecuteNonQueryAsync(cancellationToken);
+
+            /* #10099: every sighting below that point was moved out or folded to a later stamp, so a stamp below it serves no row. */
+            using var prune = new NpgsqlCommand(QueryTagSightingStamps.PruneSql, connection) { CommandTimeout = DeleteTimeoutSeconds };
+            prune.Parameters.AddWithValue(movedThrough);
+            await prune.ExecuteNonQueryAsync(cancellationToken);
         }
 
         return (rows, new SightingsSliceCursor(movedThrough, backlog));

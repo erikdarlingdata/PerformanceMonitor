@@ -360,10 +360,8 @@ public sealed class QueryTagRuleStore
     public async Task<IReadOnlyList<QueryTagSightingRow>> ReadSightingsAsync(int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct = default)
     {
         var rows = new List<QueryTagSightingRow>();
-        await using var command = Command(
-            "SELECT server_id, key_kind, key, database_name, object_name, application_name, login_name, host_name, text_sample, last_seen " +
-            "FROM collect.query_tag_sightings WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2) " +
-            "ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3");
+        /* A sighting was last seen at the later of its own stamp and its stamp row (QueryTagSightingStamps), so the read takes both. */
+        await using var command = Command(QueryTagSightingStamps.ReadSightingsSql);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = since.UtcDateTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         command.Parameters.Add(Nullable(serverId));
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxRows });

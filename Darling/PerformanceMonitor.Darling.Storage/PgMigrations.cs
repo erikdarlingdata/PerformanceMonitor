@@ -4177,6 +4177,10 @@ END $$;";
            a rung that meets a held lock gives way and the start's retry runs it again. No rows move. The service drops the key again on each start, after the ladder, when a
            store at V326 or later holds it again (PayloadDimensionSeenForeignKeyDrop.ReassertAsync). An older build from V298 on relies on the key: see the rollback list. */
         new Migration(PayloadDimensionSeenForeignKeyDrop.Version, "payload-dimension-seen-fk-drop", PayloadDimensionSeenForeignKeyDrop.MigrationSql),
+        /* V327 (#10099): the stamp table of the query-tag sightings (collect.query_tag_sighting_stamps), where the last-seen stamp of a key that is seen again moves
+           instead of on its wide sighting row. One plain table created empty and its unique index. No rows move. An older build ignores the table and reads last_seen
+           off the sighting row alone: see the rollback list. */
+        new Migration(QueryTagSightingStamps.Version, "query-tag-sighting-stamps", QueryTagSightingStamps.CreateSql),
     };
 
     /// <summary>
