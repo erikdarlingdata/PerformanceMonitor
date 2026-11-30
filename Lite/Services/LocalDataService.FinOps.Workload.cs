@@ -578,8 +578,8 @@ ranked AS
 (
     -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
-    -- measure ranks as the 0 the reader maps it to.
-    SELECT h.*, COALESCE(g.max_grant_kb, 0) AS peak_grant_kb,
+    -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
+    SELECT h.*, g.max_grant_kb AS peak_grant_kb,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
@@ -593,15 +593,16 @@ ranked AS
     -- where a per-hash LATERAL with ORDER BY ... LIMIT 1 sorted the whole window (the statement's costliest operator
     -- after the scan). arg_max over a struct ranks a NULL field ABOVE every value (#9195), so each key that sorted
     -- NULLS LAST maps to a value below every real one. The grant is the last key, so rows tied on the other three
-    -- agree on the largest grant, not on whichever the sort met first.
+    -- agree on the largest grant, not on whichever the sort met first. A missing grant is -1 in the pick, below every
+    -- real grant, and the pick reads it back as NULL.
     LEFT JOIN
     (
         SELECT query_hash,
-               arg_max(COALESCE(max_grant_kb, 0),
-                       (collection_time,
-                        COALESCE(creation_time, '-infinity'::TIMESTAMP),
-                        COALESCE(delta_worker_time, -9223372036854775807),
-                        COALESCE(max_grant_kb, 0))) AS max_grant_kb
+               NULLIF(arg_max(COALESCE(max_grant_kb, -1),
+                              (collection_time,
+                               COALESCE(creation_time, '-infinity'::TIMESTAMP),
+                               COALESCE(delta_worker_time, -9223372036854775807),
+                               COALESCE(max_grant_kb, -1))), -1) AS max_grant_kb
         FROM win
         WHERE delta_execution_count > 0
         GROUP BY query_hash
@@ -693,7 +694,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
                 TotalDurationMs = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
                 TotalReads = reader.IsDBNull(5) ? 0 : ToInt64(reader.GetValue(5)),
                 TotalWrites = reader.IsDBNull(6) ? 0 : ToInt64(reader.GetValue(6)),
-                PeakMemoryMb = reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
+                PeakMemoryMb = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
                 SampleQueryText = reader.IsDBNull(9) ? "" : reader.GetString(9),
                 FullQueryText = reader.IsDBNull(10) ? "" : reader.GetString(10),
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8))
