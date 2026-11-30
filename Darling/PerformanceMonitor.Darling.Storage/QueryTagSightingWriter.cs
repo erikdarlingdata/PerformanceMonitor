@@ -24,12 +24,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// not call this per batch: they append to a <see cref="QueryTagSightingBuffer"/> in memory, and the map step flushes it
 /// here once a minute, so the hot per-batch write path makes no store round trip.
 ///
-/// <para><b>One statement per flush, and no connection for an empty one.</b> The same identity sighted twice is
+/// <para><b>Two statements per batch of a flush, and no connection for an empty one.</b> The same identity sighted twice is
 /// collapsed first (a single <c>INSERT ... ON CONFLICT DO UPDATE</c> cannot touch one row twice), with the occurrences
-/// added to <c>seen_count</c>. The conflict target is the table's own unique index (V194), so a key seen under the same
-/// caller in the same database again moves <c>last_seen</c> at most once every <see cref="ReSightingRefreshWidth"/> (#8716, widened
-/// from an hour in #9456), to a stamp behind the map's extend window (<see cref="ReSightingBackdate"/>), and keeps its first
-/// text sample. A re-sighting that fills nothing and is not due for that move writes no row at all (#8979), so <c>seen_count</c> is a lower bound (see
+/// added to <c>seen_count</c>. The conflict target is the table's own unique index (V194). A key seen under the same
+/// caller in the same database again keeps its first text sample and leaves its sighting row alone: its last-seen stamp moves
+/// in <c>collect.query_tag_sighting_stamps</c> (#10099, <see cref="QueryTagSightingStamps"/>), at most once every
+/// <see cref="ReSightingRefreshWidth"/> (#8716), to a stamp behind the map's extend window (<see cref="ReSightingBackdate"/>).
+/// A re-sighting that fills nothing and is not due for that move writes no row at all (#8979), so <c>seen_count</c> is a lower bound (see
 /// <see cref="UpsertSql"/>).</para>
 ///
 /// <para><b>The database is part of the identity (V194).</b> One hash seen in two databases is two rows, so the map
@@ -72,10 +73,8 @@ public static class QueryTagSightingWriter
     public static readonly TimeSpan ReSightingBackdate = QueryTagMapBuilder.ExtendOverlap + TimeSpan.FromMinutes(3);
 
     /// <summary>
-    /// The least time between two moves of a re-sighted row's <c>last_seen</c> (#9456). Every move is a full new heap version that
-    /// can never be HOT, because <c>last_seen</c> has its own index, so it writes all four indexes of the table and copies a text
-    /// sample of up to <see cref="TextSampleChars"/> characters. At an hour, every key the collectors keep seeing was rewritten
-    /// once an hour only to move a stamp that nothing reads that finely: the map's changed-keys read needs the stamp to move on an
+    /// The least time between two moves of a re-sighted key's stamp (#9456), which lives in the narrow stamp table
+    /// (<see cref="QueryTagSightingStamps"/>). Nothing reads the stamp more finely: the map's changed-keys read needs the stamp to move on an
     /// insert or a fill, which still take <c>now()</c>, and retention purges on a cutoff at least a day back. Six hours is the
     /// width the plan and text dimension tables already use for the same reason (#4503), and it leaves a live key's stamp at most
     /// this width plus <see cref="ReSightingBackdate"/> behind. The one reader that sees the difference is the rule test read, whose
@@ -90,20 +89,18 @@ public static class QueryTagSightingWriter
     public static readonly int MinTestWindowHours = (int)Math.Ceiling((ReSightingRefreshWidth + ReSightingBackdate).TotalHours);
 
     /// <summary>
-    /// Statement parameters: $1..$10, the ten columns of the flush as arrays (server id first, the count last), $11
-    /// <see cref="ReSightingBackdate"/> and $12 <see cref="ReSightingRefreshWidth"/>.
-    /// <para><b>A re-sighting moves <c>last_seen</c> at most once every six hours (#8716, #9456).</b> <c>last_seen</c> is indexed, so bumping it on
-    /// every conflict made every update non-HOT: each one wrote all four indexes, and a busy store's table and its
-    /// <c>last_seen</c> index grew by hundreds of thousands of pages a day with autovacuum removing nothing. <c>last_seen</c> moves to <c>now()</c> when the conflict fills an object
-    /// name or text sample the row lacked, because those are what the map resolver reads and the map's changed-keys read
-    /// (<see cref="QueryTagMapStore.ChangedKeysSql"/>) finds a key by this column. Otherwise it moves when the stored value
-    /// is over six hours older than the backdated stamp, to <c>now()</c> less <see cref="ReSightingBackdate"/>, so an active
-    /// row moves once every six hours and never inside the extend window. The move was hourly until #9456: each one is a non-HOT
-    /// rewrite of the whole row, and nothing reads the stamp to a finer width than six hours (see <see cref="ReSightingRefreshWidth"/>).
-    /// <para><b>A conflict writes only when one of those happens (#8979).</b> The count was the one thing every conflict
-    /// changed, and a changed count alone made PostgreSQL write a new heap version of every re-sighted row (HOT, but still a
-    /// full row copy, tens of millions a day on a busy store). A row is now written only when it fills an object name or text
-    /// sample or its six-hourly <c>last_seen</c> move is due. The same test sits twice: as a <c>NOT EXISTS</c> filter in the select
+    /// Statement parameters: $1..$10, the ten columns of the flush as arrays (server id first, the count last).
+    /// <para><b>A plain re-sighting never writes the sighting row (#10099).</b> <c>last_seen</c> is indexed, so a move of it on
+    /// this row is never HOT: it writes a whole new row version with its text sample and all four indexes. The row's
+    /// <c>last_seen</c> moves to <c>now()</c> only when the conflict fills an object name or text sample the row lacked, because
+    /// those are what the map resolver reads and the map's changed-keys read (<see cref="QueryTagMapStore.ChangedKeysSql"/>)
+    /// finds a key by this column. The stamp of a key that is only seen again moves in the narrow stamp table, at most once every
+    /// <see cref="ReSightingRefreshWidth"/> and to <c>now()</c> less <see cref="ReSightingBackdate"/>, by the batch's second
+    /// statement (<see cref="QueryTagSightingStamps.StampSql"/>), which runs in a transaction after the gate that keeps it from
+    /// stamping a row the purge is moving (<see cref="QueryTagSightingStamps.StampGateSql"/>). So a batch is two statements and the
+    /// gate, and a sighting was last seen at the later of the two stamps.</para>
+    /// <para><b>A conflict writes only on a fill (#8979).</b> A changed count alone would make PostgreSQL write a new heap
+    /// version of every re-sighted row. The same test sits twice: as a <c>NOT EXISTS</c> filter in the select
     /// list, so an unchanged row never reaches the insert and takes no row lock, and in the conflict arm's <c>WHERE</c>, which
     /// decides when a concurrent writer got there first. <c>ORDER BY</c> the ordinal keeps the rows in the caller's identity order
     /// (<see cref="SortByIdentity"/>), which the filter's join could otherwise change.</para>
@@ -115,7 +112,7 @@ public static class QueryTagSightingWriter
     /// survives it takes its sample from the parameter array by ordinal.</para>
     /// <para><b><c>seen_count</c> is a lower bound.</b> It adds the flush's buffered count only on a write that happens
     /// anyway. A flush whose re-sighting writes nothing drops its count. Nothing reads the column.</para>
-    /// The time source is the statement's own <c>now()</c>, reached through the column default and read as <c>EXCLUDED.last_seen</c> (the insert list leaves <c>last_seen</c> out). That is the same clock as the stored value, and it keeps the comparison <c>timestamptz</c> against <c>timestamptz</c>.</para>
+    /// <para>The time source is the statement's own <c>now()</c>, reached through the column default and read as <c>EXCLUDED.last_seen</c> on a fill (the insert list leaves <c>last_seen</c> out), the same clock as the stored value.</para>
     /// </summary>
     internal const string UpsertSql = """
 INSERT INTO collect.query_tag_sightings AS t
@@ -135,26 +132,18 @@ FROM (
           AND COALESCE(s.host_name, '') = COALESCE(u.host_name, '')
           AND COALESCE(s.database_name, '') = COALESCE(u.database_name, '')
           AND NOT ((s.object_name IS NULL AND u.object_name IS NOT NULL)
-                OR (s.text_sample IS NULL AND u.has_text)
-                OR s.last_seen < now() - $11::interval - $12::interval))
+                OR (s.text_sample IS NULL AND u.has_text)))
     ORDER BY u.ord
 ) AS k
 ORDER BY k.ord
 ON CONFLICT (server_id, key_kind, key, COALESCE(application_name, ''), COALESCE(login_name, ''), COALESCE(host_name, ''), COALESCE(database_name, ''))
 DO UPDATE SET
-    last_seen = CASE
-        WHEN (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
-          OR (t.text_sample IS NULL AND EXCLUDED.text_sample IS NOT NULL)
-        THEN EXCLUDED.last_seen
-        WHEN t.last_seen < EXCLUDED.last_seen - $11::interval - $12::interval
-        THEN EXCLUDED.last_seen - $11::interval
-        ELSE t.last_seen END,
+    last_seen = EXCLUDED.last_seen,
     seen_count = t.seen_count + EXCLUDED.seen_count,
     object_name = COALESCE(t.object_name, EXCLUDED.object_name),
     text_sample = COALESCE(t.text_sample, EXCLUDED.text_sample)
 WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
    OR (t.text_sample IS NULL AND EXCLUDED.text_sample IS NOT NULL)
-   OR t.last_seen < EXCLUDED.last_seen - $11::interval - $12::interval
 """;
 
     /// <summary>The store's name for a key kind: the same text the table's CHECK allows.</summary>
@@ -280,9 +269,36 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                 AddText(command, rows, start, length, c => c.Host);
                 AddText(command, rows, start, length, c => c.TextSample);
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = counts });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                /* The second statement of the batch: the stamp of each row that is due moves in the narrow table. The rows count
+                   as written only after both, so a batch whose stamp statement failed is flushed again, and the first statement
+                   then finds nothing to write. */
+                await using (var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    /* The gate and the stamp statement share a transaction: the gate takes a shared advisory lock without waiting
+                       and the stamp statement's snapshot comes after it, so a purge move that holds the lock (and may delete rows
+                       this batch would stamp) makes the batch skip its stamps, and one that has finished is visible to the stamp
+                       statement. The skipped keys are stamped by their next flush. */
+                    await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                    if (await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+                    {
+                        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+                        AddText(stamp, rows, start, length, c => c.Kind);
+                        AddText(stamp, rows, start, length, c => c.Key);
+                        AddText(stamp, rows, start, length, c => c.Database);
+                        AddText(stamp, rows, start, length, c => c.Application);
+                        AddText(stamp, rows, start, length, c => c.Login);
+                        AddText(stamp, rows, start, length, c => c.Host);
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
+                        await stamp.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 written += length;
                 if (progress is not null)
                 {

@@ -363,17 +363,29 @@ public sealed class QueryTagSightingsBacklogLiveTests
                 Assert.Equal("55P03", refused.SqlState);
             }
 
-            /* The sighting writer's upsert of the expired key past the cap moves its last_seen inside its own timeout. */
+            /* The sighting writer's upsert of the expired key past the cap moves its stamp inside its own timeout: the stamp row, so the
+               sighting row still counts as expired until the purge folds the stamp in (#10099). */
             var written = await QueryTagSightingWriter.RecordAsync(
                 env.Source, Server,
                 new[] { new QueryTagSighting(QueryTagKeyKind.Hash, "0xOUT", Database: "Sales", Application: "App", Login: "svc", Host: "H1") },
                 null, env.Ct);
             Assert.Equal(1, written);
-            Assert.Equal(Cap + 5_000L + 1, await ExpiredRowsAsync(env, cutoff));
+            Assert.Equal(Cap + 5_000L + 2, await ExpiredRowsAsync(env, cutoff));
+            Assert.Equal(1L, await CountAsync(env, $"SELECT count(*) FROM collect.query_tag_sighting_stamps WHERE key = '0xOUT' AND last_seen > {Timestamp(DateTime.UtcNow.AddDays(-1))}"));
 
             await held.CommitAsync(env.Ct);
             Assert.Equal(1L, await CountAsync(env, "SELECT count(*) FROM collect.query_tag_sightings_slim WHERE key = '0xIN'"));
+
+            /* The rest of the drain, through the purge's own slice method: the key seen again takes its stamp and stays, and has no slim row. */
+            var (_, cursor) = await DarlingRetention.ExecuteSightingsMoveSliceAsync(env.Store, cutoff, null, env.Ct);
+            for (int i = 0; i < 8 && cursor is not null; i++)
+            {
+                (_, cursor) = await DarlingRetention.ExecuteSightingsMoveSliceAsync(env.Store, cutoff, cursor, env.Ct);
+            }
+
+            Assert.Equal(0L, await ExpiredRowsAsync(env, cutoff));
             Assert.Equal(1L, await CountAsync(env, $"SELECT count(*) FROM collect.query_tag_sightings WHERE key = '0xOUT' AND last_seen > {Timestamp(DateTime.UtcNow.AddDays(-1))}"));
+            Assert.Equal(0L, await CountAsync(env, "SELECT count(*) FROM collect.query_tag_sightings_slim WHERE key = '0xOUT'"));
         });
     }
 

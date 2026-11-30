@@ -1076,6 +1076,8 @@ DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
         ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
     END IF;
 END $$;"),
+        // V327 (#10099): the stamp table of the query-tag sightings. It is the probe's newest sentinel. The rewind drops it, so a re-run of V327 makes it again, empty.
+        new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
     ];
 
     /// <summary>
