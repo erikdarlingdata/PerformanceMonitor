@@ -19,6 +19,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each test mints its own scratch store database through ScratchPostgres and hands the recorder readings as values, so no server
+   setting changes and nothing is shared with another live class. */
 /// <summary>
 /// #10087: a setting whose value and <c>pending_restart</c> did not move and whose source only flipped between the two sources that vary by connection
 /// (<c>session</c> and <c>override</c>) is not a change. The recorder writes no row for it and the read leaves out the rows already stored. Every other
