@@ -344,10 +344,12 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         }
     }
 
-    /// <summary>MultiSelector's protected SetSelectedItems replaces the whole selection with one SelectionChanged. The grid is built by
-    /// XAML, so no subclass can call it directly.</summary>
-    private static readonly System.Reflection.MethodInfo? SetSelectedItemsMethod = typeof(System.Windows.Controls.Primitives.MultiSelector)
-        .GetMethod("SetSelectedItems", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    /// <summary>MultiSelector's protected batch calls. The grid is built by XAML, so no subclass can call them directly.</summary>
+    private static readonly System.Reflection.MethodInfo? BeginUpdateSelectedItems = MultiSelectorMethod("BeginUpdateSelectedItems");
+    private static readonly System.Reflection.MethodInfo? EndUpdateSelectedItems = MultiSelectorMethod("EndUpdateSelectedItems");
+
+    private static System.Reflection.MethodInfo? MultiSelectorMethod(string name) =>
+        typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
     private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
     {
@@ -399,20 +401,22 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
                 if (current is not null && !ReferenceEquals(_dataGrid.CurrentItem, current))
                     _dataGrid.CurrentItem = current;
             }
-            else if (others.Count > 0 && SetSelectedItemsMethod is not null)
-            {
-                /* A partial selection goes in as one change too: an Add per row took 633 ms for 2,500 of 5,000 rows with no handler
-                   attached. The current row leads the list, so it stays the SelectedItem. */
-                if (current is not null)
-                    others.Insert(0, current);
-                SetSelectedItemsMethod.Invoke(_dataGrid, new object[] { others });
-            }
             else
             {
-                if (current is not null)
-                    _dataGrid.SelectedItem = current;
-                foreach (var row in others)
-                    _dataGrid.SelectedItems.Add(row);
+                /* A partial selection goes in as one change too: an Add per row took 606 ms for 2,500 of 5,000 rows with no handler
+                   attached. MultiSelector holds the SelectionChanged back between its protected Begin and End calls. */
+                BeginUpdateSelectedItems?.Invoke(_dataGrid, null);
+                try
+                {
+                    if (current is not null)
+                        _dataGrid.SelectedItem = current;
+                    foreach (var row in others)
+                        _dataGrid.SelectedItems.Add(row);
+                }
+                finally
+                {
+                    EndUpdateSelectedItems?.Invoke(_dataGrid, null);
+                }
             }
         }
 

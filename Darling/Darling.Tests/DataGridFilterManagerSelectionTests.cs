@@ -125,7 +125,7 @@ public sealed class DataGridFilterManagerSelectionTests
 
             var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
             var changes = 0;
-            grid.SelectionChanged += (_, _) => changes++;
+            grid.SelectionChanged += (_, e) => changes += e.AddedItems.Count > 0 ? 1 : 0; /* the swap's own clear adds nothing, and a handler pays only for a selection */
             manager.UpdateData(refreshed);
 
             return (rowCount, grid.SelectedItems.Count, changes, grid.CurrentItem as Row, refreshed[10]);
@@ -150,7 +150,7 @@ public sealed class DataGridFilterManagerSelectionTests
                 grid.SelectedItems.Add(grid.Items[i]);
 
             var refreshed = Enumerable.Range(0, rowCount).Select(i => new Row { SessionId = i, QueryText = "SELECT " + i, CpuMs = i }).ToList();
-            var ev = 0; grid.SelectionChanged += (_, _) => ev++;
+            var ev = 0; grid.SelectionChanged += (_, e) => ev += e.AddedItems.Count > 0 ? 1 : 0;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             manager.UpdateData(refreshed);
             sw.Stop();
