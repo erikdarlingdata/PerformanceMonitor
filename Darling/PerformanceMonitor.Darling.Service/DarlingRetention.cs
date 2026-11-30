@@ -732,7 +732,8 @@ public static class DarlingRetention
                 QueryTagSlimSightings.MoveSliceSql,
                 utcNow.AddDays(-sightingsRetentionDays), logger, cancellationToken,
                 pacer: walPacer,
-                sliceStatement: ExecuteSightingsMoveSliceAsync,
+                sliceStatement: (sliceConnection, sliceCutoff, sliceLowerBound, sliceToken) =>
+                    ExecuteSightingsMoveSliceAsync(sliceConnection, sliceCutoff, sliceLowerBound, logger, sliceToken),
                 sliceDrainStart: ReadSightingsDrainStartAsync,
                 sliceDrainBudgetShare: SightingsDrainBudgetShare);
             if (sightingsDeleted is not null)
@@ -2898,6 +2899,7 @@ WHERE NOT EXISTS
         NpgsqlConnection connection,
         DateTime cutoff,
         SightingsSliceCursor? lowerBound,
+        ILogger? logger,
         CancellationToken cancellationToken)
     {
         DateTime start, end;
@@ -2924,7 +2926,14 @@ WHERE NOT EXISTS
             backlog = reader.GetBoolean(2);
         }
 
-        var stampBound = await ReadRestampBoundAsync(connection, cancellationToken);
+        var stampBound = await TakeRestampBarrierAsync(connection, RestampBarrierLockTimeoutSeconds, cancellationToken);
+        if (stampBound is null)
+        {
+            logger?.LogInformation(
+                "sightings move: the stamp barrier waited {Seconds} s for a stamp transaction to finish and gave up, so the move restamps its whole slice under its lock",
+                RestampBarrierLockTimeoutSeconds);
+        }
+
         await RestampLiveSightingsAsync(connection, cutoff, start, end, cancellationToken);
 
         var rows = await MoveSightingsSliceAsync(connection, cutoff, start, end, stampBound, cancellationToken);
@@ -2951,23 +2960,33 @@ WHERE NOT EXISTS
         return (rows, new SightingsSliceCursor(movedThrough, backlog));
     }
 
+    /// <summary><see cref="ExecuteSightingsMoveSliceAsync(NpgsqlConnection, DateTime, SightingsSliceCursor?, ILogger?, CancellationToken)"/> with no logger.</summary>
+    internal static Task<(int Rows, SightingsSliceCursor? SliceEnd)> ExecuteSightingsMoveSliceAsync(
+        NpgsqlConnection connection,
+        DateTime cutoff,
+        SightingsSliceCursor? lowerBound,
+        CancellationToken cancellationToken) =>
+        ExecuteSightingsMoveSliceAsync(connection, cutoff, lowerBound, null, cancellationToken);
+
     /// <summary>
     /// #10099: the move of one slice, the statement that deletes the expired sightings of <c>[start, end)</c> and appends their slim
     /// rows (<see cref="QueryTagSlimSightings.MoveSliceSql"/>), in a transaction of its own under the scan setting and the join
     /// settings, so its slim insert reads the stamps once, hashed. A key whose last plain re-sighting came after its sighting row was
     /// written leaves with that later time. The transaction first takes <see cref="QueryTagSightingStamps.MoveLockSql"/>, which
     /// waits for the stamp transactions of the sighting writer in flight and keeps the writer from stamping until the move commits,
-    /// and then restamps the stamps written since the chunked restamp began (<see cref="QueryTagSightingStamps.RestampSinceSql"/>,
-    /// <paramref name="stampBound"/> from <see cref="ReadRestampBoundAsync"/>): a key a flush stamped after the chunk that covered its
-    /// row is lifted out of the slice here and so is not deleted. Every stamp there will be for a row of the slice is committed when
-    /// the restamp reads, and none is written for a row the delete removes. Returns the rows moved.
+    /// and then restamps the stamps at or past <paramref name="stampBound"/>, the clock the pass's barrier read
+    /// (<see cref="TakeRestampBarrierAsync"/>, <see cref="QueryTagSightingStamps.RestampSinceSql"/>): a key a flush stamped after the
+    /// chunk that covered its row is lifted out of the slice here and so is not deleted. A null bound is a barrier that timed out, and
+    /// the move then restamps the whole slice (<see cref="QueryTagSightingStamps.RestampLiveSql"/> under the join settings), which
+    /// assumes nothing about when a stamp was written. Every stamp there will be for a row of the slice is committed when the restamp
+    /// reads, and none is written for a row the delete removes. Returns the rows moved.
     /// </summary>
     internal static async Task<int> MoveSightingsSliceAsync(
         NpgsqlConnection connection,
         DateTime cutoff,
         DateTime start,
         DateTime end,
-        DateTime stampBound,
+        DateTime? stampBound,
         CancellationToken cancellationToken) =>
         await WithSliceDeleteScanSettingAsync(
             connection,
@@ -2978,28 +2997,40 @@ WHERE NOT EXISTS
                     await moveLock.ExecuteNonQueryAsync(token);
                 }
 
-                using (var sinceSettings = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                if (stampBound is not null)
                 {
-                    await sinceSettings.ExecuteNonQueryAsync(token);
-                }
+                    using (var sinceSettings = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                    {
+                        await sinceSettings.ExecuteNonQueryAsync(token);
+                    }
 
-                using (var lift = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
-                {
-                    lift.Parameters.AddWithValue(cutoff);
-                    lift.Parameters.AddWithValue(start);
-                    lift.Parameters.AddWithValue(end);
-                    lift.Parameters.AddWithValue(stampBound);
-                    await lift.ExecuteNonQueryAsync(token);
-                }
+                    using (var lift = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                    {
+                        lift.Parameters.AddWithValue(cutoff);
+                        lift.Parameters.AddWithValue(start);
+                        lift.Parameters.AddWithValue(end);
+                        lift.Parameters.AddWithValue(stampBound.Value);
+                        await lift.ExecuteNonQueryAsync(token);
+                    }
 
-                using (var sinceSettingsEnd = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsEndSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
-                {
-                    await sinceSettingsEnd.ExecuteNonQueryAsync(token);
+                    using (var sinceSettingsEnd = new NpgsqlCommand(QueryTagSightingStamps.RestampSinceSettingsEndSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                    {
+                        await sinceSettingsEnd.ExecuteNonQueryAsync(token);
+                    }
                 }
 
                 using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
                 {
                     await joinSettings.ExecuteNonQueryAsync(token);
+                }
+
+                if (stampBound is null)
+                {
+                    using var liftAll = new NpgsqlCommand(QueryTagSightingStamps.RestampLiveSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
+                    liftAll.Parameters.AddWithValue(cutoff);
+                    liftAll.Parameters.AddWithValue(start);
+                    liftAll.Parameters.AddWithValue(end);
+                    await liftAll.ExecuteNonQueryAsync(token);
                 }
 
                 using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
@@ -3011,17 +3042,55 @@ WHERE NOT EXISTS
             cancellationToken);
 
     /// <summary>
-    /// #10099: the store's clock less the sighting writer's backdate and the longest stamp transaction
-    /// (<see cref="QueryTagSightingStamps.RestampBoundSql"/>), read before the chunked restamp of a slice starts. The move's restamp reads
-    /// only the stamps at or past it: a stamp that commits after this moment is at or past it, and every stamp below it committed before
-    /// the chunked restamp began and was read there.
+    /// How long the pass's barrier (<see cref="TakeRestampBarrierAsync"/>) waits for the move lock: a tenth of the wait the move itself
+    /// allows its lock statement (<see cref="DeleteTimeoutSeconds"/>). A stamp transaction is a few milliseconds long, so a wait of
+    /// this length means the writer is stalled, and the pass goes on with the whole-slice restamp and does not wait on it twice.
     /// </summary>
-    internal static async Task<DateTime> ReadRestampBoundAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    internal const int RestampBarrierLockTimeoutSeconds = DeleteTimeoutSeconds / 10;
+
+    /// <summary>
+    /// #10099: the pass's barrier, a transaction of its own that runs before the chunked restamp of a slice. It takes the move lock
+    /// exclusively (<see cref="QueryTagSightingStamps.MoveLockSql"/>, waiting at most <paramref name="lockTimeoutSeconds"/>), reads the
+    /// store's wall clock less the writer's backdate (<see cref="QueryTagSightingStamps.RestampBarrierClockSql"/>) and commits, which
+    /// releases the lock. The returned bound is the lower edge of the stamps the move's restamp reads, and it is enough without any
+    /// limit on how long a stamp transaction lives. A stamp transaction that was granted the gate before the barrier holds the gate to
+    /// its commit and the barrier waits for it, so it committed before the barrier read its clock and the chunked restamp, which starts
+    /// after the barrier, reads its stamp. One granted after the barrier committed runs its stamp statement after that grant, so
+    /// its stamp, the statement's start less the backdate, is at or past the bound. While the barrier waits, a gate is refused (a
+    /// shared request conflicts with a waiting exclusive one) and the batch writes no stamp. Returns null when the lock was not granted
+    /// in time (SQLSTATE 55P03), which leaves the move to restamp its whole slice.
+    /// </summary>
+    internal static async Task<DateTime?> TakeRestampBarrierAsync(NpgsqlConnection connection, int lockTimeoutSeconds, CancellationToken cancellationToken)
     {
-        using var read = new NpgsqlCommand(QueryTagSightingStamps.RestampBoundSql, connection) { CommandTimeout = DeleteTimeoutSeconds };
-        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingBackdate });
-        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = TimeSpan.FromSeconds(QueryTagSightingStamps.StampTransactionSeconds) });
-        return (DateTime)(await read.ExecuteScalarAsync(cancellationToken))!;
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            using (var setting = new NpgsqlCommand(QueryTagSightingStamps.RestampBarrierSettingSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+            {
+                setting.Parameters.AddWithValue(string.Create(CultureInfo.InvariantCulture, $"{lockTimeoutSeconds}s"));
+                await setting.ExecuteScalarAsync(cancellationToken);
+            }
+
+            using (var barrier = new NpgsqlCommand(QueryTagSightingStamps.MoveLockSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+            {
+                await barrier.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            DateTime bound;
+            using (var clock = new NpgsqlCommand(QueryTagSightingStamps.RestampBarrierClockSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+            {
+                clock.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingBackdate });
+                bound = (DateTime)(await clock.ExecuteScalarAsync(cancellationToken))!;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return bound;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return null;
+        }
     }
 
     /// <summary>

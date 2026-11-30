@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
@@ -35,6 +36,7 @@ public sealed class QueryTagSightingsRestampLiveTests
     private const string Stamps = "collect.query_tag_sighting_stamps";
     private const string Slim = "collect.query_tag_sightings_slim";
     private const int CutoffDaysBack = 5;
+    private const int BarrierSeconds = 30;
 
     private static DateTime Cutoff => DateTime.UtcNow.AddDays(-CutoffDaysBack);
 
@@ -104,7 +106,8 @@ public sealed class QueryTagSightingsRestampLiveTests
         await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
         var coldSeen = (await ReadAsync(store, Wide, ct)).Single(r => r.Key == "0xJ").LastSeen;
 
-        var bound = await DarlingRetention.ReadRestampBoundAsync(store, ct);
+        var bound = await DarlingRetention.TakeRestampBarrierAsync(store, BarrierSeconds, ct);
+        Assert.NotNull(bound);
         Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
         await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK")], null, ct);
         var stamped = Assert.Single(await ReadAsync(store, Stamps, ct));
@@ -161,7 +164,7 @@ public sealed class QueryTagSightingsRestampLiveTests
             await transaction.CommitAsync(ct);
         }
 
-        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, await DarlingRetention.ReadRestampBoundAsync(store, ct), ct));
+        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, await DarlingRetention.TakeRestampBarrierAsync(store, BarrierSeconds, ct), ct));
         Assert.Empty(await ReadAsync(store, Wide, ct));
         Assert.Empty(await ReadAsync(store, Stamps, ct));
         var slim = (await ReadAsync(store, Slim, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
@@ -197,7 +200,7 @@ public sealed class QueryTagSightingsRestampLiveTests
         await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - interval '7 days 6 hours'", ct);
         var coldSeen = (await ReadAsync(store, Wide, ct)).Single(r => r.Key == "0xC").LastSeen;
 
-        var bound = await DarlingRetention.ReadRestampBoundAsync(store, ct);
+        var bound = (await DarlingRetention.TakeRestampBarrierAsync(store, BarrierSeconds, ct))!.Value;
         var inside = bound.AddSeconds(1);
         var below = bound.AddSeconds(-1);
         string Stamp(string key, DateTime at) =>
@@ -214,6 +217,176 @@ public sealed class QueryTagSightingsRestampLiveTests
         Assert.Equal(["0xB", "0xC"], slim.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
         Assert.Equal(new DateTimeOffset(below), slim["0xB"]);
         Assert.Equal(coldSeen, slim["0xC"]);
+    }
+
+    /// <summary>
+    /// The stamp transaction of the writer, driven by hand so a test holds it open between its steps: the production gate, then the
+    /// production stamp statement for one identity of <see cref="SightingOf"/>, in the transaction the caller owns. Returns false when
+    /// the gate was refused.
+    /// </summary>
+    private static async Task<bool> StampInAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string key, CancellationToken ct)
+    {
+        if (!await TakeGateAsync(connection, transaction, ct))
+        {
+            return false;
+        }
+
+        await StampStatementAsync(connection, transaction, key, ct);
+        return true;
+    }
+
+    /// <summary>The production stamp statement alone, for a transaction that already holds the gate.</summary>
+    private static async Task StampStatementAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string key, CancellationToken ct)
+    {
+        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction);
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = new[] { 1 } });
+        foreach (var value in new[] { "hash", key, "Sales", "App", "svc", "H1" })
+        {
+            stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = new[] { value } });
+        }
+
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingBackdate });
+        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = QueryTagSightingWriter.ReSightingRefreshWidth });
+        await stamp.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<bool> TakeGateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken ct)
+    {
+        await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction);
+        return await gate.ExecuteScalarAsync(ct) is true;
+    }
+
+    /// <summary>Waits until a request for the move lock is queued behind a holder, which <c>pg_locks</c> shows as an ungranted advisory lock.</summary>
+    private static async Task WaitForQueuedMoveLockAsync(NpgsqlConnection store, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 1200; attempt++)
+        {
+            if (await CountAsync(store, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 10099 AND objid = 327 AND NOT granted", ct) > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(50, ct);
+        }
+
+        Assert.Fail("the barrier's request for the move lock was never queued");
+    }
+
+    /// <summary>
+    /// A stamp transaction that began before the barrier and takes its gate after the barrier committed, which is after the chunked
+    /// restamp has run: its stamp is the statement's own start less the backdate, so it is at or past the barrier's bound and the
+    /// move's restamp lifts the key. A stamp written at the transaction's start (<c>now()</c>) falls below the bound, and the move
+    /// takes the live key's row.
+    /// </summary>
+    [Fact]
+    public async Task AStampTransactionBegunBeforeTheBarrier_AndStampedAfterTheChunkedRestamp_StillKeepsItsRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK"), SightingOf("0xJ")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
+
+        /* The writer's transaction begins and runs one statement, which fixes its now(), and then stays open. */
+        await using var writer = await postgres.OpenConnectionAsync(ct);
+        await using var transaction = await writer.BeginTransactionAsync(ct);
+        await using (var begun = new NpgsqlCommand("SELECT 1", writer, transaction))
+        {
+            await begun.ExecuteScalarAsync(ct);
+        }
+
+        var bound = await DarlingRetention.TakeRestampBarrierAsync(store, BarrierSeconds, ct);
+        Assert.NotNull(bound);
+        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
+
+        Assert.True(await StampInAsync(writer, transaction, "0xK", ct));
+        await transaction.CommitAsync(ct);
+
+        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, bound, ct));
+        Assert.Equal(["0xK"], (await ReadAsync(store, Wide, ct)).Select(r => r.Key).ToArray());
+        Assert.Equal(["0xJ"], (await ReadAsync(store, Slim, ct)).Select(r => r.Key).ToArray());
+    }
+
+    /// <summary>
+    /// A stamp transaction that holds the gate when the barrier asks for the lock: the barrier is queued behind it (shown by
+    /// <c>pg_locks</c>), a flush that arrives while it waits is refused its gate and writes no stamp, and once the holder has stamped
+    /// and committed the barrier completes, so the chunked restamp, which starts after it, reads that stamp and lifts the key.
+    /// </summary>
+    [Fact]
+    public async Task ABarrierThatFindsAStampTransactionInFlight_WaitsForIt_AndTheChunkedRestampReadsItsStamp()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK"), SightingOf("0xJ")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
+
+        await using var writer = await postgres.OpenConnectionAsync(ct);
+        await using var transaction = await writer.BeginTransactionAsync(ct);
+        Assert.True(await TakeGateAsync(writer, transaction, ct));
+
+        await using var barrierConnection = await postgres.OpenConnectionAsync(ct);
+        var barrier = DarlingRetention.TakeRestampBarrierAsync(barrierConnection, BarrierSeconds, ct);
+        await WaitForQueuedMoveLockAsync(store, ct);
+        Assert.False(barrier.IsCompleted);
+
+        /* A flush that arrives while the barrier waits is refused its gate: it writes no stamp for the due key. */
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xJ")], null, ct);
+        Assert.Empty(await ReadAsync(store, Stamps, ct));
+
+        await StampStatementAsync(writer, transaction, "0xK", ct);
+        await transaction.CommitAsync(ct);
+        var bound = await barrier;
+        Assert.NotNull(bound);
+        Assert.Equal(1, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
+
+        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, bound, ct));
+        Assert.Equal(["0xK"], (await ReadAsync(store, Wide, ct)).Select(r => r.Key).ToArray());
+        Assert.Equal(["0xJ"], (await ReadAsync(store, Slim, ct)).Select(r => r.Key).ToArray());
+    }
+
+    /// <summary>
+    /// A stamp transaction that holds the gate for longer than the barrier waits: the barrier's lock request times out (SQLSTATE
+    /// 55P03) and it returns no bound, the connection stays usable, and the move then restamps its whole slice, which lifts the key
+    /// the stalled transaction stamped after the chunked restamp ran.
+    /// </summary>
+    [Fact]
+    public async Task ABarrierThatTimesOut_ReturnsNoBound_AndTheMoveRestampsTheWholeSlice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK"), SightingOf("0xJ")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
+
+        await using var writer = await postgres.OpenConnectionAsync(ct);
+        await using var transaction = await writer.BeginTransactionAsync(ct);
+        Assert.True(await TakeGateAsync(writer, transaction, ct));
+
+        Assert.Null(await DarlingRetention.TakeRestampBarrierAsync(store, 1, ct));
+        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, start, end, ct));
+
+        await StampStatementAsync(writer, transaction, "0xK", ct);
+        await transaction.CommitAsync(ct);
+
+        Assert.Equal(1, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, null, ct));
+        Assert.Equal(["0xK"], (await ReadAsync(store, Wide, ct)).Select(r => r.Key).ToArray());
+        Assert.Equal(["0xJ"], (await ReadAsync(store, Slim, ct)).Select(r => r.Key).ToArray());
     }
 
     private static async Task<long> WideUpdatesAsync(string connectionString, CancellationToken ct)

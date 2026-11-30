@@ -25,9 +25,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// identity that has a sighting row, and the purge deletes every stamp below the point its move has passed (<see cref="PruneSql"/>).
 /// A flush never stamps a row the purge's move deletes: the flush's stamp statement runs after a gate
 /// (<see cref="StampGateSql"/>, a shared advisory lock taken without waiting) and the move takes the same lock exclusively
-/// (<see cref="MoveLockSql"/>) and restamps the stamps written since its pass began under it (<see cref="RestampSinceSql"/>). So a stamp is either
-/// committed before the move's restamp, which lifts its row out of the slice, or not written at all, and the flush that found the lock
-/// held stamps the key at its next flush.
+/// (<see cref="MoveLockSql"/>). The pass takes that lock once before its chunked restamp, reads the clock under it (the barrier,
+/// <see cref="RestampBarrierClockSql"/>) and releases it, and the move takes it again and restamps the stamps at or past that clock
+/// less the backdate under it (<see cref="RestampSinceSql"/>). So a stamp is either committed before the move's restamp, which lifts
+/// its row out of the slice, or not written at all, and the flush that found the lock held stamps the key at its next flush.
 /// The table never holds more rows than the sightings table, and a stamp outlives its sighting by at most one purge pass.</para>
 /// </summary>
 public static class QueryTagSightingStamps
@@ -77,15 +78,18 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
 
     /// <summary>
     /// The lock the purge's move of a slice takes before it restamps and deletes: an exclusive transaction-level advisory lock on the key
-    /// <see cref="StampGateSql"/> shares, held to the end of the move's transaction. It waits for the stamp transactions in flight, which
-    /// are one statement long, and from then on no stamp is written, so the restamp that follows sees every stamp there will be
-    /// for the slice's rows and no stamp is written for a row the move deletes.
+    /// <see cref="StampGateSql"/> shares, held to the end of the move's transaction. It waits for the stamp transactions in flight,
+    /// and from then on no stamp is written, so the restamp that follows sees every stamp there will be for the slice's rows and no
+    /// stamp is written for a row the move deletes. The pass's barrier takes the same lock for a moment before its chunked restamp.
     /// </summary>
     public const string MoveLockSql = $"SELECT pg_advisory_xact_lock({AdvisoryKey})";
 
     /// <summary>
     /// Moves the stamp of each flushed identity whose sighting row and stamp row are both older than the refresh width, to the
-    /// statement's <c>now()</c> less the backdate. <c>$1..$7</c> are the identity columns of the flush as arrays (server id, kind,
+    /// statement's own start (<c>statement_timestamp()</c>) less the backdate. The statement's start follows its gate's grant
+    /// (<see cref="StampGateSql"/>), which <c>now()</c>, the start of the transaction, does not: nothing bounds the time between
+    /// the two, and the purge's barrier (<see cref="RestampBarrierClockSql"/>) orders a stamp against its clock read by the gate
+    /// alone. The width comparisons in the statement use the same function. <c>$1..$7</c> are the identity columns of the flush as arrays (server id, kind,
     /// key, database, application, login, host), <c>$8</c> <see cref="QueryTagSightingWriter.ReSightingBackdate"/> and <c>$9</c>
     /// <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>. It runs after the sighting upsert of the same rows, so a new key
     /// and a fill, which that statement stamps <c>now()</c>, write no stamp here, and only an identity that has a sighting row older
@@ -97,7 +101,7 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
     public const string StampSql = """
 INSERT INTO collect.query_tag_sighting_stamps AS t
     (server_id, key_kind, key, database_name, application_name, login_name, host_name, last_seen)
-SELECT u.server_id, u.key_kind, u.key, u.database_name, u.application_name, u.login_name, u.host_name, now() - $8::interval
+SELECT u.server_id, u.key_kind, u.key, u.database_name, u.application_name, u.login_name, u.host_name, statement_timestamp() - $8::interval
 FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
     WITH ORDINALITY AS u(server_id, key_kind, key, database_name, application_name, login_name, host_name, ord)
 WHERE NOT EXISTS (
@@ -107,7 +111,7 @@ WHERE NOT EXISTS (
           AND COALESCE(p.login_name, '') = COALESCE(u.login_name, '')
           AND COALESCE(p.host_name, '') = COALESCE(u.host_name, '')
           AND COALESCE(p.database_name, '') = COALESCE(u.database_name, '')
-          AND p.last_seen >= now() - $8::interval - $9::interval)
+          AND p.last_seen >= statement_timestamp() - $8::interval - $9::interval)
   AND EXISTS (
         SELECT 1 FROM collect.query_tag_sightings AS s
         WHERE s.server_id = u.server_id AND s.key_kind = u.key_kind AND s.key = u.key
@@ -115,7 +119,7 @@ WHERE NOT EXISTS (
           AND COALESCE(s.login_name, '') = COALESCE(u.login_name, '')
           AND COALESCE(s.host_name, '') = COALESCE(u.host_name, '')
           AND COALESCE(s.database_name, '') = COALESCE(u.database_name, '')
-          AND s.last_seen < now() - $8::interval - $9::interval)
+          AND s.last_seen < statement_timestamp() - $8::interval - $9::interval)
 ORDER BY u.ord
 ON CONFLICT (server_id, key_kind, key, COALESCE(application_name, ''), COALESCE(login_name, ''), COALESCE(host_name, ''), COALESCE(database_name, ''))
 DO UPDATE SET last_seen = EXCLUDED.last_seen
@@ -165,20 +169,23 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
 """;
 
     /// <summary>
-    /// The longest a stamp transaction of the sighting writer lives: its gate, its stamp statement and its commit each take at most
-    /// <see cref="QueryTagSightingWriter.CommandTimeoutSeconds"/>. The stamp a transaction writes is its <c>now()</c>, the start of
-    /// the transaction, less <see cref="QueryTagSightingWriter.ReSightingBackdate"/>, and it commits at most this long after that start.
+    /// The first statement of the pass's barrier, a transaction that runs before the chunked restamp of a slice: it sets
+    /// <c>lock_timeout</c> for the transaction (<c>$1</c> is the interval as text, such as <c>30s</c>), so the exclusive lock request
+    /// that follows (<see cref="MoveLockSql"/>) fails with SQLSTATE 55P03 and not waits for a stalled stamp transaction without end.
     /// </summary>
-    public const int StampTransactionSeconds = 3 * QueryTagSightingWriter.CommandTimeoutSeconds;
+    public const string RestampBarrierSettingSql = "SELECT set_config('lock_timeout', $1, true)";
 
     /// <summary>
-    /// The lower bound of the stamps <see cref="RestampSinceSql"/> reads, as of the moment the purge starts restamping a slice:
-    /// <c>$1</c> is <see cref="QueryTagSightingWriter.ReSightingBackdate"/> and <c>$2</c> is <see cref="StampTransactionSeconds"/> as an
-    /// interval. A stamp that commits after that moment began its transaction at or after the moment less
-    /// <see cref="StampTransactionSeconds"/>, so its time is at or past the moment less the backdate and the transaction limit. Every stamp
-    /// below the bound committed before the chunked restamp began, and the chunked restamp read it.
+    /// The last statement of the pass's barrier, run once it holds the move lock: the server's wall clock less the writer's backdate
+    /// (<c>$1</c>, <see cref="QueryTagSightingWriter.ReSightingBackdate"/>), the lower bound of the stamps <see cref="RestampSinceSql"/>
+    /// reads. A stamp transaction that was granted <see cref="StampGateSql"/> before the barrier was granted the lock holds it to
+    /// its commit, so it has committed by the time the barrier reads the clock, and the chunked restamp, which starts after the
+    /// barrier, reads its stamp. One granted after the barrier commits runs its stamp statement after that grant, so its stamp, the
+    /// statement's start less the backdate (<see cref="StampSql"/>), is at or past this bound. While the barrier waits for the
+    /// lock a new gate is refused, because a shared request conflicts with a waiting exclusive one. No bound on how long a stamp
+    /// transaction lives is assumed.
     /// </summary>
-    public const string RestampBoundSql = "SELECT now() - $1::interval - $2::interval";
+    public const string RestampBarrierClockSql = "SELECT clock_timestamp() - $1::interval";
 
     /// <summary>
     /// The settings <see cref="RestampSinceSql"/> runs under on top of the scan setting of the slice delete: no hash join and no merge
@@ -193,7 +200,7 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     /// <summary>
     /// The restamp of the move's transaction, after <see cref="MoveLockSql"/>: it lifts the rows of the keys a flush stamped since the
     /// chunked restamp began (<see cref="RestampLiveSql"/> read every stamp committed before it), and no stamp can arrive after it.
-    /// <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the slice's start and end and <c>$4</c> the bound from <see cref="RestampBoundSql"/>.
+    /// <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the slice's start and end and <c>$4</c> the bound the pass's barrier read (<see cref="RestampBarrierClockSql"/>).
     /// It differs from <see cref="RestampLiveSql"/> by the stamp side's lower bound alone, so the stamps it reads are the few written during
     /// the pass and it plans as a lookup of each into the sightings identity index under <see cref="RestampSinceSettingsSql"/>.
     /// </summary>
@@ -219,11 +226,40 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     /// <summary>
     /// The sightings last seen since <c>$1</c>, newest first, for server <c>$2</c> or (NULL) every server, at most <c>$3</c>, with
     /// each row's last-seen the later of its own stamp and its stamp row. The newest <c>$3</c> of each table are enough: a row
-    /// among the newest <c>$3</c> by the later stamp is among the newest <c>$3</c> of the table that holds that stamp. The stamp
-    /// side keeps only the stamps that have a sighting row, so a stamp with none (a key moved out and not yet pruned) takes no
-    /// place in the limit. The join back reads the sighting row of each identity kept, which carries the text sample.
+    /// among the newest <c>$3</c> by the later stamp is among the newest <c>$3</c> of the table that holds that stamp. The join
+    /// back reads the sighting row of each identity kept, which carries the text sample, and drops a stamp that has none (a key
+    /// moved out and not yet pruned), so a page that comes back with fewer than <c>$3</c> rows may have lost places to such a
+    /// stamp and is read again with <see cref="ReadSightingsOrphanFreeSql"/>. The stamp arm is a top-N sort of the stamps in the
+    /// window with nothing joined above it: a probe of the sightings per stamp in the window costs a lookup for every one of them
+    /// before the cut.
     /// </summary>
     public const string ReadSightingsSql = """
+WITH c AS (
+    (SELECT server_id, key_kind, key, application_name, login_name, host_name, database_name, last_seen
+     FROM collect.query_tag_sightings WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2)
+     ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3)
+    UNION ALL
+    (SELECT server_id, key_kind, key, application_name, login_name, host_name, database_name, last_seen
+     FROM collect.query_tag_sighting_stamps WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2)
+     ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3)
+), d AS (
+    SELECT server_id, key_kind, key, COALESCE(application_name, '') AS a, COALESCE(login_name, '') AS l, COALESCE(host_name, '') AS h, COALESCE(database_name, '') AS db, max(last_seen) AS last_seen
+    FROM c GROUP BY 1, 2, 3, 4, 5, 6, 7
+    ORDER BY max(last_seen) DESC, server_id, key_kind, key LIMIT $3
+)
+SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample, d.last_seen
+FROM d JOIN collect.query_tag_sightings AS w
+  ON w.server_id = d.server_id AND w.key_kind = d.key_kind AND w.key = d.key
+ AND COALESCE(w.application_name, '') = d.a AND COALESCE(w.login_name, '') = d.l AND COALESCE(w.host_name, '') = d.h AND COALESCE(w.database_name, '') = d.db
+ORDER BY d.last_seen DESC, w.server_id, w.key_kind, w.key
+""";
+
+    /// <summary>
+    /// <see cref="ReadSightingsSql"/> with the stamps that have no sighting row dropped before the cut, so none takes a place in the
+    /// limit. It returns the page the table holds, which is what <see cref="ReadSightingsSql"/> returns when its page is full. It probes
+    /// the sightings once for each stamp in the window, so it is the second read of a short page and not the first.
+    /// </summary>
+    public const string ReadSightingsOrphanFreeSql = """
 WITH c AS (
     (SELECT server_id, key_kind, key, application_name, login_name, host_name, database_name, last_seen
      FROM collect.query_tag_sightings WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2)
