@@ -95,6 +95,41 @@ public sealed class LiteSeverityWordsTests
     }
 
     [Fact]
+    public void TheGridsEnterHandler_OpensTheRowsDetails_AndHandlesTheKey_OnlyForEnterOnARow()
+    {
+        var (enterOnRow, spaceOnRow, enterOnHeader) = StaTestThread.Run(() =>
+        {
+            var tab = new AlertsHistoryTab();
+            var grid = (DataGrid)tab.FindName("AlertsDataGrid");
+            var opened = new System.Collections.Generic.List<AlertHistoryRow>();
+            tab.DetailOpener = opened.Add;
+            var item = Row("Poison Wait", AlertSeverityLevel.Warning);
+            var row = new DataGridRow { DataContext = item };
+            using var source = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("enter-test"));
+
+            (bool Handled, bool Opened) Press(System.Windows.Input.Key key, object target)
+            {
+                opened.Clear();
+                var e = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, source, 0, key)
+                {
+                    RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent, Source = target,
+                };
+                grid.RaiseEvent(e);
+                return (e.Handled, opened.Count == 1 && ReferenceEquals(opened[0], item));
+            }
+
+            return (
+                Press(System.Windows.Input.Key.Enter, row),
+                Press(System.Windows.Input.Key.Space, row),
+                Press(System.Windows.Input.Key.Enter, new System.Windows.Controls.Primitives.DataGridColumnHeader()));
+        });
+
+        Assert.Equal((true, true), enterOnRow);
+        Assert.Equal((false, false), spaceOnRow);
+        Assert.Equal((false, false), enterOnHeader);
+    }
+
+    [Fact]
     public void AnArchivedRow_SaysSoInTheSeverityColumn()
     {
         Assert.Equal("Warning, archived", Row("Deadlocks Detected", AlertSeverityLevel.Warning, source: "archive").SeverityDisplay);

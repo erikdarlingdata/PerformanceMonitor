@@ -123,4 +123,37 @@ public sealed class ViewerSeverityWordsTests
         Assert.True(onFilterBox, "Enter in a filter box is not a row open");
         Assert.True(onNothing);
     }
+
+    [Fact]
+    public void TheGridsEnterHandler_OpensTheRowsDetails_AndHandlesTheKey_OnlyForEnterOnARow()
+    {
+        var (enterOnRow, spaceOnRow, enterOnHeader) = StaTestThread.Run(() =>
+        {
+            var tab = new AlertsHistoryTab();
+            var grid = (DataGrid)tab.FindName("AlertsDataGrid");
+            var opened = new System.Collections.Generic.List<ViewerAlertRow>();
+            tab.DetailOpener = opened.Add;
+            var item = new ViewerAlertRow
+            {
+                AlertTime = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc), MetricName = "Poison Wait", CurrentValue = 1,
+                ThresholdValue = 1, AlertSent = true, NotificationType = "tray", Muted = false,
+            };
+            var row = new DataGridRow { DataContext = item };
+            using var source = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("enter-test"));
+
+            (bool Handled, bool Opened) Press(Key key, object target)
+            {
+                opened.Clear();
+                var e = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = target };
+                grid.RaiseEvent(e);
+                return (e.Handled, opened.Count == 1 && ReferenceEquals(opened[0], item));
+            }
+
+            return (Press(Key.Enter, row), Press(Key.Space, row), Press(Key.Enter, new System.Windows.Controls.Primitives.DataGridColumnHeader()));
+        });
+
+        Assert.Equal((true, true), enterOnRow);
+        Assert.Equal((false, false), spaceOnRow);
+        Assert.Equal((false, false), enterOnHeader);
+    }
 }

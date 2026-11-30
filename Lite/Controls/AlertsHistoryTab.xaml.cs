@@ -685,8 +685,17 @@ public partial class AlertsHistoryTab : UserControl
     /// paging, read when it opens. A failed read leaves the list off: the rest of the detail is the row's own and is complete
     /// without it.
     /// </summary>
+    /// <summary>Test seam (#10092): when set, a row's details open through it instead of a modal window, which a test cannot show.</summary>
+    internal Action<AlertHistoryRow>? DetailOpener { get; set; }
+
     private async void ShowDetail(AlertHistoryRow item)
     {
+        if (DetailOpener is { } opener)
+        {
+            opener(item);
+            return;
+        }
+
         IReadOnlyList<string>? attached = null;
         if (_dataService is { } dataService && OpenEngineAlerts.IsAttachable(item.MetricName))
         {
