@@ -56,8 +56,9 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #10098: <see cref="GetRollupAvailabilityAsync(CancellationToken)"/> for a tab that reads the floors of
     /// <paramref name="inlineViews"/> only (the Daily Summary, <see cref="TimescaleSupport.DailySummaryFloorViews"/>). A cold
-    /// view outside the set is measured by the store's background drain, not on this call, and the answer is pending, so it
-    /// is not cached and another tab's own call measures what that tab reads. Null measures every cold view inline.
+    /// view outside the set is measured by the store's background drain, not on this call. Once the set's own floors are
+    /// measured, the answer is kept for this set only, for the re-probe interval, and never becomes the shared answer, so
+    /// another tab's own call still measures what that tab reads. Null measures every cold view inline.
     /// </summary>
     internal async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetRollupAvailabilityAsync(
         IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
