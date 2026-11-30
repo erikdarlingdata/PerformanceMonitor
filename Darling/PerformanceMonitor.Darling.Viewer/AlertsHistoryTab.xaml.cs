@@ -609,6 +609,18 @@ public partial class AlertsHistoryTab : UserControl
         ShowDetail(item);
     }
 
+    /* #10092: Enter on a row opens its details, as a double-click does. Handled, so the grid does not also move down a row. */
+    private void AlertsDataGrid_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (DataGridRowHit.RowToOpenOnEnter(e.Key, e.OriginalSource) is not { } row || row.DataContext is not ViewerAlertRow item)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ShowDetail(item);
+    }
+
     private void ViewAlertDetails_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem menuItem)

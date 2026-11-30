@@ -775,6 +775,11 @@ public class AlertHistoryRow
     public bool IsCritical => AlertHistoryRowSeverity.IsCritical(MetricName, ContextJson);
     public bool IsWarning => AlertHistoryRowSeverity.IsWarning(MetricName, ContextJson);
 
+    /// <summary>#10092: the row's severity in words, so the tint is not the only thing that says it. An archived row says so too,
+    /// as the gray text and its hover tooltip did: "Warning, archived".</summary>
+    public string SeverityDisplay =>
+        AlertHistoryRowSeverity.Word(MetricName, ContextJson) + (IsArchived ? ", archived" : "");
+
     /* #7124: why the alert was held for the digest or paged, the status text's tooltip (Lite's Alert Detail window shows the same text).
        The tooltip binding is read when the grid realizes the row, not on hover, so the parse is cached: a row parses its
        context at most once, however often scrolling realizes it again. */

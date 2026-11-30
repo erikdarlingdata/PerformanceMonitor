@@ -1,0 +1,88 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Hardcodet.Wpf.TaskbarNotification;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Controls;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #10092: severity was shown by colour alone. A critical and a warning toast used the same glyph, and the Alerts grid told the
+/// two rows apart by tint. The toast now says the severity in words ahead of its title and names its glyph for a screen reader,
+/// and a grid row says it in a sortable, filterable column (an archived row says so there too).
+/// </summary>
+public sealed class LiteSeverityWordsTests
+{
+    private static (string Title, string GlyphName) StyledToast(ToastSeverity severity) => StaTestThread.Run(() =>
+    {
+        var card = new StyledBalloon("Deadlocks Detected", "message", severity);
+        return (((TextBlock)card.FindName("TitleText")).Text, AutomationProperties.GetName((TextBlock)card.FindName("SeverityIcon")));
+    });
+
+    private static (string Title, string GlyphName) SnoozeToast(BalloonIcon icon) => StaTestThread.Run(() =>
+    {
+        var card = new SnoozeBalloon("Deadlocks Detected", "message", icon, "a server", "deadlocks", null!, () => { });
+        return (((TextBlock)card.FindName("TitleText")).Text, AutomationProperties.GetName((TextBlock)card.FindName("SeverityIcon")));
+    });
+
+    [Fact]
+    public void ACriticalAndAWarningStyledToast_SayDifferentSeverities()
+    {
+        var critical = StyledToast(ToastSeverity.Error);
+        var warning = StyledToast(ToastSeverity.Warning);
+
+        Assert.Equal(("Critical: Deadlocks Detected", "Critical"), critical);
+        Assert.Equal(("Warning: Deadlocks Detected", "Warning"), warning);
+    }
+
+    [Fact]
+    public void ACriticalAndAWarningSnoozeToast_SayDifferentSeverities()
+    {
+        var critical = SnoozeToast(BalloonIcon.Error);
+        var warning = SnoozeToast(BalloonIcon.Warning);
+
+        Assert.Equal(("Critical: Deadlocks Detected", "Critical"), critical);
+        Assert.Equal(("Warning: Deadlocks Detected", "Warning"), warning);
+    }
+
+    [Fact]
+    public void AResolvedToast_KeepsItsTitle_AndNamesItsGlyph()
+    {
+        Assert.Equal(("Deadlocks Detected", "Resolved"), StyledToast(ToastSeverity.Success));
+    }
+
+    private static AlertHistoryRow Row(string metric, AlertSeverityLevel? level, string source = "live") => new()
+    {
+        AlertTime = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc),
+        MetricName = metric,
+        Source = source,
+        ContextJson = level is null ? null : AlertContextSerializer.Serialize(new AlertContext { SeverityOverride = level }),
+    };
+
+    [Fact]
+    public void TheSeverityColumn_SaysTheTierTheRowFiredAt()
+    {
+        Assert.Equal("Critical", Row("Deadlocks Detected", AlertSeverityLevel.Critical).SeverityDisplay);
+        Assert.Equal("Warning", Row("Deadlocks Detected", AlertSeverityLevel.Warning).SeverityDisplay);
+        Assert.Equal("Resolved", Row("CPU Resolved", null).SeverityDisplay);
+    }
+
+    [Fact]
+    public void AnArchivedRow_SaysSoInTheSeverityColumn()
+    {
+        Assert.Equal("Warning, archived", Row("Deadlocks Detected", AlertSeverityLevel.Warning, source: "archive").SeverityDisplay);
+        Assert.Equal("Critical, archived", Row("Deadlocks Detected", AlertSeverityLevel.Critical, source: "archive").SeverityDisplay);
+    }
+}

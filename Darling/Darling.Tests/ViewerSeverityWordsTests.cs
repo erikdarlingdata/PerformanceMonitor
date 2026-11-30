@@ -1,0 +1,102 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Hardcodet.Wpf.TaskbarNotification;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10092: severity was shown by colour alone, and Enter did nothing on an alert row. The toast says the severity in words ahead
+/// of its title and names its glyph for a screen reader, a grid row says it in a sortable, filterable column, and Enter on a row
+/// is the same open as a double-click on it. The Enter rule is shared with Lite's grid.
+/// </summary>
+public sealed class ViewerSeverityWordsTests
+{
+    private static (string Title, string GlyphName) StyledToast(ToastSeverity severity) => StaTestThread.Run(() =>
+    {
+        var card = new StyledBalloon("Deadlocks Detected", "message", severity);
+        return (((TextBlock)card.FindName("TitleText")).Text, AutomationProperties.GetName((TextBlock)card.FindName("SeverityIcon")));
+    });
+
+    private static (string Title, string GlyphName) SnoozeToast(BalloonIcon icon) => StaTestThread.Run(() =>
+    {
+        var card = new SnoozeBalloon("Deadlocks Detected", "message", icon, _ => System.Threading.Tasks.Task.CompletedTask, () => { });
+        return (((TextBlock)card.FindName("TitleText")).Text, AutomationProperties.GetName((TextBlock)card.FindName("SeverityIcon")));
+    });
+
+    [Fact]
+    public void ACriticalAndAWarningStyledToast_SayDifferentSeverities()
+    {
+        Assert.Equal(("Critical: Deadlocks Detected", "Critical"), StyledToast(ToastSeverity.Error));
+        Assert.Equal(("Warning: Deadlocks Detected", "Warning"), StyledToast(ToastSeverity.Warning));
+    }
+
+    [Fact]
+    public void ACriticalAndAWarningSnoozeToast_SayDifferentSeverities()
+    {
+        Assert.Equal(("Critical: Deadlocks Detected", "Critical"), SnoozeToast(BalloonIcon.Error));
+        Assert.Equal(("Warning: Deadlocks Detected", "Warning"), SnoozeToast(BalloonIcon.Warning));
+    }
+
+    [Fact]
+    public void AResolvedToast_KeepsItsTitle_AndNamesItsGlyph()
+    {
+        Assert.Equal(("Deadlocks Detected", "Resolved"), StyledToast(ToastSeverity.Success));
+    }
+
+    private static ViewerAlertRow Row(string metric, AlertSeverityLevel? level) => new()
+    {
+        AlertTime = new DateTime(2026, 11, 30, 12, 0, 0),
+        MetricName = metric,
+        CurrentValue = 1,
+        ThresholdValue = 1,
+        AlertSent = true,
+        NotificationType = "webhook",
+        Muted = false,
+        ContextJson = level is null ? null : AlertContextSerializer.Serialize(new AlertContext { SeverityOverride = level }),
+    };
+
+    [Fact]
+    public void TheSeverityColumn_SaysTheTierTheRowFiredAt()
+    {
+        Assert.Equal("Critical", Row("Deadlocks Detected", AlertSeverityLevel.Critical).SeverityDisplay);
+        Assert.Equal("Warning", Row("Deadlocks Detected", AlertSeverityLevel.Warning).SeverityDisplay);
+        Assert.Equal("Resolved", Row("CPU Resolved", null).SeverityDisplay);
+    }
+
+    [Fact]
+    public void Enter_OpensTheRowItIsOn_AndNothingElse()
+    {
+        var (onRow, otherKey, onHeader, onFilterBox, onNothing) = StaTestThread.Run(() =>
+        {
+            var row = new DataGridRow { DataContext = "an alert" };
+            /* The row's own data is read on this thread: a WPF element cannot be touched from the test's thread. */
+            return (
+                DataGridRowHit.RowToOpenOnEnter(Key.Enter, row)?.DataContext,
+                DataGridRowHit.RowToOpenOnEnter(Key.Space, row) is null,
+                DataGridRowHit.RowToOpenOnEnter(Key.Enter, new System.Windows.Controls.Primitives.DataGridColumnHeader()) is null,
+                DataGridRowHit.RowToOpenOnEnter(Key.Enter, new TextBox()) is null,
+                DataGridRowHit.RowToOpenOnEnter(Key.Enter, null) is null);
+        });
+
+        Assert.Equal("an alert", onRow);
+        Assert.True(otherKey, "only Enter opens a row");
+        Assert.True(onHeader, "Enter on a column header keeps its own meaning");
+        Assert.True(onFilterBox, "Enter in a filter box is not a row open");
+        Assert.True(onNothing);
+    }
+}
