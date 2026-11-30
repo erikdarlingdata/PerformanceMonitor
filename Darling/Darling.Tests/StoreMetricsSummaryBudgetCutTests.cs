@@ -234,6 +234,81 @@ public sealed class StoreMetricsSummaryBudgetCutTests
             DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false));
     }
 
+    /// <summary>
+    /// The note names the budget the answer was held to and not the default, and an exact object's series says how many days were
+    /// read, how many fit and the oldest day kept. An answer with several cut sections names their order.
+    /// </summary>
+    [Fact]
+    public void TheNote_NamesTheBudgetApplied_AndTheSeriesDaysReadAndKept()
+    {
+        Assert.Equal(
+            "TRUNCATED: the answer is over the 1,000-byte response budget, so whole rows were left off the end of the section. a.",
+            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 1000));
+        Assert.Equal(
+            "TRUNCATED: the answer is over the 5,000-byte response budget, so whole rows were left off the end of the summary's section order ("
+            + string.Join(", ", DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name)) + "). a.",
+            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: true, budgetBytes: 5000));
+        Assert.Equal(
+            "TRUNCATED: the answer is over the 2,048-byte response budget, so whole rows were left off the end of the answer's section order ("
+            + string.Join(", ", DarlingMcpStoreMetricsTools.ObjectAnswerSections.Select(s => s.Name)) + "). a.",
+            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 2048, order: DarlingMcpStoreMetricsTools.ObjectAnswerSections));
+
+        var oldestKept = JsonNode.Parse("{\"day\":\"2026-03-04\"}");
+        Assert.Equal(
+            "series: 400 daily points were read and 112 fit, the oldest day kept is 2026-03-04 (a smaller days_back returns a shorter series whole).",
+            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 112, oldestKept));
+        Assert.Equal(
+            "series: 400 daily points were read and 0 fit (a smaller days_back returns a shorter series whole).",
+            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 0, null));
+    }
+
+    /// <summary>
+    /// An exact object's answer shape cut under a budget, with no store: the sections after the series go first, then the series
+    /// loses its oldest points, the note is written for the budget the cut used, and a budget over the whole answer cuts nothing.
+    /// </summary>
+    [Fact]
+    public void AnObjectAnswer_IsCutFromTheEndOfItsSections_NewestSeriesPointsKept_AndNamesItsBudget()
+    {
+        var points = Enumerable.Range(0, 300).Select(i => (JsonNode)new JsonObject
+        {
+            ["day"] = new DateTime(2026, 1, 1).AddDays(i).ToString("yyyy-MM-dd"),
+            ["total_bytes"] = 1_000_000L + i,
+        }).ToArray();
+        JsonObject Answer() => new()
+        {
+            ["view"] = "object",
+            ["build_changes"] = null,
+            ["store"] = new JsonObject { ["daily_growth"] = new JsonArray(Enumerable.Range(0, 100).Select(i => (JsonNode)new JsonObject { ["day"] = i }).ToArray()) },
+            ["wal"] = new JsonObject { ["points"] = new JsonArray(Enumerable.Range(0, 24).Select(i => (JsonNode)new JsonObject { ["i"] = i }).ToArray()) },
+            ["series"] = new JsonArray(points.Select(p => p.DeepClone()).ToArray()),
+        };
+
+        var wholeBytes = Encoding.UTF8.GetByteCount(DarlingMcpStoreMetricsTools.FitToBudget(
+            Answer(), DarlingMcpStoreMetricsTools.ObjectAnswerSections, wholeSummary: false, budgetBytes: null));
+        var uncut = JsonNode.Parse(DarlingMcpStoreMetricsTools.FitToBudget(
+            Answer(), DarlingMcpStoreMetricsTools.ObjectAnswerSections, wholeSummary: false, wholeBytes))!;
+        Assert.False(uncut["budget_truncated"]!.GetValue<bool>());
+        Assert.Null(uncut["budget_note"]);
+        Assert.Equal(300, uncut["series"]!.AsArray().Count);
+
+        var budget = 3000;
+        var json = DarlingMcpStoreMetricsTools.FitToBudget(
+            Answer(), DarlingMcpStoreMetricsTools.ObjectAnswerSections, wholeSummary: false, budget);
+        var cut = JsonNode.Parse(json)!;
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= budget);
+        Assert.True(cut["budget_truncated"]!.GetValue<bool>());
+        Assert.Empty(cut["wal"]!["points"]!.AsArray());
+        Assert.Empty(cut["store"]!["daily_growth"]!.AsArray());
+        var kept = cut["series"]!.AsArray().Select(p => p!["day"]!.GetValue<string>()).ToList();
+        Assert.InRange(kept.Count, 1, 299);
+        Assert.Equal(points.Skip(300 - kept.Count).Select(p => p["day"]!.GetValue<string>()).ToList(), kept);
+        var note = cut["budget_note"]!.GetValue<string>();
+        Assert.StartsWith("TRUNCATED: the answer is over the 3,000-byte response budget", note, StringComparison.Ordinal);
+        Assert.Contains($"series: 300 daily points were read and {kept.Count} fit, the oldest day kept is {kept[0]} (", note, StringComparison.Ordinal);
+        Assert.Contains("daily_growth: 100 of 100 points left out (ask for a smaller days_back).", note, StringComparison.Ordinal);
+        Assert.Contains("wal: 24 of 24 points left out (ask for a smaller wal_hours_back).", note, StringComparison.Ordinal);
+    }
+
     /// <summary>A one-section view is the header and that section's own keys, and its cut names the narrower call for that section alone.</summary>
     [Fact]
     public void ASectionAlone_KeepsTheHeaderAndItsOwnKeys_AndIsCutTheSameWay()
@@ -475,8 +550,8 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
     }
 
     /// <summary>
-    /// The answers with no budget: the read with none, which is the web's, carries every row and no budget field, and an
-    /// object_name or object_kind answer under the MCP budget carries no budget field and all of its rows.
+    /// The answers with no budget: the read with none, which is the web's, carries every row and no budget field, in the summary, in
+    /// an exact object's series and in an object_kind list, and the same exact object asked for under the budget is cut.
     /// </summary>
     [Fact]
     public async Task TheReadWithNoBudget_AndTheFilteredAnswers_CarryNoBudgetFieldAndEveryRow_AgainstDevPostgres()
@@ -493,17 +568,23 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
         Assert.False(whole.TryGetProperty("budget_note", out _));
         Assert.Equal(StoreMetricsBudgetSeed.SeededDays - 1, Rows(whole, "daily_growth").Count);
 
-        var one = Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: 400, object_name: "ht_00", cancellationToken: ct));
+        var one = Parse(await ReadAsync(dataSource, ct, daysBack: 400, budget: null, objectName: "ht_00"));
         Assert.Equal("object", one.GetProperty("view").GetString());
         Assert.False(one.TryGetProperty("budget_truncated", out _));
+        Assert.False(one.TryGetProperty("budget_note", out _));
         Assert.True(one.GetProperty("series").GetArrayLength() >= StoreMetricsBudgetSeed.SeededDays - 1,
             $"the 400 day series of one object has {one.GetProperty("series").GetArrayLength()} points");
 
-        var kind = Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
-            dataSource, days_back: 400, object_kind: StoreSelfMetrics.HypertableObjectKind, limit: 1000, cancellationToken: ct));
+        var kind = Parse(await ReadAsync(
+            dataSource, ct, daysBack: 400, budget: null, objectKind: StoreSelfMetrics.HypertableObjectKind, limit: 1000));
         Assert.Equal("list", kind.GetProperty("view").GetString());
         Assert.False(kind.TryGetProperty("budget_truncated", out _));
+        Assert.False(kind.TryGetProperty("budget_note", out _));
         Assert.Equal(72, kind.GetProperty("objects_returned").GetInt32());
+
+        /* The same object asked for through the tool, with the budget, is cut and says so. */
+        var cut = Parse(await ReadAsync(dataSource, ct, daysBack: 400, objectName: "ht_00"));
+        Assert.True(cut.GetProperty("budget_truncated").GetBoolean());
     }
 }
 

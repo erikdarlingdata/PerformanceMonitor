@@ -141,6 +141,177 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             Assert.Contains("wal", cut);
         }
     }
+
+    /// <summary>The row sections an exact object's answer carries, in the order the budget cut works from the end of.</summary>
+    private static readonly (string Name, string[] Path, bool KeepsNewest)[] ObjectAnswerSections =
+    {
+        ("query_store_compose", new[] { "query_store_compose", "hours" }, false),
+        ("series", new[] { "series" }, true),
+        ("build_changes", new[] { "build_changes" }, true),
+        ("daily_growth", new[] { "store", "daily_growth" }, true),
+        ("wal", new[] { "wal", "points" }, true),
+    };
+
+    /// <summary>The row sections an object_kind or partial name list carries, in the order the budget cut works from the end of.</summary>
+    private static readonly (string Name, string[] Path, bool KeepsNewest)[] ListAnswerSections =
+    {
+        ("query_store_compose", new[] { "query_store_compose", "hours" }, false),
+        ("objects", new[] { "objects" }, false),
+        ("build_changes", new[] { "build_changes" }, true),
+        ("daily_growth", new[] { "store", "daily_growth" }, true),
+        ("wal", new[] { "wal", "points" }, true),
+    };
+
+    /// <summary>
+    /// The sections of <paramref name="answer"/> that lost rows against <paramref name="whole"/>, after asserting that each keeps the
+    /// newest rows of a series or the leading rows of a list, and that no section keeps a row after an earlier one lost rows.
+    /// </summary>
+    private static List<string> SectionsThatLostRows(
+        JsonElement answer, JsonElement whole, (string Name, string[] Path, bool KeepsNewest)[] sections)
+    {
+        var cut = new List<string>();
+        var firstCut = string.Empty;
+        foreach (var (name, path, keepsNewest) in sections)
+        {
+            var all = StoreMetricsBudgetSeed.Rows(whole, path);
+            var kept = StoreMetricsBudgetSeed.Rows(answer, path);
+            Assert.True(kept.Count <= all.Count, $"{name} has {kept.Count} rows and the whole answer has {all.Count}");
+            Assert.Equal((keepsNewest ? all.Skip(all.Count - kept.Count) : all.Take(kept.Count)).ToList(), kept);
+            if (kept.Count < all.Count)
+            {
+                Assert.True(firstCut.Length == 0 || kept.Count == 0, $"{name} keeps {kept.Count} rows while {firstCut}, before it in the order, lost rows");
+                cut.Add(name);
+                firstCut = firstCut.Length == 0 ? name : firstCut;
+            }
+        }
+
+        return cut;
+    }
+
+    /// <summary>
+    /// An exact object_name answer is held to the budget the way the summary is. At the longest window its daily series alone is
+    /// over the budget: the answer keeps the newest points in order, the store's growth and WAL series that ride beside it leave
+    /// first, and <c>budget_note</c> says how many days were read, how many fit and the oldest day kept. At the default window the
+    /// answer fits whole and says <c>budget_truncated</c> false. The web read of the same call carries every point and no budget field.
+    /// </summary>
+    [Theory]
+    [InlineData(400)]
+    [InlineData(30)]
+    public async Task TheExactObjectAnswer_FitsTheResponseBudget_AndKeepsTheNewestPoints_AgainstDevPostgres(int daysBack)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+
+        var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: daysBack, object_name: "ht_00", cancellationToken: ct);
+        var whole = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?days_back={daysBack}&object_name=ht_00");
+
+        var bytes = Encoding.UTF8.GetByteCount(answer);
+        using var document = JsonDocument.Parse(answer);
+        var root = document.RootElement;
+        var flag = root.TryGetProperty("budget_truncated", out var flagValue) ? flagValue.GetRawText() : "absent";
+        Assert.True(bytes <= StoreMetricsBudgetSeed.BudgetBytes,
+            $"the days_back {daysBack} object_name ht_00 answer is {bytes:N0} bytes, over the {StoreMetricsBudgetSeed.BudgetBytes:N0}-byte response budget, and its budget_truncated is {flag}");
+        Assert.Equal("object", root.GetProperty("view").GetString());
+
+        using var wholeDocument = JsonDocument.Parse(whole);
+        var wholeRoot = wholeDocument.RootElement;
+        Assert.False(wholeRoot.TryGetProperty("budget_truncated", out _), "the web read carries budget_truncated");
+        Assert.False(wholeRoot.TryGetProperty("budget_note", out _), "the web read carries budget_note");
+        var all = StoreMetricsBudgetSeed.Rows(wholeRoot, new[] { "series" });
+        Assert.True(all.Count >= daysBack - 1, $"the web read of {daysBack} days carries {all.Count} points");
+        Assert.Equal(
+            wholeRoot.EnumerateObject().Select(p => p.Name).Concat(new[] { "budget_truncated", "budget_note" }).ToArray(),
+            root.EnumerateObject().Select(p => p.Name).ToArray());
+
+        var cut = SectionsThatLostRows(root, wholeRoot, ObjectAnswerSections);
+        var kept = StoreMetricsBudgetSeed.Rows(root, new[] { "series" });
+        var days = kept.Select(point => JsonDocument.Parse(point).RootElement.GetProperty("day").GetString()!).ToList();
+        Assert.Equal(days.OrderBy(day => day, StringComparer.Ordinal).ToList(), days);
+        Assert.Equal(cut.Count > 0, root.GetProperty("budget_truncated").GetBoolean());
+
+        if (daysBack == 400)
+        {
+            Assert.Contains("series", cut);
+            Assert.NotEmpty(kept);
+            Assert.Empty(StoreMetricsBudgetSeed.Rows(root, new[] { "store", "daily_growth" }));
+            Assert.Empty(StoreMetricsBudgetSeed.Rows(root, new[] { "wal", "points" }));
+            var note = root.GetProperty("budget_note").GetString()!;
+            Assert.StartsWith("TRUNCATED: the answer is over the 32,768-byte response budget", note, StringComparison.Ordinal);
+            Assert.Contains($"series: {all.Count:#,0} daily points were read and {kept.Count:#,0} fit, the oldest day kept is {days[0]}", note, StringComparison.Ordinal);
+            Assert.Contains("a smaller days_back", note, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(cut);
+            Assert.Equal(all, kept);
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("budget_note").ValueKind);
+        }
+    }
+
+    /// <summary>
+    /// An object_kind list at the largest limit the tool accepts is held to the budget: a kind with many rows keeps its leading rows,
+    /// with its own match and returned counts, and a kind that fits comes back whole with <c>budget_truncated</c> false. The web read
+    /// of the same call carries every row and no budget field.
+    /// </summary>
+    [Theory]
+    [InlineData("hypertable", true)]
+    [InlineData("background_job", true)]
+    [InlineData("dimension", false)]
+    public async Task TheObjectKindList_AtTheLargestLimit_FitsTheResponseBudget_AndKeepsTheLeadingRows_AgainstDevPostgres(string objectKind, bool overTheBudget)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+
+        var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_kind: objectKind, limit: 1000, cancellationToken: ct);
+        var whole = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?object_kind={objectKind}&limit=1000");
+
+        var bytes = Encoding.UTF8.GetByteCount(answer);
+        using var document = JsonDocument.Parse(answer);
+        var root = document.RootElement;
+        var flag = root.TryGetProperty("budget_truncated", out var flagValue) ? flagValue.GetRawText() : "absent";
+        Assert.True(bytes <= StoreMetricsBudgetSeed.BudgetBytes,
+            $"the object_kind {objectKind} list at limit 1000 is {bytes:N0} bytes, over the {StoreMetricsBudgetSeed.BudgetBytes:N0}-byte response budget, and its budget_truncated is {flag}");
+        Assert.Equal("list", root.GetProperty("view").GetString());
+
+        using var wholeDocument = JsonDocument.Parse(whole);
+        var wholeRoot = wholeDocument.RootElement;
+        Assert.False(wholeRoot.TryGetProperty("budget_truncated", out _), "the web read carries budget_truncated");
+        Assert.False(wholeRoot.TryGetProperty("budget_note", out _), "the web read carries budget_note");
+        var wholeBytes = Encoding.UTF8.GetByteCount(whole);
+        Assert.Equal(overTheBudget, wholeBytes > StoreMetricsBudgetSeed.BudgetBytes);
+
+        var cut = SectionsThatLostRows(root, wholeRoot, ListAnswerSections);
+        var kept = StoreMetricsBudgetSeed.Rows(root, new[] { "objects" });
+        var all = StoreMetricsBudgetSeed.Rows(wholeRoot, new[] { "objects" });
+        Assert.Equal(cut.Count > 0, root.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(kept.Count, root.GetProperty("objects_returned").GetInt32());
+        Assert.Equal(wholeRoot.GetProperty("objects_matched").GetInt32(), root.GetProperty("objects_matched").GetInt32());
+
+        if (overTheBudget)
+        {
+            Assert.Contains("objects", cut);
+            Assert.NotEmpty(kept);
+            Assert.True(root.GetProperty("truncated").GetBoolean());
+            var note = root.GetProperty("budget_note").GetString()!;
+            Assert.Contains($" objects: {all.Count - kept.Count:#,0} of {all.Count:#,0} objects left out", note, StringComparison.Ordinal);
+            Assert.Contains("ask for fewer with limit", note, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(cut);
+            Assert.Equal(all, kept);
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("budget_note").ValueKind);
+        }
+    }
 }
 
 /// <summary>
