@@ -493,6 +493,7 @@ public partial class AlertsHistoryTab : UserControl
         try
         {
             var affected = await _dataService.DismissAlertsAsync(selected);
+            ShowActionFailure(null);
             /* Log the dismiss action when the operator opted in (mirrors Lite's App.LogAlertDismissals gate,
                including the partial-dismiss note when fewer rows updated than were selected). */
             if (LogDismissals)
@@ -506,7 +507,7 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss selected alerts",
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss selected alerts",
                 "Could not dismiss the selected alerts, so they are still listed.", ex));
         }
     }
@@ -559,6 +560,7 @@ public partial class AlertsHistoryTab : UserControl
             var affected = dismissShownRows
                 ? await _dataService.DismissAlertsAsync(allAlerts)
                 : await _dataService.DismissAllVisibleAlertsWindowAsync(sinceUtc, isLive ? null : untilUtc, serverId);
+            ShowActionFailure(null);
             if (LogDismissals)
             {
                 var scope = dismissShownRows ? "the rows shown" : serverId.HasValue ? $"server {serverId.Value}" : "all servers";
@@ -569,7 +571,7 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss all alerts",
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Dismiss all alerts",
                 "Could not dismiss the alerts, so they are still listed.", ex));
         }
     }
@@ -736,6 +738,7 @@ public partial class AlertsHistoryTab : UserControl
         try
         {
             await _dataService.InsertMuteRuleAsync(rule);
+            ShowActionFailure(null);
             /* The "Log alert dismiss and mute actions" opt-in covers mute creation too. */
             if (LogDismissals)
             {
@@ -750,10 +753,28 @@ public partial class AlertsHistoryTab : UserControl
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
+            ReportActionFailure(ViewerRefreshFailure.ActionFailed("AlertsHistory", "Mute rule save",
                 "Could not save the mute rule, so it was not applied.", ex));
         }
     }
+
+    /// <summary>#10088: a failed dismiss or mute save goes to the status line and to this tab's one failure line. The status line is
+    /// replaced by the next refresh, which runs about every minute, so the tab line is what stays: only the next good dismiss or mute
+    /// save clears it, never a reload, since the rows the failed action left are still there.</summary>
+    private void ReportActionFailure(string text)
+    {
+        ShowActionFailure(text);
+        StatusChanged?.Invoke(text);
+    }
+
+    private void ShowActionFailure(string? text)
+    {
+        ActionFailureMessage.Text = text ?? "";
+        ActionFailureMessage.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>The text the failure line shows now, or null when it is hidden.</summary>
+    internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
 
     private void ManageMuteRules_Click(object sender, RoutedEventArgs e)
     {

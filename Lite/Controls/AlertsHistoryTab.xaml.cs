@@ -220,22 +220,40 @@ public partial class AlertsHistoryTab : UserControl
             UpdateStaleDataIndicator();
 
             PopulateServerFilter(alerts);
-            SetActionFailure(null);
+            ClearFailure(fromAction: false);
         }
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to load alert history: {ex.Message}", ex);
-            SetActionFailure("The alerts could not be loaded, so the list may be out of date. The log has the reason.");
+            SetFailure("The alerts could not be loaded, so the list may be out of date. The log has the reason.", fromAction: false);
         }
     }
 
+    /// <summary>Whether the line shows a failed dismiss or mute save (true) or a failed load (false).</summary>
+    private bool _failureFromAction;
+
     /// <summary>#10088: the one line this tab keeps for a failed load, dismiss or mute save, in plain words (the driver's text goes
-    /// to the log only). It stays until the next successful load, which passes null, or the next failure replaces it.</summary>
-    internal void SetActionFailure(string? text)
+    /// to the log only). A load failure stays until the next successful load. A dismiss or mute failure stays until the next
+    /// successful dismiss or mute save, and the 30-second reload does not clear it, since the rows it left are still there. A newer
+    /// failure of either kind replaces the text.</summary>
+    private void SetFailure(string text, bool fromAction)
     {
-        ActionFailureMessage.Text = text ?? "";
-        ActionFailureMessage.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+        _failureFromAction = fromAction;
+        ActionFailureMessage.Text = text;
+        ActionFailureMessage.Visibility = Visibility.Visible;
     }
+
+    /// <summary>Hides the line when it shows the same kind of failure as <paramref name="fromAction"/>: a good load clears a load
+    /// failure and a good dismiss or mute save clears an action failure, never the other way round.</summary>
+    private void ClearFailure(bool fromAction)
+    {
+        if (_failureFromAction != fromAction) return;
+        ActionFailureMessage.Text = "";
+        ActionFailureMessage.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>A failed dismiss or mute save.</summary>
+    internal void SetActionFailure(string text) => SetFailure(text, fromAction: true);
 
     /// <summary>The text the failure line shows now, or null when it is hidden.</summary>
     internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
@@ -509,6 +527,7 @@ public partial class AlertsHistoryTab : UserControl
             {
                 AppLogger.Warn("AlertsHistory", $"Dismiss selected: only {affected} of {selected.Count} alert(s) were updated");
             }
+            ClearFailure(fromAction: true);
             await LoadAlertsAsync();
 
             /* Clear the matching server tab badge(s) for the servers whose alerts were dismissed,
@@ -585,6 +604,7 @@ public partial class AlertsHistoryTab : UserControl
             {
                 AppLogger.Warn("AlertsHistory", $"Dismiss all: only {affected} of {allAlerts.Count} alert(s) were updated");
             }
+            ClearFailure(fromAction: true);
             await LoadAlertsAsync();
 
             /* Clear the matching server tab badge(s) so the indicator matches the cleared list (issue #1092). */
@@ -752,6 +772,7 @@ public partial class AlertsHistoryTab : UserControl
         {
             var saved = await MuteRuleService.AddRuleAsync(rule);
             if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
+            else ClearFailure(fromAction: true);
         }
         catch (Exception ex)
         {

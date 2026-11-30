@@ -101,6 +101,40 @@ public sealed class ViewerAlertActionFailureTests
     }
 
     [Fact]
+    public async Task AFailedDismiss_KeepsALineOnTheTab_ThatARefreshDoesNotClear()
+    {
+        var data = new ViewerDataService(DeadStore);
+        var driverText = await DriverTextAsync(data);
+        var statuses = new List<string>();
+        string? afterFailure = null;
+        string? afterRefresh = null;
+        string? afterMute = null;
+
+        StaTestThread.Run(async () =>
+        {
+            var tab = new AlertsHistoryTab();
+            tab.Initialize(data);
+            tab.StatusChanged += statuses.Add;
+            await tab.DismissSelectedAsync([Row()]);
+            afterFailure = tab.ActionFailureText;
+
+            /* The next refresh replaces the status line within a minute: the tab's own line must stay. */
+            await tab.RefreshAlertsAsync();
+            afterRefresh = tab.ActionFailureText;
+
+            /* A newer failure replaces the text. */
+            await tab.SaveMuteRuleAsync(new MuteRule { Id = "r1", Enabled = true, CreatedAtUtc = DateTime.UtcNow, MetricName = "CPU" });
+            afterMute = tab.ActionFailureText;
+        });
+
+        Assert.NotNull(afterFailure);
+        Assert.StartsWith("Could not dismiss the selected alerts", afterFailure);
+        Assert.DoesNotContain(driverText, afterFailure);
+        Assert.Equal(afterFailure, afterRefresh);
+        Assert.StartsWith("Could not save the mute rule", afterMute);
+    }
+
+    [Fact]
     public void AReadOnlyViewer_KeepsItsOwnWords_BecauseTheyNameTheFix()
     {
         var failure = new ViewerReadOnlyException(new InvalidOperationException("permission denied for table mute_rules"));
