@@ -23,9 +23,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10110: the Viewer's Active Queries read over a wide window must not hold the window's wide rows. The statement that counted the window with
-/// <c>COUNT(*) OVER ()</c> over the grid's columns, query text among them, kept every matched row in a tuplestore before the top 1,000 could be taken, so a
-/// busy server's 30 day window passed the store's <c>temp_file_limit</c> and the read failed with 53400. The read now counts with its own aggregate and takes the
+/// #10110: the Viewer's Active Queries read over a wide window must not hold the window's wide rows. A statement that counts the window with
+/// <c>COUNT(*) OVER ()</c> over the grid's columns, query text among them, keeps every matched row in a tuplestore before the top 1,000 can be taken, so a
+/// busy server's 30 day window passes the store's <c>temp_file_limit</c> and the read fails with 53400. The read counts with its own aggregate and takes the
 /// newest 1,000 rows with a plain top-N sort.
 /// <para>The settings the read depends on, each pair covered here: window under the 1,000 row cap and over it, database filter on and off, include-monitor
 /// on and off, a <c>WAITFOR</c> head-blocker row present, and <c>temp_file_limit</c> lowered and unset. The seed is 400 captures of 10 sessions with
@@ -46,7 +46,7 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
     private const string WorkMem = "3MB";
     private const string LoweredTempFileLimit = "1MB";
 
-    /* The statement as it read before #10110, kept as the oracle: the window aggregate over the grid's columns, then the top-N sort. */
+    /* The window-aggregate form of the read, kept as the oracle: COUNT(*) OVER () over the grid's columns, then the top-N sort. */
     private static readonly string DevStatement = $"""
         SELECT
         {Columns},
@@ -270,8 +270,8 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         }
     }
 
-    /* Red at the dev statement: under a lowered temp_file_limit the dev statement over the wide window fails with 53400, the new statement returns the newest
-       1,000 rows with the window's total, and the status text a refresh failure shows names the cause and the remedy. Every pair also reads under the limit. */
+    /* Under a lowered temp_file_limit the window-aggregate statement over the wide window fails with 53400, the read returns the newest 1,000 rows with the
+       window's total, and the status text a refresh failure shows names the cause and the remedy. Every pair also reads under the limit. */
     [Fact]
     public async Task UnderALoweredTempFileLimit_TheDevStatementFailsWith53400_AndTheNewStatementReturnsRows()
     {
