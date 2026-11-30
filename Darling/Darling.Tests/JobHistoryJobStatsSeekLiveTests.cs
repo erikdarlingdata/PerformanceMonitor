@@ -237,6 +237,81 @@ job_stats AS (
         Assert.DoesNotContain(flagged, r => r.Contains("|job_6|", StringComparison.Ordinal) || r.Contains("|job_9|", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #10112: the read's collection floor is a day before the window and <c>job_history</c> compresses chunks after 31 hours, so a 1-day and a
+    /// 3-day window both reach compressed chunks. Over a store whose chunks older than 31 hours are compressed, each statement shape the reader
+    /// can pick (a probe per job, or one aggregate per server) returns the pre-#6798 statement's rows digit for digit. The store holds a job
+    /// whose only successes sit in compressed chunks, so the 3-day window finds a last success there and the 1-day window finds none.
+    /// </summary>
+    [Fact]
+    public async Task TheRows_EqualThePreFixStatement_WhereChunksOlderThan31HoursAreCompressed()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #6798 job-history live tests (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PrepareAsync(connection, scratch.ConnectionString, ct);
+        Assert.SkipUnless(
+            await ScalarAsync(connection, "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name = 'job_history'", ct) == 1,
+            "TimescaleDB is not available on this Postgres, so no chunk can be compressed.");
+
+        var now = AnchoredNow();
+        await SeedAcrossCompressedChunksAsync(connection, now, ct);
+
+        /* The policy compresses a chunk once its whole range is 31 hours old (older_than), so a row 60 hours old is always in a compressed chunk. */
+        var olderThan = DarlingMcpTestData.Naive(now.AddHours(-31)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.EnableCompressionSql("collect.job_history"));
+        Assert.True(
+            await ScalarAsync(connection, $"SELECT count(compress_chunk(ch, if_not_compressed => true)) FROM show_chunks('collect.job_history', older_than => TIMESTAMP '{olderThan}') AS ch", ct) >= 2,
+            "the seeded rows did not fill two chunks older than 31 hours");
+        Assert.True(
+            await ScalarAsync(connection, @"SELECT count(*) FROM timescaledb_information.chunks AS ch
+                WHERE ch.hypertable_name = 'job_history' AND ch.is_compressed
+                AND EXISTS (SELECT 1 FROM job_history AS jh WHERE jh.job_id = 'job_10' AND jh.step_id = 0 AND jh.run_status = 1 AND jh.collection_time >= ch.range_start AND jh.collection_time < ch.range_end)", ct) >= 1,
+            "job_10's successes are not in a compressed chunk");
+        await using (var analyze = new NpgsqlCommand("ANALYZE job_history", connection))
+        {
+            await analyze.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var windowDays in new[] { 1, 3 })
+        {
+            var sinceUtc = now.AddDays(-windowDays);
+            var job10WithASuccess = 0;
+            foreach (var pairProbes in new[] { true, false })
+            {
+                var shipped = DarlingJobHistoryReader.BuildJobHistorySql(scopedToServer: false, pairProbes: pairProbes);
+                foreach (var limit in new[] { 100, 5000 })
+                {
+                    var newRows = await ReadRawAsync(connection, shipped, sinceUtc, limit, null, ct);
+                    var oldRows = await ReadRawAsync(connection, WithOldJobStats(shipped), sinceUtc, limit, null, ct);
+                    Assert.True(newRows.Count > 0, "the compressed store returned no rows");
+                    Assert.Equal(oldRows, newRows);
+                    Assert.Contains(newRows, r => r.Contains("|long=True", StringComparison.Ordinal));
+                    if (limit == 5000)
+                    {
+                        job10WithASuccess += newRows.Count(r => r.Contains("|job_10|", StringComparison.Ordinal) && !r.Contains("|last=|", StringComparison.Ordinal));
+                    }
+                }
+            }
+
+            /* job_10's successes are 60 hours old: inside the 3-day window, outside the 1-day one. */
+            if (windowDays == 3)
+            {
+                Assert.True(job10WithASuccess > 0, "the 3-day window found no last success in the compressed chunks");
+            }
+            else
+            {
+                Assert.Equal(0, job10WithASuccess);
+            }
+        }
+    }
+
     private static bool SeeksTheIndexOnTheJob(string plan)
     {
         var lines = plan.Split('\n');
@@ -360,6 +435,60 @@ job_stats AS (
 
         await using var analyze = new NpgsqlCommand("ANALYZE job_history", connection);
         await analyze.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// A store that spans about four days, so the chunks older than 31 hours hold most of it. job_0 fills the cap. job_6 runs over a minute and
+    /// is flagged by none. job_7's newest outcome is a 120-second failure of a 10-second job (flagged). job_2 only fails, job_3's successes have no
+    /// duration, and job_4 last succeeded 30 and 90 hours ago. job_10's newest run is a failure and its only successes are 60 hours old, in a
+    /// compressed chunk. All three server offsets, as <see cref="SeedAsync"/>.
+    /// </summary>
+    private static async Task SeedAcrossCompressedChunksAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerMinus240, "darling-6798-a", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerPlus60, "darling-6798-b", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerNoOffset, "darling-6798-c", ct);
+        await InsertServerPropertiesAsync(connection, ServerMinus240, -240, ct);
+        await InsertServerPropertiesAsync(connection, ServerPlus60, 60, ct);
+
+        var id = 0L;
+        var instance = 0L;
+        foreach (var (serverId, offset) in new[] { (ServerMinus240, -240), (ServerPlus60, 60), (ServerNoOffset, 0) })
+        {
+            for (var minutes = 0; minutes < 100 * 60; minutes += 30)
+            {
+                var utc = now.AddMinutes(-minutes - 3);
+                for (var step = 0; step < 4; step++)
+                {
+                    await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_0", step, 1, step == 0 ? 30L + minutes % 7 : 5, ++instance, utc, offset);
+                }
+            }
+
+            for (var hours = 0; hours < 100; hours += 6)
+            {
+                var utc = now.AddHours(-hours).AddMinutes(-2);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_6", 0, 1, hours == 0 ? 130L : 100L, ++instance, utc, offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_7", 0, hours == 0 ? 0 : 1, hours == 0 ? 120L : 10L, ++instance, utc, offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_2", 0, 0, 12, ++instance, utc.AddMinutes(-1), offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_3", 0, 1, null, ++instance, utc.AddMinutes(1), offset);
+                await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_4", 0, 0, 40, ++instance, utc.AddMinutes(2), offset);
+            }
+
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_4", 0, 1, 40, ++instance, now.AddHours(-30), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_4", 0, 1, 40, ++instance, now.AddHours(-90), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_10", 0, 1, 12, ++instance, now.AddHours(-60), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_10", 0, 1, 12, ++instance, now.AddHours(-61), offset);
+            await InsertJobHistoryAsync(connection, ct, ++id, serverId, "job_10", 0, 0, 12, ++instance, now.AddMinutes(-5), offset);
+        }
+
+        await using var analyze = new NpgsqlCommand("ANALYZE job_history", connection);
+        await analyze.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<long> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
     private static async Task<string> ExplainFleetAsync(NpgsqlConnection connection, string sql, DateTime sinceUtc, CancellationToken ct)
