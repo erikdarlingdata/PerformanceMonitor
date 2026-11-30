@@ -212,6 +212,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         command.Parameters.Add(new DuckDBParameter { Value = ServerId });
         command.Parameters.Add(new DuckDBParameter { Value = Now.AddHours(-24) });
         command.Parameters.Add(new DuckDBParameter { Value = keep });
+        if (sql.Contains("$4", StringComparison.Ordinal))
+        {
+            /* The sample span starts at the cutoff: every seeded row is inside it, so the span's pick is the oracle's whole-window pick. */
+            command.Parameters.Add(new DuckDBParameter { Value = Now.AddHours(-24) });
+        }
 
         var rows = new List<string>();
         using var reader = await command.ExecuteReaderAsync();

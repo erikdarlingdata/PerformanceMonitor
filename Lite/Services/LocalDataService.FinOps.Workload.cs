@@ -523,11 +523,22 @@ LIMIT $3";
     /// <summary>The scorer's per-measure keep count for the high-impact read: the top ten on each of its six measures.</summary>
     private const int HighImpactTopN = 10;
 
+    /// <summary>How many of the window's newest hours the sample text is picked from (#10095), the same span Darling's lookup uses.</summary>
+    internal const int SampleSpanHours = 24;
+
+    /// <summary>Where the sample text span starts: <see cref="SampleSpanHours"/> hours before <paramref name="nowUtc"/>, never earlier than the cutoff.</summary>
+    internal static DateTime SampleSpanStart(DateTime cutoffUtc, DateTime nowUtc)
+    {
+        var start = nowUtc.AddHours(-SampleSpanHours);
+        return start > cutoffUtc ? start : cutoffUtc;
+    }
+
     /// <summary>
     /// High-impact queries: 80/20 analysis across CPU/duration/reads/writes/memory/executions. Aggregates to query_hash
     /// level, keeps the hashes the scorer can keep (the top $3 on each of its six measures), looks up the sample text
     /// for those alone, and ships them to <see cref="HighImpactScorer"/> (#8117, the shape Darling's
-    /// HighImpactQueriesSql took in #8084 and #6803). $1 server_id, $2 cutoff, $3 the scorer's per-measure keep count.
+    /// HighImpactQueriesSql took in #8084 and #6803). $1 server_id, $2 cutoff, $3 the scorer's per-measure keep count, $4 where the
+    /// sample text span starts (<see cref="SampleSpanStart"/>).
     /// Names <c>v_query_stats</c> wherever it reads the window, so the archive relation swap finds every read.
     /// </summary>
     internal const string HighImpactQueriesSql = @"
@@ -615,10 +626,11 @@ kept AS
     WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
     OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
 ),
-sample_text AS
+span_text AS
 (
-    -- The sample text for the kept hashes only (#6803), from each hash's busiest row in the window. #9058: one pass for
-    -- the whole set. The two per-hash lookups this replaces each scanned the window again. A NULL count ranks last. A tie
+    -- The sample text for the kept hashes only (#6803), from each hash's busiest row in the window's newest 24 hours ($4 is
+    -- where they start: the later of the cutoff and 24 hours before now), as Darling's lookup picks it (#10095). For a window of
+    -- 24 hours or less that is the busiest row of the whole window. #9058: one pass for the whole set. The two per-hash lookups this replaces each scanned the window again. A NULL count ranks last. A tie
     -- on the count goes to the newest collection, then the newest plan creation, then the text itself, so the pick is
     -- the same on every read even for rows of one collection (several plans or databases). #9233: the pick is an
     -- arg_min over the key as a struct, not a ROW_NUMBER sort that carried the text of every row of the kept hashes.
@@ -633,8 +645,27 @@ sample_text AS
     FROM v_query_stats AS qs2
     JOIN kept AS kk ON kk.query_hash = qs2.query_hash
     WHERE qs2.server_id = $1
-    AND   qs2.collection_time >= $2
+    AND   qs2.collection_time >= $4
     AND   qs2.query_text IS NOT NULL AND qs2.query_text != ''
+    GROUP BY qs2.query_hash
+),
+earlier_text AS
+(
+    -- A kept hash with no row that has text in the span takes the newest row before the span that has one: newest collection
+    -- first, then the newest plan creation, then the busiest count, then the text itself. NULL keys map to the largest value as above.
+    SELECT qs2.query_hash,
+           arg_min(qs2.query_text,
+                   (-epoch_us(qs2.collection_time),
+                    COALESCE(-epoch_us(qs2.creation_time), 9223372036854775807),
+                    COALESCE(-qs2.delta_execution_count, 9223372036854775807),
+                    qs2.query_text)) AS query_text
+    FROM v_query_stats AS qs2
+    JOIN kept AS kk ON kk.query_hash = qs2.query_hash
+    WHERE qs2.server_id = $1
+    AND   qs2.collection_time >= $2
+    AND   qs2.collection_time < $4
+    AND   qs2.query_text IS NOT NULL AND qs2.query_text != ''
+    AND   NOT EXISTS (SELECT 1 FROM span_text AS s WHERE s.query_hash = qs2.query_hash)
     GROUP BY qs2.query_hash
 )
 SELECT
@@ -647,10 +678,11 @@ SELECT
     k.total_writes,
     k.peak_grant_kb / 1024.0 AS peak_memory_mb,
     k.database_count,
-    LEFT(t.query_text, 200) AS sample_query_text,
-    t.query_text AS full_query_text
+    LEFT(COALESCE(t.query_text, e.query_text), 200) AS sample_query_text,
+    COALESCE(t.query_text, e.query_text) AS full_query_text
 FROM kept AS k
-LEFT JOIN sample_text AS t ON t.query_hash = k.query_hash
+LEFT JOIN span_text AS t ON t.query_hash = k.query_hash
+LEFT JOIN earlier_text AS e ON e.query_hash = k.query_hash
 ORDER BY k.total_worker_time DESC, k.query_hash";
 
     /// <summary>
@@ -659,7 +691,9 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     /// </summary>
     public async Task<List<HighImpactQueryRow>> GetHighImpactQueriesAsync(int serverId, int hoursBack = 24, CancellationToken cancellationToken = default)
     {
-        var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddHours(-hoursBack);
+        var spanStart = SampleSpanStart(cutoff, now);
 
         /* #7256: a window that starts after the newest archived row of query_stats reads the hot table alone. The view opens every Parquet file of it (one per day) however short the window is. */
         var impact = await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", cutoff, ReadAsync, cancellationToken);
@@ -679,6 +713,7 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = cutoff });
         command.Parameters.Add(new DuckDBParameter { Value = HighImpactTopN });
+        command.Parameters.Add(new DuckDBParameter { Value = spanStart });
 
         // Step 1: Read the hashes the scorer can keep
         var allRows = new List<HighImpactQueryRow>();

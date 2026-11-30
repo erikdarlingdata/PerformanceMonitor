@@ -593,7 +593,7 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
                 TotalDurationMs = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
                 TotalReads = reader.IsDBNull(5) ? 0 : Convert.ToInt64(reader.GetValue(5)),
                 TotalWrites = reader.IsDBNull(6) ? 0 : Convert.ToInt64(reader.GetValue(6)),
-                /* The raw statement never returns a NULL grant. The hourly statement does for a hash no stored row was read for. */
+                /* NULL when no grant was read: the picked row carries none (either statement), or the hourly statement found no stored row for the hash. */
                 PeakMemoryMb = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8)),
                 LastHourUtc = reader.FieldCount > 9 && !reader.IsDBNull(9) ? reader.GetDateTime(9) : null
