@@ -96,8 +96,9 @@ public static class QueryTagSightingWriter
     /// those are what the map resolver reads and the map's changed-keys read (<see cref="QueryTagMapStore.ChangedKeysSql"/>)
     /// finds a key by this column. The stamp of a key that is only seen again moves in the narrow stamp table, at most once every
     /// <see cref="ReSightingRefreshWidth"/> and to <c>now()</c> less <see cref="ReSightingBackdate"/>, by the batch's second
-    /// statement (<see cref="QueryTagSightingStamps.StampSql"/>). So a batch is two statements, and a sighting was last seen at
-    /// the later of the two stamps.</para>
+    /// statement (<see cref="QueryTagSightingStamps.StampSql"/>), which runs in a transaction after the gate that keeps it from
+    /// stamping a row the purge is moving (<see cref="QueryTagSightingStamps.StampGateSql"/>). So a batch is two statements and the
+    /// gate, and a sighting was last seen at the later of the two stamps.</para>
     /// <para><b>A conflict writes only on a fill (#8979).</b> A changed count alone would make PostgreSQL write a new heap
     /// version of every re-sighted row. The same test sits twice: as a <c>NOT EXISTS</c> filter in the select
     /// list, so an unchanged row never reaches the insert and takes no row lock, and in the conflict arm's <c>WHERE</c>, which
@@ -273,17 +274,31 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                 /* The second statement of the batch: the stamp of each row that is due moves in the narrow table. The rows count
                    as written only after both, so a batch whose stamp statement failed is flushed again, and the first statement
                    then finds nothing to write. */
-                await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection) { CommandTimeout = CommandTimeoutSeconds };
-                stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
-                AddText(stamp, rows, start, length, c => c.Kind);
-                AddText(stamp, rows, start, length, c => c.Key);
-                AddText(stamp, rows, start, length, c => c.Database);
-                AddText(stamp, rows, start, length, c => c.Application);
-                AddText(stamp, rows, start, length, c => c.Login);
-                AddText(stamp, rows, start, length, c => c.Host);
-                stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
-                stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
-                await stamp.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await using (var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    /* The gate and the stamp statement share a transaction: the gate takes a shared advisory lock without waiting
+                       and the stamp statement's snapshot comes after it, so a purge move that holds the lock (and may delete rows
+                       this batch would stamp) makes the batch skip its stamps, and one that has finished is visible to the stamp
+                       statement. The skipped keys are stamped by their next flush. */
+                    await using var gate = new NpgsqlCommand(QueryTagSightingStamps.StampGateSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                    if ((bool)(await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!)
+                    {
+                        await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+                        AddText(stamp, rows, start, length, c => c.Kind);
+                        AddText(stamp, rows, start, length, c => c.Key);
+                        AddText(stamp, rows, start, length, c => c.Database);
+                        AddText(stamp, rows, start, length, c => c.Application);
+                        AddText(stamp, rows, start, length, c => c.Login);
+                        AddText(stamp, rows, start, length, c => c.Host);
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
+                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
+                        await stamp.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 written += length;
                 if (progress is not null)
                 {

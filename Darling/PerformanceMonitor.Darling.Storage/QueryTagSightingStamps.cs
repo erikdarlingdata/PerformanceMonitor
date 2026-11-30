@@ -23,7 +23,11 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>The table stays as small as the keys still being seen.</b> One row an identity (the unique index), written only for an
 /// identity that has a sighting row, and the purge deletes every stamp below the point its move has passed (<see cref="PruneSql"/>).
-/// So the table never holds more rows than the sightings table, and a stamp outlives its sighting by at most one purge pass.</para>
+/// A flush never stamps a row the purge's move deletes: the flush's stamp statement runs after a gate
+/// (<see cref="StampGateSql"/>, a shared advisory lock taken without waiting) and the move takes the same lock exclusively
+/// (<see cref="MoveLockSql"/>) and restamps its whole slice under it. So a stamp is either committed before the move's restamp, which
+/// lifts its row out of the slice, or not written at all, and the flush that found the lock held stamps the key at its next flush.
+/// The table never holds more rows than the sightings table, and a stamp outlives its sighting by at most one purge pass.</para>
 /// </summary>
 public static class QueryTagSightingStamps
 {
@@ -54,13 +58,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_query_tag_sighting_stamps_key
 COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sighting of a query-tag sighting that is still being seen. A sighting was last seen at the later of this stamp and its own last_seen. No index on last_seen, so a stamp move is a heap-only update.';
 """;
 
+    /// <summary>The first number of the two-number advisory lock key that orders a flush's stamp against the purge's move of a slice.</summary>
+    public const int AdvisoryClass = 10099;
+
+    /// <summary>The second number of the advisory lock key (the schema version of the rung that has the stamp table).</summary>
+    public const int AdvisoryObject = Version;
+
+    /// <summary>
+    /// The gate a flush passes before its stamp statement, in the transaction that holds the stamp statement: a shared transaction-level advisory
+    /// lock, taken without waiting. It returns false while the purge's move of a slice holds the lock (<see cref="MoveLockSql"/>),
+    /// and the flush then writes no stamp: the key it would stamp is in the slice being moved or is behind it, and the next flush
+    /// stamps it again. A flush that holds the lock keeps the move from starting until its stamp has committed, so the move's
+    /// restamp reads it.
+    /// </summary>
+    public const string StampGateSql = $"SELECT pg_try_advisory_xact_lock_shared({AdvisoryClass}, {AdvisoryObject})";
+
+    /// <summary>
+    /// The lock the purge's move of a slice takes before it restamps and deletes: an exclusive transaction-level advisory lock on the key
+    /// <see cref="StampGateSql"/> shares, held to the end of the move's transaction. It waits for the stamp transactions in flight, which
+    /// are one statement long, and from then on no stamp is written, so the restamp that follows sees every stamp there will be
+    /// for the slice's rows and no stamp is written for a row the move deletes.
+    /// </summary>
+    public const string MoveLockSql = $"SELECT pg_advisory_xact_lock({AdvisoryClass}, {AdvisoryObject})";
+
     /// <summary>
     /// Moves the stamp of each flushed identity whose sighting row and stamp row are both older than the refresh width, to the
     /// statement's <c>now()</c> less the backdate. <c>$1..$7</c> are the identity columns of the flush as arrays (server id, kind,
     /// key, database, application, login, host), <c>$8</c> <see cref="QueryTagSightingWriter.ReSightingBackdate"/> and <c>$9</c>
     /// <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>. It runs after the sighting upsert of the same rows, so a new key
-    /// and a fill, which that statement stamps <c>now()</c>, write no stamp here. The same test sits twice, as in the sighting
-    /// upsert: a <c>NOT EXISTS</c> filter, so an identity that is not due takes no row lock, and the conflict arm's
+    /// and a fill, which that statement stamps <c>now()</c>, write no stamp here, and only an identity that has a sighting row older
+    /// than the width gets one. It runs in a transaction after <see cref="StampGateSql"/>, so its snapshot is taken after the gate
+    /// and a row the move deleted before the gate is not there to stamp. The stamp test sits twice, as in the sighting
+    /// upsert: a <c>NOT EXISTS</c> filter, so an identity that is not due writes nothing, and the conflict arm's
     /// <c>WHERE</c>, which decides when a concurrent flush got there first. The rows keep the caller's identity order.
     /// </summary>
     public const string StampSql = """
@@ -77,14 +106,14 @@ WHERE NOT EXISTS (
           AND COALESCE(p.host_name, '') = COALESCE(u.host_name, '')
           AND COALESCE(p.database_name, '') = COALESCE(u.database_name, '')
           AND p.last_seen >= now() - $8::interval - $9::interval)
-  AND NOT EXISTS (
+  AND EXISTS (
         SELECT 1 FROM collect.query_tag_sightings AS s
         WHERE s.server_id = u.server_id AND s.key_kind = u.key_kind AND s.key = u.key
           AND COALESCE(s.application_name, '') = COALESCE(u.application_name, '')
           AND COALESCE(s.login_name, '') = COALESCE(u.login_name, '')
           AND COALESCE(s.host_name, '') = COALESCE(u.host_name, '')
           AND COALESCE(s.database_name, '') = COALESCE(u.database_name, '')
-          AND s.last_seen >= now() - $8::interval - $9::interval)
+          AND s.last_seen < now() - $8::interval - $9::interval)
 ORDER BY u.ord
 ON CONFLICT (server_id, key_kind, key, COALESCE(application_name, ''), COALESCE(login_name, ''), COALESCE(host_name, ''), COALESCE(database_name, ''))
 DO UPDATE SET last_seen = EXCLUDED.last_seen
@@ -119,6 +148,9 @@ WHERE t.last_seen < EXCLUDED.last_seen - $9::interval
     /// (<see cref="QueryTagSlimSightings.MoveSliceSql"/>). The join is on the seven-part identity alone and the stamp side is read
     /// once: with <see cref="SliceJoinSettingsSql"/> it plans as a hash join of the live stamps and the chunk's bitmap heap scan.
     /// A key is rewritten once in the retention period, where a sighting row moved every <see cref="QueryTagSightingWriter.ReSightingRefreshWidth"/>.
+    /// The purge runs it twice over a slice: chunk by chunk before the move, and once over the whole slice inside the move's transaction
+    /// after <see cref="MoveLockSql"/>, where it lifts the rows of the keys a flush stamped since their chunk and no stamp can arrive
+    /// after it.
     /// </summary>
     public const string RestampLiveSql = """
 UPDATE collect.query_tag_sightings AS w SET last_seen = p.last_seen
@@ -142,8 +174,9 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     /// <summary>
     /// The sightings last seen since <c>$1</c>, newest first, for server <c>$2</c> or (NULL) every server, at most <c>$3</c>, with
     /// each row's last-seen the later of its own stamp and its stamp row. The newest <c>$3</c> of each table are enough: a row
-    /// among the newest <c>$3</c> by the later stamp is among the newest <c>$3</c> of the table that holds that stamp. The join
-    /// back reads the sighting row of each identity kept, which carries the text sample.
+    /// among the newest <c>$3</c> by the later stamp is among the newest <c>$3</c> of the table that holds that stamp. The stamp
+    /// side keeps only the stamps that have a sighting row, so a stamp with none (a key moved out and not yet pruned) takes no
+    /// place in the limit. The join back reads the sighting row of each identity kept, which carries the text sample.
     /// </summary>
     public const string ReadSightingsSql = """
 WITH c AS (
@@ -151,9 +184,17 @@ WITH c AS (
      FROM collect.query_tag_sightings WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2)
      ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3)
     UNION ALL
-    (SELECT server_id, key_kind, key, application_name, login_name, host_name, database_name, last_seen
-     FROM collect.query_tag_sighting_stamps WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2)
-     ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3)
+    (SELECT p.server_id, p.key_kind, p.key, p.application_name, p.login_name, p.host_name, p.database_name, p.last_seen
+     FROM collect.query_tag_sighting_stamps AS p
+     WHERE p.last_seen >= $1 AND ($2::integer IS NULL OR p.server_id = $2)
+       AND EXISTS (
+           SELECT 1 FROM collect.query_tag_sightings AS w
+           WHERE w.server_id = p.server_id AND w.key_kind = p.key_kind AND w.key = p.key
+             AND COALESCE(w.application_name, '') = COALESCE(p.application_name, '')
+             AND COALESCE(w.login_name, '') = COALESCE(p.login_name, '')
+             AND COALESCE(w.host_name, '') = COALESCE(p.host_name, '')
+             AND COALESCE(w.database_name, '') = COALESCE(p.database_name, ''))
+     ORDER BY p.last_seen DESC, p.server_id, p.key_kind, p.key LIMIT $3)
 ), d AS (
     SELECT server_id, key_kind, key, COALESCE(application_name, '') AS a, COALESCE(login_name, '') AS l, COALESCE(host_name, '') AS h, COALESCE(database_name, '') AS db, max(last_seen) AS last_seen
     FROM c GROUP BY 1, 2, 3, 4, 5, 6, 7

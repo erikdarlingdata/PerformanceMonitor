@@ -282,6 +282,13 @@ public sealed class QueryTagSightingsMovePairsLiveTests
             + $"SELECT server_id, key_kind, key, database_name, application_name, login_name, host_name, now() - CASE key WHEN '0xK1' THEN interval '1 hour' ELSE interval '2 hours' END FROM {Wide} WHERE key IN ('0xK1', '0xK4')",
             ct);
 
+        /* Three stamps with no sighting row, newer than every key's: a key moved out whose stamp the purge has not pruned yet. They take no place in the cut. */
+        await ExecAsync(
+            store,
+            $"INSERT INTO {Stamps} (server_id, key_kind, key, database_name, application_name, login_name, host_name, last_seen) "
+            + $"SELECT {Server}, 'hash', '0xO' || g, 'Sales', 'App', 'svc', 'H1', now() - interval '30 minutes' FROM generate_series(1, 3) AS g",
+            ct);
+
         var rules = new QueryTagRuleStore(postgres);
         var all = await rules.ReadSightingsAsync(Server, DateTimeOffset.UtcNow.AddHours(-24), 100, ct);
         Assert.Equal(new[] { "0xK1", "0xK4", "0xK3", "0xK2" }, all.Select(r => r.Key).ToArray());

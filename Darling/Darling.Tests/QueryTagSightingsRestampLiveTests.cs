@@ -126,6 +126,55 @@ public sealed class QueryTagSightingsRestampLiveTests
         Assert.Equal(stamped.LastSeen, read.LastSeen);
     }
 
+    /// <summary>
+    /// The other order of the same race: the move's transaction already holds its lock when the writer re-sights a key of the slice.
+    /// The flush does not wait and writes no stamp, so the move deletes the row and leaves no stamp behind, and the next flush
+    /// inserts the key again as a new sighting row.
+    /// </summary>
+    [Fact]
+    public async Task AKeyReSightedWhileTheMoveHoldsItsLock_IsNotStamped_SoTheMoveLeavesNoStampBehind()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (start, end) = Slice(DateTime.UtcNow);
+        var cutoff = Cutoff;
+
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK"), SightingOf("0xJ")], null, ct);
+        await ExecAsync(store, $"UPDATE {Wide} SET last_seen = now() - CASE key WHEN '0xK' THEN interval '7 days 12 hours' ELSE interval '7 days 6 hours' END", ct);
+        var wideBefore = (await ReadAsync(store, Wide, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+
+        await using (var holder = await postgres.OpenConnectionAsync(ct))
+        await using (var transaction = await holder.BeginTransactionAsync(ct))
+        {
+            await using (var take = new NpgsqlCommand(QueryTagSightingStamps.MoveLockSql, holder, transaction))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            /* The call returns while the lock is held: the flush's gate does not wait for it. */
+            await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK")], null, ct);
+            Assert.Empty(await ReadAsync(store, Stamps, ct));
+            await transaction.CommitAsync(ct);
+        }
+
+        Assert.Equal(2, await DarlingRetention.MoveSightingsSliceAsync(store, cutoff, start, end, ct));
+        Assert.Empty(await ReadAsync(store, Wide, ct));
+        Assert.Empty(await ReadAsync(store, Stamps, ct));
+        var slim = (await ReadAsync(store, Slim, ct)).ToDictionary(r => r.Key, r => r.LastSeen);
+        Assert.Equal(["0xJ", "0xK"], slim.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Assert.Equal(wideBefore["0xK"], slim["0xK"]);
+
+        /* The next flush finds no row for the key and inserts one. */
+        await QueryTagSightingWriter.RecordAsync(postgres, 1, [SightingOf("0xK")], null, ct);
+        var again = Assert.Single(await ReadAsync(store, Wide, ct));
+        Assert.Equal("0xK", again.Key);
+        Assert.True(again.LastSeen > cutoff);
+        Assert.Empty(await ReadAsync(store, Stamps, ct));
+    }
+
     private static async Task<long> WideUpdatesAsync(string connectionString, CancellationToken ct)
     {
         await using var c = new NpgsqlConnection(connectionString);

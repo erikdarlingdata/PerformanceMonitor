@@ -2954,7 +2954,11 @@ WHERE NOT EXISTS
     /// #10099: the move of one slice, the statement that deletes the expired sightings of <c>[start, end)</c> and appends their slim
     /// rows (<see cref="QueryTagSlimSightings.MoveSliceSql"/>), in a transaction of its own under the scan setting and the join
     /// settings, so its slim insert reads the stamps once, hashed. A key whose last plain re-sighting came after its sighting row was
-    /// written leaves with that later time. Returns the rows moved.
+    /// written leaves with that later time. The transaction first takes <see cref="QueryTagSightingStamps.MoveLockSql"/>, which
+    /// waits for the stamp transactions of the sighting writer in flight and keeps the writer from stamping until the move commits,
+    /// and then restamps the whole slice once (<see cref="QueryTagSightingStamps.RestampLiveSql"/>): a key a flush stamped after the
+    /// chunk that covered its row is lifted out of the slice here and so is not deleted. Every stamp there will be for a row of the
+    /// slice is committed when the restamp reads, and none is written for a row the delete removes. Returns the rows moved.
     /// </summary>
     internal static async Task<int> MoveSightingsSliceAsync(
         NpgsqlConnection connection,
@@ -2969,6 +2973,19 @@ WHERE NOT EXISTS
                 using (var joinSettings = new NpgsqlCommand(QueryTagSightingStamps.SliceJoinSettingsSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
                 {
                     await joinSettings.ExecuteNonQueryAsync(token);
+                }
+
+                using (var moveLock = new NpgsqlCommand(QueryTagSightingStamps.MoveLockSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    await moveLock.ExecuteNonQueryAsync(token);
+                }
+
+                using (var lift = new NpgsqlCommand(QueryTagSightingStamps.RestampLiveSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds })
+                {
+                    lift.Parameters.AddWithValue(cutoff);
+                    lift.Parameters.AddWithValue(start);
+                    lift.Parameters.AddWithValue(end);
+                    await lift.ExecuteNonQueryAsync(token);
                 }
 
                 using var move = new NpgsqlCommand(QueryTagSlimSightings.MoveSliceSql, connection, transaction) { CommandTimeout = DeleteTimeoutSeconds };
