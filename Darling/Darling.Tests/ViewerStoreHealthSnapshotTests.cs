@@ -416,6 +416,121 @@ public sealed class ViewerStoreHealthSnapshotTests : IDisposable
         Assert.Equal(newer, saved.IndexesReadAtUtc);
     }
 
+    private static async Task<StoreHealthRead<IReadOnlyList<StoreTableHealthRow>>> ThreeTables(DateTime readAt)
+    {
+        await Task.Yield();
+        return new StoreHealthRead<IReadOnlyList<StoreTableHealthRow>>([TableRow("a_things"), TableRow("b_things"), TableRow("c_things")], readAt);
+    }
+
+    private static async Task<StoreIndexHealth> ThreeIndexes(DateTime readAt)
+    {
+        await Task.Yield();
+        return new StoreIndexHealth([IndexRow("ix_a"), IndexRow("ix_b"), IndexRow("ix_c")], [CoverageRow()], ReadAtUtc: readAt);
+    }
+
+    /// <summary>#10091: a live read that fails after a good one leaves the good read's rows and the selection on screen, in both grids, and the
+    /// strip says the rows are from the last good read and when that read was.</summary>
+    [Fact]
+    public void AFailedLiveRead_AfterAGoodOne_KeepsTheLiveRowsAndTheSelection_AndSaysWhen()
+    {
+        RunTab(async (tab, reads, store) =>
+        {
+            reads.Gate!.SetResult();
+            var goodAt = DateTime.UtcNow.AddMinutes(-4);
+            tab.TablesRead = _ => ThreeTables(goodAt);
+            tab.IndexesRead = _ => ThreeIndexes(goodAt);
+            await tab.RefreshAsync(force: true);
+            Assert.Equal(3, tab.TablesDataGrid.Items.Count);
+            tab.TablesDataGrid.SelectedItem = tab.TablesDataGrid.Items[1];
+
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
+            tab.TablesRead = async _ =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("scripted failure");
+            };
+            tab.IndexesRead = async _ =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("scripted failure");
+            };
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal(3, tab.TablesDataGrid.Items.Count);
+            Assert.Equal("b_things", Assert.IsType<StoreTableRow>(tab.TablesDataGrid.SelectedItem).Table.Split('.').Last());
+            Assert.Equal(3, tab.IndexesDataGrid.Items.Count);
+            Assert.Single(tab.CoverageDataGrid.Items);
+            Assert.Equal(
+                "Tables are from the last good read, taken " + StampOf(goodAt) + ". Indexes are from the last good read, taken " + StampOf(goodAt) + ". The live read failed.",
+                tab.LastRefreshedIndicator.Text);
+            Assert.DoesNotContain(status, line => line.Contains("scripted failure", StringComparison.Ordinal));
+            Assert.NotEmpty(status);
+
+            /* The next live read that lands replaces the rows and the strip stops naming the old read. */
+            tab.TablesRead = _ => ThreeTables(DateTime.UtcNow);
+            tab.IndexesRead = _ => ThreeIndexes(DateTime.UtcNow);
+            await tab.RefreshAsync(force: true);
+            Assert.DoesNotContain("last good read", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10091: with no earlier good read a failed live read leaves the grids empty, as it always did.</summary>
+    [Fact]
+    public void AFailedLiveRead_WithNoGoodOne_LeavesTheGridsEmpty()
+    {
+        RunTab(async (tab, reads, store) =>
+        {
+            reads.Gate!.SetResult();
+            tab.TablesRead = async _ =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("scripted failure");
+            };
+            tab.IndexesRead = async _ =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("scripted failure");
+            };
+            await tab.RefreshAsync(force: true);
+
+            Assert.Empty(tab.TablesDataGrid.Items);
+            Assert.Empty(tab.IndexesDataGrid.Items);
+            Assert.DoesNotContain("last good read", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10091: a refresh puts a new list in each grid, and the column sort the user chose stays, with its header arrow.</summary>
+    [Fact]
+    public void ARefresh_KeepsTheColumnSort_OnTheTablesAndTheIndexes()
+    {
+        RunTab(async (tab, reads, store) =>
+        {
+            reads.Gate!.SetResult();
+            tab.TablesRead = _ => ThreeTables(DateTime.UtcNow);
+            tab.IndexesRead = _ => ThreeIndexes(DateTime.UtcNow);
+            await tab.RefreshAsync(force: true);
+
+            static void SortDescending(System.Windows.Controls.DataGrid grid, string header, string path)
+            {
+                grid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(path, System.ComponentModel.ListSortDirection.Descending));
+                grid.Columns.First(c => (string)c.Header == header).SortDirection = System.ComponentModel.ListSortDirection.Descending;
+            }
+
+            SortDescending(tab.TablesDataGrid, "Table", "Table");
+            SortDescending(tab.IndexesDataGrid, "Index", "Index");
+            Assert.Equal("c_things", ((StoreTableRow)tab.TablesDataGrid.Items[0]).Table.Split('.').Last());
+            Assert.Equal("ix_c", ((StoreIndexRow)tab.IndexesDataGrid.Items[0]).Index);
+
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal(["c_things", "b_things", "a_things"], tab.TablesDataGrid.Items.Cast<StoreTableRow>().Select(r => r.Table.Split('.').Last()));
+            Assert.Equal(["ix_c", "ix_b", "ix_a"], tab.IndexesDataGrid.Items.Cast<StoreIndexRow>().Select(r => r.Index));
+            Assert.Equal(System.ComponentModel.ListSortDirection.Descending, tab.TablesDataGrid.Columns.First(c => (string)c.Header == "Table").SortDirection);
+            Assert.Equal(System.ComponentModel.ListSortDirection.Descending, tab.IndexesDataGrid.Columns.First(c => (string)c.Header == "Index").SortDirection);
+        });
+    }
+
     [Fact]
     public void TheSavedFile_IsKeyedByTheStoreIdentity_AndHoldsNoPassword()
     {

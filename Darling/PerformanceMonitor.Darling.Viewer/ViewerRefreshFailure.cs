@@ -61,19 +61,44 @@ internal static class ViewerRefreshFailure
         var line = new StringBuilder();
         line.Append('[').Append(tab).Append("] refresh failed: ").Append(read ?? "no single read").Append(" ran ")
             .Append(elapsedMs).Append(" ms").Append(retried ? " (after one retry)" : "").Append(". ");
-        var depth = 0;
-        for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
-        {
-            var message = clientFault ? string.Join(' ', e.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) : e.Message;
-            line.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(message);
-        }
-
+        line.Append(Chain(failure, joinLines: clientFault));
         if (clientFault && ThrowingMethod(failure) is { } thrower)
         {
             line.Append(" at ").Append(thrower);
         }
 
         return line.ToString();
+    }
+
+    /// <summary>Each exception in the chain by type and message, up to four deep. With <paramref name="joinLines"/>, each message's lines
+    /// are joined onto one.</summary>
+    private static string Chain(Exception failure, bool joinLines = false)
+    {
+        var chain = new StringBuilder();
+        var depth = 0;
+        for (var e = failure; e is not null && depth < 4; e = e.InnerException, depth++)
+        {
+            var message = joinLines ? string.Join(' ', e.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) : e.Message;
+            chain.Append(depth == 0 ? "" : " <- ").Append(e.GetType().Name).Append(": ").Append(message);
+        }
+
+        return chain.ToString();
+    }
+
+    /// <summary>
+    /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported the way a failed refresh is: one warning line
+    /// in the Viewer log with the exception chain, and the plain-words text the status bar shows in its place, never the driver's own
+    /// message. A read-only viewer's <see cref="ViewerReadOnlyException"/> already carries fixed words that say how to get a write login,
+    /// so its text is kept.
+    /// </summary>
+    /// <param name="source">The log source of the line.</param>
+    /// <param name="action">What was being done, for the log line.</param>
+    /// <param name="plain">The status text, in words a reader can act on.</param>
+    /// <param name="failure">The exception.</param>
+    internal static string ActionFailed(string source, string action, string plain, Exception failure)
+    {
+        ViewerLogger.Warn(source, $"{action} failed: {Chain(failure)}");
+        return failure is ViewerReadOnlyException ? failure.Message : $"{plain} The Viewer log has the cause.";
     }
 
     /// <summary>True when the failure, or any exception inside it, is a store, driver, transport, timeout or cancellation one: the

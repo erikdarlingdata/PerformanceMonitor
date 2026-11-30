@@ -68,11 +68,11 @@ public partial class SnoozeBalloon : UserControl
         }
     }
 
-    private void Snooze15Button_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromMinutes(15));
-    private void Snooze1hButton_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromHours(1));
-    private void Snooze4hButton_Click(object sender, RoutedEventArgs e) => Snooze(TimeSpan.FromHours(4));
+    private async void Snooze15Button_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromMinutes(15));
+    private async void Snooze1hButton_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromHours(1));
+    private async void Snooze4hButton_Click(object sender, RoutedEventArgs e) => await Snooze(TimeSpan.FromHours(4));
 
-    private async void Snooze(TimeSpan duration)
+    internal async System.Threading.Tasks.Task Snooze(TimeSpan duration)
     {
         if (_closed) return;
         _closed = true;
@@ -103,6 +103,8 @@ public partial class SnoozeBalloon : UserControl
         catch (Exception ex)
         {
             AppLogger.Warn("SnoozeBalloon", $"Failed to add snooze rule: {ex.Message}");
+            /* #10088: a save that threw looks the same to the user as one that returned false, so it gets the same notice. */
+            PendingRestoreNotice.SaveFailed();
         }
 
         CloseBalloon();

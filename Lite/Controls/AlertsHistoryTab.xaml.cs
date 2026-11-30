@@ -186,7 +186,7 @@ public partial class AlertsHistoryTab : UserControl
         return displayCount;
     }
 
-    private async System.Threading.Tasks.Task LoadAlertsAsync()
+    internal async System.Threading.Tasks.Task LoadAlertsAsync()
     {
         if (_dataService == null) return;
 
@@ -220,12 +220,43 @@ public partial class AlertsHistoryTab : UserControl
             UpdateStaleDataIndicator();
 
             PopulateServerFilter(alerts);
+            ClearFailure(fromAction: false);
         }
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to load alert history: {ex.Message}", ex);
+            SetFailure("The alerts could not be loaded, so the list may be out of date. The log has the reason.", fromAction: false);
         }
     }
+
+    /// <summary>Whether the line shows a failed dismiss or mute save (true) or a failed load (false).</summary>
+    private bool _failureFromAction;
+
+    /// <summary>#10088: the one line this tab keeps for a failed load, dismiss or mute save, in plain words (the driver's text goes
+    /// to the log only). A load failure stays until the next successful load. A dismiss or mute failure stays until the next
+    /// successful dismiss or mute save, and the 30-second reload does not clear it, since the rows it left are still there. A newer
+    /// failure of either kind replaces the text.</summary>
+    private void SetFailure(string text, bool fromAction)
+    {
+        _failureFromAction = fromAction;
+        ActionFailureMessage.Text = text;
+        ActionFailureMessage.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Hides the line when it shows the same kind of failure as <paramref name="fromAction"/>: a good load clears a load
+    /// failure and a good dismiss or mute save clears an action failure, never the other way round.</summary>
+    private void ClearFailure(bool fromAction)
+    {
+        if (_failureFromAction != fromAction) return;
+        ActionFailureMessage.Text = "";
+        ActionFailureMessage.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>A failed dismiss or mute save.</summary>
+    internal void SetActionFailure(string text) => SetFailure(text, fromAction: true);
+
+    /// <summary>The text the failure line shows now, or null when it is hidden.</summary>
+    internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
 
     /// <summary>
     /// Each distinct server in <paramref name="rows"/> with its collected clock (#4766), or null where it has none
@@ -446,8 +477,8 @@ public partial class AlertsHistoryTab : UserControl
 
     private void AlertsDataGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var selected = AlertsDataGrid.SelectedItems.OfType<AlertHistoryRow>().ToList();
-        DismissSelectedButton.IsEnabled = selected.Count > 0 && !_dismissInFlight;
+        /* Any, not a list: Ctrl+A on thousands of rows raises this per row on a refresh, and a list per event is rows times rows (#10089). */
+        DismissSelectedButton.IsEnabled = AlertsDataGrid.SelectedItems.OfType<AlertHistoryRow>().Any() && !_dismissInFlight;
     }
 
     /* #5650: a dismiss can wait up to 30 s for the local database (LocalDataService.OpenUserWriteConnectionAsync) while
@@ -496,6 +527,7 @@ public partial class AlertsHistoryTab : UserControl
             {
                 AppLogger.Warn("AlertsHistory", $"Dismiss selected: only {affected} of {selected.Count} alert(s) were updated");
             }
+            ClearFailure(fromAction: true);
             await LoadAlertsAsync();
 
             /* Clear the matching server tab badge(s) for the servers whose alerts were dismissed,
@@ -520,6 +552,7 @@ public partial class AlertsHistoryTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to dismiss selected alerts: {ex.Message}", ex);
+            SetActionFailure("The alerts could not be dismissed, so they are still listed. The log has the reason.");
         }
         finally
         {
@@ -571,6 +604,7 @@ public partial class AlertsHistoryTab : UserControl
             {
                 AppLogger.Warn("AlertsHistory", $"Dismiss all: only {affected} of {allAlerts.Count} alert(s) were updated");
             }
+            ClearFailure(fromAction: true);
             await LoadAlertsAsync();
 
             /* Clear the matching server tab badge(s) so the indicator matches the cleared list (issue #1092). */
@@ -600,6 +634,7 @@ public partial class AlertsHistoryTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("AlertsHistory", $"Failed to dismiss all alerts: {ex.Message}", ex);
+            SetActionFailure("The alerts could not be dismissed, so they are still listed. The log has the reason.");
         }
         finally
         {
@@ -704,9 +739,7 @@ public partial class AlertsHistoryTab : UserControl
         if (dialog.ShowDialog() == true)
         {
             if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            var saved = await MuteRuleService.AddRuleAsync(dialog.Rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
-            await LoadAlertsAsync();
+            await SaveMuteRuleAsync(dialog.Rule);
         }
     }
 
@@ -726,10 +759,28 @@ public partial class AlertsHistoryTab : UserControl
         if (dialog.ShowDialog() == true)
         {
             if (PendingRestoreNotice.Refuse("config_mute_rules", Window.GetWindow(this))) return;
-            var saved = await MuteRuleService.AddRuleAsync(dialog.Rule);
-            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
-            await LoadAlertsAsync();
+            await SaveMuteRuleAsync(dialog.Rule);
         }
+    }
+
+    /// <summary>Saves a mute rule from either menu item. A refused save (false) gets the notice box. A save that throws (#10088)
+    /// gets the failure line and no reload, which would clear it. The list reloads after any save that returned.</summary>
+    internal async System.Threading.Tasks.Task SaveMuteRuleAsync(MuteRule rule)
+    {
+        if (MuteRuleService == null) return;
+        try
+        {
+            var saved = await MuteRuleService.AddRuleAsync(rule);
+            if (!saved) PendingRestoreNotice.SaveFailed(Window.GetWindow(this));
+            else ClearFailure(fromAction: true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("AlertsHistory", $"Failed to save mute rule: {ex.Message}", ex);
+            SetActionFailure("The mute rule could not be saved, so it was not applied. The log has the reason.");
+            return;
+        }
+        await LoadAlertsAsync();
     }
 
     #endregion
