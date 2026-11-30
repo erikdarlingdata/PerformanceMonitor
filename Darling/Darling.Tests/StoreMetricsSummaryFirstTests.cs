@@ -613,13 +613,17 @@ public sealed class StoreMetricsSummaryFirstLivePostgresTests
             Assert.Equal(JsonValueKind.Null, root.GetProperty("background_jobs").ValueKind);
         }
 
-        /* Every job, untruncated, in the job order. */
-        using (var allJobs = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_kind: StoreSelfMetrics.BackgroundJobObjectKind, limit: 1000)))
+        /* Every job, untruncated, in the job order: read with no response budget, as the web reads it. The MCP answer of the same call is held to
+           the 32,768-byte budget and keeps the leading rows (#10086), which StoreMetricsSummaryBudgetLiveTests covers. */
+        using (var allJobs = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
+                   dataSource, days_back: 30, object_kind: StoreSelfMetrics.BackgroundJobObjectKind, object_name: null, limit: 1000, wal_hours_back: 24,
+                   table_activity: false, hours_back: 24, rank_by: null, as_of: null, summary_section: null, responseByteBudget: null, cancellationToken: ct)))
         {
             var root = allJobs.RootElement;
             Assert.Equal(DarlingMcpStoreMetricsTools.JobOrder, root.GetProperty("order").GetString());
             Assert.Equal(146, root.GetProperty("objects_returned").GetInt32());
             Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.False(root.TryGetProperty("budget_truncated", out _));
             Assert.Equal("policy_retention big_grower [3000]", root.GetProperty("objects")[0].GetProperty("object_name").GetString());
         }
 
