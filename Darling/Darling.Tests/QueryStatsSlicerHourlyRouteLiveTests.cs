@@ -40,10 +40,13 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
     private const string ServerName = "slicer-hourly-route";
     private const int Hashes = 6;
 
+    /// <summary>A database whose only rows are restart rows (<c>sample_interval_seconds = 0</c>): no route draws a bucket for it.</summary>
+    private const string RestartOnlyDatabase = "DbC";
+
     /// <summary>A fixed anchor, never wall-clock relative: old enough that the grid's router sends every window below to the hourly rollup.</summary>
     private static readonly DateTime D = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Unspecified);
 
-    /// <summary>The statement before #8549, kept as the oracle: raw <c>query_stats</c> only, same bounds and bucket.</summary>
+    /// <summary>The oracle: raw <c>query_stats</c> only, restart rows left out, same bounds and bucket.</summary>
     private const string OldSlicerSql = $$"""
         SELECT
             date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}) AS bucket,
@@ -57,6 +60,7 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
         WHERE server_id = $1
         AND   collection_time >= $2
         AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         GROUP BY 1
         ORDER BY bucket
@@ -127,11 +131,26 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
             var noWholeHour = (Start: D.AddDays(1).AddHours(5).AddMinutes(10), End: D.AddDays(1).AddHours(5).AddMinutes(50));
             var beforeFloor = (Start: D, End: D.AddDays(2));
 
+            /* The restart-only database holds its four rows, so an empty strip for it is not an empty table. */
+            await using (var planted = new NpgsqlCommand(
+                "SELECT count(*) FROM collect.query_stats WHERE server_id = $1 AND database_name = $2 AND sample_interval_seconds = 0 AND delta_worker_time > 0", connection))
+            {
+                planted.Parameters.AddWithValue(ServerId);
+                planted.Parameters.AddWithValue(RestartOnlyDatabase);
+                Assert.Equal(4L, Convert.ToInt64(await planted.ExecuteScalarAsync(ct)));
+            }
+
             /* ── phase 1: the rollups are materialized only up to day 3 at 12:00 (a ceiling inside both windows' ends): the hours after
                it must come from raw. ── */
             await RefreshAllAsync(connection, D, D.AddDays(2).AddHours(12), ct);
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
+                /* Restart rows sit in the unaligned window's start edge, in a whole hour, in an hour past the ceiling and in its end edge:
+                   neither the hourly route nor the raw statement counts one, and the two draw the same buckets. */
+                Assert.Empty(await viewer.GetQueryStatsSlicerDataAsync(ServerId, unaligned.Start, unaligned.End, [RestartOnlyDatabase], ct));
+                Assert.Empty(await RawRouteAsync(viewer, unaligned.Start, unaligned.End, [RestartOnlyDatabase], ct));
+                await AssertRoutesAgreeAsync(viewer, unaligned.Start, unaligned.End, null, ct);
+                await AssertRoutesAgreeAsync(viewer, unaligned.Start, unaligned.End, ["DbA"], ct);
                 await AssertEqualsRawAsync(viewer, connection, aligned.Start, aligned.End, null, 60, ct);
                 await AssertEqualsRawAsync(viewer, connection, unaligned.Start, unaligned.End, null, 60, ct);
                 await AssertEqualsRawAsync(viewer, connection, unaligned.Start, unaligned.End, ["DbA"], 60, ct);
@@ -152,6 +171,9 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
             await AssertEqualsRawAsync(viewer2, connection, noWholeHour.Start, noWholeHour.End, null, 1, ct);
             /* The io rollup starts at the first hour that holds data, an hour after this window's start: it does not cover it, so the read is raw. */
             await AssertEqualsRawAsync(viewer2, connection, beforeFloor.Start, beforeFloor.End, null, 60, ct);
+            /* The same window for the restart-only database, read from raw: no bucket. */
+            Assert.Empty(await viewer2.GetQueryStatsSlicerDataAsync(ServerId, beforeFloor.Start, beforeFloor.End, [RestartOnlyDatabase], ct));
+            await AssertRoutesAgreeAsync(viewer2, unaligned.Start, unaligned.End, null, ct);
 
             /* ── phase 3: purge raw for the window, so the hourly rollup is all that is left. ── */
             var expectedAligned = Lines(await RawOracleAsync(connection, aligned.Start, aligned.End, null, 60, ct));
@@ -213,7 +235,21 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
         Assert.Equal(expected, actual);
     }
 
-    /// <summary>The statement before #8549, over raw rows, at the bucket width given.</summary>
+    /// <summary>The raw statement the Viewer runs when the rollup does not serve the window, over this window.</summary>
+    private static Task<List<TimeSliceBucket>> RawRouteAsync(
+        ViewerDataService viewer, DateTime start, DateTime end, IReadOnlyList<string>? databases, CancellationToken ct) =>
+        viewer.ReadQueryStatsSlicerAsync(ViewerDataService.QueryStatsSlicerSql, ServerId, start, end, databases, ct);
+
+    /// <summary>Route parity: the raw statement and the hourly route draw the same buckets over one window.</summary>
+    private static async Task AssertRoutesAgreeAsync(
+        ViewerDataService viewer, DateTime start, DateTime end, IReadOnlyList<string>? databases, CancellationToken ct)
+    {
+        var raw = Lines(await RawRouteAsync(viewer, start, end, databases, ct));
+        Assert.NotEmpty(raw);
+        Assert.Equal(raw, Lines(await viewer.GetQueryStatsSlicerDataAsync(ServerId, start, end, databases, ct)));
+    }
+
+    /// <summary>The oracle statement, over raw rows, at the bucket width given.</summary>
     private static async Task<List<TimeSliceBucket>> RawOracleAsync(
         NpgsqlConnection connection, DateTime start, DateTime end, IReadOnlyList<string>? databases, int minutes, CancellationToken ct)
     {
@@ -233,7 +269,8 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
     /// <summary>
     /// Three days of samples from hour 1 (so the io rollup's first bucket is an hour after D): six query hashes over two databases, most
     /// hours holding most hashes, a second sample for two of them on the hour (a row stamped exactly on an hour boundary), and a row with no
-    /// physical reads. Every row has a real sample interval, the rows the rollup keeps.
+    /// physical reads. Each of those rows has a real sample interval, the rows the rollup keeps. Beside them sit restart rows
+    /// (a zero interval, a delta above zero): four in a database that holds nothing else and one among DbA's rows.
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -253,9 +290,17 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
                 }
             }
         }
+
+        foreach (var (hour, minute) in new[] { (26, 40), (40, 23), (62, 23), (68, 10) })
+        {
+            await PlantAsync(connection, D.AddHours(hour).AddMinutes(minute), hour + 400, 9, ct, interval: 0, database: RestartOnlyDatabase);
+        }
+
+        await PlantAsync(connection, D.AddHours(41).AddMinutes(23), 541, 0, ct, interval: 0);
     }
 
-    private static async Task PlantAsync(NpgsqlConnection connection, DateTime at, int salt, int k, CancellationToken ct)
+    private static async Task PlantAsync(
+        NpgsqlConnection connection, DateTime at, int salt, int k, CancellationToken ct, int interval = 3600, string? database = null)
     {
         var cpu = (salt * 31L + k * 7 + 1) * 100;
         await using var insert = new NpgsqlCommand(@"
@@ -269,13 +314,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         insert.Parameters.AddWithValue(at);
         insert.Parameters.AddWithValue(ServerId);
         insert.Parameters.AddWithValue(ServerName);
-        insert.Parameters.AddWithValue(k < 3 ? "DbA" : "DbB");
+        insert.Parameters.AddWithValue(database ?? (k < 3 ? "DbA" : "DbB"));
         insert.Parameters.AddWithValue("0xSLQ" + k);
         insert.Parameters.AddWithValue("0xSLH" + k);
         insert.Parameters.AddWithValue(cpu);
         insert.Parameters.AddWithValue(cpu * 9 / 10);
         insert.Parameters.AddWithValue(3L + k);
-        insert.Parameters.AddWithValue(3600);
+        insert.Parameters.AddWithValue(interval);
         insert.Parameters.AddWithValue(salt * 1_000L + k * 17 + 5);
         insert.Parameters.AddWithValue(salt % 13L + k);
         insert.Parameters.Add(new NpgsqlParameter { Value = (salt + k) % 11 == 0 ? DBNull.Value : salt % 29L + k });
