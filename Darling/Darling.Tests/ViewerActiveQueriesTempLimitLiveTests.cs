@@ -29,8 +29,8 @@ namespace Darling.Tests;
 /// newest 1,000 rows with a plain top-N sort.
 /// <para>The settings the read depends on, each pair covered here: window under the 1,000 row cap and over it, database filter on and off, include-monitor
 /// on and off, a <c>WAITFOR</c> head-blocker row present, and <c>temp_file_limit</c> lowered and unset. The seed is 400 captures of 10 sessions with
-/// incompressible query text, so a window's rows stay inline in the heap and the full window is several times the session's <c>work_mem</c> while the newest 1,000
-/// rows fit in it. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
+/// incompressible query text, so a window's rows stay inline in the heap. The session's <c>work_mem</c> is set so the sort that takes the newest 1,000 rows fits
+/// in it under any plan, while the full window does not. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ViewerActiveQueriesTempLimitLiveTests
@@ -43,8 +43,11 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
     private const int Captures = 400;
     private const int SessionsPerCapture = 10;
     private const int CaptureSpacingSeconds = 10;
-    private const string WorkMem = "3MB";
+    private const string WorkMem = "5MB";
     private const string LoweredTempFileLimit = "1MB";
+
+    /* The work_mem PgLogEventsTempLimitLiveTests reads its sessions under, through SessionString. */
+    private const string PgLogEventsWorkMem = "3MB";
 
     /* The window-aggregate form of the read, kept as the oracle: COUNT(*) OVER () over the grid's columns, then the top-N sort. */
     private static readonly string DevStatement = $"""
@@ -108,7 +111,16 @@ public sealed class ViewerActiveQueriesTempLimitLiveTests
 
     /* Sessions 1..10 per capture. Odd sessions are in AppDb, even in OtherDb. Session 9 is the monitor's own program, session 10 has no program name.
        Session 6 is an idle WAITFOR shell in every seventh capture and a head blocker (session 5 names it as its blocker) in captures 2 and 40. */
-    private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct) =>
+    private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
+    {
+        await InsertAsync(connection, end, ct);
+
+        /* The seed is analyzed before any statement runs, so the planner prices both statements from the table's real row counts and widths and every run
+           chooses the same plan. A freshly inserted table has no statistics, and the frozen statement's plan then depends on whether autovacuum has analyzed it. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_snapshots");
+    }
+
+    private static async Task InsertAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, elapsed_time_formatted, query_text, status, blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, reads, writes, logical_reads, granted_query_memory_gb, transaction_isolation_level, dop, parallel_worker_count, login_name, host_name, program_name, open_transaction_count, request_id)
 SELECT $1::bigint + c * 100 + s,
@@ -132,6 +144,10 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
+
+        /* The rows an earlier test left are dead until a vacuum reclaims them, and the next seed would extend the heap past them. The planner prices a scan by
+           the table's page count, so a table that grows with every test moves both statements to different plans. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "VACUUM collect.query_snapshots");
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         return connection;
     }
@@ -143,8 +159,19 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked.</summary>
+    /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked. The session <see cref="PgLogEventsTempLimitLiveTests"/> reads under.</summary>
     internal static string SessionString(string cs, bool lowered) =>
+        new NpgsqlConnectionStringBuilder(cs)
+        {
+            Options = lowered ? $"-c work_mem={PgLogEventsWorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={PgLogEventsWorkMem}",
+        }.ConnectionString;
+
+    /// <summary>
+    /// The session this class runs its statements under. <c>work_mem</c> is large enough that the new statement's top-N sort of the newest 1,000 wide rows stays
+    /// in memory under every plan the store can choose for it, whether an index scan feeds the sort in order or a heap scan feeds it unordered, and small
+    /// enough that the dev statement's window aggregate, which holds all of the wide window's rows, still spills. A lowered <c>temp_file_limit</c> stops that spill.
+    /// </summary>
+    private static string ViewerSession(string cs, bool lowered) =>
         new NpgsqlConnectionStringBuilder(cs)
         {
             Options = lowered ? $"-c work_mem={WorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={WorkMem}",
@@ -218,7 +245,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
+            var unset = ViewerSession(cs!, lowered: false);
             var sawOverCap = false;
             var sawUnderCap = false;
             foreach (var setting in Settings(end))
@@ -271,7 +298,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            await using var viewer = new ViewerDataService(SessionString(cs!, lowered: false));
+            await using var viewer = new ViewerDataService(ViewerSession(cs!, lowered: false));
             var (total, rows) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-2), end, includeMonitor: true, cancellationToken: ct);
 
             var heads = rows.Where(r => r.SessionId == 6 && r.QueryText.StartsWith("WAITFOR", StringComparison.Ordinal)).Select(r => r.CollectionTime).OrderBy(t => t).ToArray();
@@ -304,8 +331,8 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
-            var lowered = SessionString(cs!, lowered: true);
+            var unset = ViewerSession(cs!, lowered: false);
+            var lowered = ViewerSession(cs!, lowered: true);
             var wide = Settings(end).First(s => s.Label.StartsWith("window over the cap, database filter off, include monitor off", StringComparison.Ordinal));
 
             var failure = await Assert.ThrowsAsync<PostgresException>(() => RunAsync(lowered, DevStatement, wide, ct));
@@ -367,7 +394,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 await SeedAsync(connection, end, ct);
             }
 
-            var unset = SessionString(cs!, lowered: false);
+            var unset = ViewerSession(cs!, lowered: false);
             var wide = Settings(end).First(s => s.Label.StartsWith("window over the cap, database filter off, include monitor off", StringComparison.Ordinal));
             var dev = await TempWritingNodesAsync(unset, DevStatement, wide, ct);
             var fix = await TempWritingNodesAsync(unset, ViewerDataService.LatestQuerySnapshotsSql, wide, ct);

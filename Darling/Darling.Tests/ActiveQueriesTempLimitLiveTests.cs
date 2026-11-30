@@ -29,9 +29,10 @@ namespace Darling.Tests;
 /// newest rows with a plain top-N sort over the base table, and probes the two blocker flags for the page's rows alone.
 /// <para>The settings the read depends on, each pair covered here: window under the row cap and over it, database filter on and off, include-monitor on and
 /// off, blocking_only on and off, a wait_type filter on and off, a query tag filter on, off and untagged, a <c>WAITFOR</c> head-blocker row present, and
-/// <c>temp_file_limit</c> lowered and unset. The seed is 400 captures of 10 sessions with incompressible query text, so a window's rows stay inline in the heap
-/// and the full window is several times the session's <c>work_mem</c> while the newest 1,000 rows fit in it. Skips without <c>DARLING_TEST_PG</c>, like its
-/// siblings.</para>
+/// <c>temp_file_limit</c> lowered and unset. The seed is 30 captures of 10 sessions with incompressible query text, so a window's rows stay inline in the heap.
+/// The test's own session pins <c>work_mem</c> low and the page cap is 25, so the full window is more than twice the session's <c>work_mem</c> while the
+/// newest 25 rows fit in it. A window of that size keeps the dev statement cheap even when the store plans its two blocker probes as plain per-row subplans
+/// over the spilled window, where the work is the window's rows times its spilled blocks. Skips without <c>DARLING_TEST_PG</c>, like its siblings.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ActiveQueriesTempLimitLiveTests
@@ -41,11 +42,20 @@ public sealed class ActiveQueriesTempLimitLiveTests
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live Active Queries temp-limit test.";
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private const int Captures = 400;
+    private const int Captures = 30;
     private const int SessionsPerCapture = 10;
     private const int CaptureSpacingSeconds = 10;
-    private const int Cap = 1000;
+    private const int Cap = 25;
     private const string TagName = "ActiveQueriesTempLimitTag";
+    private const string WorkMem = "160kB";
+    private const string LoweredTempFileLimit = "256kB";
+
+    /// <summary>The store's own connection string with the session's <c>work_mem</c> pinned, and its <c>temp_file_limit</c> lowered when asked.</summary>
+    private static string SessionString(string cs, bool lowered) =>
+        new NpgsqlConnectionStringBuilder(cs)
+        {
+            Options = lowered ? $"-c work_mem={WorkMem} -c temp_file_limit={LoweredTempFileLimit}" : $"-c work_mem={WorkMem}",
+        }.ConnectionString;
 
     /* The window-aggregate form of the read, kept as the oracle: window_rows and population materialized with every column, COUNT(*) OVER () beside the rows. */
     private static readonly string DevStatement = $$"""
@@ -123,10 +133,10 @@ public sealed class ActiveQueriesTempLimitLiveTests
 
     private static IEnumerable<Setting> Settings(DateTime end, int tagId)
     {
-        /* Captures sit at end - c * 10 s for c = 1..400. The narrow window holds captures 1..80 (800 rows before any filter), the wide one all 400 (4,000). */
+        /* Captures sit at end - c * 10 s for c = 1..30. The narrow window holds captures 1..2 (20 rows before any filter), the wide one all 30 (300). */
         var windows = new (string Name, DateTime Start)[]
         {
-            ("under the cap", end.AddSeconds(-(80 * CaptureSpacingSeconds + 5))),
+            ("under the cap", end.AddSeconds(-(2 * CaptureSpacingSeconds + 5))),
             ("over the cap", end.AddHours(-2)),
         };
         foreach (var (name, start) in windows)
@@ -279,7 +289,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var end = LiveClock.AnchoredEnd();
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
-            var unset = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: false);
+            var unset = SessionString(cs!, lowered: false);
             var sawOverCap = false;
             var sawUnderCap = false;
             var sawHeadWaitfor = false;
@@ -360,8 +370,8 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var end = LiveClock.AnchoredEnd();
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
-            var unset = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: false);
-            var lowered = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: true);
+            var unset = SessionString(cs!, lowered: false);
+            var lowered = SessionString(cs!, lowered: true);
             var wide = Settings(end, tagId).First(s => s.Label == "window over the cap, database filter off, blocking_only off, wait_type off, include monitor off");
 
             var failure = await Assert.ThrowsAsync<PostgresException>(() => RunAsync(lowered, DevStatement, wide, ct));
@@ -433,7 +443,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
                 source, ServerId, start, end, 26, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: untaggedFilter, includeMonitor: true, ct);
             Assert.All(un.Rows, r => Assert.DoesNotContain(r.QueryHash, new[] { "hash-3", "hash-5" }));
             Assert.Contains(un.Rows, r => r.SessionId == 6 && r.IsHeadBlocker);
-            var unsetSession = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: false);
+            var unsetSession = SessionString(cs!, lowered: false);
             var expected = await RunAsync(unsetSession, DevStatement, new Setting("untagged", start, end, null, false, null, true, untaggedFilter), ct);
             Assert.Equal((long)expected[0][PopulationCountColumn]!, un.PopulationCount);
             bodySucceeded = true;
@@ -458,7 +468,7 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
             var end = LiveClock.AnchoredEnd();
             var tagId = await OpenAndSeedAsync(cs!, end, ct);
 
-            var unset = ViewerActiveQueriesTempLimitLiveTests.SessionString(cs!, lowered: false);
+            var unset = SessionString(cs!, lowered: false);
             var wide = Settings(end, tagId).First(s => s.Label == "window over the cap, database filter off, blocking_only off, wait_type off, include monitor off");
             var dev = await TempWritingNodesAsync(unset, DevStatement, wide, ct);
             var fix = await TempWritingNodesAsync(unset, DarlingSessionReader.ActiveQueriesSql, wide, ct);
