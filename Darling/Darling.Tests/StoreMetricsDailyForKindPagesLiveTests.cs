@@ -115,8 +115,9 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
     }
 
     /// <summary>
-    /// Backends add their counts to the shared statistics when they go idle, at most once a second and within ten seconds, so this polls
-    /// until the heap figure is past <paramref name="above"/> and the same on two reads in a row.
+    /// A backend adds its counts to the shared statistics when it goes idle (at most once a second, and up to ten seconds later) and always
+    /// when it exits. Every connection of the test's data source is unpooled, so each closes after its command and the counts are final
+    /// once the backend has exited. This polls until the heap figure is past <paramref name="above"/> and the same on two reads in a row.
     /// </summary>
     private static async Task<(long Heap, long? PartialScans)> SettledAsync(NpgsqlDataSource dataSource, long above, CancellationToken ct)
     {
@@ -144,7 +145,8 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
+        var unpooled = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(unpooled, ct);
 
         var before = await SettledAsync(dataSource, -1, ct);
         var points = await DarlingStoreMetricsReader.GetDailyForKindAsync(
@@ -154,7 +156,7 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
         Assert.True(points.Count > StoreMetricsKindDaysSeed.SeededDays - 40, $"the read returned {points.Count} points");
         var touched = after.Heap - before.Heap;
         Assert.True(touched > 0 && touched < HeapBlockBar,
-            $"the store kind's 400 day read touched {touched:N0} heap blocks of collect.store_metrics, and the bar is under {HeapBlockBar:N0}");
+            $"the store kind's 400 day read touched {touched:N0} heap blocks of collect.store_metrics (counter {before.Heap:N0} before, {after.Heap:N0} after), and the bar is under {HeapBlockBar:N0}");
         Assert.True(after.PartialScans is not null, "idx_store_metrics_not_estimated_kind_name_time does not exist");
         Assert.True(after.PartialScans > before.PartialScans, $"idx_store_metrics_not_estimated_kind_name_time was scanned {after.PartialScans - before.PartialScans} times by the read");
     }
