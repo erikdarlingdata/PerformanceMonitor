@@ -1200,6 +1200,8 @@ public sealed partial class ViewerDataService
     /// <see cref="TimeSliceBucket"/>; the columns feed the slicer's sort-driven metric overlay
     /// (CPU / duration / reads / writes / physical reads). PG dialect: <c>COUNT(DISTINCT …)</c> is bigint
     /// and <c>SUM(…)/1000.0</c> is numeric, so the reads go through <c>Convert</c> tolerantly.
+    /// A restart row (<c>sample_interval_seconds = 0</c>) is left out, as the hourly rollup leaves it out, so a bucket reads the same
+    /// whichever route draws it (<see cref="BuildQueryStatsSlicerHourlySql"/>).
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string QueryStatsSlicerSql = $"""
@@ -1215,6 +1217,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         GROUP BY 1
         ORDER BY bucket
