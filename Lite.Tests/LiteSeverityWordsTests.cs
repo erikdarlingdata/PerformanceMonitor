@@ -80,6 +80,21 @@ public sealed class LiteSeverityWordsTests
     }
 
     [Fact]
+    public void TheSeverityWord_IsReadOffTheContextOnce_HoweverOftenTheGridReadsIt()
+    {
+        /* The column is sortable and filterable, so a sort reads it about n log n times: a second read must not parse the
+           context again. A context swapped in after the first read is invisible to a row that kept its word, while the
+           archived suffix still follows Source. */
+        var row = Row("Deadlocks Detected", AlertSeverityLevel.Critical);
+        Assert.Equal("Critical", row.SeverityDisplay);
+
+        row.ContextJson = AlertContextSerializer.Serialize(new AlertContext { SeverityOverride = AlertSeverityLevel.Warning });
+        row.Source = "archive";
+
+        Assert.Equal("Critical, archived", row.SeverityDisplay);
+    }
+
+    [Fact]
     public void AnArchivedRow_SaysSoInTheSeverityColumn()
     {
         Assert.Equal("Warning, archived", Row("Deadlocks Detected", AlertSeverityLevel.Warning, source: "archive").SeverityDisplay);

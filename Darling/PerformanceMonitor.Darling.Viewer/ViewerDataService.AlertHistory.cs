@@ -145,7 +145,11 @@ public sealed class ViewerAlertRow
     public bool IsWarning => AlertHistoryRowSeverity.IsWarning(MetricName, ContextJson);
 
     /// <summary>#10092: the row's severity in words, so the tint is not the only thing that says it.</summary>
-    public string SeverityDisplay => AlertHistoryRowSeverity.Word(MetricName, ContextJson);
+    public string SeverityDisplay => _severityDisplay ??= AlertHistoryRowSeverity.Word(MetricName, ContextJson);
+
+    /* The Severity column is sortable and filterable, so the grid reads the word about n log n times per sort and again after
+       every refresh. It comes off the context JSON, so parse once per row, like RoutingReason below. */
+    private string? _severityDisplay;
 
     /* #7124: why the alert was held for the digest or paged, the status text's tooltip (the web's alerts.js does the same).
        The tooltip binding is read when the grid realizes the row, not on hover, so the parse is cached: a row parses its

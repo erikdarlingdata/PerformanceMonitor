@@ -79,6 +79,30 @@ public sealed class ViewerSeverityWordsTests
     }
 
     [Fact]
+    public void TheSeverityWord_IsReadOffTheContextOnce_HoweverOftenTheGridReadsIt()
+    {
+        /* The column is sortable and filterable, so a sort reads it about n log n times: a later read must not parse the
+           context again. The row is init-only, so the parse shows as allocation: reading the context allocates, and a
+           row that kept its word allocates nothing on the reads after the first. */
+        var row = Row("Deadlocks Detected", AlertSeverityLevel.Critical);
+        Assert.Equal("Critical", row.SeverityDisplay);
+
+        var wrong = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            if (row.SeverityDisplay != "Critical")
+            {
+                wrong++;
+            }
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, wrong);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void Enter_OpensTheRowItIsOn_AndNothingElse()
     {
         var (onRow, otherKey, onHeader, onFilterBox, onNothing) = StaTestThread.Run(() =>
