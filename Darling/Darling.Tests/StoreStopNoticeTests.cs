@@ -284,8 +284,9 @@ public sealed class StoreStopNoticeTests
     public async Task SightingsFlushAtStop_StoreGoesDownAfterTheFirstBatch_CountsOnlyTheUnwrittenRows()
     {
         /* A batch is the sighting upsert and the stamp transaction (#10099): its BEGIN, the gate, the stamp statement and its COMMIT. This store
-           answers the gate with no row, so the gate reads as closed and the stamp statement is skipped, which makes a batch four statements. */
-        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 4);
+           answers the gate with no row, so the gate reads as closed and the stamp statement is skipped, and it does not count the BEGIN and
+           the COMMIT (simple queries), which makes a batch two statements: the upsert and the gate. */
+        await using var store = new RefusingStore("57P01", statementsBeforeRefusing: 2);
         await using var postgres = NpgsqlDataSource.Create(store.ConnectionString);
         var logger = new CapturingTestLogger();
         var notice = new StoreStopNotice(logger);
@@ -535,6 +536,7 @@ public sealed class StoreStopNoticeTests
 
                     await stream.WriteAsync(Handshake(), _stop.Token);
                     var replies = new List<byte>();
+                    var inTransaction = false;
                     var prefix = new byte[5];
                     while (true)
                     {
@@ -558,6 +560,16 @@ public sealed class StoreStopNoticeTests
                             case 'E':
                                 replies.AddRange(Message('C', Encoding.ASCII.GetBytes("INSERT 0 1\0")));
                                 break;
+                            case 'Q':
+                                /* A simple query: the BEGIN a client pipelines in front of the first statement of a transaction, and its COMMIT.
+                                   They are answered at once and are not counted as statements. */
+                                var simple = new string(Encoding.ASCII.GetString(payload).TakeWhile(char.IsLetter).ToArray()).ToUpperInvariant();
+                                inTransaction = simple == "BEGIN";
+                                var simpleReply = new List<byte>();
+                                simpleReply.AddRange(Message('C', Encoding.ASCII.GetBytes(simple + "\0")));
+                                simpleReply.AddRange(Message('Z', inTransaction ? "T"u8.ToArray() : "I"u8.ToArray()));
+                                await stream.WriteAsync(simpleReply.ToArray(), _stop.Token);
+                                break;
                             case 'S':
                                 /* The whole statement has been read, so the client is reading when the answer goes out. */
                                 if (Interlocked.Decrement(ref _statementsLeft) < 0)
@@ -568,7 +580,7 @@ public sealed class StoreStopNoticeTests
                                     return;
                                 }
 
-                                replies.AddRange(Message('Z', "I"u8.ToArray()));
+                                replies.AddRange(Message('Z', inTransaction ? "T"u8.ToArray() : "I"u8.ToArray()));
                                 await stream.WriteAsync(replies.ToArray(), _stop.Token);
                                 replies.Clear();
                                 break;
