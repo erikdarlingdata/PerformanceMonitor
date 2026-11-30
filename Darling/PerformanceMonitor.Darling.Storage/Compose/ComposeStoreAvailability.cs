@@ -99,7 +99,7 @@ internal static class ComposeStoreAvailability
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
         CancellationToken cancellationToken)
     {
-        var answer = await GetAnswerAsync(postgres, probe, cancellationToken);
+        var answer = await GetAnswerAsync(postgres, probe, null, cancellationToken);
         return (answer.Rollups, answer.Coverage);
     }
 
@@ -126,12 +126,28 @@ internal static class ComposeStoreAvailability
     /// <summary><see cref="GetMeasuredRollupsAsync(NpgsqlDataSource, CancellationToken)"/> with the probe
     /// substitutable. The shared probe gets <see cref="CancellationToken.None"/>; the direct re-probe after a
     /// cached failure gets <paramref name="cancellationToken"/>, since it is this caller's alone.</summary>
-    internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
+    internal static ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
         NpgsqlDataSource postgres,
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
         CancellationToken cancellationToken)
+        => GetMeasuredRollupsAsync(postgres, probe, null, cancellationToken);
+
+    /// <summary>
+    /// #10098: the overload above for a probe that measures the floors of <paramref name="scope"/> only (null is every view,
+    /// the overload above). The data
+    /// source's answer for that scope is cached and shared apart from the all-views one: it counts as measured, and is served
+    /// for the interval, when no view of the scope is pending, whatever the views outside it are doing, which is the
+    /// answer a probe that measured every view inline would have cached. Another caller's shared entry is never handed a
+    /// scoped answer, because a floor outside the scope is missing from it. An all-views answer fresh in the shared entry is
+    /// served to a scoped caller, since it holds every floor the scope needs.
+    /// </summary>
+    internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsAsync(
+        NpgsqlDataSource postgres,
+        Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
+        IReadOnlyCollection<string>? scope,
+        CancellationToken cancellationToken)
     {
-        var answer = await GetAnswerAsync(postgres, probe, cancellationToken);
+        var answer = await GetAnswerAsync(postgres, probe, scope, cancellationToken);
         return answer.Failed
             ? await probe(postgres, cancellationToken)
             : (answer.Rollups, answer.Coverage);
@@ -182,17 +198,20 @@ internal static class ComposeStoreAvailability
     /// </summary>
     internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsForStoreAsync(
         object storeKey, NpgsqlDataSource postgres, CancellationToken cancellationToken)
-        => await GetMeasuredRollupsForStoreAsync(storeKey, postgres, DailySummaryProbeAsync, cancellationToken);
+        => await GetMeasuredRollupsForStoreAsync(storeKey, postgres, DailySummaryProbeAsync, cancellationToken, scope: TimescaleSupport.DailySummaryFloorViews);
 
     /// <summary><see cref="GetMeasuredRollupsForStoreAsync(object, NpgsqlDataSource, CancellationToken)"/> with the probe, the clock and
-    /// the gates substitutable (<paramref name="gates"/> null is the service's shared set).</summary>
+    /// the gates substitutable (<paramref name="gates"/> null is the service's shared set). <paramref name="scope"/> names the views
+    /// the probe measures inline (#10098), null for a probe that measures every view. The scoped overload of
+    /// <c>GetMeasuredRollupsAsync</c> says how a scoped answer is cached.</summary>
     internal static async ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)> GetMeasuredRollupsForStoreAsync(
         object storeKey,
         NpgsqlDataSource postgres,
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
         CancellationToken cancellationToken,
         Func<DateTime>? clock = null,
-        StoreGates? gates = null)
+        StoreGates? gates = null,
+        IReadOnlyCollection<string>? scope = null)
     {
         ArgumentNullException.ThrowIfNull(storeKey);
         clock ??= static () => DateTime.UtcNow;
@@ -213,7 +232,7 @@ internal static class ComposeStoreAvailability
                 {
                     if (entry.Refresh is not { IsCompleted: false })
                     {
-                        entry.Refresh = RefreshStoreAsync(entry, postgres, probe, clock);
+                        entry.Refresh = RefreshStoreAsync(entry, postgres, probe, scope, clock);
                     }
 
                     return entry.Answer;
@@ -221,7 +240,7 @@ internal static class ComposeStoreAvailability
             }
         }
 
-        var measured = await GetMeasuredRollupsAsync(postgres, probe, cancellationToken);
+        var measured = await GetMeasuredRollupsAsync(postgres, probe, scope, cancellationToken);
         lock (entry)
         {
             entry.Answer = measured;
@@ -236,12 +255,13 @@ internal static class ComposeStoreAvailability
         StoreEntry entry,
         NpgsqlDataSource postgres,
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
+        IReadOnlyCollection<string>? scope,
         Func<DateTime> clock)
     {
         try
         {
             await Task.Yield();
-            var measured = await GetMeasuredRollupsAsync(postgres, probe, CancellationToken.None);
+            var measured = await GetMeasuredRollupsAsync(postgres, probe, scope, CancellationToken.None);
             var at = clock();
             lock (entry)
             {
@@ -258,12 +278,26 @@ internal static class ComposeStoreAvailability
     private static async ValueTask<ProbeAnswer> GetAnswerAsync(
         NpgsqlDataSource postgres,
         Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
+        IReadOnlyCollection<string>? scope,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(probe);
 
-        var entry = s_entries.GetOrCreateValue(postgres);
+        var entry = EntryFor(postgres, scope);
+
+        /* #10098: a scoped caller takes the data source's all-views answer while it is fresh: it holds every floor the scope needs. */
+        if (scope is not null)
+        {
+            var all = s_entries.GetOrCreateValue(postgres);
+            lock (all)
+            {
+                if (all.Probed && !CollectorCadence.IntervalElapsed(all.ProbedAtUtc, DateTime.UtcNow, ReprobeInterval))
+                {
+                    return all.Answer;
+                }
+            }
+        }
 
         Task<ProbeAnswer> shared;
         TaskCompletionSource<ProbeAnswer>? lead = null;
@@ -291,11 +325,27 @@ internal static class ComposeStoreAvailability
             /* Started outside the lock, and not awaited here: this caller is one waiter among any number, and
                its own cancellation below must not be the probe's. RunProbeAsync completes the source on every
                path and never throws, so the discarded task cannot fault. */
-            _ = RunProbeAsync(entry, lead, postgres, probe);
+            _ = RunProbeAsync(entry, lead, postgres, probe, scope);
         }
 
         return await shared.WaitAsync(cancellationToken);
     }
+
+    /// <summary>#10098: the entries a data source keeps for probes that measure a subset of the views, one per subset, apart from
+    /// <see cref="s_entries"/> so a probe that left other floors to the drain never shares a flight or a cached answer with a caller that reads them.</summary>
+    private static readonly ConditionalWeakTable<NpgsqlDataSource, System.Collections.Concurrent.ConcurrentDictionary<string, Entry>> s_scopedEntries = new();
+
+    private static Entry EntryFor(NpgsqlDataSource postgres, IReadOnlyCollection<string>? scope)
+        => scope is null
+            ? s_entries.GetOrCreateValue(postgres)
+            : s_scopedEntries.GetOrCreateValue(postgres).GetOrAdd(
+                string.Join('|', scope.OrderBy(view => view, StringComparer.Ordinal)),
+                static _ => new Entry());
+
+    /// <summary>#10098: whether <paramref name="coverage"/> still lacks a floor the caller reads. A scoped caller reads the views of
+    /// <paramref name="scope"/>, so a view outside it that the drain is measuring does not make the answer pending for that caller.</summary>
+    private static bool IsPendingFor(RollupCoverage coverage, IReadOnlyCollection<string>? scope)
+        => scope is null ? coverage.FloorsPending : coverage.FloorsPendingFor(scope);
 
     /// <summary>How many probes <see cref="GetRollupsAsync(NpgsqlDataSource, CancellationToken)"/> has started
     /// for <paramref name="postgres"/> — the figure a live test compares against the number of reads it raced
@@ -335,7 +385,8 @@ internal static class ComposeStoreAvailability
         Entry entry,
         TaskCompletionSource<ProbeAnswer> lead,
         NpgsqlDataSource postgres,
-        Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe)
+        Func<NpgsqlDataSource, CancellationToken, Task<(RollupAvailability Rollups, RollupCoverage Coverage)>> probe,
+        IReadOnlyCollection<string>? scope)
     {
         ProbeAnswer answer;
         try
@@ -360,8 +411,9 @@ internal static class ComposeStoreAvailability
 
             /* #5808: an answer with a floor still pending (the background drain is measuring a view that has no last
                floor) is served to this probe's waiters and not cached, so the next call re-probes, a catalog read,
-               and routes on the measured floor once it lands instead of the null one for the whole interval. */
-            entry.Probed = !answer.Coverage.FloorsPending;
+               and routes on the measured floor once it lands instead of the null one for the whole interval. A view
+               outside a scoped probe's views (#10098) is not a floor that caller reads, so it does not hold the answer back. */
+            entry.Probed = !IsPendingFor(answer.Coverage, scope);
             entry.ProbedAtUtc = DateTime.UtcNow;
         }
 

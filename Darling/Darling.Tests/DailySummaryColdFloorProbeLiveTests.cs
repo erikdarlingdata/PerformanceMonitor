@@ -67,7 +67,7 @@ public sealed class DailySummaryColdFloorProbeLiveTests
 
     /// <summary>A migrated TimescaleDB scratch store with the continuous aggregates built, six days of query_stats rows planted and
     /// the query and database rollups over them refreshed, so those views hold buckets and the rest of the 21 stay empty.</summary>
-    private static async Task SeedAsync(string connectionString, CancellationToken ct)
+    private static async Task SeedAsync(string connectionString, CancellationToken ct, string? leaveEmpty = null)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
@@ -99,11 +99,21 @@ public sealed class DailySummaryColdFloorProbeLiveTests
             TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsDbDailyView,
         })
         {
-            await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-            refresh.Parameters.AddWithValue(D0);
-            refresh.Parameters.AddWithValue(end);
-            await refresh.ExecuteNonQueryAsync(ct);
+            if (string.Equals(view, leaveEmpty, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            await RefreshAsync(connection, view, D0, end, ct);
         }
+    }
+
+    private static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
+    {
+        await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+        refresh.Parameters.AddWithValue(from);
+        refresh.Parameters.AddWithValue(to);
+        await refresh.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task PlantAsync(NpgsqlConnection connection, DateTime at, string hash, long workerUs, long executions, int intervalSeconds, CancellationToken ct)
@@ -131,6 +141,65 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
             .Where(line => line.Contains("measured from its data", StringComparison.Ordinal))
             .Select(line => line.Split(' ')[4])
             .ToArray();
+
+    /// <summary>
+    /// The routed read after a coverage change is the read it was before the interval passed, as it was when every view was
+    /// measured inline and the gate cached the first answer. The first read leaves views the statement does not read with the
+    /// drain, and its answer holds every floor the statement reads, so it is cached whole. A rollup that materializes after it,
+    /// with the store gate forgotten in between (what a live class beside this one does), changes nothing the next read sees.
+    /// A control probe that bypasses the gate sees the change, so the equality is not vacuous.
+    /// </summary>
+    [Fact]
+    public async Task ACoverageChangeAfterTheFirstRead_IsNotSeenByTheNextRead_AsWhenEveryViewWasMeasuredInline_AgainstDevPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10098 cached coverage test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(scratch.ConnectionString, ct, leaveEmpty: TimescaleSupport.QueryStatsIntervalDailyView);
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var storeKey = DailySummaryRangeCache.StoreKeyFor(dataSource);
+            var scope = TimescaleSupport.DailySummaryFloorViews;
+
+            ComposeStoreAvailability.ResetStoreGatesForTests();
+            var (_, first) = await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(storeKey, dataSource, ct);
+            Assert.True(first.FloorsPending, "the views the statement does not read are with the drain");
+            Assert.False(first.FloorsPendingFor(scope), "every floor the statement reads is measured");
+            Assert.NotNull(first.FloorOf(TimescaleSupport.QueryStatsDailyView));
+            Assert.Null(first.FloorOf(TimescaleSupport.QueryStatsIntervalDailyView));
+            var routedBefore = DailySummarySql.RangeSqlFor(RetentionTier.Daily, first, D0);
+
+            /* The successor daily materializes, then the gate is forgotten and the same read comes again. */
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, D0, D0.AddDays(6), ct);
+            }
+
+            var control = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            Assert.NotNull(control.FloorOf(TimescaleSupport.QueryStatsIntervalDailyView));
+            Assert.NotEqual(routedBefore, DailySummarySql.RangeSqlFor(RetentionTier.Daily, control, D0));
+
+            ComposeStoreAvailability.ResetStoreGatesForTests();
+            var (_, second) = await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(storeKey, dataSource, ct);
+            Assert.True(
+                second.FloorOf(TimescaleSupport.QueryStatsIntervalDailyView) is null,
+                $"the second read probed again and saw the successor daily from {second.FloorOf(TimescaleSupport.QueryStatsIntervalDailyView):O}: its answer differs from the first read's");
+            Assert.Equal(routedBefore, DailySummarySql.RangeSqlFor(RetentionTier.Daily, second, D0));
+
+            await TimescaleSupport.RollupFloorDrainFor(dataSource);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+        }
+    }
 
     [Fact]
     public async Task TheDailySummaryProbe_MeasuresOnlyItsFloorsInline_AndTheDrainFillsTheOthers_AgainstDevPostgres()

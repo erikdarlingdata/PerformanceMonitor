@@ -13085,7 +13085,11 @@ LEFT JOIN LATERAL (
             }
         }
 
-        return new RollupCoverage(floors, rawOldest, availability, ceilings) { FloorsPending = floorsPending };
+        return new RollupCoverage(floors, rawOldest, availability, ceilings)
+        {
+            FloorsPending = floorsPending,
+            PendingViews = cold.Select(job => job.View).ToArray(),
+        };
     }
 
     /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
@@ -19430,6 +19434,21 @@ public sealed class RollupCoverage
     /// and gets the measured floor once the drain lands it.
     /// </summary>
     public bool FloorsPending { get; init; }
+
+    /// <summary>
+    /// #10098: the views behind <see cref="FloorsPending"/>, the ones with no floor measured against their current identity. A
+    /// caller that reads the floors of some views only asks <see cref="FloorsPendingFor"/>, so a view it does not read that the
+    /// drain is still measuring does not make its answer pending. Empty when nothing is pending, and also for a coverage built
+    /// with <see cref="FloorsPending"/> alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
+    /// </summary>
+    public IReadOnlyCollection<string> PendingViews { get; init; } = Array.Empty<string>();
+
+    /// <summary>#10098: whether any of <paramref name="views"/> still has no floor measured against its current identity.</summary>
+    public bool FloorsPendingFor(IReadOnlyCollection<string> views)
+    {
+        ArgumentNullException.ThrowIfNull(views);
+        return FloorsPending && (PendingViews.Count == 0 || PendingViews.Any(view => views.Contains(view)));
+    }
 
     /// <summary>
     /// THE HOURLY-TIER RELATION for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
