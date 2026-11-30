@@ -25,7 +25,8 @@ namespace Lite.Tests;
 
 /// <summary>
 /// #10088: a failed load, dismiss or mute save on the Alerts tab, and a failed snooze from a toast, used to be only logged. The tab
-/// now keeps one plain-words line until the next successful load, and the toast shows the same notice a refused save shows. The
+/// now keeps one plain-words line. A failed load clears at the next good load, a failed dismiss or mute save only at the next good
+/// dismiss or mute save (the timer's reload would wipe it within 30 seconds). The toast shows the same notice a refused save shows. The
 /// driver's text goes to the log only.
 /// </summary>
 public sealed class AlertActionFailureTests : IDisposable
@@ -100,29 +101,72 @@ public sealed class AlertActionFailureTests : IDisposable
         });
     }
 
-    [Fact]
-    public async Task AGoodLoad_ClearsTheFailureLine()
+    private async Task<LocalDataService> GoodServiceAsync(string name)
     {
-        var initializer = new DuckDbInitializer(Path.Combine(_tempDir, "good.duckdb"));
+        var initializer = new DuckDbInitializer(Path.Combine(_tempDir, name + ".duckdb"));
         _initializers.Add(initializer);
         await initializer.InitializeFromTemplateAsync();
-        var good = new LocalDataService(initializer);
+        return new LocalDataService(initializer);
+    }
+
+    [Fact]
+    public async Task AGoodLoad_ClearsAFailedLoadLine()
+    {
+        var broken = BrokenService("load-then-good");
+        var good = await GoodServiceAsync("good");
 
         string? before = null;
         string? after = null;
         StaTestThread.Run(async () =>
         {
             var tab = new AlertsHistoryTab();
-            tab.Initialize(good, _ => null);
-            tab.SetActionFailure("an earlier failure");
+            tab.Initialize(broken, _ => null);
+            await tab.LoadAlertsAsync();
             before = tab.ActionFailureText;
 
+            tab.Initialize(good, _ => null);
             await tab.LoadAlertsAsync();
             after = tab.ActionFailureText;
         });
 
-        Assert.Equal("an earlier failure", before);
+        Assert.NotNull(before);
         Assert.Null(after);
+    }
+
+    [Fact]
+    public async Task ADismissFailureLine_SurvivesAGoodLoad_AndAGoodDismissClearsIt()
+    {
+        var broken = BrokenService("dismiss-survives");
+        var good = await GoodServiceAsync("dismiss-survives-good");
+
+        string? afterFailure = null;
+        string? afterLoad = null;
+        string? afterDismiss = null;
+        StaTestThread.Run(async () =>
+        {
+            var tab = new AlertsHistoryTab();
+            tab.Initialize(broken, _ => null);
+            var row = Row();
+            tab.ShowAlerts([row]);
+            tab.AlertsDataGrid.SelectedItems.Add(row);
+            await tab.DismissSelectedAsync();
+            afterFailure = tab.ActionFailureText;
+
+            /* The main timer reloads the open tab about every 30 seconds: a good load must not wipe the line. */
+            tab.Initialize(good, _ => null);
+            await tab.LoadAlertsAsync();
+            afterLoad = tab.ActionFailureText;
+
+            var again = Row();
+            tab.ShowAlerts([again]);
+            tab.AlertsDataGrid.SelectedItems.Add(again);
+            await tab.DismissSelectedAsync();
+            afterDismiss = tab.ActionFailureText;
+        });
+
+        Assert.Contains("could not be dismissed", afterFailure);
+        Assert.Equal(afterFailure, afterLoad);
+        Assert.Null(afterDismiss);
     }
 
     [Fact]
