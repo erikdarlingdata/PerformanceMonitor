@@ -70,13 +70,23 @@ WHERE (date_trunc('day', $1::timestamp)::date - t::date) % 50 NOT IN (10, 11)
 AND   (o.name <> 'legacy' OR date_trunc('day', $1::timestamp)::date - t::date > {SeededDays - 60})
 ORDER BY t, o.kind, o.name";
 
-    /// <summary>The store seeded with rows on every hour up to the hour of <paramref name="now"/>, the instant a test then reads against.</summary>
+    /// <summary>
+    /// The store seeded with rows on every hour up to the hour of <paramref name="now"/>, the instant a test then reads against.
+    /// Autovacuum is off on the table, so no autovacuum or autoanalyze runs on the seeded rows while a test reads them: a pass
+    /// over the heap reads every heap block, and the heap block counters of a test that counts a read's pages include it. The
+    /// statistics the planner reads are the seed's own ANALYZE.
+    /// </summary>
     internal static async Task<NpgsqlDataSource> SeededStoreAsync(string connectionString, DateTime now, CancellationToken ct)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await PgTableTuning.ApplyAsync(connection, logger: null, ct);
+
+        await using (var quiet = new NpgsqlCommand("ALTER TABLE collect.store_metrics SET (autovacuum_enabled = false)", connection))
+        {
+            await quiet.ExecuteNonQueryAsync(ct);
+        }
 
         await using var seed = new NpgsqlCommand(SeedSql, connection)
         {
@@ -105,14 +115,33 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
     /// <summary>The per-day probes touch a few heap blocks a day for each of the two statements, and the whole-window kind statements touch one for each hourly row (several times the probes' count on the seed). The bar sits between the two.</summary>
     private const long HeapBlockBar = 5000;
 
-    private static async Task<(long Heap, long? PartialScans)> CountersAsync(NpgsqlDataSource dataSource, CancellationToken ct)
+    /// <summary>
+    /// The statistics collector's counts for the store's heap and for the partial index, and the number of times the heap has been
+    /// vacuumed and analyzed by hand and by autovacuum. A vacuum or analyze reports its own count straight into the shared statistics
+    /// when it ends, so the maintenance counts are exact at the read, where the block counters wait for a backend to report.
+    /// </summary>
+    private readonly record struct Reading(long Heap, long? PartialScans, long Vacuums, long Autovacuums, long Analyzes, long Autoanalyzes)
+    {
+        public string Maintenance =>
+            $"vacuum_count {Vacuums:N0}, autovacuum_count {Autovacuums:N0}, analyze_count {Analyzes:N0}, autoanalyze_count {Autoanalyzes:N0}";
+
+        public bool SameMaintenanceAs(Reading other) =>
+            Vacuums == other.Vacuums && Autovacuums == other.Autovacuums && Analyzes == other.Analyzes && Autoanalyzes == other.Autoanalyzes;
+    }
+
+    private static async Task<Reading> CountersAsync(NpgsqlDataSource dataSource, CancellationToken ct)
     {
         await using var command = dataSource.CreateCommand(
             "SELECT COALESCE((SELECT heap_blks_hit + heap_blks_read FROM pg_statio_user_tables WHERE schemaname = 'collect' AND relname = 'store_metrics'), 0), "
-            + "(SELECT idx_scan FROM pg_stat_user_indexes WHERE schemaname = 'collect' AND indexrelname = 'idx_store_metrics_not_estimated_kind_name_time')");
+            + "(SELECT idx_scan FROM pg_stat_user_indexes WHERE schemaname = 'collect' AND indexrelname = 'idx_store_metrics_not_estimated_kind_name_time'), "
+            + "COALESCE((SELECT vacuum_count FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname = 'store_metrics'), 0), "
+            + "COALESCE((SELECT autovacuum_count FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname = 'store_metrics'), 0), "
+            + "COALESCE((SELECT analyze_count FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname = 'store_metrics'), 0), "
+            + "COALESCE((SELECT autoanalyze_count FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname = 'store_metrics'), 0)");
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
-        return (reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+        return new Reading(
+            reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5));
     }
 
     /// <summary>
@@ -120,18 +149,20 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
     /// when it exits. Every connection of the test's data source is unpooled, so each closes after its command and the counts are final
     /// once the backend has exited. This polls until the heap figure is past <paramref name="above"/> and the same on two reads in a row.
     /// </summary>
-    private static async Task<(long Heap, long? PartialScans)> SettledAsync(NpgsqlDataSource dataSource, long above, CancellationToken ct)
+    private static async Task<Reading> SettledAsync(NpgsqlDataSource dataSource, long above, CancellationToken ct)
     {
-        (long Heap, long? PartialScans) last = (-1, null);
+        Reading last = default;
+        var lastHeap = -1L;
         for (var attempt = 0; attempt < 60; attempt++)
         {
             var now = await CountersAsync(dataSource, ct);
-            if (now.Heap > above && now.Heap == last.Heap)
+            if (now.Heap > above && now.Heap == lastHeap)
             {
                 return now;
             }
 
             last = now;
+            lastHeap = now.Heap;
             await Task.Delay(1200, ct);
         }
 
@@ -156,9 +187,14 @@ public sealed class StoreMetricsDailyForKindPagesLiveTests
         var after = await SettledAsync(dataSource, before.Heap, ct);
 
         Assert.True(points.Count > StoreMetricsKindDaysSeed.SeededDays - 40, $"the read returned {points.Count} points");
+
+        /* A vacuum or an analyze reads the whole heap through the same counters, so the delta below means the read's own pages only
+           while none ran between the two reads. The seed turns autovacuum off for the table, so a count that moved names a manual one. */
+        Assert.True(after.SameMaintenanceAs(before),
+            $"collect.store_metrics was vacuumed or analyzed between the two counter reads, and that pass's heap blocks are in the counter delta ({before.Maintenance} before, {after.Maintenance} after)");
         var touched = after.Heap - before.Heap;
         Assert.True(touched > 0 && touched < HeapBlockBar,
-            $"the store kind's 400 day read touched {touched:N0} heap blocks of collect.store_metrics (counter {before.Heap:N0} before, {after.Heap:N0} after), and the bar is under {HeapBlockBar:N0}");
+            $"the store kind's 400 day read touched {touched:N0} heap blocks of collect.store_metrics (counter {before.Heap:N0} before, {after.Heap:N0} after) with {before.Maintenance} before and {after.Maintenance} after, and the bar is under {HeapBlockBar:N0}");
         Assert.True(after.PartialScans is not null, "idx_store_metrics_not_estimated_kind_name_time does not exist");
         Assert.True(after.PartialScans > before.PartialScans, $"idx_store_metrics_not_estimated_kind_name_time was scanned {after.PartialScans - before.PartialScans} times by the read");
     }
