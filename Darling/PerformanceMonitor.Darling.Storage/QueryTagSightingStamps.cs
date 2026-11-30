@@ -71,7 +71,7 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
     /// stamps it again. A flush that holds the lock keeps the move from starting until its stamp has committed, so the move's
     /// restamp reads it.
     /// </summary>
-    public const string StampGateSql = $"SELECT pg_try_advisory_xact_lock_shared({AdvisoryClass}, {AdvisoryObject})";
+    public const string StampGateSql = "SELECT pg_try_advisory_xact_lock_shared(" + AdvisoryClass + ", " + AdvisoryObject + ")";
 
     /// <summary>
     /// The lock the purge's move of a slice takes before it restamps and deletes: an exclusive transaction-level advisory lock on the key
@@ -79,7 +79,7 @@ COMMENT ON TABLE collect.query_tag_sighting_stamps IS 'The last plain re-sightin
     /// are one statement long, and from then on no stamp is written, so the restamp that follows sees every stamp there will be
     /// for the slice's rows and no stamp is written for a row the move deletes.
     /// </summary>
-    public const string MoveLockSql = $"SELECT pg_advisory_xact_lock({AdvisoryClass}, {AdvisoryObject})";
+    public const string MoveLockSql = "SELECT pg_advisory_xact_lock(" + AdvisoryClass + ", " + AdvisoryObject + ")";
 
     /// <summary>
     /// Moves the stamp of each flushed identity whose sighting row and stamp row are both older than the refresh width, to the
