@@ -27,7 +27,14 @@ public sealed class HighImpactQuery
     public decimal TotalDurationMs { get; set; }
     public long TotalReads { get; set; }
     public long TotalWrites { get; set; }
-    public decimal PeakMemoryMb { get; set; }
+
+    /// <summary>The grant reading of the hash's newest row in the window, or null when no stored row carries it (the hash last ran before the
+    /// raw rows begin, #10095). A measured zero stays zero. The scorer ranks a null as zero.</summary>
+    public decimal? PeakMemoryMb { get; set; }
+
+    /// <summary>The hash's last hour with an execution in the window, when the candidate statement measured it (the hourly route, #10095).
+    /// The sample lookup reads that hour for a hash with no text or plan in the grant span.</summary>
+    public DateTime? LastHourUtc { get; set; }
     public decimal CpuShare { get; set; }
     public decimal DurationShare { get; set; }
     public decimal ReadsShare { get; set; }
@@ -189,7 +196,8 @@ ORDER BY total_worker_time DESC, query_hash";
     }
 
     /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, the same ranks and the same order. $1 server_id,
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, the same ranks and the same order, plus a tenth
+    /// column, the hash's last hour with an execution in the window (<see cref="HighImpactQuery.LastHourUtc"/>). $1 server_id,
     /// $2 cutoff, $3 the scorer's per-measure keep count, $4 the first hour read from the rollup, $5 the rollup's ceiling, $6 where the grant
     /// pass starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
     ///
@@ -205,7 +213,7 @@ ORDER BY total_worker_time DESC, query_hash";
     /// the window's newest <see cref="GrantSpanHours"/> hours, in one grouped pass. A hash with no row there ranks on memory as 0. For a window of
     /// <see cref="GrantSpanHours"/> hours or less that is every hash, so the rank is the raw statement's. (4) A kept hash with no row in that
     /// span reads its grant from the raw rows of its last hour in the window, the same newest row the raw statement picks. When raw no longer
-    /// holds that hour the grant is 0. (5) Among rows equal on collection time, plan creation time and CPU delta, the grant is the largest one,
+    /// holds that hour the grant is NULL: nothing read it, and a zero is a measurement. (5) Among rows equal on collection time, plan creation time and CPU delta, the grant is the largest one,
     /// where the raw statement takes whichever the sort returns first.</para>
     /// </summary>
     public static string HighImpactQueriesSqlFor(HighImpactRoute route)
@@ -333,14 +341,17 @@ SELECT
     k.total_elapsed_time / 1000.0 AS total_duration_ms,
     k.total_reads,
     k.total_writes,
-    GREATEST(COALESCE(k.newest[4], o.max_grant_kb, 0), 0) / 1024.0 AS peak_memory_mb,
-    k.database_count
+    -- NULL when no stored row was read for the hash. A row that was read and carries no grant reads 0, as the raw statement does.
+    CASE WHEN k.newest IS NOT NULL THEN GREATEST(k.newest[4], 0)
+         WHEN o.found THEN COALESCE(o.max_grant_kb, 0) END / 1024.0 AS peak_memory_mb,
+    k.database_count,
+    k.last_hour
 FROM kept AS k
 -- A kept hash with no row in the grant span: its newest row is in its last hour of the window, so the probe reads that hour alone
 -- (one chunk, the batches of one hour), with the raw statement's row rule and order. At most one probe per kept hash.
 LEFT JOIN LATERAL
 (
-    SELECT qs.max_grant_kb
+    SELECT qs.max_grant_kb, true AS found
     FROM collect.query_stats AS qs
     WHERE qs.server_id = $1
     AND   qs.query_hash = k.query_hash
@@ -356,43 +367,100 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     }
 
     /// <summary>
-    /// The sample text and stored plan for the kept query hashes, each from the hash's busiest row in the window (the
-    /// same row choice the aggregate's per-hash lookups made before #6803). $1 server_id, $2 cutoff, $3 the kept
-    /// query hashes (text[]). One row per hash; a hash with no text or plan returns NULL in that column. The plan
-    /// comes back as text or as gzip bytes, whichever its row's dimension holds (#2069: post-V54 plans are gzip
-    /// bytes with the text NULL).
+    /// The sample text and stored plan for the kept query hashes. $1 server_id, $2 cutoff, $3 the kept query hashes (text[]), $4 where the
+    /// sample span starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now), $5 each kept hash's last hour with an
+    /// execution in the window (timestamp[], in $3's order, NULL as a whole or per hash when the candidate statement did not measure it).
+    /// One row per hash; a hash with no text or plan returns NULL in that column. The plan comes back as text or as gzip bytes, whichever
+    /// its row's dimension holds (#2069: post-V54 plans are gzip bytes with the text NULL).
+    ///
+    /// <para><b>The rule (#10095).</b> The text is the one of the hash's busiest row in the sample span that has a text, and the plan the
+    /// one of its busiest row there that has a plan. The span is the window's newest <see cref="GrantSpanHours"/> hours, so for a window of
+    /// that length or less it is the busiest row of the whole window. A hash with no such row in the span takes its newest row that has
+    /// one: in its last hour of the window when $5 names it (one hour of one chunk), else anywhere in the window before the span. A pick
+    /// over the whole window reads every raw row of every kept hash, which on compressed chunks is every segment of the window.</para>
     /// </summary>
     public const string HighImpactSampleLookupSql = @"
 SELECT
     h.query_hash,
-    LEFT(COALESCE(t.query_text, td.query_text), 200) AS sample_query_text,
-    COALESCE(t.query_text, td.query_text) AS full_query_text,
-    COALESCE(p.query_plan_xml, pd.query_plan_xml) AS query_plan_xml,
+    LEFT(COALESCE(ts.query_text, tf.query_text, td.query_text), 200) AS sample_query_text,
+    COALESCE(ts.query_text, tf.query_text, td.query_text) AS full_query_text,
+    COALESCE(ps.query_plan_xml, pf.query_plan_xml, pd.query_plan_xml) AS query_plan_xml,
     pd.query_plan_gz
-FROM unnest($3::text[]) AS h(query_hash)
+FROM (SELECT u.query_hash, ($5::timestamp[])[u.position] AS last_hour
+      FROM unnest($3::text[]) WITH ORDINALITY AS u(query_hash, position)) AS h
 -- #8117: each pick runs on the base table, one index range per kept hash on idx_query_stats_server_hash_time, and the
 -- payload dimension (#1767) is read once for the row it picks. The resolving view would join every row of the hash to
 -- the dimension before the pick. A row written before the dimensions existed carries its payload inline, so each form
 -- is the inline column when the row has one, else the dimension row its digest names.
 LEFT JOIN LATERAL (
-    SELECT qs.query_text, qs.query_text_digest FROM collect.query_stats AS qs
+    SELECT qs.query_text, qs.query_text_digest, true AS found FROM collect.query_stats AS qs
     WHERE qs.server_id = $1
     AND   qs.query_hash = h.query_hash
-    AND   qs.collection_time >= $2
+    AND   qs.collection_time >= $4
     AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
     ORDER BY qs.delta_execution_count DESC NULLS LAST, qs.collection_time DESC, qs.creation_time DESC NULLS LAST,
              qs.query_text, qs.query_text_digest
-    LIMIT 1) AS t ON true
-LEFT JOIN query_text_dim AS td ON td.digest = t.query_text_digest
+    LIMIT 1) AS ts ON true
+-- No text in the span: the newest row that has one, in the hash's last hour of the window, or before the span when that hour is not known.
 LEFT JOIN LATERAL (
-    SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
+    SELECT qs.query_text, qs.query_text_digest FROM collect.query_stats AS qs
+    WHERE ts.found IS NULL
+    AND   qs.server_id = $1
+    AND   qs.query_hash = h.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(h.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(h.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_text IS NOT NULL AND qs.query_text != '') OR qs.query_text_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST,
+             qs.query_text, qs.query_text_digest
+    LIMIT 1) AS tf ON true
+LEFT JOIN query_text_dim AS td ON td.digest = COALESCE(ts.query_text_digest, tf.query_text_digest)
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml, qs.query_plan_digest, true AS found FROM collect.query_stats AS qs
     WHERE qs.server_id = $1
     AND   qs.query_hash = h.query_hash
-    AND   qs.collection_time >= $2
+    AND   qs.collection_time >= $4
     AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
     ORDER BY qs.delta_execution_count DESC NULLS LAST
-    LIMIT 1) AS p ON true
-LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
+    LIMIT 1) AS ps ON true
+LEFT JOIN LATERAL (
+    SELECT qs.query_plan_xml, qs.query_plan_digest FROM collect.query_stats AS qs
+    WHERE ps.found IS NULL
+    AND   qs.server_id = $1
+    AND   qs.query_hash = h.query_hash
+    AND   qs.collection_time >= GREATEST(COALESCE(h.last_hour, $2), $2)
+    AND   qs.collection_time <  COALESCE(h.last_hour + INTERVAL '1 hour', $4)
+    AND   ((qs.query_plan_xml IS NOT NULL AND qs.query_plan_xml != '') OR qs.query_plan_digest IS NOT NULL)
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_execution_count DESC NULLS LAST
+    LIMIT 1) AS pf ON true
+LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.query_plan_digest)";
+
+    /// <summary>Where the sample span and the hourly route's grant span start: <see cref="GrantSpanHours"/> hours before
+    /// <paramref name="nowUtc"/>, never earlier than the cutoff.</summary>
+    public static DateTime SpanStart(DateTime cutoffUtc, DateTime nowUtc)
+    {
+        var start = nowUtc.AddHours(-GrantSpanHours);
+        return start > cutoffUtc ? start : cutoffUtc;
+    }
+
+    /// <summary>Binds <see cref="HighImpactSampleLookupSql"/>'s five parameters for the kept rows.</summary>
+    public static void BindSampleLookup(NpgsqlCommand lookup, int serverId, DateTime cutoffUtc, DateTime nowUtc, IReadOnlyList<HighImpactQuery> kept)
+    {
+        ArgumentNullException.ThrowIfNull(lookup);
+        ArgumentNullException.ThrowIfNull(kept);
+        var hashes = new string[kept.Count];
+        var lastHours = new DateTime?[kept.Count];
+        for (var i = 0; i < kept.Count; i++)
+        {
+            hashes[i] = kept[i].QueryHash;
+            lastHours[i] = kept[i].LastHourUtc is DateTime hour ? DateTime.SpecifyKind(hour, DateTimeKind.Unspecified) : null;
+        }
+
+        lookup.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
+        lookup.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = hashes });
+        lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
+        lookup.Parameters.Add(new NpgsqlParameter<DateTime?[]> { TypedValue = lastHours, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Timestamp });
+    }
 
     /// <summary>Reads the window's scorable query_hash aggregates for one server and returns the scored high-impact set.</summary>
     public static async Task<List<HighImpactQuery>> ReadAsync(
@@ -425,12 +493,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
         if (kept.Count == 0)
             return kept;
 
-        /* The text and plan lookups run for the kept rows only (#6803). */
+        /* The text and plan lookups run for the kept rows only (#6803), over the sample span (#10095). */
         await using var lookup = dataSource.CreateCommand(HighImpactSampleLookupSql);
         lookup.CommandTimeout = commandTimeoutSeconds;
-        lookup.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
-        lookup.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = kept.ConvertAll(q => q.QueryHash).ToArray() });
+        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept);
 
         var byHash = new Dictionary<string, HighImpactQuery>(kept.Count, StringComparer.Ordinal);
         foreach (var q in kept) byHash[q.QueryHash] = q;
@@ -477,10 +543,9 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = topN });
         if (route is not null)
         {
-            var grantStart = nowUtc.AddHours(-GrantSpanHours);
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(grantStart > cutoffUtc ? grantStart : cutoffUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
         }
 
         var rows = new List<HighImpactQuery>();
@@ -496,8 +561,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = p.query_plan_digest";
                 TotalDurationMs = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
                 TotalReads = reader.IsDBNull(5) ? 0 : Convert.ToInt64(reader.GetValue(5)),
                 TotalWrites = reader.IsDBNull(6) ? 0 : Convert.ToInt64(reader.GetValue(6)),
-                PeakMemoryMb = reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
-                DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8))
+                /* The raw statement never returns a NULL grant. The hourly statement does for a hash no stored row was read for. */
+                PeakMemoryMb = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
+                DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8)),
+                LastHourUtc = reader.FieldCount > 9 && !reader.IsDBNull(9) ? reader.GetDateTime(9) : null
             });
         }
 

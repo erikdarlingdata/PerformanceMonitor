@@ -115,7 +115,7 @@ WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
 OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
 ORDER BY total_worker_time DESC, query_hash";
 
-    private sealed record Row(string Hash, string Database, int DatabaseCount, long Executions, decimal CpuMs, decimal DurationMs, long Reads, long Writes, decimal PeakMemoryMb);
+    private sealed record Row(string Hash, string Database, int DatabaseCount, long Executions, decimal CpuMs, decimal DurationMs, long Reads, long Writes, decimal? PeakMemoryMb);
 
     private static Row[] Rows(IEnumerable<HighImpactQuery> rows) =>
         rows.Select(r => new Row(r.QueryHash, r.DatabaseName, r.DatabaseCount, r.TotalExecutions, r.TotalCpuMs, r.TotalDurationMs, r.TotalReads, r.TotalWrites, r.PeakMemoryMb)).ToArray();
@@ -207,7 +207,7 @@ ORDER BY total_worker_time DESC, query_hash";
     /// A window older than raw retention is answered from the rollup. The raw statement is read first, while raw still holds the whole week.
     /// Then the raw rows below the retention line are deleted, as retention does, and the hourly route still returns every hash and total of
     /// the first read. The raw statement over the same store now misses the hash that only ran before the line, which is the count this fact
-    /// is red on without the route. A hash whose last hour raw no longer holds reads a grant of 0.
+    /// is red on without the route. A hash whose last hour raw no longer holds reads no grant: null, where a measured zero stays zero.
     /// </summary>
     [Fact]
     public Task OlderThanRawRetention_TheRollupAnswersTheWholeWindow() =>
@@ -234,7 +234,7 @@ ORDER BY total_worker_time DESC, query_hash";
                 var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
 
                 /* The grant of a hash whose last hour is below the retention line is the one documented difference. */
-                var expected = oracles[i].Select(r => r.Hash == "0xANCIENT" ? r with { PeakMemoryMb = 0m } : r).ToArray();
+                var expected = oracles[i].Select(r => r.Hash == "0xANCIENT" ? r with { PeakMemoryMb = null } : r).ToArray();
                 Assert.Equal(expected, hourly);
                 Assert.Contains(hourly, r => r.Hash == "0xANCIENT" && r.CpuMs == 5_000m);
 
@@ -291,7 +291,7 @@ ORDER BY total_worker_time DESC, query_hash";
             await PlantAsync(connection, ct, hour.AddHours(-169).AddMinutes(10), "0xBEFORE", "Db1", 9, 9_000_000, 9_500_000, 90, 9, 111);
             await PlantAsync(connection, ct, hour.AddHours(-150).AddMinutes(10), "0xWEEKOLD", "Db1", 7, 5_000_000, 5_500_000, 70, 7, 333);
             await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), "0xYESTERDAY", "Db1", 3, 2_000_000, 2_500_000, 30, 3, 444);
-            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 555);
+            await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", "Db1", 2, 1_000_000, 1_500_000, 20, 2, 0);
             await RefreshAsync(connection, hour.AddHours(-170), hour.AddHours(-1), ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", ServerId, hour.AddHours(-96));
 
@@ -302,12 +302,18 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.True(route is not null, "the store's rollup probe gave no hourly route, so the week was read from raw");
             Assert.Equal(5_000m, rows.Single(r => r.QueryHash == "0xWEEKOLD").TotalCpuMs);
             Assert.Equal(444m / 1024m, rows.Single(r => r.QueryHash == "0xYESTERDAY").PeakMemoryMb);
+            /* #10095: no stored row carries the grant of the hash that last ran before the raw rows, so it reads null. A measured zero reads zero. */
+            Assert.Null(rows.Single(r => r.QueryHash == "0xWEEKOLD").PeakMemoryMb);
+            Assert.Equal(0m, rows.Single(r => r.QueryHash == "0xTODAY").PeakMemoryMb);
 
             var json = await DarlingMcpFinOpsTools.GetFinOps(source, "high_impact", ServerName, hours_back: 168, limit: 5, cancellationToken: ct);
             Assert.False(McpHelpers.IsErrorEnvelope(json), json);
             var root = JsonDocument.Parse(json).RootElement;
             Assert.False(root.GetProperty("window_truncated").GetBoolean(), json);
             Assert.Contains(root.GetProperty("rows").EnumerateArray(), r => r.GetProperty("query_hash").GetString() == "0xWEEKOLD");
+            var wire = root.GetProperty("rows").EnumerateArray().ToDictionary(r => r.GetProperty("query_hash").GetString()!, r => r);
+            Assert.True(!wire["0xWEEKOLD"].TryGetProperty("peak_memory_mb", out var unread) || unread.ValueKind == JsonValueKind.Null, json);
+            Assert.Equal(0m, wire["0xTODAY"].GetProperty("peak_memory_mb").GetDecimal());
         });
 
     // ---------------------------------------------------------------- plumbing
