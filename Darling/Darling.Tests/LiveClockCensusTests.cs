@@ -54,6 +54,7 @@ public sealed class LiveClockCensusTests
     private static readonly Dictionary<string, string> s_allowedPlanShape = new(StringComparer.Ordinal)
     {
         ["QueryTagSightingsBacklogLiveTests.cs"] = "collect.query_tag_sightings is a plain table with no chunks, so the plans it reads have no chunk to scan or skip at any hour. The cutoff follows the wall clock the same way the purge does.",
+        ["QueryTagSightingsRestampLiveTests.cs"] = "collect.query_tag_sightings and collect.query_tag_sighting_stamps are plain tables with no chunks, so the plan the one EXPLAIN reads has no chunk to scan or skip at any hour. The seeded times are whole days back from the run clock, and the assertions are node types under settings the purge sets, which no boundary changes.",
         ["AnomalyObjectStatsLatestSnapshotsLiveTests.cs"] = "The read has no time predicate and the plan assertion names an index, not a chunk. The two snapshots are two days apart, so they sit in different chunks at any hour, and nothing passes the seeded time to the product.",
         ["CaggGroupIndexDropUpgradeLiveTests.cs"] = "The only clock reads time a stopwatch around an upgrade. No row is seeded from the wall clock.",
         ["CollectionGapAtStartTests.cs"] = "Seeds 35 days of hourly rows ending now, so 'at least four chunks' holds at any hour. The read takes no time, and the plan assertion is the access path (an index scan, no sequential scan), which a boundary does not change.",

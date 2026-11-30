@@ -176,9 +176,10 @@ public sealed class QueryTagSightingsRestampLiveTests
         var cutoff = Cutoff;
         var slice = Slice(now);
 
-        /* The restamp alone, over the day: the 60 live keys, in six chunks, and a second run finds nothing left to do. */
-        Assert.Equal(60, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, slice.Start, slice.End.AddHours(1), ct));
-        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, slice.Start, slice.End.AddHours(1), ct));
+        /* The restamp alone, over the day and an hour more: the 60 live keys, in seven chunks, and a second run finds nothing left to do. */
+        var restampFrom = slice.Start.AddMinutes(-1);
+        Assert.Equal(60, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, restampFrom, slice.End.AddHours(1), ct));
+        Assert.Equal(0, await DarlingRetention.RestampLiveSightingsAsync(store, cutoff, restampFrom, slice.End.AddHours(1), ct));
 
         Assert.Equal(180, await PurgeSliceAsync(store, cutoff, ct));
 
