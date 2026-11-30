@@ -182,6 +182,23 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
         return rows;
     }
 
+    /// <summary>The plan the store chooses for the statement and setting, as text, without running it.</summary>
+    private static async Task<string> PlanAsync(string cs, string sql, Setting setting, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand("EXPLAIN (COSTS OFF) " + sql, connection);
+        AddParameters(command, setting);
+        var lines = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            lines.Add(reader.GetString(0));
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
     private static string Describe(List<object?[]> rows) =>
         $"{rows.Count} rows, total {(rows.Count == 0 ? "none" : rows[0][^1])}";
 
@@ -306,7 +323,17 @@ FROM generate_series(1, $5::int) AS c, generate_series(1, $6::int) AS s",
 
             foreach (var setting in Settings(end))
             {
-                var fix = await RunAsync(lowered, ViewerDataService.LatestQuerySnapshotsSql, setting, ct);
+                List<object?[]> fix;
+                try
+                {
+                    fix = await RunAsync(lowered, ViewerDataService.LatestQuerySnapshotsSql, setting, ct);
+                }
+                catch (PostgresException refused)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        $"{setting.Label} under the lowered limit: {refused.SqlState} {refused.MessageText}. The plan the store chose:{Environment.NewLine}{await PlanAsync(lowered, ViewerDataService.LatestQuerySnapshotsSql, setting, ct)}");
+                }
+
                 var dev = await RunAsync(unset, DevStatement, setting, ct);
                 Assert.True(dev.Count == fix.Count, $"{setting.Label} under the lowered limit: dev {Describe(dev)}, fix {Describe(fix)}");
                 for (var i = 0; i < dev.Count; i++)

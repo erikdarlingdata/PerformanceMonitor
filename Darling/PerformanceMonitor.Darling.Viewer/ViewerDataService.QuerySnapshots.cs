@@ -145,19 +145,18 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The rows of the Active-Queries grid population: the window at $1, $2 and $3, the database filter at $4, the include-monitor switch at $5, and the
     /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The matched count and the page both take their
-    /// rows through this one text, so the total always counts the rows the page is cut from.
+    /// rows through this one text, so the total always counts the rows the page is cut from. A head blocker is a membership test on the narrow
+    /// <c>heads</c> keys, not a join: the planner has no join to order, so it cannot hash or sort the window's wide rows to join them, whatever the table's
+    /// statistics say, and the only node that holds wide rows is the bounded top-N sort of the page.
     /// </summary>
     private const string QuerySnapshotPopulation = $"""
         FROM query_snapshots
-        LEFT JOIN heads AS h
-          ON  h.head_time = query_snapshots.collection_time
-          AND h.head_session = query_snapshots.session_id
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+        AND   (query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id) IN (SELECT head_time, head_session FROM heads))
         """;
 
     /// <summary>
