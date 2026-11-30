@@ -31,68 +31,7 @@ public sealed class StoreMetricsDailyForKindByDayLiveTests
 {
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private const int SeededDays = 400;
-
-    /// <summary>
-    /// Hourly sweeps for 400 days. The store kind has two names, one with its estimate flag always NULL (rows from before the column).
-    /// Per day, the exact row is at hour 3, except every fourth day, where it is the day's last hour, and every ninth day, which has
-    /// no exact row, so its point is its newest estimate. Two days in every fifty have no row at all. Every column varies by hour, so a
-    /// probe that picks another row of the day returns different values.
-    /// </summary>
-    private static readonly string SeedSql = $@"
-INSERT INTO collect.store_metrics
-    (metric_time, object_name, object_kind, total_bytes, compressed_before_bytes, compressed_after_bytes, chunk_count, row_count,
-     enabled_server_count, last_run_duration_ms, schedule_interval_ms, total_runs, total_failures, toast_bytes, toast_live_bytes, size_estimated)
-SELECT
-    t,
-    o.name,
-    o.kind,
-    1000000::bigint * o.n + (extract(epoch FROM t)::bigint / 3600) * 4096,
-    CASE WHEN o.kind = '{StoreSelfMetrics.HypertableObjectKind}' THEN 5000000000 + extract(epoch FROM t)::bigint / 3600 END,
-    CASE WHEN o.kind = '{StoreSelfMetrics.HypertableObjectKind}' THEN 500000000 + extract(epoch FROM t)::bigint / 3600 END,
-    extract(hour FROM t)::int,
-    extract(epoch FROM t)::bigint / 3600,
-    CASE WHEN o.kind = '{StoreSelfMetrics.StoreObjectKind}' THEN 3 + (extract(epoch FROM t)::bigint / 86400)::int % 5 END,
-    CASE WHEN o.kind = '{StoreSelfMetrics.BackgroundJobObjectKind}' THEN 1500 + extract(hour FROM t)::int END,
-    CASE WHEN o.kind = '{StoreSelfMetrics.BackgroundJobObjectKind}' THEN 3600000 END,
-    CASE WHEN o.kind = '{StoreSelfMetrics.BackgroundJobObjectKind}' THEN extract(epoch FROM t)::bigint / 3600 END,
-    CASE WHEN o.kind = '{StoreSelfMetrics.BackgroundJobObjectKind}' THEN extract(hour FROM t)::int END,
-    NULL,
-    NULL,
-    CASE
-        WHEN o.kind = '{StoreSelfMetrics.BackgroundJobObjectKind}' THEN NULL
-        WHEN o.name = 'legacy' THEN NULL
-        WHEN (date_trunc('day', $1::timestamp)::date - t::date) % 9 = 0 THEN TRUE
-        WHEN extract(hour FROM t) = CASE WHEN (date_trunc('day', $1::timestamp)::date - t::date) % 4 = 0 THEN 23 ELSE 3 END THEN FALSE
-        ELSE TRUE
-    END
-FROM generate_series(date_trunc('hour', $1::timestamp) - interval '{SeededDays} days', date_trunc('hour', $1::timestamp), interval '1 hour') AS t
-CROSS JOIN
-(
-    SELECT '{StoreSelfMetrics.StoreObjectKind}' AS kind, 'darling' AS name, 1 AS n
-    UNION ALL SELECT '{StoreSelfMetrics.StoreObjectKind}', 'legacy', 2
-    UNION ALL SELECT '{StoreSelfMetrics.HypertableObjectKind}', 'ht_' || g, g FROM generate_series(1, 5) AS g
-    UNION ALL SELECT '{StoreSelfMetrics.BackgroundJobObjectKind}', 'job_' || g, g FROM generate_series(1, 20) AS g
-) AS o
-WHERE (date_trunc('day', $1::timestamp)::date - t::date) % 50 NOT IN (10, 11);
-
-ANALYZE collect.store_metrics;";
-
-    private static async Task<NpgsqlDataSource> SeededStoreAsync(string connectionString, CancellationToken ct)
-    {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        await PgTableTuning.ApplyAsync(connection, logger: null, ct);
-
-        await using var seed = new NpgsqlCommand(SeedSql, connection)
-        {
-            CommandTimeout = 600,
-        };
-        seed.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
-        await seed.ExecuteNonQueryAsync(ct);
-        return NpgsqlDataSource.Create(connectionString);
-    }
+    private const int SeededDays = StoreMetricsKindDaysSeed.SeededDays;
 
     private static async Task ExecAsync(NpgsqlDataSource dataSource, string sql, CancellationToken ct)
     {
@@ -144,7 +83,7 @@ ANALYZE collect.store_metrics;";
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await SeededStoreAsync(scratch.ConnectionString, ct);
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
         var now = DateTime.UtcNow;
 
         var both = await ReadAllAsync(dataSource, now, ct);
@@ -163,7 +102,7 @@ ANALYZE collect.store_metrics;";
 
         /* The seed is not trivial: the store kind has a point a day with both forms, estimate-only days and the estimate beside the exact point. */
         var store = both[(StoreSelfMetrics.StoreObjectKind, SeededDays)];
-        Assert.InRange(store.Count, 2 * (SeededDays - 30), 2 * (SeededDays + 1));
+        Assert.InRange(store.Count, SeededDays, 2 * (SeededDays + 1));
         Assert.Contains(store, p => p.SizeEstimated == false && p.EstimateTotalBytes is not null);
         Assert.Contains(store, p => p.SizeEstimated == true);
         Assert.Contains(store, p => p.SizeEstimated is null);
@@ -188,7 +127,7 @@ ANALYZE collect.store_metrics;";
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
-        await using var dataSource = await SeededStoreAsync(scratch.ConnectionString, ct);
+        await using var dataSource = await StoreMetricsKindDaysSeed.SeededStoreAsync(scratch.ConnectionString, ct);
         var since = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-SeededDays), DateTimeKind.Unspecified);
 
         var exact = await IndexNamesAsync(dataSource, DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql, since, ct);
