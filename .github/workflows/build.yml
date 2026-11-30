@@ -1262,7 +1262,7 @@ jobs:
       # Checked: cosign 2.6.5 and 3.0.6 both read that bundle, and cosign 3.1.3 verifies the released image with the command above.
       - name: Install cosign
         if: github.event_name == 'release'
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign container image (keyless, Sigstore)
         if: github.event_name == 'release'
