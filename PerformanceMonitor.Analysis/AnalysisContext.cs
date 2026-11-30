@@ -114,6 +114,13 @@ public class AnalysisContext
     public List<string> FamiliesLeftOutForTime { get; } = [];
 
     /// <summary>
+    /// The facts each family that read under <see cref="FamilyDeadline"/> and finished added, by family name (#10096).
+    /// Null, the default, keeps none. A comparison of two windows sets it on both, so a family one window left out for
+    /// time can be taken out of the other window too, by the facts that family added there.
+    /// </summary>
+    public Dictionary<string, List<Fact>>? FactsByFamilyUnderDeadline { get; set; }
+
+    /// <summary>
     /// When the time the pass gives its anomaly detectors is over (#9879). Default <see cref="CancellationToken.None"/>:
     /// no budget, which is the scheduled pass and every read that does not set one. An on-demand <c>analyze_server</c>
     /// pass arms it for <see cref="DetectorBudget"/>. A detector that has not finished when it fires is stopped, adds no
@@ -715,8 +722,51 @@ public sealed record CollectionCaveatState(
     public static CollectionCaveatState From(AnalysisContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases, context.FactSourcesNarrowed, context.PlanRegressionCostNote);
+        return new(context.CollectionFailures, context.CollectionFamilyCount, context.SecondaryReplicaDatabases, context.FactSourcesNarrowed, context.PlanRegressionCostNote)
+        {
+            FamiliesLeftOutForTime = context.FamiliesLeftOutForTime,
+            FamilyBudget = context.FamilyBudget,
+            StageCuts = context.DetectorsLeftOutForTime.Count == 0
+                ? StageTimeCuts.None
+                : new StageTimeCuts(context.DetectorsLeftOutForTime, context.DetectorBudget, [], null)
+        };
     }
+
+    /// <summary>
+    /// The families the read left out because its time budget ended before their read did (#10096), in family order.
+    /// Empty for a read with no budget and for one whose family reads all finished.
+    /// </summary>
+    public IReadOnlyList<string> FamiliesLeftOutForTime { get; init; } = [];
+
+    /// <summary>The budget the read gave its family reads (#10096), null when it had none.</summary>
+    public TimeSpan? FamilyBudget { get; init; }
+
+    /// <summary>The anomaly detectors the read left out because their time budget ended (#10096). No cut for a read with
+    /// no budget and for one whose detectors all finished.</summary>
+    public StageTimeCuts StageCuts { get; init; } = StageTimeCuts.None;
+
+    /// <summary>Whether the read left a family or an anomaly detector out for time (#10096).</summary>
+    public bool LeftOutForTime => FamiliesLeftOutForTime.Count > 0 || StageCuts.Any;
+
+    /// <summary>
+    /// The sentences that name what the read left out for time, in the words <c>analyze_server</c> uses
+    /// (<see cref="FamilyTimeBudget.Describe"/>, <see cref="StageTimeBudget.Describe"/>), or null when it left nothing out.
+    /// </summary>
+    public string? DescribeTimeBudget() =>
+        CollectionCaveats.Compose(FamilyTimeBudget.Describe(FamiliesLeftOutForTime, FamilyBudget), StageTimeBudget.Describe(StageCuts));
+
+    /// <summary>
+    /// <see cref="Describe"/> followed by <see cref="DescribeTimeBudget"/> (#10096): the families that could not be read,
+    /// then what the read left out for time. Null when neither has anything to say.
+    /// </summary>
+    public string? DescribeWithTimeBudget() => CollectionCaveats.Compose(Describe(), DescribeTimeBudget());
+
+    /// <summary>
+    /// Adds <c>families_left_out</c> and <c>detectors_left_out</c> only when owed (<see cref="FamilyTimeBudget.Attach"/>,
+    /// <see cref="StageTimeBudget.Attach"/>). A read that left nothing out gets its payload back untouched.
+    /// </summary>
+    public object AttachTimeBudget(object payload, JsonSerializerOptions options) =>
+        StageTimeBudget.Attach(FamilyTimeBudget.Attach(payload, FamiliesLeftOutForTime, FamilyBudget, options), StageCuts, options);
 
     /// <summary>True when at least one family failed — the only case in which anything is emitted.</summary>
     public bool Any => Failures.Count > 0;

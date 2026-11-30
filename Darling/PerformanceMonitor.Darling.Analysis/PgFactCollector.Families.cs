@@ -132,6 +132,8 @@ public sealed partial class PgFactCollector
 
                 facts.AddRange(own);
                 context.CollectionFailures.AddRange(ownFailures);
+                if (context.FactsByFamilyUnderDeadline is { } serialByFamily)
+                    serialByFamily[FamilyName(families[i])] = own; /* #10096 */
             }
 
             return;
@@ -187,6 +189,11 @@ public sealed partial class PgFactCollector
 
             facts.AddRange(familyFacts);
             context.CollectionFailures.AddRange(failures[i]!);
+
+            /* #10096: a caller that asked for it gets the facts of each family that read under the deadline and finished,
+               so it can take that family out of this window when another window left it out for time. */
+            if (context.FactsByFamilyUnderDeadline is { } byFamily && deadline.CanBeCanceled && underDeadline(families[i]))
+                byFamily[FamilyName(families[i])] = familyFacts;
         }
 
         if (firstFailed >= 0)

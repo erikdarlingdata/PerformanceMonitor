@@ -1656,6 +1656,7 @@ public partial class ServerTab : UserControl
         {
             chart.Plot.Axes.AutoScale();
             chart.Refresh();
+            _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps
             return;
         }
 
@@ -1667,6 +1668,7 @@ public partial class ServerTab : UserControl
         chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         chart.Plot.Axes.AutoScaleY();
         chart.Refresh();
+        _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps
     }
 
     /* ========== Collection Health ========== */

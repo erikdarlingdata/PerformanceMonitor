@@ -329,6 +329,8 @@ public partial class ServerTab : UserControl
         };
         if (mode == ServerTimeHelper.CurrentDisplayMode) return;
 
+        _chartHelper.ForgetUserViews(); // #10090: the same data is drawn on another clock, so a saved view is in the old one
+
         /* The held range is two instants (#4766), so a switch of display zone re-renders the same pair in the new
            zone and parses nothing back: a range in the repeated hour, or one the pickers cannot spell exactly,
            returns to exactly the instants it held. Suppress refreshes while updating pickers to avoid cascading queries. */
@@ -385,6 +387,7 @@ public partial class ServerTab : UserControl
     {
         if (!IsLoaded || _suppressRangeRefresh) return;
 
+        _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
         PersistSelectedTimeRange(e.Spec);
 
         await RefreshAllDataAsync();
