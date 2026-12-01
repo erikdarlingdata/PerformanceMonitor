@@ -361,9 +361,14 @@ public sealed class DailyRunCapTests
     [InlineData(24, 9)]
     [InlineData(24, 16)]
     [InlineData(40, 16)]
+    [InlineData(40, 9)]
+    [InlineData(30, 9)]
+    [InlineData(100, 16)]
+    [InlineData(60, 16)]
+    [InlineData(6, 9)]
     public void TheCappedSelfAlertPass_LeavesHalfTheReserveFree(int pool, int sweepWidth)
     {
-        var pass = DarlingWorker.SelfAlertPassWidthFor(sweepWidth);
+        var pass = DarlingWorker.SelfAlertPassWidthFor(pool, sweepWidth);
         var daily = DarlingWorker.DailyRunCapFor(pool, sweepWidth);
 
         var free = pool - sweepWidth - pass - daily;

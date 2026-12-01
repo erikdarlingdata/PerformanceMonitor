@@ -461,17 +461,71 @@ public sealed class AlertCadenceTests
     /// they still leave half of the reserve for the web viewer and the MCP tools.
     /// </summary>
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(4)]
-    [InlineData(16)]
-    public void TheSelfAlertAndEnginePassWidths_ShareTheAlertBudget(int sweepWidth)
+    [InlineData(null, 1)]
+    [InlineData(null, 2)]
+    [InlineData(null, 4)]
+    [InlineData(null, 16)]
+    [InlineData(24, 9)]
+    [InlineData(100, 16)]
+    [InlineData(100, 1)]
+    public void TheSelfAlertAndEnginePassWidths_ShareTheAlertBudget(int? pool, int sweepWidth)
     {
-        var budget = DarlingWorker.SelfAlertPassWidthFor(sweepWidth);
-        var self = DarlingWorker.SelfAlertStepWidthFor(sweepWidth);
-        var engine = DarlingWorker.AlertEnginePassWidthFor(sweepWidth);
+        var budget = DarlingWorker.SelfAlertPassWidthFor(pool, sweepWidth);
+        var self = DarlingWorker.SelfAlertStepWidthFor(pool, sweepWidth);
+        var engine = DarlingWorker.AlertEnginePassWidthFor(pool, sweepWidth);
 
         Assert.True(self >= 1 && engine >= 1);
         Assert.True(self + engine <= Math.Max(2, budget), $"width {sweepWidth}: {self} + {engine} is over the budget {budget}");
+    }
+
+    /// <summary>
+    /// #10164: the engine pass's overrun clock starts when its own work starts, not before its wait on the tick's
+    /// self-alert step. The step is held open for 40 s (its own line reports that), then released, and the engine pass
+    /// runs 10 s: no engine overrun. 35 s into its own work it does overrun, and the line says 35 s. RED before, when the
+    /// clock started at launch and the engine warned at 40 s, then said 75 s.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginePassClock_StartsAfterItsWaitOnTheSelfAlertStep()
+    {
+        var logger = new CapturingTestLogger();
+        var worker = SelfAlertFleetPassTests.MakeWorker(logger);
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        worker.SelfAlertPassClock = () => now;
+        var stepStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engineStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseEngine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        worker.SelfAlertServerOverride = async (_, _) =>
+        {
+            stepStarted.TrySetResult();
+            await releaseStep.Task;
+        };
+        worker.AlertServerOverride = async (_, _) =>
+        {
+            engineStarted.TrySetResult();
+            await releaseEngine.Task;
+        };
+        var server = SelfAlertFleetPassTests.MakeServer("example-sql-01", connected: true);
+
+        Assert.True(worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken));
+        await stepStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        now += TimeSpan.FromSeconds(40);
+        worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("alert engine pass has been running", logger.Joined);
+
+        releaseStep.SetResult();
+        await engineStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        now += TimeSpan.FromSeconds(10);
+        worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("alert engine pass has been running", logger.Joined);
+
+        now += TimeSpan.FromSeconds(25);
+        worker.TryStartSelfAlertPass([server], TestContext.Current.CancellationToken);
+        Assert.Contains("alert engine pass has been running for 35s", logger.Joined);
+
+        releaseEngine.SetResult();
+        await SelfAlertFleetPassTests.WaitForPassToEndAsync(worker, 1);
     }
 }
