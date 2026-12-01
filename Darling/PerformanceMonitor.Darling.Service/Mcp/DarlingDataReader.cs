@@ -3512,13 +3512,42 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopDailyTableSql"/>'s days, <c>[S, E)</c> of <c>query_store_top_daily</c>, as
     /// <see cref="QueryStoreTopDailyLeadingEdgeSql"/> is for the leading edge. $8 <c>S</c>, $9 <c>E</c>.
     /// </summary>
-    private const string QueryStoreTopDailyDaysSql = """
+    private const string QueryStoreTopDailyDaysSql = $"""
             FROM query_store_top_daily
             WHERE server_id = $1
-            AND   day >= $8::date
-            AND   day < $9::date
+            AND   {QueryStoreTopDailyDayRangeSql}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
+
+    /// <summary>The days predicate of <see cref="QueryStoreTopDailyDaysSql"/>: the one range <c>[$8, $9)</c>. It is the form a span past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> days keeps, and the text <see cref="WithDayArms"/> replaces.</summary>
+    internal const string QueryStoreTopDailyDayRangeSql = "day >= $8::date AND day < $9::date";
+
+    /// <summary>
+    /// The most whole days <see cref="WithDayArms"/> writes as one arm each: two months of day arms. A longer span keeps the one range,
+    /// because the OR arms are planned together and a span that long is read from the daily table by a plan the single range serves.
+    /// </summary>
+    internal const int QueryStoreTopDailyMaxDayArms = 62;
+
+    /// <summary>
+    /// The days predicate as one half-open range arm per whole day of <c>[$8, $9)</c>, <c>(day &gt;= $8 + i AND day &lt; $8 + i + 1)</c>.
+    /// PostgreSQL 18 folds <c>day = d1 OR day = d2</c> into <c>day = ANY(...)</c> and reads that with one plain index scan in index
+    /// order, which visits the heap pages of a wide unique index in key order and re-reads them. A range arm is not folded, so the planner
+    /// builds a bitmap OR of the arms' index scans and a single bitmap heap scan that reads the heap pages once, in page order. The
+    /// arms select the same rows as the one range for the span <c>[$8, $8 + dayCount)</c>. A <paramref name="dayCount"/> of 0 or past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> leaves the statement as it is.
+    /// </summary>
+    internal static string WithDayArms(string sql, int dayCount)
+    {
+        if (dayCount < 1 || dayCount > QueryStoreTopDailyMaxDayArms)
+        {
+            return sql;
+        }
+
+        var arms = string.Join(" OR ", Enumerable.Range(0, dayCount).Select(i =>
+            string.Create(CultureInfo.InvariantCulture, $"day >= $8::date + {i} AND day < $8::date + {i + 1}")));
+        return sql.Replace(QueryStoreTopDailyDayRangeSql, "(" + arms + ")", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// The ranking of <see cref="QueryStoreTopDailyTableSql"/>, in two steps over <c>parts</c> (#10102). A long window on a large Query
@@ -3975,6 +4004,12 @@ internal static partial class DarlingDataReader
             var splitBuilt = dailySpan is null && await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly) : dailySpan is not null ? QueryStoreTopDailyTableSql : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
+
+            /* #10102: the days of the summary as one range arm per whole day, so the daily table is read by a bitmap heap scan in page order. */
+            if (dailySpan is var (armStart, armEnd))
+            {
+                topSql = WithDayArms(topSql, armEnd.DayNumber - armStart.DayNumber);
+            }
 
             /* #5882: the first_execution_time floor of both reads reaches PurgeEdgeMargin (26 hours) before the window,
                because an interval may span a day. When the server's own intervals are shorter, the floor shrinks to what
