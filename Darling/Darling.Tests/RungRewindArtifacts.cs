@@ -1080,6 +1080,8 @@ END $$;"),
         new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
         // V328 (#8890): the Severe Error switch on the alert settings. It is the probe's newest sentinel. The rewind drops the column, so a re-run of V328 adds it again, off.
         new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
+        // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
+        new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
     ];
 
     /// <summary>

@@ -1950,23 +1950,27 @@ AND   {SqlServerCollectedTargetSql}";
     /// capture rows, about 1.0 to 1.4 ms and 1,516 buffer hits. The time-only shape was 1.9 to 2.7 ms there, and only that fast because PostgreSQL 18
     /// skips ahead through the leading column. The <c>WHERE</c> after the lateral is the one the other per-server laterals carry
     /// (<see cref="SqlServerCollectedTargetSql"/>, #3895): it skips PostgreSQL and Aurora targets, which never write this SQL Server-only table,
-    /// and disabled servers, so neither pays a lateral probe on each fleet read. $1 is the window start.</summary>
+    /// and disabled servers, so neither pays a lateral probe on each fleet read. #10163: the window function takes the newest backup across the rows of one
+    /// group database id (the newest capture of each replica, so a replica older than $1 is not in it), see <see cref="DarlingDatabaseProtectionReader.RolledColumnsSql"/>;
+    /// a row with no group id gets NULL there and keeps its own times. $1 is the window start.</summary>
     internal const string FleetDatabaseProtectionSql = $@"
-SELECT d.server_id, d.collection_time, d.database_name, d.state_desc, d.recovery_model_desc, d.create_date, d.replica_role, d.platform,
-       d.last_good_checkdb_time, d.checkdb_state, d.last_full_backup_time, d.full_backup_state, d.last_log_backup_time, d.log_backup_state,
-       d.errorlog_state, d.errorlog_message, d.errorlog_grant, d.errorlog_backfill_complete, d.errorlog_skipped_archives, d.errorlog_unparsed_lines,
-       d.errorlog_checkdb_time, d.errorlog_checkdb_options, d.errorlog_checkdb_errors, d.replica_readable
-FROM servers AS s
-CROSS JOIN LATERAL
-(
-    SELECT MAX(x.collection_time) AS collection_time
-    FROM collect.database_protection AS x
-    WHERE x.server_id = s.server_id
-    AND   x.collection_time >= $1
-) AS n
-JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
-WHERE s.is_enabled
-AND   {SqlServerCollectedTargetSql}";
+SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledColumnsSql}
+FROM (
+    SELECT d.*,
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_full_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_full_time,
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time
+    FROM servers AS s
+    CROSS JOIN LATERAL
+    (
+        SELECT MAX(x.collection_time) AS collection_time
+        FROM collect.database_protection AS x
+        WHERE x.server_id = s.server_id
+        AND   x.collection_time >= $1
+    ) AS n
+    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
+    WHERE s.is_enabled
+    AND   {SqlServerCollectedTargetSql}
+) AS r";
 
     /// <summary>The overdue facts per server, for the servers that have any (#6873). The judgment is
     /// <see cref="DatabaseProtectionBands.OverdueFacts"/>, the one the alerts, the tool and the Viewer use; this only batches the read.
