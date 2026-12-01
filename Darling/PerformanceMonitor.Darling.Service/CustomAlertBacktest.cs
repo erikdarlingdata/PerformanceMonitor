@@ -99,11 +99,35 @@ public static class CustomAlertBacktest
         return minutes is int found && found > 0 ? TimeSpan.FromMinutes(found) : FallbackCadence;
     }
 
+    /// <summary>#10193: the per-step answer for <see cref="ServerReplay.CollectorRanAt"/> from the sorted times of a server's successful
+    /// collector runs: true when one falls in [step - <paramref name="window"/>, step], the live check's window.</summary>
+    public static Func<DateTime, bool> CollectorRanIn(IReadOnlyList<DateTime> sortedRunTimes, TimeSpan window) =>
+        atUtc =>
+        {
+            int lo = 0, hi = sortedRunTimes.Count;
+            var from = atUtc - window;
+            while (lo < hi)
+            {
+                var mid = lo + (hi - lo) / 2;
+                if (sortedRunTimes[mid] < from)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            return lo < sortedRunTimes.Count && sortedRunTimes[lo] <= atUtc;
+        };
+
     /// <summary>One server the replay runs over: its id, the storage name the panel is scoped by, and the label it answers under.</summary>
     public sealed record Target(int ServerId, string StorageName, string Label);
 
-    /// <summary>A point the persistence gate changed state: a fire (with the severity tier of the value) or a clear.</summary>
-    public sealed record Transition(DateTime AtUtc, double Value, string? Severity);
+    /// <summary>A point the persistence gate changed state: a fire (with the severity tier of the value) or a clear. A fire always
+    /// has a value. A clear's value is null when its window had no rows (#10193), as the live resolve text says.</summary>
+    public sealed record Transition(DateTime AtUtc, double? Value, string? Severity);
 
     /// <summary>
     /// One server's replay state, fed one step at a time. <see cref="Observe"/> is the live engine's decision half without
@@ -124,6 +148,11 @@ public static class CustomAlertBacktest
         }
 
         public Target Target { get; }
+
+        /// <summary>#10193: for a rule on a rows-only-while-active source, whether the collector logged a successful run in the rule's
+        /// window as of a step (the live engine's check, answered from one read of the log for the whole replay). Null means every
+        /// step counts as run.</summary>
+        public Func<DateTime, bool>? CollectorRanAt { get; init; }
 
         public TimeSpan Step { get; }
 
@@ -176,14 +205,18 @@ public static class CustomAlertBacktest
         public PersistenceOutcome Observe(DateTime atUtc, double? value)
         {
             StepsRun++;
-            if (value is not double v)
+            /* #10193: on a source whose rows exist only while something is happening, a step with no rows is a clear sample, as in the
+               live engine (recorded with a null value: nothing is running), when the collector logged a successful run in the step's window. With no
+               such run, or on any other source, it is a gap and freezes the streak. */
+            if (value is null && (!_definition.NoRowsIsClear || CollectorRanAt?.Invoke(atUtc) == false))
             {
                 NoDataSteps++;
                 return PersistenceOutcome.None;
             }
 
+            var v = value ?? 0;
             SamplesEvaluated++;
-            var breaching = _definition.IsBreaching(v);
+            var breaching = value is not null && _definition.IsBreaching(v);
             if (breaching)
             {
                 BreachingSamples++;
@@ -197,7 +230,7 @@ public static class CustomAlertBacktest
                     Fires.Add(new Transition(atUtc, v, _definition.SeverityFor(v).ToString()));
                     break;
                 case PersistenceOutcome.Resolve:
-                    Clears.Add(new Transition(atUtc, v, null));
+                    Clears.Add(new Transition(atUtc, value, null));
                     break;
             }
 

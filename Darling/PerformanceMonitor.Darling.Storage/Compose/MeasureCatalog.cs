@@ -2193,6 +2193,48 @@ public static class MeasureCatalog
     public static bool IsKnownSource(string? source) =>
         source is not null && Measures.Any(m => string.Equals(m.SourceTable, source, StringComparison.Ordinal));
 
+    /// <summary>
+    /// #10193: the sources whose collector stores a row only while the thing the row describes is in flight or held, so a window
+    /// with no rows says nothing is happening, not that collection stopped. A custom alert rule on one of these counts an empty
+    /// window as a clear sample (and never flags it as producing no data), where on every other source an empty window freezes the
+    /// streak. Audited against each collector's query:
+    /// <list type="bullet">
+    /// <item><c>running_jobs</c>: SQL Agent jobs with a start and no stop, so none is stored while no job runs.</item>
+    /// <item><c>waiting_tasks</c>: user tasks currently in a wait, none stored on an idle server.</item>
+    /// <item><c>query_snapshots</c>: requests running now (the collector's own session left out), none stored when idle.</item>
+    /// <item><c>dmv_blocking_snapshots</c>: sessions waiting on a lock holder, none stored while nothing is blocked.</item>
+    /// <item><c>pg_lock_stats</c>: the locks backends hold or wait on (the service's own connections left out), none stored while none is held.</item>
+    /// <item><c>pg_xmin_horizon</c>: one row per holder pinning the xmin horizon, none stored when nothing pins it.</item>
+    /// </list>
+    /// Left out on purpose: the event captures (deadlocks, blocked_process_reports, long_query_completions, system_health_events,
+    /// default_trace_events, job_history, plan_correction), whose rows are past events that stay in the window, so an empty window is
+    /// not a condition that ended, and a count over one is 0, not no data. <c>pg_replication_stats</c> and <c>pg_replication_slot_stats</c>:
+    /// a replica or slot that vanished is the fault, not a recovery. Every other source is read as collected each run, so an empty window there is a gap.
+    /// </summary>
+    private static readonly HashSet<string> s_rowsOnlyWhileActive = new(StringComparer.Ordinal)
+    {
+        "running_jobs",
+        "waiting_tasks",
+        "query_snapshots",
+        "dmv_blocking_snapshots",
+        "pg_lock_stats",
+        "pg_xmin_horizon",
+    };
+
+    /// <summary>Whether a window with no rows on <paramref name="source"/> means nothing is happening (#10193), so a custom alert rule
+    /// counts it as a clear sample instead of freezing the streak. False for every always-collected source and for null.</summary>
+    public static bool RowsExistOnlyWhileActive(string? source) =>
+        source is not null && s_rowsOnlyWhileActive.Contains(source);
+
+    /// <summary>The <c>collection_log.collector_name</c> values of the collectors that write <paramref name="source"/> (#10193): an empty
+    /// window on a <see cref="RowsExistOnlyWhileActive"/> source is a clear only when one of these logged a successful run in it. Read
+    /// from the collector catalog because a name is not always the table's (<c>dmv_blocking_snapshots</c> is written by <c>dmv_blocking_snapshot</c>).</summary>
+    public static IReadOnlyList<string> CollectorNamesFor(string source) =>
+        PerformanceMonitor.Collectors.CollectorCatalog.All
+            .Where(c => string.Equals(c.TargetTable, source, StringComparison.Ordinal))
+            .Select(c => c.Name)
+            .ToArray();
+
     /* ─────────────────────────── annotation sources (design D5) ─────────────────────────── */
 
     /// <summary>The event sources a composed time-series panel may overlay as annotation markers (design D5).
