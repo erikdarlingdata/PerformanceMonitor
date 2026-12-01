@@ -186,7 +186,7 @@ public sealed class TopQueriesHourlyRoutingTests
         Assert.DoesNotContain("collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", arm, StringComparison.Ordinal);
         Assert.Contains("io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm, StringComparison.Ordinal);
         Assert.Contains("coverage.GetHourlyFirstBucketAsync(", arm, StringComparison.Ordinal);
-        Assert.Contains("TopRankings.HourlyIoSums", arm, StringComparison.Ordinal);
+        Assert.Contains("TopRankings.HourlyIoFloatSums", arm, StringComparison.Ordinal);
 
         var tool = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
         Assert.DoesNotContain("which only raw query_stats carries (the hourly rollup keeps CPU", tool, StringComparison.Ordinal);

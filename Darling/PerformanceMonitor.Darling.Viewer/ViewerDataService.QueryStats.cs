@@ -753,6 +753,8 @@ public sealed partial class ViewerDataService
             await using (var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
                 _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)))
             {
+                /* The parallel setting, lower-only (CollectionHealthRollupSupport.TopQueriesParallelTupleCostSql): the planner over-counts the rows through the Gather. */
+                await workMemScope.LowerTopQueriesParallelTupleCostAsync(ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                 await using (var command = workMemScope.CreateCommand(sql))
                 {
                     command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
