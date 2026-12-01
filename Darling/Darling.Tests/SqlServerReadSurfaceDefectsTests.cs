@@ -36,7 +36,7 @@ public sealed class BlockedProcessReportSentinelTests
     private static DataTable XeTable()
     {
         var table = new DataTable();
-        for (var i = 0; i < 38; i++)
+        for (var i = 0; i < 39; i++)
         {
             table.Columns.Add("c" + i, i == 0 || XeStamps.Contains(i) ? typeof(DateTime) : typeof(object));
         }

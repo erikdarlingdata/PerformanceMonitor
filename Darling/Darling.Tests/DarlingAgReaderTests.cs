@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 using Reader = PerformanceMonitor.Darling.Service.Mcp.DarlingAgReader;
@@ -35,7 +36,7 @@ public sealed class DarlingAgReaderTests
     [InlineData("", HealthSeverity.Unknown)]
     public void SynchronizationHealth_BandsHealthyPartiallyNot(string? desc, HealthSeverity expected)
     {
-        Assert.Equal(expected, Reader.SynchronizationHealthSeverity(desc));
+        Assert.Equal(expected, DarlingAgReplicaBands.SynchronizationHealthSeverity(desc));
     }
 
     [Theory]
@@ -44,7 +45,7 @@ public sealed class DarlingAgReaderTests
     [InlineData(null, HealthSeverity.Unknown)]
     public void ConnectedState_BandsConnectedDisconnected(string? desc, HealthSeverity expected)
     {
-        Assert.Equal(expected, Reader.ConnectedStateSeverity(desc));
+        Assert.Equal(expected, DarlingAgReplicaBands.ConnectedStateSeverity(desc));
     }
 
     [Theory]
@@ -54,7 +55,7 @@ public sealed class DarlingAgReaderTests
     [InlineData("OFFLINE", HealthSeverity.Critical)]
     public void OperationalState_BandsOnlineTransitionalFailed(string desc, HealthSeverity expected)
     {
-        Assert.Equal(expected, Reader.OperationalStateSeverity(desc));
+        Assert.Equal(expected, DarlingAgReplicaBands.OperationalStateSeverity(desc));
     }
 
     [Fact]
@@ -62,7 +63,7 @@ public sealed class DarlingAgReaderTests
     {
         /* The DMV reports operational_state_desc for the LOCAL replica only, so every remote replica's row carries
            NULL. Banding that Critical would paint a healthy AG red from every secondary's perspective. */
-        Assert.Equal(HealthSeverity.Unknown, Reader.OperationalStateSeverity(null));
+        Assert.Equal(HealthSeverity.Unknown, DarlingAgReplicaBands.OperationalStateSeverity(null));
     }
 
     [Fact]
@@ -71,8 +72,8 @@ public sealed class DarlingAgReaderTests
         /* ONLINE_IN_PROGRESS is documented on recovery_health_desc, NOT operational_state_desc (whose values are
            exactly PENDING_FAILOVER / PENDING / ONLINE / OFFLINE / FAILED / FAILED_NO_QUORUM / NULL). Banding it
            here would be an arm that can never fire while the column it belongs to went unbanded. */
-        Assert.Equal(HealthSeverity.Unknown, Reader.OperationalStateSeverity("ONLINE_IN_PROGRESS"));
-        Assert.Equal(HealthSeverity.Warning, Reader.RecoveryHealthSeverity("ONLINE_IN_PROGRESS"));
+        Assert.Equal(HealthSeverity.Unknown, DarlingAgReplicaBands.OperationalStateSeverity("ONLINE_IN_PROGRESS"));
+        Assert.Equal(HealthSeverity.Warning, DarlingAgReplicaBands.RecoveryHealthSeverity("ONLINE_IN_PROGRESS"));
     }
 
     [Theory]
@@ -81,7 +82,7 @@ public sealed class DarlingAgReaderTests
     [InlineData(null, HealthSeverity.Unknown)]
     public void RecoveryHealth_BandsItsTwoDocumentedValues(string? desc, HealthSeverity expected)
     {
-        Assert.Equal(expected, Reader.RecoveryHealthSeverity(desc));
+        Assert.Equal(expected, DarlingAgReplicaBands.RecoveryHealthSeverity(desc));
     }
 
     [Theory]
@@ -94,7 +95,7 @@ public sealed class DarlingAgReaderTests
         /* RESOLVING means the replica holds neither real role — what a replica looks like mid-failover or after
            losing quorum. It is also the only role under which operational_state can read PENDING_FAILOVER or
            FAILED_NO_QUORUM, so leaving it unbanded would drop the clearest signal the replica grain carries. */
-        Assert.Equal(expected, Reader.RoleSeverity(desc));
+        Assert.Equal(expected, DarlingAgReplicaBands.RoleSeverity(desc));
     }
 
     [Fact]
