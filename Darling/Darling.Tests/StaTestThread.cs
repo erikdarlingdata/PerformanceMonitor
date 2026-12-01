@@ -156,6 +156,47 @@ internal static class StaTestThread
     }
 
     /// <summary>
+    /// #10145: for a body that sized content with <c>Measure</c> and <c>Arrange</c> and never showed it, so nothing in it ever loads or unloads and the accessible-name
+    /// text watchers <see cref="AccessibleNames"/> put on its tabs, rows and cells stay on the thread. Raises <c>Unloaded</c> on every element under <paramref name="root"/>
+    /// (visual and logical trees), as closing a shown window would, once the body's checks are made.
+    /// </summary>
+    internal static void UnloadTree(DependencyObject root)
+    {
+        var seen = new HashSet<DependencyObject>();
+        var pending = new Stack<DependencyObject>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            if (!seen.Add(node))
+            {
+                continue;
+            }
+
+            if (node is FrameworkElement element)
+            {
+                element.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            }
+
+            if (node is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D)
+            {
+                for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+                {
+                    pending.Push(System.Windows.Media.VisualTreeHelper.GetChild(node, i));
+                }
+            }
+
+            foreach (var child in LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is DependencyObject dependencyChild)
+                {
+                    pending.Push(dependencyChild);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// #8289: how a test shows a window. A test window exists so WPF lays out and renders its content; no person looks at it. Shown with WPF's
     /// defaults, each one landed on the developer's screen at the default cascade position with a taskbar button and took keyboard focus: a run of
     /// the 89 WPF classes of Darling.Tests put 143 windows on screen (median 76 ms each) and took the foreground 144 times, so typing in the editor

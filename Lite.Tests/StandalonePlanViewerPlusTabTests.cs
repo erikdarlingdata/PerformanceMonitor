@@ -281,5 +281,11 @@ public sealed class StandalonePlanViewerPlusTabTests
 
     /// <summary>WPF objects need STA and a dispatcher: the body runs on the shared STA test thread (#5602), which bounds a wedged frame
     /// and drains the dispatcher afterwards, so nothing leaks between tests. The rig is built on that thread.</summary>
-    private static void OnRig(Action<Rig> body) => StaTestThread.Run(() => body(Rig.Create()));
+    private static void OnRig(Action<Rig> body) => StaTestThread.Run(() =>
+    {
+        var rig = Rig.Create();
+        body(rig);
+        /* #10145: the tab strip is laid out with Measure and the window is never shown, so its tab items never unload and keep their accessible-name text watchers. */
+        StaTestThread.UnloadTree(rig.Window);
+    });
 }
