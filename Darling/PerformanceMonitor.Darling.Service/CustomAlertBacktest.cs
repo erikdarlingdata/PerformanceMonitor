@@ -125,8 +125,9 @@ public static class CustomAlertBacktest
     /// <summary>One server the replay runs over: its id, the storage name the panel is scoped by, and the label it answers under.</summary>
     public sealed record Target(int ServerId, string StorageName, string Label);
 
-    /// <summary>A point the persistence gate changed state: a fire (with the severity tier of the value) or a clear.</summary>
-    public sealed record Transition(DateTime AtUtc, double Value, string? Severity);
+    /// <summary>A point the persistence gate changed state: a fire (with the severity tier of the value) or a clear. A fire always
+    /// has a value. A clear's value is null when its window had no rows (#10193), as the live resolve text says.</summary>
+    public sealed record Transition(DateTime AtUtc, double? Value, string? Severity);
 
     /// <summary>
     /// One server's replay state, fed one step at a time. <see cref="Observe"/> is the live engine's decision half without
@@ -205,7 +206,7 @@ public static class CustomAlertBacktest
         {
             StepsRun++;
             /* #10193: on a source whose rows exist only while something is happening, a step with no rows is a clear sample, as in the
-               live engine (recorded at 0: nothing is running), when the collector logged a successful run in the step's window. With no
+               live engine (recorded with a null value: nothing is running), when the collector logged a successful run in the step's window. With no
                such run, or on any other source, it is a gap and freezes the streak. */
             if (value is null && (!_definition.NoRowsIsClear || CollectorRanAt?.Invoke(atUtc) == false))
             {
@@ -229,7 +230,7 @@ public static class CustomAlertBacktest
                     Fires.Add(new Transition(atUtc, v, _definition.SeverityFor(v).ToString()));
                     break;
                 case PersistenceOutcome.Resolve:
-                    Clears.Add(new Transition(atUtc, v, null));
+                    Clears.Add(new Transition(atUtc, value, null));
                     break;
             }
 

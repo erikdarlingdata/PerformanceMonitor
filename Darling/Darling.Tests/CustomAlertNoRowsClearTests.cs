@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -16,6 +17,7 @@ using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -75,8 +77,30 @@ public sealed class CustomAlertNoRowsClearTests
 
         replay.Observe(replay.Steps[3], null);
         Assert.False(replay.FiringAtEnd);
-        Assert.Equal(replay.Steps[3], Assert.Single(replay.Clears).AtUtc);
+        var clear = Assert.Single(replay.Clears);
+        Assert.Equal(replay.Steps[3], clear.AtUtc);
+        Assert.Null(clear.Value); // a no-rows clear has no value: not a 0 that was observed
         Assert.Equal(0, replay.NoDataSteps);
+    }
+
+    /// <summary>#10193: the backtest answer reports a no-rows clear's value as JSON null (the live resolve says "no rows in the
+    /// window"), while the fire before it keeps the value that breached.</summary>
+    [Fact]
+    public async Task TheBacktestAnswer_ReportsANoRowsClearsValueAsJsonNull()
+    {
+        var replay = Replay(RunningJobsRule, steps: 5);
+        var calls = 0;
+        var run = await CustomAlertBacktest.ReplayAsync(
+            new[] { replay }, (_, _, _) => Task.FromResult<double?>(calls++ == 0 ? 500 : null),
+            CustomAlertBacktest.MaxQueries, TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+
+        var answer = JsonNode.Parse(DarlingMcpCustomAlertTools.FormatBacktest(
+            Parse(RunningJobsRule), null, null, TimeSpan.FromHours(1), Start.AddMinutes(5), run, Array.Empty<string>()))!;
+        var server = answer["servers"]![0]!;
+        Assert.Equal(500, (double)server["fires"]![0]!["value"]!);
+        var clear = Assert.IsType<JsonObject>(Assert.Single(server["clears"]!.AsArray()));
+        Assert.True(clear.ContainsKey("value"));
+        Assert.Null(clear["value"]);
     }
 
     [Fact]
@@ -324,6 +348,83 @@ public sealed class CustomAlertNoRowsClearTests
             @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds)
               VALUES ((now() AT TIME ZONE 'UTC'), $1, $2, 'Nightly ETL', 'job-guid-1', (now() AT TIME ZONE 'UTC') - interval '2 hours', 500)",
             expectClear: false, serverId: 991933, TestContext.Current.CancellationToken, logCollectorRun: false);
+
+    /// <summary>#10193: an empty window is a clear sample, never an observed 0. A "below 1" rule would breach a literal 0, so
+    /// with the collector's successful runs logged (the clear path) every empty sweep must leave the rule quiet: no incident opens
+    /// and no fire goes out, however many sweeps pass beyond breachSamples.</summary>
+    [Fact]
+    public async Task ABelowRuleOnRunningJobs_NeverFiresOnEmptyWindows_WhenTheCollectorRan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = RequireLivePostgres();
+        await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
+
+        const int serverId = 991934;
+        const int breachSamples = 2;
+        var storage = "car_norows_srv_" + Guid.NewGuid().ToString("N");
+        var ruleName = "car_norows_" + Guid.NewGuid().ToString("N");
+        var json =
+            "{\"metric\":{\"source\":\"running_jobs\",\"measure\":\"runningjob_current_duration_s\",\"aggregate\":\"max\",\"hours\":0.25}," +
+            "\"predicate\":{\"op\":\"lt\",\"warnThreshold\":1}," +
+            "\"hysteresis\":{\"breachSamples\":" + breachSamples + ",\"clearSamples\":3}," +
+            "\"scope\":{\"mode\":\"servers\",\"servers\":[\"" + storage + "\"]}}";
+        var deliverer = new CapturingDeliverer();
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var state = new CustomAlertStateStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var bodySucceeded = false;
+        try
+        {
+            await ExecAsync(dataSource, "INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $3)", ct, serverId, storage, storage);
+            var created = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync(ruleName, null, json, true, "test", ct));
+            var ruleId = created.Rule!.Id;
+            var version = created.Rule!.Version;
+            var evaluator = new CustomAlertEvaluator(
+                rules, state, dataSource, deliverer, isAlertMuted: null, alertsEnabled: static () => true,
+                new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds), defaultIntervalSeconds: 0,
+                cacheTtl: TimeSpan.Zero, NullLogger.Instance);
+
+            // The collector logged a successful run in the rule's window (every sweep falls in the same 15 minutes) and no job rows exist.
+            await ExecAsync(
+                dataSource,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+                  VALUES ($1, $2, $3, 'running_jobs', (now() AT TIME ZONE 'UTC') - interval '1 minute', 'SUCCESS')",
+                ct, CollectionIdGenerator.Next(), serverId, storage);
+
+            for (var sweep = 0; sweep < breachSamples + 2; sweep++)
+            {
+                var after = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+                Assert.False(after.Persistence.Firing);
+                Assert.Null(after.FiredSeverity);
+                Assert.Null(evaluator.NoDataSince(ruleId));
+            }
+
+            Assert.Empty(deliverer.Delivered);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                using (var setPath = new NpgsqlCommand("SET search_path TO collect, config, public", cleanup))
+                {
+                    await setPath.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                using (var rule = new NpgsqlCommand("DELETE FROM custom_alert_rules WHERE name = $1", cleanup))
+                {
+                    rule.Parameters.AddWithValue(ruleName);
+                    await rule.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                foreach (var table in new[] { "collection_log", "servers" })
+                {
+                    using var delete = new NpgsqlCommand("DELETE FROM " + table + " WHERE server_id = $1", cleanup);
+                    delete.Parameters.AddWithValue(serverId);
+                    await delete.ExecuteNonQueryAsync(cleanupCt);
+                }
+            });
+        }
+    }
 
     [Fact]
     public async Task AnAlwaysCollectedRule_StillFreezesOnEmptySweeps_AndStartsTheNoDataRun() =>

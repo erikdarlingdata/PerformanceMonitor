@@ -724,7 +724,7 @@ public sealed class DarlingMcpCustomAlertTools
         "do the arithmetic from step_seconds and breach_samples in the answer. " +
         "ANSWER: {status, rule_id, name, span_hours, start_utc, end_utc, effective_start, window_truncated, truncation_note, breach_samples, clear_samples, queries_run, elapsed_ms, servers:[{server, status, reason, " +
         "step_seconds, steps, steps_run, samples_evaluated, no_data_steps, breaching_samples, fire_count, clear_count, fires:[{at_utc, " +
-        "value, severity}], clears:[{at_utc, value}], firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
+        "value, severity}], clears:[{at_utc, value}] (value is null on a clear whose window had no rows), firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
         "step of every server ran. partial when a cap stopped it: stopped_at {cap: servers|queries|time|error, at_utc, reason} names " +
         "the cap and the first step not run (at_utc is null for the servers cap, which replays the first 10 servers by name and " +
         "lists the rest in servers_not_covered), and each server's covered_from_utc / covered_to_utc say what it did cover. A " +
