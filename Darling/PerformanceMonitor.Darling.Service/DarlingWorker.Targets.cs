@@ -3409,6 +3409,14 @@ LIMIT 1";
                     server.Config.DisplayName);
             }
 
+            /* #10166: the same signal re-reads the instance's on-load snapshots (build, CU, cores, memory, settings, trace flags). */
+            if (RearmInstanceSnapshotsOnRestart(server, result.Measurements))
+            {
+                _logger.LogInformation(
+                    "[{Server}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next pass",
+                    server.Config.DisplayName);
+            }
+
             /* #2851: the server-scoped phase split rides its OWN line, for the same reason #2811's fetch
                sub-splits do — the line above is parsed by tooling outside this repo, and "don't break the
                parser" outranks "one line to grep". Gated on the MEASURED flag rather than on a value being
