@@ -332,10 +332,12 @@ public static class PgTableTuning
         LegacyRowIndexName,
         QueryStatsRestartRowIndexName,
         ProcedureStatsRestartRowIndexName,
+        ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         WaitStatsDailyCoverIndexName,
         CpuWindowCoverIndexName,
         QueryStoreServerHashIndexName,
+        CollectionLogHourlyCoverIndexName,
         QueryStoreTopDailyServerDayIndexName,
     };
 
@@ -465,6 +467,13 @@ public static class PgTableTuning
     /// <summary>The restart-row partial index on <c>collect.procedure_stats</c>, built and read like <see cref="QueryStatsRestartRowIndexName"/>.</summary>
     public const string ProcedureStatsRestartRowIndexName = "idx_procedure_stats_restart_rows_time";
 
+    /// <summary>
+    /// #10177: the per-server twin of <see cref="ProcedureStatsRestartRowIndexName"/>: <c>(server_id, collection_time) WHERE
+    /// sample_interval_seconds = 0</c>. The Top Procedures grid's ranking pass reads one server's zero-interval rows of a window through it.
+    /// The statement that builds it carries the account.
+    /// </summary>
+    public const string ProcedureStatsServerRestartRowIndexName = "idx_procedure_stats_server_restart_rows_time";
+
     /// <summary>#7147: the covering index for the Daily Summary's per-day wait sums, on a store where <c>collect.wait_stats</c> is a plain table.</summary>
     public const string WaitStatsDailyCoverIndexName = "idx_wait_stats_daily_cover";
 
@@ -500,6 +509,12 @@ public static class PgTableTuning
 
     /// <summary>#9171: the narrow <c>database_states</c> index the cover replaces. It was created by migration rung 49.</summary>
     public const string DatabaseStatesNarrowIndexName = "idx_database_states_time";
+
+    /// <summary>
+    /// #10098: the covering index on <c>collect.collection_log_hourly</c>, <c>(server_id, hour_start) INCLUDE (total_runs, error_count)</c>.
+    /// The Daily Summary's rolled collection log read (<c>coll_rolled</c> in <c>DailySummarySql</c>) takes its rows from it as an index-only scan.
+    /// </summary>
+    public const string CollectionLogHourlyCoverIndexName = "idx_collection_log_hourly_server_hour_cover";
 
     /// <summary>
     /// #9171: an index that a covering one replaces, mapped to the replacement. The drop of the old index runs only when the
@@ -746,6 +761,23 @@ public static class PgTableTuning
            start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions. */
         "CREATE INDEX IF NOT EXISTS " + QueryStatsRestartRowIndexName + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0",
         "CREATE INDEX IF NOT EXISTS " + ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0",
+        /* #10177: the Top Procedures grid's ranking pass adds one server's zero-interval rows of the whole hours to the hourly rollup
+           (the rollup leaves them out). The restart-row index above has no server_id, so on a store of many servers the planner
+           could plain-scan it: every server's restart rows, tens of thousands of pages, to keep one server's few. This is the same
+           partial index led by the server, so the read is a range of one server's rows. The restart-row index above stays, because the interval rollup's cross-server restart-row reader
+           (IntervalRollupRestartRows) is the read it serves. The grid ranks from the rollup only where this index and the name
+           index both exist, and reads raw as before where either is missing (ProcedureStatsServerRestartRowIndex.IsPresentAsync).
+
+           WHAT IT HOLDS: only rows WHERE sample_interval_seconds = 0, a small fraction of the table, so it costs few writes and
+           little WAL, as the restart-row indexes above do. WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the
+           hypertable root, which is safe before collectors start and not while they write, and CONCURRENTLY is refused on
+           hypertables, so the build runs only here and shares the start's build time budget (s_startBuildBudget, #9795). COMPRESSED
+           CHUNKS: each gets an empty 8 KB index and the columnar scan reads them, as for the indexes above.
+
+           THE BUILD'S COST: it scans each uncompressed chunk's heap once, the same read as the restart-row index above, whose
+           build that comment prices. A build that runs out of time is abandoned and
+           retried at the next start, and the grid keeps reading raw until then. */
+        "CREATE INDEX IF NOT EXISTS " + ProcedureStatsServerRestartRowIndexName + " ON collect.procedure_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
         /* #8570: the one-procedure duration trend (DarlingTrendReader.ProcedureDurationTrendOneProcedureByNameSql) fetches its
            procedure's rows WHERE server_id = $1, the database and the procedure's full name, inside its collection_time window.
            Every other index on the table leads on the server and the time, or on the time alone, so without this one that read
@@ -879,8 +911,10 @@ public static class PgTableTuning
            - analysis_findings, fleet_sweep_server_verdicts and procedure_stats_totals: inserts plus a retention DELETE of the
              oldest rows. Whole pages empty out, but only a vacuum makes them reusable.
            - collection_log_hourly: UPDATE-heavy. Every pass upserts the newest CollectionLogHourly.RecomputeHours hours, so a
-             row is rewritten many times. The upsert changes only value columns (the key columns, the only indexed ones,
-             never change), so every update can be HOT when the page has room; fillfactor 80 gives it that room.
+             row is rewritten many times. The upsert changes only value columns. total_runs and error_count are carried by the
+             covering index idx_collection_log_hourly_server_hour_cover (#10098), so an update that changes either of them is not
+             HOT and writes a new entry in every index on the table. An update that writes the same values can still be HOT when
+             the page has room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
         "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_compose_fleet SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
@@ -998,6 +1032,16 @@ public static class PgTableTuning
            the database-name lists) is served by the cover, which carries the same two key columns. */
         "CREATE INDEX IF NOT EXISTS " + DatabaseStatesNameCoverIndexName + " ON collect.database_states (server_id, collection_time) INCLUDE (database_name)",
         GuardedDrop(DatabaseStatesNarrowIndexName),
+        /* #10098: the Daily Summary's rolled collection log read (coll_rolled in DailySummarySql: server_id, hour_start range, SUM of
+           total_runs and error_count per hour). Every server's rows for an hour share pages (the rollup writes an hour's rows for every
+           server and collector together), so through the primary key (server_id, collector_name, hour_start) the read touches about one
+           heap page for each row of one server's range, and a cold first call pays a disk wait for each page. This index covers exactly
+           that read, so it is an Index Only Scan over the server's own range, with no heap fetch on a page the visibility map covers.
+           The table is a plain table on every store (V186), and the build is one pass over it under the start's shared build time
+           budget (#9795). The hourly rollup upsert writes total_runs and error_count, which this index carries, so an upsert that
+           changes either value is not HOT and writes a new entry in every index on the table. On a missing index the read gives the
+           same rows through the primary key. */
+        "CREATE INDEX IF NOT EXISTS " + CollectionLogHourlyCoverIndexName + " ON collect.collection_log_hourly (server_id, hour_start) INCLUDE (total_runs, error_count)",
         /* #10102: the top-queries read takes the whole days of a long window from query_store_top_daily. Its per-day range arms are a bitmap
            OR over the server's days, and the unique key is nine columns wide, so the bitmap index scans read most of it. The narrow
            (server_id, day) key holds the same rows in a fraction of the pages. The table is a plain table that the daily builder
