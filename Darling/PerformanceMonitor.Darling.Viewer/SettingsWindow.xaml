@@ -381,6 +381,11 @@
                                     <CheckBox x:Name="AlertMemoryDumpsCheckBox" Content="Memory dump created" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
+                                <!-- #8890: off by default. Pages on a new error_reported event of severity 20 or higher, or error 823 / 824, from system_health. -->
+                                <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
+                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error (severity 20+, error 823/824)" VerticalAlignment="Center"
+                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbLogSpaceCheckBox" Content="tempdb log used over" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>

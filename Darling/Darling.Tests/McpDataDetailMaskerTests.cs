@@ -523,6 +523,7 @@ public sealed class McpDataDetailMaskerTests
         var notText = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["last_os_error"] = "the ring buffer's OS error number (a long), not a message",
+            ["severe_error"] = "#8890: the Severe Error alert's settings block ({ enabled }), not a message",
         };
         var folders = new[] { RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Service", "Mcp"), RepoFile.PathTo("Lite", "Mcp") };
         var keys = folders

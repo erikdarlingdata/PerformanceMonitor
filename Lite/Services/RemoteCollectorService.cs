@@ -1033,6 +1033,13 @@ public partial class RemoteCollectorService
                 await RefreshRunTimeClockAsync(server, cancellationToken);
             }
 
+            /* #10166: the identity moved (a restart or a failover), so the instance's on-load snapshots are read again on the next sweep. */
+            if (telemetry.Measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0)
+                && _scheduleManager.ScheduleInstanceSnapshotsAfterRestartForServer(server.Id, DateTime.UtcNow) > 0)
+            {
+                AppLogger.Info("Collector", $"  [{server.DisplayName}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next sweep (#10166)");
+            }
+
             /* #3653 A5: the identity-epoch account, if this run's definition saw one — the twin of the drain
                in DarlingWorker.RunOneAsync, for the same reason: the definition composed the sentence (old
                and new start time, old and new @@SERVERNAME, what was forgotten) and has no logger; this is

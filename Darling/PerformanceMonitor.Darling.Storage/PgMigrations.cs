@@ -4181,6 +4181,8 @@ END $$;";
            instead of on its wide sighting row. One plain table created empty and its unique index. No rows move. An older build ignores the table and reads last_seen
            off the sighting row alone: see the rollback list. */
         new Migration(QueryTagSightingStamps.Version, "query-tag-sighting-stamps", QueryTagSightingStamps.CreateSql),
+        /* V328 (#8890): the Severe Error alert's switch on the alert settings. One catalog-only column that defaults off, no backfill. */
+        new Migration(SevereErrorAlertSwitch.Version, "severe-error-alert-switch", SevereErrorAlertSwitch.MigrationSql),
     };
 
     /// <summary>

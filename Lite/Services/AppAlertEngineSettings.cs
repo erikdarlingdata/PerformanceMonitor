@@ -62,6 +62,9 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public bool InstanceRestartedEnabled => App.AlertInstanceRestartedEnabled;
     public bool MemoryDumpsEnabled => App.AlertMemoryDumpsEnabled;
 
+    /* #8890: off by default, switched on in settings.json (alert_severe_error_enabled) through the Settings window. */
+    public bool SevereErrorEnabled => App.AlertSevereErrorEnabled;
+
     public int CpuThresholdPercent => App.AlertCpuThreshold;
     public int BlockingCountThreshold => App.AlertBlockingThreshold;
 

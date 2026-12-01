@@ -1078,6 +1078,8 @@ DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
 END $$;"),
         // V327 (#10099): the stamp table of the query-tag sightings. It is the probe's newest sentinel. The rewind drops it, so a re-run of V327 makes it again, empty.
         new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
+        // V328 (#8890): the Severe Error switch on the alert settings. It is the probe's newest sentinel. The rewind drops the column, so a re-run of V328 adds it again, off.
+        new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
     ];
 
     /// <summary>
