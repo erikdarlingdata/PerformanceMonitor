@@ -940,7 +940,8 @@ public sealed partial class ViewerDataService
     /// whole. A day near the retention edge comes from its rollup as collected, and the same day read from the interval table (the fault
     /// fallback, or a day with no rollup) can lack the rows the purge dropped early.</summary>
     private async Task<(QueryStoreClosedDayRollup.ServedDays? Served, QueryStoreClosedDayRollup.SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays)> ResolveServedDaysAsync(
-        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime end, CancellationToken cancellationToken)
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime end, CancellationToken cancellationToken,
+        bool includePartialFirstDay = false)
     {
         if (_cachedStoreSchemaVersion is not int version || version < QueryStoreClosedDayRollup.Version)
         {
@@ -948,7 +949,7 @@ public sealed partial class ViewerDataService
         }
 
         return await QueryStoreClosedDayRollup.ResolveServedDaysWithReasonAsync(
-            connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, includePartialFirstDay);
     }
 
     /// <summary>
@@ -2065,7 +2066,7 @@ public sealed partial class ViewerDataService
             var bucketMinutes = SlicerBuckets.MinutesFor(startUtc, endUtc);
             rollupsTried = useRollups && bucketMinutes % 60 == 0 && _cachedStoreSchemaVersion is int rollupVersion && rollupVersion >= QueryStoreClosedDayRollup.Version;
             var (served, servedReason, builtDays) = rollupsTried
-                ? await ResolveServedDaysAsync(connection, transaction, serverId, plan.ReadStart, endUtc, cancellationToken)
+                ? await ResolveServedDaysAsync(connection, transaction, serverId, plan.ReadStart, endUtc, cancellationToken, includePartialFirstDay: true)
                 : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>());
             rollupsTried = served is not null;
             var source = QueryStoreClosedDayRollup.DescribeSourceFor(connection, plan.ReadStart, endUtc, served, servedReason, builtDays);
@@ -2091,7 +2092,11 @@ public sealed partial class ViewerDataService
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = bucketMinutes });
             if (served is { } run)
             {
-                AddServedDaysParameters(command, run);
+                /* #10111: a run that starts on the window's own first day takes that day's whole hours from the hourly rollup. The first
+                   interval-table arm keeps the hours before the first whole one (none when the window starts on the hour), so the run
+                   starts there. */
+                var firstWholeHour = plan.ReadStart.Date.AddHours(Math.Ceiling(plan.ReadStart.TimeOfDay.TotalHours));
+                AddServedDaysParameters(command, run.Start == plan.ReadStart.Date && plan.ReadStart > run.Start ? run with { Start = firstWholeHour } : run);
             }
 
             await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
