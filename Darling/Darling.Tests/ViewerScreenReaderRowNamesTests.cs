@@ -142,12 +142,18 @@ public sealed class ViewerScreenReaderRowNamesTests
         var (mismatches, checkedRows, atTop, peak, realized) = StaTestThread.Run(() =>
         {
             AccessibleNames.Register();
+
+            /* WatcherCount is per thread and every WPF test of the process runs on the one shared thread, so the count holds the watchers
+               an earlier test's grid left behind as well as this grid's own. The dispatcher is run to idle first, so the Unloaded handlers
+               an earlier window queued have run, and the count read now is the baseline: every figure below is this grid's own watchers. */
+            StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+            var baseline = AccessibleNames.WatcherCount;
             var rows = Enumerable.Range(0, 3000).Select(i => new JobRow { Time = "T" + i, Server = "S" + i, Retries = i % 2 == 0 ? "" : "1" }).ToList();
             var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
             var window = new Window { Content = grid, Width = 500, Height = 300 };
             Settle(window);
             var scroll = Descendants(grid).OfType<ScrollViewer>().First();
-            var top = AccessibleNames.WatcherCount;
+            var top = AccessibleNames.WatcherCount - baseline;
             var max = top;
             var bad = 0;
             var seen = new HashSet<JobRow>();
@@ -160,7 +166,7 @@ public sealed class ViewerScreenReaderRowNamesTests
             {
                 scroll.ScrollToVerticalOffset(offset);
                 Settle(window);
-                max = Math.Max(max, AccessibleNames.WatcherCount);
+                max = Math.Max(max, AccessibleNames.WatcherCount - baseline);
 
                 foreach (var row in Descendants(grid).OfType<DataGridRow>())
                 {
@@ -185,7 +191,8 @@ public sealed class ViewerScreenReaderRowNamesTests
 
         Assert.True(checkedRows == 3000, "the scroll visited only " + checkedRows + " of 3000 rows");
         Assert.Equal(0, mismatches);
-        /* A few watchers per realized cell and row, never one per data row. */
+        /* A few watchers per realized cell and row, never one per data row. Both figures are this grid's own watchers (the baseline is taken out). */
+        Assert.True(atTop > 0, "the grid at the top of its scroll holds no watchers, so the count measures nothing");
         Assert.True(peak <= atTop * 2, "watchers grew from " + atTop + " to " + peak + " while scrolling 3000 rows (" + realized + " cells realized at the end)");
         Assert.True(peak < 600, "watchers peaked at " + peak);
     }
