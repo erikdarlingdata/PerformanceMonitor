@@ -115,7 +115,9 @@ public sealed partial class ViewerDataService
         /* #8884 (V271): the Instance Restarted and Memory Dumps switches, APPENDED for the same reason and under the same connect-time store gate. */
         "instance_restarted_enabled, memory_dumps_enabled, " +
         /* #9000 (V276): the Store Growth switch and its two floors, APPENDED for the same reason and under the same connect-time store gate. */
-        "self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb";
+        "self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb, " +
+        /* #8890 (V328): the Severe Error switch, APPENDED for the same reason and under the same connect-time store gate. */
+        "severe_error_enabled";
 
 
     /// <summary>The single global alert-settings row (id=1), for the Settings window prefill + the migrate-in
@@ -133,7 +135,7 @@ INSERT INTO config_alert_settings (id, " + AlertSettingsColumns + @", modified_a
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
         $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43,
         $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62,
-        $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107,
+        $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77, $78, $79, $80, $81, $82, $83, $84, $85, $86, $87, $88, $89, $90, $91, $92, $93, $94, $95, $96, $97, $98, $99, $100, $101, $102, $103, $104, $105, $106, $107, $108,
         (now() AT TIME ZONE 'UTC'))
 ON CONFLICT (id) DO UPDATE SET
     enabled = EXCLUDED.enabled,
@@ -243,6 +245,7 @@ ON CONFLICT (id) DO UPDATE SET
     self_store_growth_enabled = EXCLUDED.self_store_growth_enabled,
     self_store_growth_floor_gb = EXCLUDED.self_store_growth_floor_gb,
     self_store_growth_object_floor_gb = EXCLUDED.self_store_growth_object_floor_gb,
+    severe_error_enabled = EXCLUDED.severe_error_enabled,
     modified_at = (now() AT TIME ZONE 'UTC')";
 
     /// <summary>The two <c>cpu_mode</c> values the service honors (it compares case-insensitively against
@@ -405,6 +408,7 @@ ON CONFLICT (id) DO UPDATE SET
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.SelfStoreGrowthEnabled });                                                                   // $105 (#9000, V276)
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Max(0, r.SelfStoreGrowthFloorGb) });                                                       // $106 (#9000, V276)
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Max(0, r.SelfStoreGrowthObjectFloorGb) });                                                 // $107 (#9000, V276)
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.SevereErrorEnabled });                                                                       // $108 (#8890, V328)
     }
 
     private static AlertSettingsRow ReadAlertSettingsRow(NpgsqlDataReader reader) => new()
@@ -545,6 +549,8 @@ ON CONFLICT (id) DO UPDATE SET
         SelfStoreGrowthEnabled = reader.GetBoolean(104),
         SelfStoreGrowthFloorGb = reader.GetInt32(105),
         SelfStoreGrowthObjectFloorGb = reader.GetInt32(106),
+        /* #8890 (V328): the Severe Error switch appended at ordinal 107. */
+        SevereErrorEnabled = reader.GetBoolean(107),
     };
 
     /// <summary>Maps the Settings window's CPU-mode combo tag ("Total"/"SqlOnly") to the store value.</summary>
@@ -613,6 +619,8 @@ public sealed class AlertSettingsRow
     public bool SelfStoreGrowthEnabled { get; set; } = true;
     public int SelfStoreGrowthFloorGb { get; set; } = 5;
     public int SelfStoreGrowthObjectFloorGb { get; set; } = 2;
+    /// <summary>#8890 (V328): the Severe Error alert switch. Off by default.</summary>
+    public bool SevereErrorEnabled { get; set; }
     public int CollectionStaleMinutes { get; set; } = 30;
     public int CollectionFailureThreshold { get; set; } = 10;
     public int DiskCriticalFreePercent { get; set; } = 3;
@@ -946,6 +954,7 @@ public sealed class AlertSettingsRow
             && MemoryDumpsEnabled == other.MemoryDumpsEnabled
             && SelfStoreGrowthEnabled == other.SelfStoreGrowthEnabled
             && SelfStoreGrowthFloorGb == other.SelfStoreGrowthFloorGb
-            && SelfStoreGrowthObjectFloorGb == other.SelfStoreGrowthObjectFloorGb;
+            && SelfStoreGrowthObjectFloorGb == other.SelfStoreGrowthObjectFloorGb
+            && SevereErrorEnabled == other.SevereErrorEnabled;
     }
 }

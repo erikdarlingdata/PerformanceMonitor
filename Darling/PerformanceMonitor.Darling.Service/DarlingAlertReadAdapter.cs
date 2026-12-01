@@ -2625,6 +2625,81 @@ AND   qs.collection_time > $2";
         return InstanceEventInfoMapper.ToInstanceEventInfo(state);
     }
 
+    /// <summary>
+    /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector FIRST stored for one server at or after
+    /// <c>$2</c>, each stored event once. A collector run can store again an event the store already holds, up to
+    /// <see cref="CollectorContext.EventFallbackWindow"/> after it, so the read looks that far back (<c>$4</c>) for the first copy and drops an event whose first
+    /// copy is older than <c>$2</c>, the same rule as Lite's <c>StoredEventCopies.SystemHealthEvents</c>. A copy is the same event time and the same XML. The
+    /// event time is also held to at most the collector's skew allowance before <c>$2</c> (<c>$3</c>, <see cref="EventWindowFloor.SkewAllowance"/>), which lets
+    /// the read use the hypertable's time index. The shred and the filter are the shared <see cref="SevereErrorAlertRule.FromStoredEvents"/>.
+    /// </summary>
+    public const string SevereErrorEventsSql = @"
+SELECT
+    first_copy.event_xml,
+    first_copy.collection_time
+FROM
+(
+    SELECT DISTINCT ON (event_time, md5(event_xml))
+        event_xml,
+        collection_time
+    FROM v_system_health_events
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   event_time >= $3
+    AND   event_type = 'error_reported'
+    AND   event_xml IS NOT NULL
+    ORDER BY event_time, md5(event_xml), collection_time
+) AS first_copy
+WHERE first_copy.collection_time >= $2
+ORDER BY first_copy.collection_time";
+
+    /// <summary>The severe errors the store holds for the Severe Error alert (#8890), each event once, with its database named as it was at the error's
+    /// time. Lite's twin is <c>LocalDataService.GetSevereErrorAlertEventsAsync</c>.</summary>
+    public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetSevereErrorsCoreAsync(serverKey, collectedSinceUtc, ct),
+            serverKey,
+            "severe errors",
+            cancellationToken);
+    }
+
+    private async Task<List<SevereErrorEventInfo>> GetSevereErrorsCoreAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        var stored = new List<(string EventXml, DateTime CollectedAtUtc)>();
+        await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
+        await using (var command = new NpgsqlCommand(SevereErrorEventsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - EventWindowFloor.SkewAllowance, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - CollectorContext.EventFallbackWindow, DateTimeKind.Unspecified) });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                stored.Add((reader.GetString(0), reader.GetDateTime(1)));
+            }
+        }
+
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored);
+        if (errors.Count == 0)
+        {
+            return errors;
+        }
+
+        /* #5373: each error is named by what its database id carried at the error's own time. */
+        var ids = stored
+            .Select(s => SystemHealthParser.ParseSevereError(s.EventXml))
+            .Where(r => r is not null && SevereErrorAlertRule.Qualifies(r))
+            .Select(r => (r!.DatabaseId, r.EventTime))
+            .ToList();
+        var names = await DatabaseNameHistoryReader.ReadAsync(_postgres, serverId, ids, AlertPassCommandTimeoutSeconds, cancellationToken);
+        return SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
+    }
+
     public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {

@@ -961,6 +961,7 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsChecked = App.AlertTempDbGrowthFitEnabled;
         AlertInstanceRestartedCheckBox.IsChecked = App.AlertInstanceRestartedEnabled;
         AlertMemoryDumpsCheckBox.IsChecked = App.AlertMemoryDumpsEnabled;
+        AlertSevereErrorCheckBox.IsChecked = App.AlertSevereErrorEnabled;
         AlertLowDiskCheckBox.IsChecked = App.AlertLowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = App.AlertLowDiskThresholdPercent.ToString();
         AlertLowDiskThresholdGbBox.Text = App.AlertLowDiskThresholdGb.ToString();
@@ -1133,6 +1134,7 @@ public partial class SettingsWindow : Window
         App.AlertTempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true;
         App.AlertInstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true;
         App.AlertMemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true;
+        App.AlertSevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true;
         App.AlertLowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true;
         if (int.TryParse(AlertLowDiskThresholdPercentBox.Text, out var lowDiskPct) && lowDiskPct >= 0 && lowDiskPct <= 100)
             App.AlertLowDiskThresholdPercent = lowDiskPct;
@@ -1269,6 +1271,7 @@ public partial class SettingsWindow : Window
         root["alert_tempdb_growth_fit_enabled"] = App.AlertTempDbGrowthFitEnabled;
         root["alert_instance_restarted_enabled"] = App.AlertInstanceRestartedEnabled;
         root["alert_memory_dumps_enabled"] = App.AlertMemoryDumpsEnabled;
+        root["alert_severe_error_enabled"] = App.AlertSevereErrorEnabled;
         root["alert_low_disk_enabled"] = App.AlertLowDiskEnabled;
         root["alert_low_disk_threshold_percent"] = App.AlertLowDiskThresholdPercent;
         root["alert_low_disk_threshold_gb"] = App.AlertLowDiskThresholdGb;
@@ -1414,6 +1417,8 @@ public partial class SettingsWindow : Window
             parts.Add("instance restarted");
         if (AlertMemoryDumpsCheckBox.IsChecked == true)
             parts.Add("memory dumps");
+        if (AlertSevereErrorCheckBox.IsChecked == true)
+            parts.Add("severe errors");
         if (AlertLowDiskCheckBox.IsChecked == true)
             parts.Add($"disk free < {AlertLowDiskThresholdPercentBox.Text}% or {AlertLowDiskThresholdGbBox.Text}GB");
         if (AlertPvsCheckBox.IsChecked == true)
@@ -1467,6 +1472,7 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsEnabled = enabled;
         AlertInstanceRestartedCheckBox.IsEnabled = enabled;
         AlertMemoryDumpsCheckBox.IsEnabled = enabled;
+        AlertSevereErrorCheckBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertLowDiskThresholdGbBox.IsEnabled = enabled;

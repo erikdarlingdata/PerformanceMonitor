@@ -701,6 +701,8 @@ public sealed partial class DarlingMcpAlertTools
         /* #8884: the Instance Restarted and Memory Dumps alerts. On by default. */
         instance_restarted = new { enabled = s.InstanceRestartedEnabled },
         memory_dumps = new { enabled = s.MemoryDumpsEnabled },
+        /* #8890: the Severe Error alert. Off by default. */
+        severe_error = new { enabled = s.SevereErrorEnabled },
         /* #2417: the AG family, read out of the store since V35/V37 and emitted to nobody until now -- so
            an agent asked why nothing alerted when a replica fell behind could not see the lag threshold,
            could not see whether AG notification was on at all, and had no way to tell "configured not to
@@ -3819,6 +3821,17 @@ public sealed partial class DarlingMcpAlertTools
                         {
                             case "enabled": AddBool("memory_dumps_enabled", n, "memory_dumps.enabled"); break;
                             default: error = $"Unknown field 'memory_dumps.{k}'."; break;
+                        }
+                    });
+                    break;
+
+                case "severe_error":
+                    Group(prop.Value, "severe_error", (k, n) =>
+                    {
+                        switch (k)
+                        {
+                            case "enabled": AddBool("severe_error_enabled", n, "severe_error.enabled"); break;
+                            default: error = $"Unknown field 'severe_error.{k}'."; break;
                         }
                     });
                     break;

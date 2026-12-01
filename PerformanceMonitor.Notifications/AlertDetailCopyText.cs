@@ -209,6 +209,8 @@ public static class AlertChainLink
             "tempdb Space" or "tempdb Log Space" or "tempdb Growth Fit" or "Version Store (PVS)" => AlertServerTab.TempDb,
             "Volume Free Space" => AlertServerTab.FileIo,
             "Database File Growth" => AlertServerTab.SystemEvents,
+            /* #8890: the System Events tab lists the severe errors the alert reads. */
+            "Severe Error" => AlertServerTab.SystemEvents,
             "Database State" or "Backup Overdue" or "Log Backup Overdue" or "CHECKDB Overdue" or "Identity Capacity" or "Agent Alert Gaps" => AlertServerTab.Configuration,
             "Failed Agent Job" or "Long-Running Job" or "Agent Not Running" => AlertServerTab.RunningJobs,
             "Collection Stopped" or "Collection Gap At Start" or "Collection Gaps In History" => AlertServerTab.CollectionHealth,

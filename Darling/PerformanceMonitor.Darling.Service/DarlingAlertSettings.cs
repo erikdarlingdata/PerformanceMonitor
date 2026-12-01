@@ -157,6 +157,9 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public bool InstanceRestartedEnabled => _config.Alerts.InstanceRestartedEnabled;
     public bool MemoryDumpsEnabled => _config.Alerts.MemoryDumpsEnabled;
 
+    /* #8890: off by default, switched on in the store (V328 column) or in darling.json, which seeds a fresh store. */
+    public bool SevereErrorEnabled => _config.Alerts.SevereErrorEnabled;
+
     public int CpuThresholdPercent => _config.Alerts.CpuThresholdPercent;
 
     /// <summary>#3528: floored at the same named constant as its PostgreSQL twin below, for the identical
