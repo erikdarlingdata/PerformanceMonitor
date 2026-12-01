@@ -670,11 +670,8 @@ public sealed class LivenessAdoptSliceLiveTests
         return (string)status!;
     }
 
-    private static DateTime WholeSecondNow()
-    {
-        var now = DateTime.UtcNow;
-        return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
-    }
+    /* The live clock (#5608): this file reads a plan, so its seeded stamps come from the one clock a live test seeds against. */
+    private static DateTime WholeSecondNow() => LiveClock.Now();
 
     private static string Hex(byte[] digest) => Convert.ToHexString(digest);
 
