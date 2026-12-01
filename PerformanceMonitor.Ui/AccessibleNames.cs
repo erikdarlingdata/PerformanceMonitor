@@ -152,7 +152,9 @@ public static class AccessibleNames
             cell.SetValue(CellWatchProperty, watch);
         }
 
-        watch.Active = true;
+        /* #10148: watchers attach only to a loaded element. An element sized and dropped before it loads never gets an Unloaded to take
+           them off, and AddValueChanged would keep it alive. The name is still set now, and Loaded attaches the watchers. */
+        watch.Active = cell.IsLoaded;
 
         if (!watch.Hooked)
         {
@@ -161,7 +163,7 @@ public static class AccessibleNames
             cell.Loaded += OnCellLoaded;
         }
 
-        if (!watch.ContentWatched)
+        if (watch.Active && !watch.ContentWatched)
         {
             watch.ContentWatched = true;
             s_watcherCount++;
@@ -200,7 +202,7 @@ public static class AccessibleNames
 
         var leaves = new List<TextBlock>();
         var blank = content is string s ? string.IsNullOrWhiteSpace(s) : content is DependencyObject d && IsBlank(d, leaves);
-        Retarget(watch, leaves);
+        Retarget(watch, watch.Active ? leaves : new List<TextBlock>());
 
         if (blank)
         {
@@ -239,7 +241,8 @@ public static class AccessibleNames
             row.SetValue(RowWatchProperty, watch);
         }
 
-        watch.Active = true;
+        /* #10148: as for a cell, the watchers wait for Loaded. */
+        watch.Active = row.IsLoaded;
         HookColumnOrder(row);
 
         if (!watch.Hooked)
@@ -390,7 +393,7 @@ public static class AccessibleNames
             }
         }
 
-        Retarget(watch, leaves);
+        Retarget(watch, watch.Active ? leaves : new List<TextBlock>());
 
         if (parts.Count > 0)
         {
@@ -626,6 +629,14 @@ public static class AccessibleNames
 
         if (source is null || element is not FrameworkElement fe)
         {
+            return;
+        }
+
+        if (!fe.IsLoaded)
+        {
+            /* #10148: an element dropped before it loads gets no Unloaded to take the watcher off, so it waits for Loaded. */
+            fe.Loaded -= OnHeaderLoaded;
+            fe.Loaded += OnHeaderLoaded;
             return;
         }
 

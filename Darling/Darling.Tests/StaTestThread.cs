@@ -348,6 +348,13 @@ internal sealed class StaHost
     /// </summary>
     internal ManualResetEventSlim? StartUpHold { get; init; }
 
+    /// <summary>
+    /// #10145: how the guard reads the watcher count, on the host thread, before a body and after its drain. The suites' shared host reads the real
+    /// <see cref="AccessibleNames.WatcherCount"/>. A host's own test gives a reader it moves by hand, to prove the guard fails a body that leaves the
+    /// count up without a product path that leaks one (#10148 closed the last).
+    /// </summary>
+    internal Func<int> WatcherCount { get; init; } = () => AccessibleNames.WatcherCount;
+
     /* A SemaphoreSlim, not a Monitor: a test may be async, so the releasing thread is not promised to be the taking one. */
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _startLock = new();
@@ -534,7 +541,7 @@ internal sealed class StaHost
     private async Task Job(Func<Task> body, Action<ExceptionDispatchInfo> fail)
     {
         t_running = this;
-        var watchersBefore = AccessibleNames.WatcherCount;
+        var watchersBefore = WatcherCount();
         var bodyFailed = false;
         try
         {
@@ -557,7 +564,7 @@ internal sealed class StaHost
             /* #10145: a body that failed on its own may have stopped before its cleanup, so its leftovers are not judged. */
             if (!bodyFailed)
             {
-                StaWatcherGuard.Judge(watchersBefore, AccessibleNames.WatcherCount, CurrentTestClass());
+                StaWatcherGuard.Judge(watchersBefore, WatcherCount(), CurrentTestClass());
             }
         }
         catch (Exception ex)
@@ -888,10 +895,6 @@ internal static class StaWatcherGuard
     /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
     internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
-        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "product leak, not the test (#10148): its six first-open facts (a saved measurement, then the live read swapping the grids' rows) leave 94 "
-            + "watchers on elements that are no longer in the tab's tree, so no Unloaded reaches them (the window closed and the tab unloaded, "
-            + "and none of the cells, rows or headers still in the tab's tree carried a watcher). AccessibleNames.ActivateCell (PerformanceMonitor.Ui/AccessibleNames.cs:144) "
-            + "attaches on SizeChanged and detaches only on Unloaded",
     };
 
     internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
