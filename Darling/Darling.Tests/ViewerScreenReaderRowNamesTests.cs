@@ -214,25 +214,37 @@ public sealed class ViewerScreenReaderRowNamesTests
             StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
             var before = AccessibleNames.WatcherCount;
 
-            /* Grids laid out in no window are never loaded, so never unloaded: the watchers they attach stay on the thread, as an
-               earlier test's grid leaves them. Eight of them hold more watchers than the bound on one grid's own. */
-            var held = new List<Border>();
+            /* Grids in windows that stay open are loaded, so their watchers stay on the thread, as an earlier test's open grid leaves them
+               (#10148: a grid laid out in no window never loads, so it attaches none). Eight of them hold more watchers than the bound on
+               one grid's own. The windows close once the figures are read. */
+            var windows = new List<Window>();
+            int leftBehind;
+            (int Mismatches, int CheckedRows, int AtTop, int Peak, int Realized) result;
 
-            for (var i = 0; i < 8; i++)
+            try
             {
-                var rows = Enumerable.Range(0, 3000).Select(n => new JobRow { Time = "T" + n, Server = "S" + n, Retries = "1" }).ToList();
-                var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
-                var host = new Border { Width = 500, Height = 300, Child = grid };
-                host.Measure(new Size(500, 300));
-                host.Arrange(new Rect(0, 0, 500, 300));
-                host.UpdateLayout();
-                held.Add(host);
+                for (var i = 0; i < 8; i++)
+                {
+                    var rows = Enumerable.Range(0, 3000).Select(n => new JobRow { Time = "T" + n, Server = "S" + n, Retries = "1" }).ToList();
+                    var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
+                    var open = new Window { Content = grid, Width = 500, Height = 300 };
+                    windows.Add(open);
+                    Settle(open);
+                }
+
+                StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+                leftBehind = AccessibleNames.WatcherCount - before;
+                result = ScrollARecycledGrid();
+            }
+            finally
+            {
+                foreach (var open in windows)
+                {
+                    open.Close();
+                }
             }
 
             StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
-            var leftBehind = AccessibleNames.WatcherCount - before;
-            var result = ScrollARecycledGrid();
-            GC.KeepAlive(held);
             return (leftBehind, result);
         });
 

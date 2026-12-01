@@ -175,10 +175,27 @@ public class ServerTabEmptyStateAndNamesTests
             var panel = new StackPanel();
             panel.Children.Add(text);
             var tab = new TabItem { Header = panel };
-            AccessibleNames.Name(tab, tab.Header);
-            var firstName = AutomationProperties.GetName(tab);
-            text.Text = "SQL2022 (renamed)";
-            var secondName = AutomationProperties.GetName(tab);
+
+            /* #10148: the text watcher attaches when the header loads, so the tab sits in a window. A header laid out and never loaded
+               is named but not watched, which keeps a dropped header from being held by its watcher. */
+            var tabs = new TabControl();
+            tabs.Items.Add(tab);
+            var window = new Window { Content = tabs, Width = 400, Height = 300 };
+            string firstName;
+            string secondName;
+
+            try
+            {
+                StaTestThread.Settle(window);
+                AccessibleNames.Name(tab, tab.Header);
+                firstName = AutomationProperties.GetName(tab);
+                text.Text = "SQL2022 (renamed)";
+                secondName = AutomationProperties.GetName(tab);
+            }
+            finally
+            {
+                window.Close();
+            }
 
             var other = new TextBlock { Text = "A" };
             var otherPanel = new StackPanel();
