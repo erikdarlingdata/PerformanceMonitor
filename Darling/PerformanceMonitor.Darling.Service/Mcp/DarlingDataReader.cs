@@ -1777,19 +1777,24 @@ internal static partial class DarlingDataReader
     /// <c>$CEIL$</c> becomes <c>AND f.bucket &lt; $8</c> or nothing. <c>$IOSUMS$</c> (#5329) is the three reads/writes
     /// sums on <c>query_stats_io_hourly</c> and typed NULLs on the stitched relation. <c>min_dop</c> and host-object grouping need columns only raw carries, so
     /// a read that sets either never reaches this const (it is forced to raw) and it takes no $6, $7 or $8.
+    /// <para>#10111: every sum in the ranking pass is added as double precision, as <c>ViewerDataService.BuildTopQueriesHourlySql</c>'s are
+    /// (the rollup's sum columns are numeric, and a wide window groups hundreds of thousands of keys, so the numeric states made the
+    /// aggregate's rows wide enough to spill). A double holds every whole number to 2^53 exactly, so a total at or under it equals the numeric
+    /// sum's, and the casts back to bigint keep the page's column types. The reader passes <c>floatSums: true</c> to
+    /// <see cref="TopRankings.Apply"/> and <see cref="TopRankings.HourlyIoFloatSums"/> for the same reason.</para>
     /// </summary>
     public static readonly string TopQueriesHourlySql = $"""
         WITH ranked AS MATERIALIZED (
             SELECT
                 database_name,
                 query_hash,
-                CAST(SUM(execution_count_sum) AS bigint) AS total_executions,
-                CAST(SUM(worker_time_sum) AS bigint) AS total_cpu_us,
-                CAST(SUM(elapsed_time_sum) AS bigint) AS total_elapsed_us,
+                CAST(SUM(CAST(execution_count_sum AS double precision)) AS bigint) AS total_executions,
+                CAST(SUM(CAST(worker_time_sum AS double precision)) AS bigint) AS total_cpu_us,
+                CAST(SUM(CAST(elapsed_time_sum AS double precision)) AS bigint) AS total_elapsed_us,
                 MAX(sql_handle) AS sql_handle,
                 $IOSUMS$,
                 $RANK$ AS rank_metric,
-                SUM(worker_time_sum) AS rank_cpu
+                SUM(CAST(worker_time_sum AS double precision)) AS rank_cpu
             FROM $FROM$
             WHERE server_id = $1
             AND   bucket >= $2
@@ -1798,7 +1803,7 @@ internal static partial class DarlingDataReader
            {DatabaseFilter.ExcludeClause("database_name", 7)}
             /*TAG:hash:query_hash*/
             GROUP BY database_name, query_hash
-            HAVING (SUM(execution_count_sum) > 0 OR SUM(elapsed_time_sum) > 0)
+            HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
             ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, database_name, query_hash
             /* #5313: $6 is the candidate limit (top plus five on the first round, larger when the WAITFOR trim left
                the page short) - see TopQueriesSql. The final LIMIT stays $4. */
@@ -2277,9 +2282,9 @@ internal static partial class DarlingDataReader
         var fromClause = coverage.StitchedRelationSql(
             io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
             "f", startUtc, RollupCoverage.StitchTier.Hourly);
-        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io)
+        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io, floatSums: true)
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
-            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
+            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
             .Replace(CeilingPlaceholder, ceiling is null ? "" : CeilingClause(8), StringComparison.Ordinal);
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
@@ -2298,8 +2303,8 @@ internal static partial class DarlingDataReader
             /* #10111: the planner over-counts the rows through the Gather on a wide window and keeps a serial plan, so the read runs in a
                short transaction at a lower parallel_tuple_cost (never lower than the store's own, and work_mem is left alone). One per
                round, on the connection the read uses, ended after the reader closes. */
-            await using var workMemScope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            await using var command = workMemScope.CreateCommand(sql);
+            await using var parallelScope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            await using var command = parallelScope.CreateCommand(sql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
