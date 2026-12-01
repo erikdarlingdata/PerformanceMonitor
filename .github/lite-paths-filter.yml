@@ -70,6 +70,7 @@ darling_reads_shard:
 lite_linked_shard:
   - 'Darling/Darling.Tests/ApplicationThemeGuard.cs'
   - 'Darling/Darling.Tests/ApplicationThemeGuardFirstBodyTests.cs'
+  - 'Darling/Darling.Tests/CappedCostPlans.cs'
   - 'Darling/Darling.Tests/CSharpSourceWalker.cs'
   - 'Darling/Darling.Tests/ChartLayoutProbe.cs'
   - 'Darling/Darling.Tests/ClippedTextProbe.cs'
@@ -83,6 +84,7 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/McpGateParityMatrix.cs'
   - 'Darling/Darling.Tests/InvestigationToolContract.cs'
   - 'Darling/Darling.Tests/OverviewLaneMarks.cs'
+  - 'Darling/Darling.Tests/PlanAnalysisParity10143Tests.cs'
   - 'Darling/Darling.Tests/StatementScrubCanary.cs'
   - 'Darling/Darling.Tests/StaTestThread.cs'
   - 'Darling/Darling.Tests/StaThreadProbe.cs'

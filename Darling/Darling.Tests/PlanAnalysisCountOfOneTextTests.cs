@@ -64,7 +64,7 @@ public sealed class PlanAnalysisCountOfOneTextTests
     {
         var warning = ParseExchangeSpill(1);
 
-        Assert.StartsWith("Exchange spill: 1 write to TempDB.", warning.Message, StringComparison.Ordinal);
+        Assert.StartsWith("1 write to TempDB.", warning.Message, StringComparison.Ordinal);
         Assert.Equal(1, warning.SpillDetails!.WritesToTempDb);
     }
 
@@ -73,7 +73,7 @@ public sealed class PlanAnalysisCountOfOneTextTests
     {
         var warning = ParseExchangeSpill(5_786_565);
 
-        Assert.StartsWith("Exchange spill: 5,786,565 writes to TempDB.", warning.Message, StringComparison.Ordinal);
+        Assert.StartsWith("5,786,565 writes to TempDB.", warning.Message, StringComparison.Ordinal);
         Assert.Equal(5_786_565, warning.SpillDetails!.WritesToTempDb);
     }
 

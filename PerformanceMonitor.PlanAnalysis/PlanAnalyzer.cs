@@ -1129,7 +1129,7 @@ public static partial class PlanAnalyzer
         // Check RID Lookup first — it's more specific (PhysicalOp) and also has Lookup=true
         if (!cfg.IsRuleDisabled(10) && node.PhysicalOp.StartsWith("RID Lookup", StringComparison.OrdinalIgnoreCase))
         {
-            var message = "RID Lookup: this table is a heap (no clustered index). SQL Server found rows via a nonclustered index but had to follow row identifiers back to unordered heap pages. Heap lookups are more expensive than key lookups because pages are not sorted and may have forwarding pointers. Add a clustered index to the table.";
+            var message = "This table is a heap (no clustered index). SQL Server found rows via a nonclustered index but had to follow row identifiers back to unordered heap pages. Heap lookups are more expensive than key lookups because pages are not sorted and may have forwarding pointers. Add a clustered index to the table.";
             if (!string.IsNullOrEmpty(node.Predicate))
                 message += $" Predicate: {Truncate(node.Predicate, 200)}";
 
@@ -1143,7 +1143,7 @@ public static partial class PlanAnalyzer
         }
         else if (!cfg.IsRuleDisabled(10) && node.Lookup)
         {
-            var lookupMsg = "Key Lookup: SQL Server found rows via a nonclustered index but had to go back to the clustered index for additional columns.";
+            var lookupMsg = "SQL Server found rows via a nonclustered index but had to go back to the clustered index for additional columns.";
 
             // Show what columns the lookup is fetching
             if (!string.IsNullOrEmpty(node.OutputColumns))
@@ -1556,8 +1556,8 @@ public static partial class PlanAnalyzer
                 RuleNumber = 17,
                 WarningType = "Many-to-Many Merge Join",
                 Message = node.HasActualStats
-                    ? $"Many-to-many Merge Join: SQL Server created a worktable in TempDB ({CountText.Plural(node.ActualLogicalReads, "logical read")}) because both sides have duplicate values in the join columns."
-                    : "Many-to-many Merge Join: SQL Server will create a worktable in TempDB because both sides have duplicate values in the join columns.",
+                    ? $"SQL Server created a worktable in TempDB ({CountText.Plural(node.ActualLogicalReads, "logical read")}) because both sides have duplicate values in the join columns."
+                    : "SQL Server will create a worktable in TempDB because both sides have duplicate values in the join columns.",
                 Severity = PlanWarningSeverity.Warning
             });
         }
@@ -1579,7 +1579,7 @@ public static partial class PlanAnalyzer
             {
                 RuleNumber = 23,
                 WarningType = "Table-Valued Function",
-                Message = $"Table-valued function: {funcName}. Multi-statement TVFs have no statistics: SQL Server guesses 1 row (before SQL Server 2014) or 100 rows (SQL Server 2014 and later) regardless of actual size, unless interleaved execution (SQL Server 2017 and later) runs the function first and uses its real row count. Rewrite as an inline table-valued function if possible, or dump the function results into a #temp table and join to that instead.",
+                Message = $"{funcName}. Multi-statement TVFs have no statistics: SQL Server guesses 1 row (before SQL Server 2014) or 100 rows (SQL Server 2014 and later) regardless of actual size, unless interleaved execution (SQL Server 2017 and later) runs the function first and uses its real row count. Rewrite as an inline table-valued function if possible, or dump the function results into a #temp table and join to that instead.",
                 Severity = PlanWarningSeverity.Warning
             });
         }
@@ -1786,15 +1786,32 @@ public static partial class PlanAnalyzer
             return;
 
         var culture = CultureInfo.InvariantCulture;
+        var innerText = MetricFormatter.FormatEstimatedExecutions(innerExecutions, culture);
+        var joinText = MetricFormatter.FormatEstimatedExecutions(joinExecutions, culture);
         node.Warnings.Add(new PlanWarning
         {
             RuleNumber = 41,
             WarningType = NestedLoopsInnerExecutionsWarningType,
             Message = string.Create(culture,
-                $"Inner node {inner.NodeId} ({inner.PhysicalOp}) is estimated at {MetricFormatter.FormatEstimatedExecutions(innerExecutions, culture)} executions, but outer node {outer.NodeId} ({outer.PhysicalOp}) is estimated to hand it {MetricFormatter.FormatEstimatedRows(expectedInnerExecutions, culture)} rows ({MetricFormatter.FormatEstimatedRows(outer.EstimateRows, culture)} rows × {MetricFormatter.FormatEstimatedExecutions(joinExecutions, culture)} join executions): ratio {ratio:N2}. ")
+                $"Inner node {inner.NodeId} ({inner.PhysicalOp}) is estimated at {innerText} {ExecutionsWord(innerText)}, but outer node {outer.NodeId} ({outer.PhysicalOp}) is estimated to hand it {MetricFormatter.FormatEstimatedRows(expectedInnerExecutions, culture)} rows ({MetricFormatter.FormatEstimatedRows(outer.EstimateRows, culture)} rows × {joinText} join {ExecutionsWord(joinText)}): ratio {FormatRule41Ratio(ratio, culture)}. ")
                 + Rule41Explanation,
             Severity = PlanWarningSeverity.Info
         });
+    }
+
+    // "1 executions" reads wrong: the singular goes with a count that prints as "1".
+    private static string ExecutionsWord(string formattedCount) =>
+        formattedCount == "1" ? "execution" : "executions";
+
+    // N2 turns a ratio of 0.001 into "0.00", which reads as zero. Below 0.01 print two
+    // significant digits instead, so 0.001 reads "0.001" and 0.00012 reads "0.00012".
+    private static string FormatRule41Ratio(double ratio, CultureInfo culture)
+    {
+        if (ratio <= 0 || ratio >= 0.01)
+            return ratio.ToString("N2", culture);
+
+        var decimals = Math.Min(15, (int)Math.Ceiling(-Math.Log10(ratio)) + 1);
+        return ratio.ToString("0." + new string('#', decimals), culture);
     }
 
     private static bool IsRule41SkippedOperator(PlanNode node) =>

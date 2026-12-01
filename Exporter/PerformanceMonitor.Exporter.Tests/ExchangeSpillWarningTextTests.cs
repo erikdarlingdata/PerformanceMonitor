@@ -6,7 +6,7 @@ namespace PerformanceMonitor.Exporter.Tests;
 
 /// <summary>
 /// #8517: the exchange spill warning the Exporter stores counts its writes as a person says it. One write reads
-/// "Exchange spill: 1 write to TempDB." and a larger count keeps its plural. No checked-in plan spills a single
+/// "1 write to TempDB." and a larger count keeps its plural. No checked-in plan spills a single
 /// write, so the plan is built here with the count under test.
 /// </summary>
 public class ExchangeSpillWarningTextTests
@@ -34,8 +34,8 @@ public class ExchangeSpillWarningTextTests
         """;
 
     [Theory]
-    [InlineData(1, "Exchange spill: 1 write to TempDB.")]
-    [InlineData(5786565, "Exchange spill: 5,786,565 writes to TempDB.")]
+    [InlineData(1, "1 write to TempDB.")]
+    [InlineData(5786565, "5,786,565 writes to TempDB.")]
     public void Exchange_spill_warning_row_counts_its_writes_as_a_person_says(long writes, string expectedStart)
     {
         var result = PlanFeatureExtractor.Extract("digest-exchange-spill", PlanXml(writes));
