@@ -7,7 +7,6 @@
  */
 
 using System.Collections.Generic;
-using System.Linq;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
@@ -62,8 +61,8 @@ public sealed class NestedLoopsInnerCheckTests
         // warning in the fixture, and it is node 3's.
         var plan = CappedCostPlans.Analyzed(CappedCostPlans.FixtureText());
 
-        Assert.Empty(CappedCostPlans.Node(plan, 0).Warnings.Where(w => w.WarningType == WarningType));
-        Assert.Single(CappedCostPlans.Node(plan, 3).Warnings.Where(w => w.WarningType == WarningType));
+        Assert.DoesNotContain(CappedCostPlans.Node(plan, 0).Warnings, w => w.WarningType == WarningType);
+        Assert.Single(CappedCostPlans.Node(plan, 3).Warnings, w => w.WarningType == WarningType);
         Assert.Single(Rule41(plan));
     }
 
