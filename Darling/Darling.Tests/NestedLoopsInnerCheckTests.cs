@@ -163,4 +163,13 @@ public sealed class NestedLoopsInnerCheckTests
 
         Assert.Single(Rule41(plan));
     }
+
+    [Fact]
+    public void DisablingBothRule40AndRule41_FlagsNothing()
+    {
+        var config = new AnalyzerConfig { Rules = new RulesConfig { Disabled = { 40, 41 } } };
+        var plan = CappedCostPlans.Analyzed(CappedCostPlans.FixtureText(), config);
+
+        Assert.Empty(Rule41(plan));
+    }
 }
