@@ -136,6 +136,9 @@
   "alert_instance_restarted_enabled": true,
   "alert_memory_dumps_enabled": true,
 
+  // ---- Severe Error (#8890): off by default. Pages on a new error_reported of severity 20+ or error 823/824 ----
+  "alert_severe_error_enabled": false,
+
   // ---- Disk: WARNING tier, then the CRITICAL floors (#2107) ----------------------------
   // Both tiers are OR'd within themselves: whichever of percent/GB trips first wins, which
   // is what keeps the thresholds sane across a 200 GB volume and a 20 TB one.

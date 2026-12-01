@@ -82,6 +82,7 @@ public sealed class McpAlertSettingsWriteTools
             v => App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(v).ToList()),
         B("instance_restarted.enabled", () => App.AlertInstanceRestartedEnabled, v => App.AlertInstanceRestartedEnabled = v),
         B("memory_dumps.enabled", () => App.AlertMemoryDumpsEnabled, v => App.AlertMemoryDumpsEnabled = v),
+        B("severe_error.enabled", () => App.AlertSevereErrorEnabled, v => App.AlertSevereErrorEnabled = v),
         B("tempdb_space.enabled", () => App.AlertTempDbSpaceEnabled, v => App.AlertTempDbSpaceEnabled = v),
         I("tempdb_space.threshold_percent", 1, 100, () => App.AlertTempDbSpaceThresholdPercent, v => App.AlertTempDbSpaceThresholdPercent = v),
         B("tempdb_log_space.enabled", () => App.AlertTempDbLogSpaceEnabled, v => App.AlertTempDbLogSpaceEnabled = v),

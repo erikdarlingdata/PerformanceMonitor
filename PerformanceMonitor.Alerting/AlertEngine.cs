@@ -393,6 +393,17 @@ public sealed class AlertEngine
     /// <summary>#8884: per server, the newest restart and memory dump the Instance Restarted and Memory Dumps checks fired for, seeded once from
     /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
     private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
+
+    /// <summary>#8890: per server, the newest error time the Severe Error check fired for, seeded once from <see cref="IAlertStateStore"/> so a host restart
+    /// cannot repeat an error.</summary>
+    private readonly ConcurrentDictionary<string, SevereErrorFired> _severeErrorFired = new();
+
+    /// <summary>#8890: per server and error number, when the Severe Error alert last fired, so a burst of the same error is one message per cooldown.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), DateTime> _lastSevereErrorAlert = new();
+
+    /// <summary>#8890: per server and error number, the errors that arrived while the number was inside its cooldown. The next message for the number carries
+    /// them, and they go out on their own when the cooldown ends with no newer error. In memory only: a host restart drops them.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), List<SevereErrorEventInfo>> _heldSevereErrors = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastForcePlanAlert = new();
 
     /// <summary>#7086: how long after a plan's FIRST failure a second failure of the same plan counts as a repeat and pages.</summary>
@@ -741,6 +752,7 @@ public sealed class AlertEngine
         await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
         await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
+        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
     }
@@ -5149,6 +5161,201 @@ public sealed class AlertEngine
             NumericCurrentValue: dumps.RecentCount, NumericThresholdValue: MemoryDumpBurstCount,
             Muted: mute.Muted, Severity: severity,
             ShortMessage: $"New memory dump, {total} in total, newest {newest}, {recent} in the last {MemoryDumpBurstMinutes} minutes",
+            Hold: mute.Hold), ct);
+    }
+
+    /// <summary>The metric name of the Severe Error alert (#8890). A webhook automation key like every metric name.</summary>
+    public const string SevereErrorMetric = "Severe Error";
+
+    /// <summary>How far back, in minutes, each pass reads the errors the system_health collector STORED (#8890). The collector runs every 5 minutes by
+    /// default, so this covers several of its runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
+    /// the host, never announces an old error.</summary>
+    public const int SevereErrorLookbackMinutes = 30;
+
+    /// <summary>The most databases one message lists in its detail (#8890). The rest are named as a count; the count line still counts every error.</summary>
+    public const int SevereErrorDetailDatabases = 10;
+
+    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the errors the Severe Error alert judged (#8890), so a host
+    /// restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
+    public const string SevereErrorFiredMetric = "Severe Error fired newest";
+
+    /// <summary>Per-server memory of the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
+    private sealed class SevereErrorFired
+    {
+        public bool Seeded;
+        public int? Mark;
+    }
+
+    /// <summary>
+    /// The Severe Error alert (#8890), off by default. The system_health session records every error of severity 20 or higher, which includes 823 and 824
+    /// (severity 24), and the system_health collector stores them. This check pages on them through the normal channels, so a server with no Database Mail
+    /// still hears about a corruption or a fatal error:
+    /// <list type="bullet">
+    /// <item>each pass reads the errors stored in the last <see cref="SevereErrorLookbackMinutes"/> and keeps the ones the collector stored after the newest
+    /// collection it already judged. The mark is saved through <see cref="IAlertStateStore"/>, so a host restart does not repeat an error;</item>
+    /// <item>new errors are grouped by error number: one message per number, with the count, the first and last time, the databases and the newest message
+    /// text. A number inside its alert cooldown is not sent again: its errors are held, and the next message for the number carries them, or they go out on
+    /// their own when the cooldown ends. Held errors live in memory only, so a host restart drops them;</item>
+    /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning.</item>
+    /// </list>
+    /// An error is an event, not a standing condition, so there is no resolution. A muted error is still recorded as muted, like every other family. Azure SQL
+    /// Database is skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass reads the same window again.
+    /// </summary>
+    private async Task CheckSevereErrorsAsync(
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+    {
+        if (!_settings.SevereErrorEnabled || suppressed || snapshot.IsAzureSqlDb)
+        {
+            return;
+        }
+
+        List<SevereErrorEventInfo> errors;
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            errors = await _readAdapter.GetSevereErrorsAsync(key, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
+            _checkFailures.Succeeded((key, "severe errors"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            return;
+        }
+
+        var fresh = new List<SevereErrorEventInfo>();
+        int? newMark = null;
+        if (errors.Count > 0)
+        {
+            /* What was judged is read only when an error is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            var fired = _severeErrorFired.GetOrAdd(key, _ => new SevereErrorFired());
+            if (!fired.Seeded)
+            {
+                var seedClock = Stopwatch.StartNew();
+                try
+                {
+                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorFiredMetric);
+                    fired.Seeded = true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    LogCheckFailure(key, "severe errors seed", ex, "Failed to read what the severe error alert fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
+                    _readFailures?.RecordReadFailure(key, "severe errors seed", seedClock.ElapsedMilliseconds);
+                    return;
+                }
+            }
+
+            /* The mark is the collection time: each collector run stores its batch at one time, minutes apart, while two runs can each store errors of the
+               same second, so an error-time mark in whole seconds would pass over the second run's errors. */
+            var lastMark = fired.Mark;
+            fresh = errors.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
+            if (fresh.Count > 0)
+            {
+                newMark = fresh.Max(e => InstanceEventMark(e.CollectedAtUtc));
+                fired.Mark = newMark;
+            }
+        }
+
+        /* The numbers to judge: those of the new errors, and those held from an earlier cooldown, which go out once it ends even with no newer error. */
+        var numbers = fresh.Select(e => e.ErrorNumber)
+            .Concat(_heldSevereErrors.Keys.Where(k => k.ServerKey == key).Select(k => k.ErrorNumber))
+            .Distinct()
+            .ToList();
+        var groups = new List<(int Number, List<SevereErrorEventInfo> Errors)>();
+        foreach (var number in numbers)
+        {
+            var group = fresh.Where(e => e.ErrorNumber == number).ToList();
+            if (_heldSevereErrors.TryGetValue((key, number), out var held))
+            {
+                group.InsertRange(0, held);
+            }
+
+            groups.Add((number, group));
+        }
+
+        foreach (var (number, group) in groups.OrderBy(g => g.Errors.Min(e => e.EventTimeUtc)))
+        {
+            var cooldownKey = (key, number);
+            if (_lastSevereErrorAlert.TryGetValue(cooldownKey, out var lastAlert) && now - lastAlert < alertCooldown)
+            {
+                _heldSevereErrors[cooldownKey] = group;
+                continue;
+            }
+
+            await FireSevereErrorAsync(key, serverName, serverId, number, group, now, ct);
+            _lastSevereErrorAlert[cooldownKey] = now;
+            _heldSevereErrors.TryRemove(cooldownKey, out _);
+        }
+
+        if (newMark is { } mark)
+        {
+            await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, mark, ct);
+        }
+    }
+
+    private async Task FireSevereErrorAsync(
+        string key, string serverName, int? serverId, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
+    {
+        const string format = "yyyy-MM-dd HH:mm:ss";
+        var ordered = errors.OrderBy(e => e.EventTimeUtc).ToList();
+        var newest = ordered[^1];
+        var maxSeverity = ordered.Max(e => e.Severity);
+        var severity = SevereErrorAlertRule.IsCritical(errorNumber, maxSeverity) ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
+        var databases = ordered.Select(e => e.DatabaseName).Where(d => !string.IsNullOrEmpty(d)).Distinct(StringComparer.Ordinal).ToList();
+        string number = errorNumber.ToString(CultureInfo.InvariantCulture);
+        string count = ordered.Count.ToString(CultureInfo.InvariantCulture);
+        string first = ordered[0].EventTimeUtc.ToString(format, CultureInfo.InvariantCulture) + " UTC";
+        string last = newest.EventTimeUtc.ToString(format, CultureInfo.InvariantCulture) + " UTC";
+        string message = string.IsNullOrWhiteSpace(newest.Message) ? "(no message)" : newest.Message.Trim();
+        string databaseText = databases.Count == 0
+            ? "(none)"
+            : string.Join(", ", databases.Take(SevereErrorDetailDatabases))
+                + (databases.Count > SevereErrorDetailDatabases
+                    ? string.Format(CultureInfo.InvariantCulture, " (+{0} more)", databases.Count - SevereErrorDetailDatabases)
+                    : "");
+
+        var context = new AlertContext { SeverityOverride = severity };
+        context.Details.Add(new AlertDetailItem
+        {
+            Heading = $"Error {number}",
+            Fields = new()
+            {
+                ("Error Number", number),
+                ("Severity", maxSeverity.ToString(CultureInfo.InvariantCulture)),
+                ("State", newest.State?.ToString(CultureInfo.InvariantCulture) ?? ""),
+                ("Count", count),
+                ("First Seen", first),
+                ("Last Seen", last),
+                ("Databases", databaseText),
+                ("Message", message),
+            }
+        });
+        AlertSampleAge.Stamp(context, "severe error", newest.CollectedAtUtc, now);
+
+        /* A database-scoped mute rule matches when every error of the number is in that one database. */
+        var mute = JudgeMute(new AlertMuteContext
+        {
+            ServerName = serverName,
+            ServerId = serverId,
+            MetricName = SevereErrorMetric,
+            DatabaseName = databases.Count == 1 && ordered.All(e => !string.IsNullOrEmpty(e.DatabaseName)) ? databases[0] : null,
+        });
+        await FireAsync(new AlertOutcome(
+            key, serverName, SevereErrorMetric,
+            $"Error {number}, severity {maxSeverity}, {count}x, last {last}",
+            $"Severity {SevereErrorAlertRule.MinimumSeverity}+ or error 823/824",
+            context, AlertContextBuilders.ContextToDetailText(context),
+            NumericCurrentValue: ordered.Count, NumericThresholdValue: null,
+            Muted: mute.Muted, Severity: severity,
+            ShortMessage: $"Error {number} (severity {maxSeverity}) {count}x, last {last}: {AlertContextBuilders.TruncateStatement(message, 200)}",
             Hold: mute.Hold), ct);
     }
 
