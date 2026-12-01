@@ -89,7 +89,7 @@ internal static class StoreRelationSizesWriter
                     var isBusy = false;
                     try
                     {
-                        _ = await busy(stoppingToken).ConfigureAwait(false);
+                        isBusy = await busy(stoppingToken).ConfigureAwait(false);
                         busyCheckFailed = false;
                     }
 #pragma warning disable CA1031 // A busy check that cannot answer must not stop the measurement: the pass goes ahead.
