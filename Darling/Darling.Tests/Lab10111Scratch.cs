@@ -47,7 +47,7 @@ public sealed class Lab10111Scratch
         void Say(string s) { sb.AppendLine(s); }
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
@@ -117,7 +117,7 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
                 var n = await ScalarAsync(connection, $"SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('{mat}'::regclass, older_than => (now() - interval '2 days')::timestamp) c", ct);
                 Say("compressed " + view + ": " + n + " chunks");
             }
-            catch (Exception ex) { Say("compress " + view + " FAILED: " + ex.Message.Replace((char)10, (char)32)); }
+            catch (Exception ex) { Say("compress " + view + " FAILED: " + ex.Message.Replace((char)10, (char)32)); if (connection.State != System.Data.ConnectionState.Open) { connection = new NpgsqlConnection(scratch.ConnectionString); await connection.OpenAsync(ct); } }
         }
 
         await ExecAsync(connection, "ANALYZE", ct);
@@ -295,12 +295,14 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
         )";
     }
 
+    private static string Collate(bool c) => c ? " COLLATE \"C\"" : "";
+
     private const string Bucket = "date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, TIMESTAMP '2000-01-01 00:00:00')";
 
     private static string VariantA(string fromClause, bool collateC) => "WITH " + PartsFor("parts", fromClause, false) + ", " + PartsFor("hashes", fromClause, true) + $@",
         sums AS (SELECT {Bucket} AS bucket, COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms, COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
                  COALESCE(SUM(reads), 0) AS total_reads, COALESCE(SUM(writes), 0) AS total_writes, COALESCE(SUM(physical), 0) AS total_physical_reads FROM parts GROUP BY 1),
-        counts AS (SELECT {Bucket} AS bucket, COUNT(DISTINCT query_hash{(collateC ? " COLLATE "C"" : "")}) AS query_count FROM hashes GROUP BY 1)
+        counts AS (SELECT {Bucket} AS bucket, COUNT(DISTINCT query_hash{Collate(collateC)}) AS query_count FROM hashes GROUP BY 1)
         SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
         FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket ORDER BY s.bucket";
 
