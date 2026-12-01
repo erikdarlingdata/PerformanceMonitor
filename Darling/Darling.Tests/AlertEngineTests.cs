@@ -5876,6 +5876,111 @@ public sealed class AlertEngineTests
     }
 
     [Fact]
+    public async Task SevereError_EveryChannelFailed_KeepsTheErrorsHeld_AndTheRetrySendsTheSameOnes_OnceDelivered_NoMore()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* #10179: nothing reached an operator, so the retry delay (a minute), not the 15 minute cooldown, gates the next send. */
+        h.Now = h.Now.AddSeconds(30);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Now = h.Now.AddSeconds(31);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Equal(1d, fired[1].NumericCurrentValue);
+        Assert.Contains("Sales", fired[1].DetailText, StringComparison.Ordinal);
+
+        /* Delivery works again: the same error goes out once, and then it is spent for this process and for a restart. */
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        h.Now = h.Now.AddSeconds(121);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(3, fired.Count);
+        Assert.Equal(1d, fired[2].NumericCurrentValue);
+
+        h.Now = h.Now.AddMinutes(16);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(3, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_EveryChannelFailed_AHostRestartBeforeTheRetry_StillAnnouncesTheError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Deliverer.Report = _ => FailedByWebhook();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* A new engine on the same state store: the saved mark is not past the error that was never sent. */
+        h.Now = h.Now.AddMinutes(1);
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_OneNumberFailedAndAnotherDelivered_OnlyTheFailedOneIsSentAgain()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Deliverer.Report = o => o.CurrentValue.Contains("824", StringComparison.Ordinal) ? FailedByEmail() : DeliveredByWebhook();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 823));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        h.Now = h.Now.AddSeconds(61);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(3, fired.Count);
+        Assert.Contains("824", fired[2].CurrentValue, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SevereError_ErrorsHeldInTheCooldown_AreDropped_WhenTheAlertIsOffOrTheServerSuppressed(bool suppressed)
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* An 824 in another database inside the cooldown is held. */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The alert goes off (or the server is suppressed) for a while, then comes back after the cooldown: the held error is not announced late. */
+        h.Settings.SevereErrorEnabled = suppressed;
+        h.Now = h.Now.AddMinutes(20);
+        await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: suppressed));
+        h.Settings.SevereErrorEnabled = true;
+        h.Now = h.Now.AddMinutes(20);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
     public async Task SevereError_AFailedRead_FiresNothing_AndTheNextPassJudgesTheSameError()
     {
         var h = new Harness();
