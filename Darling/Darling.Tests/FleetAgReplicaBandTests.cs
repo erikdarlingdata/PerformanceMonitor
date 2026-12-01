@@ -116,7 +116,7 @@ public sealed class FleetAgReplicaBandTests
     }
 
     /// <summary>The reason names the group, the replica and its state (the words, not their layout).</summary>
-    private static void AssertNames(string reason, params string[] names)
+    internal static void AssertNames(string reason, params string[] names)
     {
         foreach (var name in names)
         {
@@ -124,8 +124,14 @@ public sealed class FleetAgReplicaBandTests
         }
     }
 
-    /* #1776 own-store: the live fact mints its own scratch database through ScratchPostgres and never touches another test's rows. */
+}
 
+/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres and never touches another
+   test's rows, so it is deliberately NOT [Collection("live-postgres")]. */
+
+/// <summary>#10161: the fleet read end to end over a scratch store, through <see cref="DarlingFleetReader.GetFleetOverviewAsync"/>.</summary>
+public sealed class FleetAgReplicaBandLiveTests
+{
     [Fact]
     public async Task TheFleetOverviewBandsAPrimaryWithADisconnectedReplicaWarningAndLeavesTheOthersAlone()
     {
@@ -153,7 +159,7 @@ public sealed class FleetAgReplicaBandTests
             var downCard = result.Cards.Single(c => c.ServerId == down);
             Assert.Equal(FleetHealthBand.Warning, downCard.Band);
             Assert.NotEqual(HealthSeverity.Critical, downCard.OverallMetricSeverity);
-            AssertNames(downCard.AgReplicaProblems!.Reason, "AG1", "DR", "DISCONNECTED");
+            FleetAgReplicaBandTests.AssertNames(downCard.AgReplicaProblems!.Reason, "AG1", "DR", "DISCONNECTED");
 
             Assert.Equal(FleetHealthBand.Healthy, result.Cards.Single(c => c.ServerId == healthy).Band);
             Assert.Null(result.Cards.Single(c => c.ServerId == healthy).AgReplicaProblems);
