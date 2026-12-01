@@ -255,6 +255,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return await Task.Run(() => _dataService.GetInstanceEventsAsync(serverId), cancellationToken);
     }
 
+    /// <summary>#8890: the severe errors the system_health collector stored since <paramref name="collectedSinceUtc"/>. Off the WPF dispatcher like its siblings (#1202).</summary>
+    public async Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetSevereErrorAlertEventsAsync(serverId, collectedSinceUtc), cancellationToken);
+    }
+
     /// <summary>
     /// #2157. Off the WPF dispatcher via Task.Run for the same reason as its siblings here (#1202).
     /// </summary>
