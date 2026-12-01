@@ -202,7 +202,7 @@ FROM generate_series(1, 40) AS s, generate_series(1, 3600) AS g", ct);
             var pid = Convert.ToInt32(await Scalar(connection, "SELECT pg_backend_pid()", ct), CultureInfo.InvariantCulture);
             using var backend = Process.GetProcessById(pid);
             var ms = new List<double>();
-            var cpu = new List<double>();
+            var cpuTotal = 0.0;
             for (var i = 0; i < 6; i++)
             {
                 await using var c = make();
@@ -222,15 +222,14 @@ FROM generate_series(1, 40) AS s, generate_series(1, 3600) AS g", ct);
                 if (i > 0)
                 {
                     ms.Add(sw.Elapsed.TotalMilliseconds);
-                    cpu.Add(spent.TotalMilliseconds);
+                    cpuTotal += spent.TotalMilliseconds;
                 }
 
                 if (i == 0) { timings.AppendLine(title + " rows=" + rows); }
             }
 
             ms.Sort();
-            cpu.Sort();
-            timings.AppendLine($"TIMING {title}: median duration {ms[2]:F1} ms (runs {string.Join(" ", ms.Select(m => m.ToString("F1", CultureInfo.InvariantCulture)))}), median cpu {cpu[2]:F1} ms");
+            timings.AppendLine($"TIMING {title}: median duration {ms[2]:F1} ms (runs {string.Join(" ", ms.Select(m => m.ToString("F1", CultureInfo.InvariantCulture)))}), mean cpu {cpuTotal / 5:F1} ms (process timer, 15.6 ms ticks)");
         }
 
         const string explain = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY ON) ";
