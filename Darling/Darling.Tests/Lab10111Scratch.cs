@@ -178,7 +178,6 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             ("Q hourly OLD", ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), false, false),
             ("Q hourly B narrow-group", VariantB(fromClause, false), false, false),
             ("Q hourly C narrow-distinct-C", VariantA(fromClause, true), false, false),
-            ("Q hourly D narrow-group-C", VariantB(fromClause, true), false, false),
             ("Q raw(6d) OLD", ViewerDataService.QueryStatsSlicerSql, true, false),
             ("Q raw(6d) A", RawA, true, false),
         };
@@ -232,10 +231,10 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             await PlanTop(cmd, say, ct);
         }
 
-        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + VariantB(fromClause, true), connection))
+        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + VariantB(fromClause, false), connection))
         {
             AddHourlyParams(cmd, whole);
-            say("--- Q hourly D plan ---");
+            say("--- Q hourly B plan ---");
             await PlanTop(cmd, say, ct);
         }
 
