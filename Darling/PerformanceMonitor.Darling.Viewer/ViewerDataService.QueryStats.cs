@@ -747,32 +747,35 @@ public sealed partial class ViewerDataService
             /* #10111: a 30 day window groups hundreds of thousands of (database, query hash) pairs, and at the default 4MB of work
                memory the Finalize HashAggregate over them spills (65 batches, 175MB of disk in the lab). The same 64MB the fleet
                collection-health reads use (raised to 64MB for this read's own transaction only, never lowered) holds it in one batch: 1.64 s to 1.27 s,
-               the same rows. Not higher: at 128MB the lab planner left the parallel plan and the read took 2.5 s. */
-            await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
-                _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
-            await using (var command = workMemScope.CreateCommand(sql))
+               the same rows. Not higher: at 128MB the lab planner left the parallel plan and the read took 2.5 s.
+               The scope holds only the ranked read: it is disposed as soon as that reader closes, so the connection is not left idle in a
+               transaction through the text read and the row building. */
+            await using (var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
+                _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)))
             {
-                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-                AddServerWindowParameters(command, serverId, startUtc, endUtc);
-                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
-                command.Parameters.Add(DatabaseFilterParameter(databaseNames));
-                command.Parameters.Add(databases.ExcludeParameter());
-                AddHourlyCeilingParameter(command, ceiling);
-                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-                while (await reader.ReadAsync(cancellationToken))
+                await using (var command = workMemScope.CreateCommand(sql))
                 {
-                    ranked.Add((
-                        reader.IsDBNull(0) ? "" : reader.GetString(0),
-                        reader.IsDBNull(1) ? "" : reader.GetString(1),
-                        reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
-                        reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
-                        reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
-                        useIo && !reader.IsDBNull(5) ? reader.GetInt64(5) : null,
-                        useIo && !reader.IsDBNull(6) ? reader.GetInt64(6) : null,
-                        useIo && !reader.IsDBNull(7) ? reader.GetInt64(7) : null));
+                    command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                    AddServerWindowParameters(command, serverId, startUtc, endUtc);
+                    command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
+                    command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+                    command.Parameters.Add(databases.ExcludeParameter());
+                    AddHourlyCeilingParameter(command, ceiling);
+                    await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        ranked.Add((
+                            reader.IsDBNull(0) ? "" : reader.GetString(0),
+                            reader.IsDBNull(1) ? "" : reader.GetString(1),
+                            reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                            reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
+                            reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                            useIo && !reader.IsDBNull(5) ? reader.GetInt64(5) : null,
+                            useIo && !reader.IsDBNull(6) ? reader.GetInt64(6) : null,
+                            useIo && !reader.IsDBNull(7) ? reader.GetInt64(7) : null));
+                    }
                 }
             }
-
             /* Walk finding D15: ONE statement for every ranked row's text. This was one v_query_stats statement per row
                (50 sequential round trips per load, each planned on its own), which on a 7 day window over a network was
                most of the load. */

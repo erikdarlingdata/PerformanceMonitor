@@ -90,7 +90,7 @@ public sealed class PermissionDeniedBadgeCurrentLiveTests
     /// #10111: the header count reads one server's rows, not the whole fleet's. Three servers on a store with the rollup, each with a week of
     /// hourly runs the rollup holds and a refusal pattern of its own, and the count of each must be its own: a read that kept another server's
     /// rows in would count them here. Each count is also checked against the fleet read's rows for the same server, so the one-server read and the
-    /// fleet read stay the same answer.
+    /// fleet read stay the same answer. The raw log no longer holds the revoked server's refusals, so its count of 1 can only come from the rollup.
     /// </summary>
     [Fact]
     public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_FromTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
@@ -98,14 +98,14 @@ public sealed class PermissionDeniedBadgeCurrentLiveTests
 
     /// <summary>The badge's composed route with a hole (#10111): the rollup is usable but one hour of it is missing below its watermark, so the read
     /// is the composed statement with that hour read from raw, and the server filter is the fourth parameter. Each server's count is its own
-    /// and equals the fleet read's count for it.</summary>
+    /// and equals the fleet read's count for it, and the revoked server's is the rollup's answer (1), not the raw log's (0).</summary>
     [Fact]
     public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_WithAHoleHourInTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
         ReadsOnlyItsOwnServerAsync(BadgeRoute.HoleHour);
 
     /// <summary>The badge's raw route (#10111): more whole hours are missing than a repair covers, so the rollup is not used and the read is
     /// the raw statement over the whole window, with the server filter as the second parameter. Each server's count is its own and equals the
-    /// fleet read's count for it.</summary>
+    /// fleet read's count for it, and the revoked server's is the raw log's answer (0), not the rollup's (1).</summary>
     [Fact]
     public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_WhenTheRollupIsUnusable_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
         ReadsOnlyItsOwnServerAsync(BadgeRoute.RawWhenUnusable);
@@ -146,6 +146,13 @@ FROM (SELECT (now() AT TIME ZONE 'UTC') - g * interval '1 hour' - interval '20 m
             }
 
             await CollectionHealthAggregateTests.RunPolicyAsync(connection, jobId, ct);
+
+            /* The aggregate now holds the revoked collector's refusals, and the raw log stops holding them: with every PERMISSIONS row
+               gone the raw statement counts no refusal and answers 0 for that server, while the rollup still answers 1. The two routes
+               give different answers for it, so a badge that read the wrong statement fails the count below (#10111). Raw rows
+               ageing out before the rollup's own retention does is this state in the field. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "DELETE FROM collection_log WHERE server_id = $1 AND status = 'PERMISSIONS'", RevokedServerId);
 
             /* The other two routes are made by deleting hours of the aggregate's materialization: one hour is a hole the read repairs from
                raw, and more than MaxRepairableHoleHours is too many holes to repair, so the rollup is not used at all. */
@@ -188,7 +195,9 @@ FROM (SELECT (now() AT TIME ZONE 'UTC') - g * interval '1 hour' - interval '20 m
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var fleet = await viewer.GetFleetCollectionHealthByServerAsync(ct);
-            foreach (var (serverId, expected) in new[] { (GrantedSinceServerId, 0), (NeverGrantedServerId, 1), (RevokedServerId, 1) })
+            /* The revoked server's answer is the rollup's (1) on the two rollup routes and the raw log's (0) on the raw route. */
+            var revokedExpected = route == BadgeRoute.RawWhenUnusable ? 0 : 1;
+            foreach (var (serverId, expected) in new[] { (GrantedSinceServerId, 0), (NeverGrantedServerId, 1), (RevokedServerId, revokedExpected) })
             {
                 Assert.Equal(expected, await viewer.GetPermissionDeniedCollectorCountAsync(serverId, ct));
                 Assert.Equal(expected, fleet[serverId].Count(row => !row.EngineGated && CollectorHealthClassifier.DeniedSinceLastSuccess(
