@@ -1078,6 +1078,8 @@ DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
 END $$;"),
         // V327 (#10099): the stamp table of the query-tag sightings. It is the probe's newest sentinel. The rewind drops it, so a re-run of V327 makes it again, empty.
         new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
+        // V328 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V328 adds it back, NULL.
+        new(328, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
     ];
 
     /// <summary>

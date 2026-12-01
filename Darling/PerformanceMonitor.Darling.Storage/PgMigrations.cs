@@ -4181,6 +4181,9 @@ END $$;";
            instead of on its wide sighting row. One plain table created empty and its unique index. No rows move. An older build ignores the table and reads last_seen
            off the sighting row alone: see the rollback list. */
         new Migration(QueryTagSightingStamps.Version, "query-tag-sighting-stamps", QueryTagSightingStamps.CreateSql),
+        /* V328 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
+           rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
+        new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
     };
 
     /// <summary>
