@@ -1267,18 +1267,23 @@ public sealed partial class DarlingWorker : BackgroundService
        beat. A pass still running at the next tick makes that tick skip the engine pass. */
     private Task? _alertEnginePass;
 
-    /* The engine pass's own overrun Warning latch and start time, like the self-alert pass's two fields below. Written and
+    /* #10164: the overrun Warning of each pass kind, at most one an hour with the count and the longest overrun. Written and
        read on the sweep loop's thread only. */
-    private bool _alertEnginePassOverranWarned;
+    private readonly PassOverrunThrottle _alertEngineOverruns = new();
 
-    private DateTime _alertEnginePassStartedUtc;
+    private readonly PassOverrunThrottle _selfAlertOverruns = new();
 
-    /* Set when the running pass has outrun the 30 s server cadence and a tick has said so, cleared when the next pass
-       starts: one Warning per pass, not one per 15-second tick. */
-    private bool _selfAlertPassOverranWarned;
+    /* #10164: when the engine pass's own work started, as UTC ticks of SelfAlertPassClock, or 0 while it is still waiting on
+       the tick's self-alert step. The wait is the step's time, which the step's own overrun line reports, so the engine
+       pass's overrun clock starts here. Written by the pass's task, read by the sweep loop, so through Volatile. */
+    private long _alertEnginePassWorkStartedTicks;
 
-    /* When the in-flight pass started, read by the skipping tick to tell a pass that is merely past one tick from one
-       that has outrun the cadence. Written and read on the sweep loop's thread only. */
+    /* #10164: the store pool's size, remembered by ApplyDailyRunCap, which sizes the alert passes (SelfAlertPassWidthFor)
+       beside the daily-run cap. Null before the loop starts or when pooling is off. */
+    private int? _storePoolMaxSize;
+
+    /* When the in-flight self-alert pass started, read by the skipping tick to tell a pass that is merely past one tick from
+       one that has outrun the cadence. Written and read on the sweep loop's thread only. */
     private DateTime _selfAlertPassStartedUtc;
 
     /* #4130: the in-flight daily retention purge, fire-and-tracked like the per-server sweeps and the
