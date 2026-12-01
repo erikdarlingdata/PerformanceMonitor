@@ -105,9 +105,19 @@ public sealed class TuningIndexReaderPairingTests
     {
         var created = CreatedIndexes().ToList();
 
-        /* Sanity: this must actually see the sixteen indexes the list ships today (#4247 dropped five others),
-           or the regex/list drifted and the pairing check below would be vacuously true. */
-        Assert.Equal(16, created.Count);
+        /* Derived from the start list, never pinned to a total (#10197): the list must yield something, no index
+           is created twice, and every pairing names an index the list still creates. */
+        Assert.NotEmpty(created);
+
+        var duplicates = created.GroupBy(c => c.IndexName).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        Assert.True(duplicates.Count == 0, $"the start list creates {string.Join(", ", duplicates)} more than once.");
+
+        var createdNames = created.Select(c => c.IndexName).ToHashSet();
+        foreach (var pairedName in ReaderByIndex.Keys)
+        {
+            Assert.True(createdNames.Contains(pairedName),
+                $"{pairedName} is paired in {nameof(ReaderByIndex)} but the start list no longer creates it. Remove the stale pairing.");
+        }
 
         foreach (var (indexName, leadingColumn) in created)
         {
