@@ -67,7 +67,7 @@ ANALYZE;";
 
     private static async Task<MeasuredSizePass> WriteAndReadPassAsync(NpgsqlDataSource store, CancellationToken ct)
     {
-        var cache = new DarlingStoreTableHealthCache(static () => DateTime.UtcNow, GetAsync, GetIndexesAsync, GetIndexCoverageAsync)
+        var cache = new DarlingStoreTableHealthCache(LiveClock.Now, GetAsync, GetIndexesAsync, GetIndexCoverageAsync)
         {
             OnSizesMeasured = async (source, measured, token) => await StoreRelationSizesStore.WriteAsync(source, measured, token),
         };
