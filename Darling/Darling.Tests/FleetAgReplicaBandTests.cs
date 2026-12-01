@@ -14,7 +14,7 @@ using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>
 /// #10161: a disconnected AG replica never moved its primary's Fleet card. The card now bands at least Warning when the
