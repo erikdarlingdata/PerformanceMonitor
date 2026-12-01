@@ -76,7 +76,7 @@ internal static class StoreRelationSizesWriter
             {
                 try
                 {
-                    if (true || !busy())
+                    if (!busy())
                     {
                         await runDuePass(stoppingToken).ConfigureAwait(false);
                     }
