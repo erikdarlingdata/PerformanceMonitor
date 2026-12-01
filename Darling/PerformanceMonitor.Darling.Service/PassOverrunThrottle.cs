@@ -57,6 +57,8 @@ internal sealed class PassOverrunThrottle
         _lastWarningUtc = nowUtc;
         _passesSinceWarning = 0;
         _longestSinceWarning = TimeSpan.Zero;
+        /* A pass still running after the Warning counts once in the next window, so its next line reads 1 pass, not 0. */
+        _countedThisPass = false;
         return true;
     }
 }
