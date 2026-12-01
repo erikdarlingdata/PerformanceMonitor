@@ -157,14 +157,14 @@ public sealed class FleetAgReplicaViewerParityLiveTests
                 card.ApplyFreshness(now);
                 var serviceCard = service.Cards.Single(c => c.ServerId == id);
 
-                Assert.Equal(serviceCard.Band, ViewerDataService.ClassifyBand(card));
+                Assert.Equal(serviceCard.Band, FleetRollup.ClassifyBand(card));
                 Assert.Equal(serviceCard.AgReplicaProblems?.Reason ?? "", card.AgReplicaReason);
             }
 
             var downCard = await viewer.GetServerSummaryAsync(down, "parity-ag-down", cancellationToken: ct);
             downCard.ApplyFreshness(now);
-            Assert.Equal(FleetHealthBand.Warning, ViewerDataService.ClassifyBand(downCard));
-            FleetAgReplicaBandTests.AssertNames(ViewerDataService.BuildReason(downCard), "AG1", "DR", "DISCONNECTED");
+            Assert.Equal(FleetHealthBand.Warning, FleetRollup.ClassifyBand(downCard));
+            FleetAgReplicaBandTests.AssertNames(FleetRollup.BuildReason(downCard), "AG1", "DR", "DISCONNECTED");
 
             bodySucceeded = true;
         }
