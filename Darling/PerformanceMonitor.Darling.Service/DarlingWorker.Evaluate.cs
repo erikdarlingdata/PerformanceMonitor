@@ -2713,6 +2713,12 @@ public sealed partial class DarlingWorker
     /// gate applies to a serverless minute with no ACU point). It rides <see cref="DarlingAlertSettings.CpuEnabled"/> and
     /// <see cref="DarlingAlertSettings.CpuThresholdPercent"/>, the two knobs the High CPU alert reads, and goes through the same
     /// deliverer, so mute rules, routes and the agent route apply to it by its own name.</para>
+    ///
+    /// <para>Opening takes memory evidence as well (#10160): the five held samples AND free plus cached memory at the end of the
+    /// held run under half of its start (<see cref="PgCapacityMemoryEvidence"/>). A target that scales for buffer cache with memory
+    /// still free or cached is not under pressure. With no memory figure at either end the five samples alone open it. When the five
+    /// hold and memory is steady nothing opens, the held count stays at the threshold, and each further held sample tests memory
+    /// again, so a halving later in the same run opens it. Clearing is unchanged.</para>
     /// </summary>
     private async Task EvaluatePgCapacityCeilingAsync(
         ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
@@ -2802,6 +2808,16 @@ public sealed partial class DarlingWorker
                            and is not already open (an open alert with no run in memory began before this process saw it). */
                         run?.StartedInThisProcess ?? (!record.State.Firing && record.State.ConsecutiveBreaches == 0))
                     : evaluation.State.Firing ? run : null;
+
+                /* #10160: five held samples are the way in, and memory evidence over the held run is the other half. A target that
+                   scales for buffer cache keeps most memory free or cached and is not under pressure, so a Fire edge with steady
+                   memory opens nothing. The count stays at the threshold with the alert not open: the run stays held, and each
+                   later held sample meets the gate's Fire edge again and re-tests memory, so a halving that arrives within the same
+                   run opens it. A sample that is not held resets the count to zero, as it does for any other gate. */
+                if (evaluation.Outcome == PersistenceOutcome.Fire && !PgCapacityMemoryEvidence(run!))
+                {
+                    evaluation = new PersistenceEvaluation(evaluation.State with { Firing = false }, PersistenceOutcome.None);
+                }
 
                 record = new AlertPersistenceRecord(evaluation.State, sample.SampleTimeUtc);
                 lastCounted = sample;
@@ -2950,6 +2966,14 @@ public sealed partial class DarlingWorker
             $"  Held: {heldSamples} or more consecutive samples, since {(run.StartedInThisProcess ? "" : "at least ")}{run.Start.SampleTimeUtc:HH:mm} UTC");
         return text.ToString();
     }
+
+    /// <summary>#10160: the memory half of the "Capacity at ceiling" opening rule. True when free plus cached memory at the end of
+    /// the held run is less than half of what it was at the start (exactly half is not enough). True as well when either end has no
+    /// figure, so a target that carries no memory samples opens on the five samples alone, as it did before.</summary>
+    internal static bool PgCapacityMemoryEvidence(PgCapacityRun run) =>
+        PgFreePlusCachedBytes(run.Start.Memory) is { } startBytes && PgFreePlusCachedBytes(run.Latest.Memory) is { } endBytes
+            ? endBytes * 2 < startBytes
+            : true;
 
     /// <summary>Free plus cached host memory of one sample, or null when either figure was not measured: half of the pair would
     /// read as a smaller number than the host has.</summary>
