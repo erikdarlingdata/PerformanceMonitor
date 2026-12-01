@@ -49,6 +49,10 @@ public class BlockedProcessAlertRow
 
     public bool HasReportXml => !string.IsNullOrEmpty(BlockedProcessReportXml);
 
+    /// <summary>#10168: true for a parallel query's thread waiting on its own session (the same non-zero spid on both sides). Read from the store's
+    /// <c>BlockingWaits.SelfWaitSql</c> column, the text the counting reads negate, so the raw lists mark exactly the rows the counts leave out.</summary>
+    public bool SelfWait { get; set; }
+
     /// <summary>
     /// The head blocker's session facts (login time, last request end, open transaction count, last transaction start,
     /// transaction log bytes used) come from a DMV-snapshot row. The report XML carries only one of them: the blocking

@@ -4183,6 +4183,9 @@ END $$;";
         new Migration(QueryTagSightingStamps.Version, "query-tag-sighting-stamps", QueryTagSightingStamps.CreateSql),
         /* V328 (#8890): the Severe Error alert's switch on the alert settings. One catalog-only column that defaults off, no backfill. */
         new Migration(SevereErrorAlertSwitch.Version, "severe-error-alert-switch", SevereErrorAlertSwitch.MigrationSql),
+        /* V329 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
+           rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
+        new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
     };
 
     /// <summary>

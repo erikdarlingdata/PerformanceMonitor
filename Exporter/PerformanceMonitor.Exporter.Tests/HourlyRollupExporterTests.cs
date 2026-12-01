@@ -114,21 +114,25 @@ public class HourlyRollupExporterTests
     [Fact]
     public async Task The_temp_database_and_its_spill_folder_are_deleted_after_the_export()
     {
-        static HashSet<string> Leftovers() =>
-            Directory.EnumerateFileSystemEntries(Path.GetTempPath(), "darling-export-hourly-*")
-                .Where(p => p.EndsWith(".duckdb", StringComparison.Ordinal) || p.Contains(".duckdb.", StringComparison.Ordinal))
-                .ToHashSet(StringComparer.Ordinal);
+        // Its own empty temp folder, so another test class exporting at the same moment (xunit runs classes in parallel)
+        // cannot put its in-flight working database where this test looks (#10175).
+        var tempFolder = Directory.CreateTempSubdirectory("darling-export-hourly-temp-").FullName;
+        try
+        {
+            var hour0 = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
+            var reader = NewReader(PlantedRows(hour0, hour0.AddHours(1)));
+            var spec = RollupSql.Specs["memory_grant_stats_hourly"];
 
-        var before = Leftovers();
-        var hour0 = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
-        var reader = NewReader(PlantedRows(hour0, hour0.AddHours(1)));
-        var spec = RollupSql.Specs["memory_grant_stats_hourly"];
+            await HourlyRollupExporter.ExportAsync(
+                spec, "store_a", NewOutDir(), hour0, hour0.AddHours(2),
+                _ => Task.FromResult<DbDataReader>(reader), CancellationToken.None, tempFolder);
 
-        await HourlyRollupExporter.ExportAsync(
-            spec, "store_a", NewOutDir(), hour0, hour0.AddHours(2),
-            _ => Task.FromResult<DbDataReader>(reader), CancellationToken.None);
-
-        Assert.Empty(Leftovers().Except(before));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(tempFolder));
+        }
+        finally
+        {
+            Directory.Delete(tempFolder, recursive: true);
+        }
     }
 
     [Fact]

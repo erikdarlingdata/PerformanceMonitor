@@ -700,6 +700,12 @@ namespace PerformanceMonitor.Common
         /// database state is not collected leaves it false, which is "no reading", not "healthy": the card says not collected for that part.</summary>
         public bool DatabaseStateCritical { get; init; }
 
+        /// <summary>#10161: true when this server, as an availability group primary, has a replica the AG health read grades Warning or worse in its newest
+        /// fresh sample (a disconnected secondary, a replica that is not healthy). It is not one of the six metrics and never Critical: a disconnected secondary
+        /// is not the primary down. It lifts <see cref="ServerHealthClassifier.OverallMetricSeverity"/> to at least Warning and counts as one Warning in
+        /// <see cref="ServerHealthClassifier.FleetHealthScore"/>. No AG sample, or a stale one, leaves it false.</summary>
+        public bool AgReplicaUnhealthy { get; init; }
+
         /// <summary>Worker-thread ceiling (max_workers_count), or null with no scheduler snapshot (e.g. Azure SQL DB).</summary>
         public int? TotalThreads { get; init; }
 
@@ -1629,6 +1635,12 @@ namespace PerformanceMonitor.Common
                 }
             }
 
+            /* #10161: an unhealthy AG replica is at least Warning, whatever the six metrics read (even none). Critical already returned above. */
+            if (m.AgReplicaUnhealthy && worst < HealthSeverity.Warning)
+            {
+                worst = HealthSeverity.Warning;
+            }
+
             return worst;
         }
 
@@ -1782,7 +1794,7 @@ namespace PerformanceMonitor.Common
             };
 
             var criticals = (m.IdentityCapacityCritical ? 1 : 0) + (m.DatabaseStateCritical ? 1 : 0);
-            var warnings = 0;
+            var warnings = m.AgReplicaUnhealthy ? 1 : 0;
             foreach (var sev in MetricSeverities(m))
             {
                 if (sev == HealthSeverity.Critical)
@@ -2626,6 +2638,15 @@ namespace PerformanceMonitor.Common
                are resolved through the existing predicates rather than a third name list, so a collector
                cannot be an event capture for one sentence and a regression for another. */
             if (IsEventCollector(collectorName) || IsOnLoadCollector(collectorName))
+            {
+                return false;
+            }
+
+            /* #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
+               stray row by chance, such as running_jobs catching one job mid-run in a five-minute snapshot. Every empty run after
+               it is the normal reading, not a stop. A run that failed is no part of this streak and still shows through the
+               failure paths. */
+            if (IsZeroNormalCollector(collectorName))
             {
                 return false;
             }
