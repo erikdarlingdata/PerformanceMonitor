@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -163,7 +162,7 @@ public sealed class StoreRelationSizesLoopTests
 
         lock (logger.Warnings)
         {
-            Assert.Contains("stayed busy", Assert.Single(logger.Warnings.Where(w => w.Contains("stayed busy", StringComparison.Ordinal))), StringComparison.Ordinal);
+            Assert.Single(logger.Warnings, w => w.Contains("stayed busy", StringComparison.Ordinal));
         }
     }
 
