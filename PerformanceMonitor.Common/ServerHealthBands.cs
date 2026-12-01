@@ -2630,6 +2630,15 @@ namespace PerformanceMonitor.Common
                 return false;
             }
 
+            /* #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
+               stray row by chance, such as running_jobs catching one job mid-run in a five-minute snapshot. Every empty run after
+               it is the normal reading, not a stop. A run that failed is no part of this streak and still shows through the
+               failure paths. */
+            if (IsZeroNormalCollector(collectorName))
+            {
+                return false;
+            }
+
             /* An interval-sourced collector's normal cadence is ten or eleven zero-row cycles between
                productive ones, so the streak alone would flag it every day. It still needs the ~1-day-plus
                backstop, both for a real stop (Query Store going READ_ONLY) and because get_query_store_health
