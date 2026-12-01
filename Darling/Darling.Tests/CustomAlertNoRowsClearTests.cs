@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -24,7 +25,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10193: a custom alert rule on a source whose rows exist only while something is happening (<c>running_jobs</c>) must CLEAR
 /// when the rows stop, and must not be flagged as producing no data, while a rule on an always-collected source keeps freezing
-/// on an empty window. The replay halves run without a store. The sweep halves (DARLING_TEST_PG) drive the real
+/// on an empty window. The clear needs a successful collector run in the rule's window: with none the streak stays frozen. The replay halves run without a store. The sweep halves (DARLING_TEST_PG) drive the real
 /// <see cref="CustomAlertEvaluator.EvaluateServerAsync"/> and its state store.
 /// </summary>
 [Collection("live-postgres")]
@@ -110,6 +111,38 @@ public sealed class CustomAlertNoRowsClearTests
         Assert.Empty(replay.Fires);
     }
 
+    [Fact]
+    public void TheReplay_OnRunningJobs_FreezesOnEmptyStepsWhereTheCollectorDidNotRun()
+    {
+        var replay = new CustomAlertBacktest.ServerReplay(
+            Parse(RunningJobsRule), new CustomAlertBacktest.Target(7, "alpha-01", "alpha-01"), TimeSpan.FromMinutes(1),
+            Enumerable.Range(0, 5).Select(i => Start.AddMinutes(i)).ToArray())
+        {
+            CollectorRanAt = _ => false,
+        };
+        replay.Observe(replay.Steps[0], 500);
+        for (var i = 1; i < 5; i++)
+        {
+            replay.Observe(replay.Steps[i], null);
+        }
+
+        Assert.True(replay.FiringAtEnd);
+        Assert.Empty(replay.Clears);
+        Assert.Equal(4, replay.NoDataSteps);
+    }
+
+    [Fact]
+    public void TheReplay_ClearsOnlyOnTheEmptyStepsWhereASuccessfulRunFallsInTheRuleWindow()
+    {
+        // A 15 minute window. The one run is at Start + 20 min: it covers the steps from Start + 20 min through Start + 35 min.
+        var ran = CustomAlertBacktest.CollectorRanIn(new[] { Start.AddMinutes(20) }, TimeSpan.FromMinutes(15));
+        Assert.False(ran(Start.AddMinutes(19)));
+        Assert.True(ran(Start.AddMinutes(20)));
+        Assert.True(ran(Start.AddMinutes(35)));
+        Assert.False(ran(Start.AddMinutes(36)));
+        Assert.False(CustomAlertBacktest.CollectorRanIn(Array.Empty<DateTime>(), TimeSpan.FromMinutes(15))(Start));
+    }
+
     // ---- The sweep half: the real evaluator and state store ---------------------------------------------------
 
     private sealed class CapturingDeliverer : IAlertDeliverer
@@ -179,7 +212,7 @@ public sealed class CustomAlertNoRowsClearTests
     }
 
     private static async Task RunAsync(
-        string ruleJson, string table, string seedSql, bool expectClear, int serverId, CancellationToken ct)
+        string ruleJson, string table, string seedSql, bool expectClear, int serverId, CancellationToken ct, bool logCollectorRun = true)
     {
         var connectionString = RequireLivePostgres();
         await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
@@ -202,8 +235,18 @@ public sealed class CustomAlertNoRowsClearTests
                 new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds), defaultIntervalSeconds: 0,
                 cacheTtl: TimeSpan.Zero, NullLogger.Instance);
 
-            // The condition holds: the rule fires on the first sweep.
+            // The condition holds: the rule fires on the first sweep. The source's collector logs a successful run inside the rule's
+            // window (every sweep below falls in the same 15 minutes), unless the case is the collector that did not run.
             await ExecAsync(dataSource, seedSql, ct, serverId, storage);
+            if (logCollectorRun)
+            {
+                await ExecAsync(
+                    dataSource,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+                      VALUES ($1, $2, $3, 'running_jobs', (now() AT TIME ZONE 'UTC') - interval '1 minute', 'SUCCESS')",
+                    ct, CollectionIdGenerator.Next(), serverId, storage);
+            }
+
             var fired = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
             Assert.True(fired.Persistence.Firing);
             Assert.Single(deliverer.Delivered);
@@ -254,7 +297,7 @@ public sealed class CustomAlertNoRowsClearTests
                     await rule.ExecuteNonQueryAsync(cleanupCt);
                 }
 
-                foreach (var table in new[] { "running_jobs", "cpu_utilization_stats", "servers" })
+                foreach (var table in new[] { "running_jobs", "cpu_utilization_stats", "collection_log", "servers" })
                 {
                     using var delete = new NpgsqlCommand("DELETE FROM " + table + " WHERE server_id = $1", cleanup);
                     delete.Parameters.AddWithValue(serverId);
@@ -271,6 +314,16 @@ public sealed class CustomAlertNoRowsClearTests
             @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds)
               VALUES ((now() AT TIME ZONE 'UTC'), $1, $2, 'Nightly ETL', 'job-guid-1', (now() AT TIME ZONE 'UTC') - interval '2 hours', 500)",
             expectClear: true, serverId: 991931, TestContext.Current.CancellationToken);
+
+    /// <summary>#10193: the collector logged no successful run in the rule's window (it timed out under heavy blocking), so the empty
+    /// windows prove nothing: the streak stays frozen, the fire stays open and no resolve goes out, however many sweeps follow.</summary>
+    [Fact]
+    public async Task ARunningJobsRule_WhoseCollectorDidNotRun_StaysFrozenAndNeverResolves() =>
+        await RunAsync(
+            RunningJobsRule, "running_jobs",
+            @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds)
+              VALUES ((now() AT TIME ZONE 'UTC'), $1, $2, 'Nightly ETL', 'job-guid-1', (now() AT TIME ZONE 'UTC') - interval '2 hours', 500)",
+            expectClear: false, serverId: 991933, TestContext.Current.CancellationToken, logCollectorRun: false);
 
     [Fact]
     public async Task AnAlwaysCollectedRule_StillFreezesOnEmptySweeps_AndStartsTheNoDataRun() =>

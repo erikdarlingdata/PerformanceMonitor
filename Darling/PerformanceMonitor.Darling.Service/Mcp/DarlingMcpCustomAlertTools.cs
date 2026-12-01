@@ -865,7 +865,19 @@ public sealed class DarlingMcpCustomAlertTools
             foreach (var target in covered)
             {
                 var step = CustomAlertBacktest.StepFor(span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides));
-                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, CustomAlertBacktest.StepTimes(windowEnd, span, step)));
+                var stepTimes = CustomAlertBacktest.StepTimes(windowEnd, span, step);
+                Func<DateTime, bool>? collectorRanAt = null;
+                if (def.NoRowsIsClear)
+                {
+                    // #10193: an empty step is a clear only where the collector logged a successful run in the rule's window, as in the
+                    // live engine. One read of the log per server for the whole replay, not one per step.
+                    var runs = await CustomAlertEvaluator.ReadSuccessfulRunTimesAsync(
+                        postgres, target.ServerId, def.Plan.Measure.SourceTable,
+                        stepTimes[0].AddHours(-def.WindowHours), windowEnd, composedSeconds, cancellationToken);
+                    collectorRanAt = CustomAlertBacktest.CollectorRanIn(runs, TimeSpan.FromHours(def.WindowHours));
+                }
+
+                replays.Add(new CustomAlertBacktest.ServerReplay(def, target, step, stepTimes) { CollectorRanAt = collectorRanAt });
                 unregisteredByServer[target.ServerId] =
                     await ComposeServerScope.FindUnregisteredAsync(postgres, new[] { target.StorageName }, cancellationToken)
                     ?? Array.Empty<string>();

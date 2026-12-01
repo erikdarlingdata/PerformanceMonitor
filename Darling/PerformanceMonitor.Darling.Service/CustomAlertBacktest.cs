@@ -99,6 +99,29 @@ public static class CustomAlertBacktest
         return minutes is int found && found > 0 ? TimeSpan.FromMinutes(found) : FallbackCadence;
     }
 
+    /// <summary>#10193: the per-step answer for <see cref="ServerReplay.CollectorRanAt"/> from the sorted times of a server's successful
+    /// collector runs: true when one falls in [step - <paramref name="window"/>, step], the live check's window.</summary>
+    public static Func<DateTime, bool> CollectorRanIn(IReadOnlyList<DateTime> sortedRunTimes, TimeSpan window) =>
+        atUtc =>
+        {
+            int lo = 0, hi = sortedRunTimes.Count;
+            var from = atUtc - window;
+            while (lo < hi)
+            {
+                var mid = lo + (hi - lo) / 2;
+                if (sortedRunTimes[mid] < from)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            return lo < sortedRunTimes.Count && sortedRunTimes[lo] <= atUtc;
+        };
+
     /// <summary>One server the replay runs over: its id, the storage name the panel is scoped by, and the label it answers under.</summary>
     public sealed record Target(int ServerId, string StorageName, string Label);
 
@@ -124,6 +147,11 @@ public static class CustomAlertBacktest
         }
 
         public Target Target { get; }
+
+        /// <summary>#10193: for a rule on a rows-only-while-active source, whether the collector logged a successful run in the rule's
+        /// window as of a step (the live engine's check, answered from one read of the log for the whole replay). Null means every
+        /// step counts as run.</summary>
+        public Func<DateTime, bool>? CollectorRanAt { get; init; }
 
         public TimeSpan Step { get; }
 
@@ -177,8 +205,9 @@ public static class CustomAlertBacktest
         {
             StepsRun++;
             /* #10193: on a source whose rows exist only while something is happening, a step with no rows is a clear sample, as in the
-               live engine (recorded at 0: nothing is running). On any other source it is a gap and freezes the streak. */
-            if (value is null && !_definition.NoRowsIsClear)
+               live engine (recorded at 0: nothing is running), when the collector logged a successful run in the step's window. With no
+               such run, or on any other source, it is a gap and freezes the streak. */
+            if (value is null && (!_definition.NoRowsIsClear || CollectorRanAt?.Invoke(atUtc) == false))
             {
                 NoDataSteps++;
                 return PersistenceOutcome.None;

@@ -2226,6 +2226,15 @@ public static class MeasureCatalog
     public static bool RowsExistOnlyWhileActive(string? source) =>
         source is not null && s_rowsOnlyWhileActive.Contains(source);
 
+    /// <summary>The <c>collection_log.collector_name</c> values of the collectors that write <paramref name="source"/> (#10193): an empty
+    /// window on a <see cref="RowsExistOnlyWhileActive"/> source is a clear only when one of these logged a successful run in it. Read
+    /// from the collector catalog because a name is not always the table's (<c>dmv_blocking_snapshots</c> is written by <c>dmv_blocking_snapshot</c>).</summary>
+    public static IReadOnlyList<string> CollectorNamesFor(string source) =>
+        PerformanceMonitor.Collectors.CollectorCatalog.All
+            .Where(c => string.Equals(c.TargetTable, source, StringComparison.Ordinal))
+            .Select(c => c.Name)
+            .ToArray();
+
     /* ─────────────────────────── annotation sources (design D5) ─────────────────────────── */
 
     /// <summary>The event sources a composed time-series panel may overlay as annotation markers (design D5).

@@ -42,7 +42,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// FREEZES the streak — it is never a breach and never a clear — so a data gap neither fires nor resolves.
 /// The exception is a rule on a source whose rows exist only while something is happening (<c>running_jobs</c>,
 /// <see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, #10193): there an empty window is a CLEAR sample, because
-/// no rows is how that source says nothing is running. A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
+/// no rows is how that source says nothing is running, but only when that server's collector logged a successful run in the window
+/// (<see cref="CollectorRanInWindowAsync"/>): a collector that timed out proves nothing, so that window freezes like any other gap. A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
 /// silently treated as healthy.</para>
 /// </summary>
 public sealed class CustomAlertEvaluator
@@ -334,12 +335,13 @@ public sealed class CustomAlertEvaluator
 
         var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
 
-        if (value is null && def.NoRowsIsClear)
+        if (value is null && def.NoRowsIsClear
+            && await CollectorRanInWindowAsync(_viewer, serverId, def.Plan.Measure.SourceTable, now.AddHours(-def.WindowHours), now, composedSeconds, cancellationToken))
         {
             // #10193: a source that stores rows only while something is happening (running_jobs) has no rows when nothing is, so
-            // this window is a clear sample, not a gap. It also never raises the no-data flag: no rows is that source's normal state.
-            // A collector that stalled reads the same and clears early (the collector-ran check is not built: it is a store read
-            // per evaluation).
+            // this window is a clear sample, not a gap, when its collector logged a successful run in the window. It also never raises
+            // the no-data flag: no rows is that source's normal state. A collector that did not run (a timeout under heavy blocking, a
+            // stall during a long job) leaves the same empty window and proves nothing, so it falls to the no-data freeze below.
             _noDataSinceUtc.TryRemove(row.Id, out _);
             var clearedState = await ApplyValueAsync(
                 row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
@@ -365,6 +367,54 @@ public sealed class CustomAlertEvaluator
             row, def, serverId, displayName, now, nextDue, value.Value, state, cancellationToken);
 
         await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10193: whether a collector that writes <paramref name="source"/> logged a SUCCESS or SKIPPED run on <paramref name="serverId"/> in
+    /// [<paramref name="start"/>, <paramref name="end"/>], the same status words <c>last_success_time</c> reads in the collection-health
+    /// rollup. One index probe on (server_id, collector_name, collection_time), run only for a window with no rows on a
+    /// rows-only-while-active source. The cycle rows carry other collector names, so they never match.
+    /// </summary>
+    internal static async Task<bool> CollectorRanInWindowAsync(
+        NpgsqlDataSource pool, int serverId, string source, DateTime start, DateTime end, int commandSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = pool.CreateCommand(
+            @"SELECT EXISTS (SELECT 1 FROM v_collection_log
+                             WHERE server_id = $1 AND collector_name = ANY($2) AND status IN ('SUCCESS', 'SKIPPED')
+                             AND   collection_time >= $3 AND collection_time <= $4)");
+        command.CommandTimeout = commandSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(MeasureCatalog.CollectorNamesFor(source).ToArray());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// The backtest's twin of <see cref="CollectorRanInWindowAsync"/> (#10193): the times of every successful run of a collector that
+    /// writes <paramref name="source"/> in [<paramref name="start"/>, <paramref name="end"/>], oldest first, in ONE read for the whole replay.
+    /// </summary>
+    internal static async Task<IReadOnlyList<DateTime>> ReadSuccessfulRunTimesAsync(
+        NpgsqlDataSource pool, int serverId, string source, DateTime start, DateTime end, int commandSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = pool.CreateCommand(
+            @"SELECT collection_time FROM v_collection_log
+              WHERE server_id = $1 AND collector_name = ANY($2) AND status IN ('SUCCESS', 'SKIPPED')
+              AND   collection_time >= $3 AND collection_time <= $4
+              ORDER BY collection_time");
+        command.CommandTimeout = commandSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(MeasureCatalog.CollectorNamesFor(source).ToArray());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        var times = new List<DateTime>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc));
+        }
+
+        return times;
     }
 
     /// <summary>
