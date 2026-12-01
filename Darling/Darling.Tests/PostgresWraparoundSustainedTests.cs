@@ -121,8 +121,21 @@ public class PostgresWraparoundSustainedTests
             var left = PostgresAlertEvaluator.WraparoundCeiling - age;
             Assert.Contains($"{counter} age {age:N0} in [appdb]", finding.CurrentValue, StringComparison.Ordinal);
             Assert.Contains($"{pct:0.#}% of the way to wraparound", finding.CurrentValue, StringComparison.Ordinal);
-            Assert.Contains($"{left:N0} XIDs left", finding.CurrentValue, StringComparison.Ordinal);
-            Assert.Contains($"{left:N0} XIDs left", finding.ShortMessage, StringComparison.Ordinal);
+
+            /* Each counter names its own IDs: the MultiXact counter is not the XID counter. */
+            var unitLabel = multixact ? "MultiXact IDs" : "XIDs";
+            Assert.Contains($"{left:N0} {unitLabel} left", finding.CurrentValue, StringComparison.Ordinal);
+            Assert.Contains($"{left:N0} {unitLabel} left", finding.ShortMessage, StringComparison.Ordinal);
+            if (multixact)
+            {
+                Assert.DoesNotContain(" XIDs left", finding.CurrentValue, StringComparison.Ordinal);
+                Assert.DoesNotContain(" XIDs left", finding.ShortMessage, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.DoesNotContain("MultiXact IDs left", finding.CurrentValue, StringComparison.Ordinal);
+                Assert.DoesNotContain("MultiXact IDs left", finding.ShortMessage, StringComparison.Ordinal);
+            }
         }
     }
 
@@ -205,7 +218,7 @@ public class PostgresWraparoundSustainedTests
 
             Assert.Equal(AlertSeverityLevel.Critical, finding!.Severity);
             Assert.DoesNotContain("not recovering", finding.ThresholdValue, StringComparison.Ordinal);
-            Assert.DoesNotContain("XIDs left", finding.CurrentValue, StringComparison.Ordinal);
+            Assert.DoesNotContain("IDs left", finding.CurrentValue, StringComparison.Ordinal);
         }
     }
 

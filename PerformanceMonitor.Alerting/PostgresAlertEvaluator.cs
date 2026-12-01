@@ -311,9 +311,11 @@ public static class PostgresAlertEvaluator
 
         /* #10136: the relative Warning only fires on a sustained run over the line, so its text says how long
            the counter has been there and how far the database still is from the wall (percent of the way and
-           the XIDs left against the same ceiling the absolute arms use). That is what lets a reader tell a
+           the IDs left against the same ceiling the absolute arms use, named for the counter that won: XIDs
+           for the XID counter, MultiXact IDs for the MultiXact counter). That is what lets a reader tell a
            counter that stayed over its setting from a routine crossing. The absolute arms and Critical keep
            their text. */
+        var unitLabel = multiWins ? "MultiXact IDs" : "XIDs";
         var relativeWarning = !critical && !viaCeiling;
         var overLineFor = multiWins ? db.MultiXactOverLineFor : db.XidOverLineFor;
         var runText = overLineFor is { } run ? FormatRun(run) : "the sustained time";
@@ -326,7 +328,7 @@ public static class PostgresAlertEvaluator
                 : $"{breached:N0} (at {settingName} {setting:N0}, over it for {runText} and not recovering)";
 
         var currentValue = relativeWarning
-            ? $"{counter} age {age:N0} in [{db.DatabaseName}], {pctOfCeiling:0.#}% of the way to wraparound, {untilWall:N0} XIDs left"
+            ? $"{counter} age {age:N0} in [{db.DatabaseName}], {pctOfCeiling:0.#}% of the way to wraparound, {untilWall:N0} {unitLabel} left"
             : $"{counter} age {age:N0} in [{db.DatabaseName}]";
 
         string shortMessage;
@@ -351,7 +353,7 @@ public static class PostgresAlertEvaluator
         {
             shortMessage = $"[{db.DatabaseName}] {counter} age {age:N0} has stayed at or over {settingName} ({setting:N0}), "
                 + $"the point where autovacuum forces a wraparound-prevention vacuum, for {runText} and has not come back down "
-                + $"since. It is {pctOfCeiling:0.#}% of the way to the wraparound wall with {untilWall:N0} XIDs left. "
+                + $"since. It is {pctOfCeiling:0.#}% of the way to the wraparound wall with {untilWall:N0} {unitLabel} left. "
                 + "Confirm autovacuum is actually keeping up rather than merely running.";
         }
 
