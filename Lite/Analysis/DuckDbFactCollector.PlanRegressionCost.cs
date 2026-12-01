@@ -28,7 +28,13 @@ public partial class DuckDbFactCollector
     /// window from the same pass over the rows, and each window keeps its own first <see cref="PlanRegressionCandidateLimit"/> rows.
     /// The last column is <c>win</c>.
     /// </summary>
-    internal static readonly string PlanRegressionCostPairSql = BuildPlanRegressionCostSql(pair: true);
+    internal static readonly string PlanRegressionCostPairSql = BuildPlanRegressionCostSql(pair: true, overlapPass: true);
+
+    /// <summary>
+    /// <see cref="PlanRegressionCostPairSql"/> with the per-interval aggregate over every row, the statement the overlap pass stands in
+    /// for. It returns the same rows, column for column, and is the reference a test holds the overlap pass to.
+    /// </summary>
+    internal static readonly string PlanRegressionCostPairFullDedupeSql = BuildPlanRegressionCostSql(pair: true, overlapPass: false);
 
     /// <summary>A row's test for window 0 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairFirstWindowSql = "last_execution_time >= $4 AND collection_time <= $5";
@@ -39,11 +45,37 @@ public partial class DuckDbFactCollector
     /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
     /// needs and nothing else, so the two cannot drift apart: the per-window tests in the first two steps and <c>win</c> in every key after.
+    /// <para>
+    /// <paramref name="overlapPass"/> (two-window statement only, #9994) runs the per-interval aggregate for the intervals that more than
+    /// one row of the scan holds, and passes every other interval's one row straight through. The aggregate hashes every row's whole
+    /// struct, which is most of the statement's time, and a derived file is one source's aggregate, so an interval's key repeats only
+    /// where it was open at an archive cut or still has a hot or pending row, about one key in fifty. The repeated keys come from the key
+    /// columns alone, over every row the aggregate reads, whichever source it comes from. A key held once has one row to aggregate, and
+    /// that row is what the aggregate returns for it, so the rows are the full aggregate's, column for column. False reads every row
+    /// through the aggregate.
+    /// </para>
     /// </summary>
-    private static string BuildPlanRegressionCostSql(bool pair)
+    private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false)
     {
         string Pair(string text) => pair ? text : "";
+        string Overlap(string text) => pair && overlapPass ? text : "";
         const string order = PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + ", c.database_name, c.query_id, c.replica_role";
+        const string intervalKey = "database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
+        const string multiPlanJoin = @"SEMI JOIN multi_plan AS m
+            ON  m.database_name = q.database_name
+            AND m.query_id = q.query_id
+            AND m.replica_role IS NOT DISTINCT FROM q.replica_role";
+        /* The rows the per-interval aggregate reads. $3 is the window's end. A row collected after it was not in the store at that
+           instant, so a pass as of a past instant ranks the plans that instant had; the dedup keeps each interval's newest row collected
+           by then. #9353: one database at a time when the pass reads its databases in turn: the marker is gone from the statement otherwise. */
+        const string intervalRows = @"WHERE server_id = $1
+        AND   execution_type_desc = 'Regular'
+        AND   last_execution_time >= $2
+        AND   collection_time <= $3
+        /*SEC*/
+        /*DB*/";
+        var repeatedKey = string.Join(" AND ", intervalKey.Split(", ").Select(c => $"q.{c} IS NOT DISTINCT FROM d.{c}"));
+        var newest = QueryStoreIntervalNewestSql.NewestIntervalRowSql;
         return @"
 -- #9681: a query yields a regression row only when its rows hold two distinct non-NULL plan hashes, because `compared` needs
 -- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
@@ -66,7 +98,19 @@ WITH multi_plan AS
         OR min(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ")"
             : "min(query_plan_hash) <> max(query_plan_hash)") + @"
 ),
-deduped AS
+" + Overlap(@"overlap_keys AS
+(
+    -- #9994: the intervals the aggregate below must collapse, found from the key columns alone: those held by more than one row of
+    -- the scan (a derived file, the hot table, the pending rows or a straddling raw file each hold their own row of an interval
+    -- that spans them). Every other interval has one row.
+    SELECT " + intervalKey + @"
+    FROM /*QSS*/v_query_store_stats AS q
+    " + multiPlanJoin + @"
+    " + intervalRows + @"
+    GROUP BY " + intervalKey + @"
+    HAVING count(*) > 1
+),
+") + @"deduped AS
 (
     -- Collapse incremental re-collections of the same open runtime-stats interval:
     -- keep only the latest collection_time row per logical interval.
@@ -115,25 +159,30 @@ deduped AS
             query_id,
             plan_id,
             replica_role,
-            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ")" + (pair
+            max(" + newest + ")" + (pair
             ? " FILTER (WHERE " + PairFirstWindowSql + @") AS w,
-            max(" + QueryStoreIntervalNewestSql.NewestIntervalRowSql + ") FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
+            max(" + newest + ") FILTER (WHERE " + PairSecondWindowSql + ") AS w2"
             : " AS w") + @"
         FROM /*QSS*/v_query_store_stats AS q
-        SEMI JOIN multi_plan AS m
-            ON  m.database_name = q.database_name
-            AND m.query_id = q.query_id
-            AND m.replica_role IS NOT DISTINCT FROM q.replica_role
-        WHERE server_id = $1
-        AND   execution_type_desc = 'Regular'
-        AND   last_execution_time >= $2
-        -- $3 is the window's end. A row collected after it was not in the store at that instant, so a pass as of a past
-        -- instant ranks the plans that instant had; the dedup keeps each interval's newest row collected by then.
-        AND   collection_time <= $3
-        /*SEC*/
-        -- #9353: one database at a time when the pass reads its databases in turn. The marker is gone from the statement otherwise.
-        /*DB*/
-        GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time" + Pair(@"
+        " + multiPlanJoin + Overlap(@"
+        SEMI JOIN overlap_keys AS d
+            ON  " + repeatedKey) + @"
+        " + intervalRows + @"
+        GROUP BY " + intervalKey + Overlap(@"
+        UNION ALL
+        -- #9994: an interval no other row of the scan holds has the one row, which is its newest row in each window it passes.
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            replica_role,
+            CASE WHEN " + PairFirstWindowSql + " THEN " + newest + @" END AS w,
+            CASE WHEN " + PairSecondWindowSql + " THEN " + newest + @" END AS w2
+        FROM /*QSS*/v_query_store_stats AS q
+        " + multiPlanJoin + @"
+        ANTI JOIN overlap_keys AS d
+            ON  " + repeatedKey + @"
+        " + intervalRows) + Pair(@"
         ) AS g
         CROSS JOIN (VALUES (0), (1)) AS v(win)
         WHERE CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END IS NOT NULL") + @"
@@ -412,16 +461,17 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// Runs <see cref="PlanRegressionCostPairSql"/> on the caller's open connection (#9994): one scan of <paramref name="both"/>, the two
     /// windows together, that returns the rows of <paramref name="first"/> and of <paramref name="second"/>, each marked with its window.
-    /// The two windows share <paramref name="context"/>'s server and secondary-replica scope.
+    /// The two windows share <paramref name="context"/>'s server and secondary-replica scope. <paramref name="sql"/> is the statement to run
+    /// (a test runs <see cref="PlanRegressionCostPairFullDedupeSql"/> beside it); null is <see cref="PlanRegressionCostPairSql"/>.
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
         PlanRegressionCostWindow both, PlanRegressionCostWindow first, PlanRegressionCostWindow second,
-        QueryStoreReducedSource? source = null)
+        QueryStoreReducedSource? source = null, string? sql = null)
     {
         var rows = new List<WindowedPlanRegression>();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = PlanRegressionCostPairSql;
+        cmd.CommandText = sql ?? PlanRegressionCostPairSql;
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });

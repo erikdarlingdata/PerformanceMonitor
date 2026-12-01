@@ -67,7 +67,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// The three settings the read's holds depend on, in every combination: a hold target every database fits (an hour) or none does
     /// (zero), the archive file's derived file built or not, and a plan that reads the hot table alone or the archive too. Three
     /// databases. Every combination returns the rows, in the order, of one statement over every raw row. With room, the read is one
-    /// statement under one hold with one source, and the derived files are read three times: once by the list and twice by the
+    /// statement under one hold with one source, and the derived files are read five times: once by the list and four times by the
     /// statement. With no room it is a statement per database, the first under the list's hold, each hold with a source of its own.
     /// </summary>
     [Theory]
@@ -106,8 +106,9 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(holds - 1, read.LockReleases);
         Assert.Equal(holds, read.Tally.Builds);
         Assert.InRange(read.Tally.KeyReads, 0, holds);
-        /* The list once, in the first hold, and each statement twice. */
-        Assert.Equal(derivedFile && !hotOnly ? 1 + 2 * holds : 0, read.Tally.DerivedFileReads);
+        /* The list once, in the first hold, and each statement four times: the multi-plan gate, the keys the source holds more than once,
+           and the aggregate and the pass-through that split the intervals by them. */
+        Assert.Equal(derivedFile && !hotOnly ? 1 + 4 * holds : 0, read.Tally.DerivedFileReads);
     }
 
     /// <summary>
