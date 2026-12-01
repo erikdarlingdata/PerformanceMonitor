@@ -437,7 +437,8 @@ public sealed partial class ViewerDataService
     /// most elapsed time, read from raw rows in the partial hour at the window's start (($2, $7)), the io hourly rollup in the whole hours
     /// ([$7, $8), spliced as <paramref name="fromClause"/> through <see cref="RollupCoverage.StitchedRelationSql"/>), raw rows from the last
     /// whole hour to the end ([$8, $3]), and the raw zero-interval rows of the whole hours (the rollup leaves those out, the grid's raw read
-    /// counts them), so each stored row is in exactly one part. The sums are bigint deltas added as numeric, so they equal the raw read's
+    /// counts them, and <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/> reads them from this server only, which is why
+    /// the grid ranks this way only where that index exists), so each stored row is in exactly one part. The sums are bigint deltas added as numeric, so they equal the raw read's
     /// to the unit. $1 server_id, $2/$3 window, $4 top, $5 databases chosen, $6 databases left out, $7/$8 the whole hours.
     /// </summary>
     internal static string BuildRankedWinnersSql(string fromClause) => $"""
@@ -485,10 +486,13 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #10177: the detail pass: <see cref="TopProceduresSql"/>'s own select list, read for the keys of the ranking pass only. Each key's raw
-    /// rows over the whole window are an index range of <see cref="ProcedureStatsNameIndex"/> (the full-name expression it keys), so the
-    /// read touches those procedures' rows and not every row the server stored. $1 server_id, $2/$3 window, $4/$5/$6 the keys' database,
-    /// schema and object names.
+    /// #10177: the detail pass: <see cref="TopProceduresSql"/>'s own select list, read for the keys of the ranking pass only, in one
+    /// statement. The winners' rows over the whole window are one multi-key range of <see cref="ProcedureStatsNameIndex"/> (the database
+    /// and the full-name expression it keys), so the read touches those procedures' rows and not every row the server stored, and a
+    /// bitmap heap scan fetches them in page order, not one index probe per winner. The database and full name arrays match every
+    /// pair of the two, so the join to the keys after the grouping keeps the exact winners (two keys can share a full name across
+    /// databases, or a schema that is NULL against one that is empty). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema
+    /// and object names.
     /// </summary>
     internal static readonly string RankedWinnersDetailSql = BuildRankedWinnersDetailSql();
 
@@ -498,21 +502,24 @@ public sealed partial class ViewerDataService
         var selectList = TopProceduresSql[..TopProceduresSql.IndexOf("FROM procedure_stats", StringComparison.Ordinal)];
         return $"""
             SELECT s.*
-            FROM unnest($4::text[], $5::text[], $6::text[]) AS w(win_database_name, win_schema_name, win_object_name)
-            CROSS JOIN LATERAL
+            FROM
             (
                 {selectList}
                 FROM procedure_stats
                 WHERE server_id = $1
-                AND   database_name = w.win_database_name
-                AND   {DurationTrendRouting.ProcedureFullNameSql} = COALESCE(NULLIF(w.win_schema_name, '') || '.', '') || w.win_object_name
-                AND   schema_name IS NOT DISTINCT FROM w.win_schema_name
-                AND   object_name = w.win_object_name
+                AND   database_name = ANY($4::text[])
+                AND   {DurationTrendRouting.ProcedureFullNameSql} = ANY(ARRAY(
+                          SELECT COALESCE(NULLIF(k.win_schema_name, '') || '.', '') || k.win_object_name
+                          FROM unnest($5::text[], $6::text[]) AS k(win_schema_name, win_object_name)))
                 AND   collection_time > $2
                 AND   collection_time <= $3
                 GROUP BY database_name, schema_name, object_name, object_type
                 HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
             ) AS s
+            JOIN unnest($4::text[], $5::text[], $6::text[]) AS w(win_database_name, win_schema_name, win_object_name)
+              ON  s.database_name = w.win_database_name
+              AND s.schema_name IS NOT DISTINCT FROM w.win_schema_name
+              AND s.object_name = w.win_object_name
             ORDER BY s.total_elapsed_us DESC
             """;
     }
@@ -524,7 +531,7 @@ public sealed partial class ViewerDataService
     /// rows are then read from raw by name (<see cref="BuildRankedWinnersDetailSql"/>), and the rows are the raw read's own: the same
     /// procedures, order and every column, because only the ranking comes from the rollup and every shown value is summed from raw rows.
     /// Null, so the caller reads raw as before, when the io rollup does not reach the window's start, the window has fewer than
-    /// <see cref="RankedFromRollupMinWholeHours"/> whole hours before the rollup's ceiling, the store has no name index, a winner has no
+    /// <see cref="RankedFromRollupMinWholeHours"/> whole hours before the rollup's ceiling, the store lacks the name index or the per-server restart-row index (<see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, which keeps the zero-interval part of the ranking pass to this server's rows), a winner has no
     /// database or object name (the index seek cannot match it), or a winner holds two object types (the rollup ranks them together, raw
     /// apart).
     /// </summary>
@@ -536,7 +543,8 @@ public sealed partial class ViewerDataService
         if (!IoHourlyCoversWindow(rollups, coverage, view, startUtc)
             || ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(view, startUtc)) is not { } whole
             || (whole.End - whole.Start).TotalHours < RankedFromRollupMinWholeHours
-            || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken))
+            || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken)
+            || !await ProcedureStatsServerRestartRowIndex.IsPresentAsync(_dataSource, cancellationToken))
         {
             return null;
         }

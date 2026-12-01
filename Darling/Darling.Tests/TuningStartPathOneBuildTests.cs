@@ -33,6 +33,7 @@ public sealed class TuningStartPathOneBuildTests
         PgTableTuning.LegacyRowIndexName,
         PgTableTuning.QueryStatsRestartRowIndexName,
         PgTableTuning.ProcedureStatsRestartRowIndexName,
+        PgTableTuning.ProcedureStatsServerRestartRowIndexName,
     };
 
     /// <summary>The large indexes a store upgraded from v3.13.0 lacks at its first start (#9795), in statement order.</summary>
@@ -491,7 +492,7 @@ public sealed class TuningStartPathOneBuildTests
 
     /// <summary>The first-missing index in list order is the earliest start-path index, so the legacy-row index goes before the restart-row ones.</summary>
     [Fact]
-    public void TheLegacyRowIndex_IsListedBeforeTheRestartRowIndexes_AndAllThreeShareTheBudget()
+    public void TheLegacyRowIndex_IsListedBeforeTheRestartRowIndexes_AndAllFourShareTheBudget()
     {
         var order = PgTableTuning.Statements.Select((s, i) => (s, i)).ToList();
         int At(string name) => order.First(o => o.s.Contains(name + " ON", StringComparison.Ordinal)).i;

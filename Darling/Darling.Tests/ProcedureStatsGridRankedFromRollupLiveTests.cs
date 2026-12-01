@@ -95,6 +95,44 @@ public sealed class ProcedureStatsGridRankedFromRollupLiveTests
             Assert.DoesNotContain(read.Rows, row => row.ObjectName == "usp_1");
         });
 
+    /// <summary>
+    /// The gate: with the name index but not the per-server restart-row index, the grid reads raw as it did before the rollup route. The same
+    /// changed raw row as above is now the first row, because nothing ranked from the rollup. (The test above is the other side: with both
+    /// indexes the ranking comes from the rollup.)
+    /// </summary>
+    [Fact]
+    public Task Grid_WithoutThePerServerRestartRowIndex_ReadsRaw_AndEqualsTheRawRead() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await RefreshAsync(connection, ct);
+
+            await using (var bump = new NpgsqlCommand(
+                "UPDATE collect.procedure_stats SET delta_elapsed_time = 90000000000 WHERE server_id = $1 AND object_name = 'usp_1' AND collection_time = $2", connection))
+            {
+                bump.Parameters.AddWithValue(ServerId);
+                bump.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-10));
+                Assert.Equal(1, await bump.ExecuteNonQueryAsync(ct));
+            }
+
+            var expected = await RawGridAsync(connection, WholeHours.Start, WholeHours.End, ct);
+            Assert.Contains("|usp_1|", expected[0], StringComparison.Ordinal);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var read = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, WholeHours.Start, WholeHours.End, cancellationToken: ct);
+            Assert.Equal(expected, read.Rows.Select(Line).ToList());
+
+            /* The index built later is picked up by the same viewer: the grid ranks from the rollup, and the changed row is no winner. */
+            await using (var build = new NpgsqlCommand(
+                ServerRestartRowIndexSql, connection))
+            {
+                await build.ExecuteNonQueryAsync(ct);
+            }
+
+            var ranked = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, WholeHours.Start, WholeHours.End, cancellationToken: ct);
+            Assert.DoesNotContain(ranked.Rows, row => row.ObjectName == "usp_1");
+        }, withRestartRowIndex: false);
+
     [Fact]
     public Task Grid_AProcedureWithTwoObjectTypes_ReadsRaw_AndEqualsTheRawRead() =>
         WithStoreAsync(async (scratch, connection, ct) =>
@@ -124,6 +162,10 @@ FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, (
             var read = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, WholeHours.Start, WholeHours.End, cancellationToken: ct);
             Assert.Equal(expected, read.Rows.Select(Line).ToList());
         });
+
+    /// <summary>The start path's own statement for the per-server restart-row index.</summary>
+    private static readonly string ServerRestartRowIndexSql = PgTableTuning.Statements.Single(
+        statement => statement.Contains(PgTableTuning.ProcedureStatsServerRestartRowIndexName + " ON", StringComparison.Ordinal));
 
     private static string Line(ViewerProcedureStatsRow row) => string.Join("|",
         row.DatabaseName, row.SchemaName, row.ObjectName, row.ObjectType, row.TotalExecutions, row.TotalCpuUs, row.TotalElapsedUs,
@@ -219,7 +261,7 @@ VALUES ($1, $2, $3, $4, 'Db0', 'dbo', $5, 'P ', '0xEXTRA', 3, 10, $6, $7)", conn
         await analyze.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, CancellationToken, Task> body)
+    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, CancellationToken, Task> body, bool withRestartRowIndex = true)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -246,6 +288,13 @@ VALUES ($1, $2, $3, $4, 'Db0', 'dbo', $5, 'P ', '0xEXTRA', 3, 10, $6, $7)", conn
         await using (var index = new NpgsqlCommand(ProcedureStatsNameIndex.CreateSql, connection))
         {
             await index.ExecuteNonQueryAsync(ct);
+        }
+
+        if (withRestartRowIndex)
+        {
+            await using var restartIndex = new NpgsqlCommand(
+                ServerRestartRowIndexSql, connection);
+            await restartIndex.ExecuteNonQueryAsync(ct);
         }
 
         var bodySucceeded = false;
