@@ -374,4 +374,39 @@ FROM n CROSS JOIN LATERAL generate_series(n.u - INTERVAL '{days - 1} days', n.u,
 
             Assert.Equal(sessionValue, await ShowWorkMemAsync());
         });
+
+    /// <summary>The Top Queries grid's parallel setting only lowers (#10111): a session at the default 0.1 reads 0.01 inside the
+    /// grid read's transaction, a session already tuned lower keeps its own value, and the pooled connection reports its own value
+    /// again once the scope is disposed.</summary>
+    [Theory]
+    [InlineData("0.1", "0.01")]
+    [InlineData("0.005", "0.005")]
+    public Task GridParallelTupleCost_OnlyLowersTheSessionValue_AndRestoresItAfterTheScope_AgainstDevPostgres(string sessionValue, string insideValue) =>
+        RunLiveAsync(async (connection, _, _, ct) =>
+        {
+            var builder = new NpgsqlConnectionStringBuilder(connection.ConnectionString)
+            {
+                MaxPoolSize = 1,
+                Pooling = true,
+                Options = "-c parallel_tuple_cost=" + sessionValue,
+            };
+            await using var pooled = NpgsqlDataSource.Create(builder.ConnectionString);
+
+            async Task<string> ShowCostAsync()
+            {
+                await using var show = pooled.CreateCommand("SHOW parallel_tuple_cost");
+                return (string)(await show.ExecuteScalarAsync(ct))!;
+            }
+
+            Assert.Equal(sessionValue, await ShowCostAsync());
+
+            await using (var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(pooled, 120, ct))
+            {
+                await ViewerDataService.LowerTopQueriesGridParallelTupleCostAsync(scope, ct);
+                await using var inside = scope.CreateCommand("SHOW parallel_tuple_cost");
+                Assert.Equal(insideValue, (string)(await inside.ExecuteScalarAsync(ct))!);
+            }
+
+            Assert.Equal(sessionValue, await ShowCostAsync());
+        });
 }
