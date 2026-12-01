@@ -234,7 +234,7 @@ public sealed partial class ViewerDataService
         else
         {
             read = new ViewerRoutedRead<ViewerProcedureStatsRow>(
-                await GetTopProceduresByCpuRawAsync(serverId, startUtc, endUtc, top, databaseNames, databases, tags, cancellationToken), "raw", null,
+                await GetTopProceduresByCpuRawAsync(serverId, startUtc, endUtc, top, databaseNames, databases, tags, cancellationToken, rollups, coverage), "raw", null,
                 LeftOutDatabases: leftOut);
         }
 
@@ -247,7 +247,7 @@ public sealed partial class ViewerDataService
             var leftOutNames = leftOut.ToList();
             var fill = routedTier == RetentionTier.Hourly
                 ? (await GetTopProceduresByCpuHourlyAsync(rollups, coverage, serverId, startUtc, endUtc, fillTop, leftOutNames, DatabaseFilter.All, tags, cancellationToken)).Rows
-                : await GetTopProceduresByCpuRawAsync(serverId, startUtc, endUtc, fillTop, leftOutNames, DatabaseFilter.All, tags, cancellationToken);
+                : await GetTopProceduresByCpuRawAsync(serverId, startUtc, endUtc, fillTop, leftOutNames, DatabaseFilter.All, tags, cancellationToken, rollups, coverage);
             if (fill.Count > 0)
             {
                 foreach (var row in fill)
@@ -358,7 +358,8 @@ public sealed partial class ViewerDataService
     /// <summary>The Raw-tier read, unchanged — what <see cref="GetTopProceduresByCpuAsync"/> ran before #4231
     /// stage 3b added the hourly arm.</summary>
     private async Task<List<ViewerProcedureStatsRow>> GetTopProceduresByCpuRawAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
+        int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken,
+        RollupAvailability? rollups = null, RollupCoverage? coverage = null)
     {
         var rows = new List<ViewerProcedureStatsRow>();
 
@@ -368,6 +369,13 @@ public sealed partial class ViewerDataService
            down to 0.8 s there, the same rows. The scope lives until the reader below closes. */
         await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
             _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+
+        if (rollups is not null && coverage is not null
+            && await TryReadTopProceduresRankedByRollupAsync(workMemScope, rollups.Value, coverage, serverId, startUtc, endUtc, top, databaseNames, databases, tags, cancellationToken) is { } ranked)
+        {
+            return ranked;
+        }
+
         await using var command = workMemScope.CreateCommand(QueryTagReadJoin.Apply(TopProceduresSql, serverId, tags));
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerWindowParameters(command, serverId, startUtc, endUtc);
@@ -377,41 +385,243 @@ public sealed partial class ViewerDataService
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new ViewerProcedureStatsRow
-            {
-                DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
-                SchemaName = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                ObjectName = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                ObjectType = reader.IsDBNull(3) ? "" : reader.GetString(3),
-                TotalExecutions = reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
-                TotalCpuUs = reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
-                TotalElapsedUs = reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-                TotalLogicalReads = reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
-                TotalLogicalWrites = reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
-                TotalPhysicalReads = reader.IsDBNull(9) ? 0 : reader.GetInt64(9),
-                MinWorkerTimeUs = reader.IsDBNull(10) ? 0 : reader.GetInt64(10),
-                MaxWorkerTimeUs = reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
-                MinElapsedTimeUs = reader.IsDBNull(12) ? 0 : reader.GetInt64(12),
-                MaxElapsedTimeUs = reader.IsDBNull(13) ? 0 : reader.GetInt64(13),
-                MinLogicalReads = reader.IsDBNull(14) ? 0 : reader.GetInt64(14),
-                MaxLogicalReads = reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
-                MinPhysicalReads = reader.IsDBNull(16) ? 0 : reader.GetInt64(16),
-                MaxPhysicalReads = reader.IsDBNull(17) ? 0 : reader.GetInt64(17),
-                MinLogicalWrites = reader.IsDBNull(18) ? 0 : reader.GetInt64(18),
-                MaxLogicalWrites = reader.IsDBNull(19) ? 0 : reader.GetInt64(19),
-                TotalSpills = reader.IsDBNull(20) ? 0 : reader.GetInt64(20),
-                MinSpills = reader.IsDBNull(21) ? 0 : reader.GetInt64(21),
-                MaxSpills = reader.IsDBNull(22) ? 0 : reader.GetInt64(22),
-                CachedTime = reader.IsDBNull(23) ? null : reader.GetDateTime(23),
-                LastExecutionTime = reader.IsDBNull(24) ? null : reader.GetDateTime(24),
-                SqlHandle = reader.IsDBNull(25) ? "" : reader.GetString(25),
-                PlanHandle = reader.IsDBNull(26) ? "" : reader.GetString(26),
-                AvgSpills = reader.IsDBNull(27) ? 0 : Convert.ToDouble(reader.GetValue(27)),
-                HasQueryPlan = !reader.IsDBNull(28) && reader.GetBoolean(28),
-            });
+            rows.Add(RawProcedureRow(reader));
         }
 
         return rows;
+    }
+
+    /// <summary>One row of <see cref="TopProceduresSql"/>'s columns (and of <see cref="BuildRankedWinnersDetail"/>'s, which selects the same list).</summary>
+    internal static ViewerProcedureStatsRow RawProcedureRow(Npgsql.NpgsqlDataReader reader)
+    {
+        return new ViewerProcedureStatsRow
+        {
+            DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+            SchemaName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+            ObjectName = reader.IsDBNull(2) ? "" : reader.GetString(2),
+            ObjectType = reader.IsDBNull(3) ? "" : reader.GetString(3),
+            TotalExecutions = reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+            TotalCpuUs = reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
+            TotalElapsedUs = reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+            TotalLogicalReads = reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
+            TotalLogicalWrites = reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
+            TotalPhysicalReads = reader.IsDBNull(9) ? 0 : reader.GetInt64(9),
+            MinWorkerTimeUs = reader.IsDBNull(10) ? 0 : reader.GetInt64(10),
+            MaxWorkerTimeUs = reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
+            MinElapsedTimeUs = reader.IsDBNull(12) ? 0 : reader.GetInt64(12),
+            MaxElapsedTimeUs = reader.IsDBNull(13) ? 0 : reader.GetInt64(13),
+            MinLogicalReads = reader.IsDBNull(14) ? 0 : reader.GetInt64(14),
+            MaxLogicalReads = reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
+            MinPhysicalReads = reader.IsDBNull(16) ? 0 : reader.GetInt64(16),
+            MaxPhysicalReads = reader.IsDBNull(17) ? 0 : reader.GetInt64(17),
+            MinLogicalWrites = reader.IsDBNull(18) ? 0 : reader.GetInt64(18),
+            MaxLogicalWrites = reader.IsDBNull(19) ? 0 : reader.GetInt64(19),
+            TotalSpills = reader.IsDBNull(20) ? 0 : reader.GetInt64(20),
+            MinSpills = reader.IsDBNull(21) ? 0 : reader.GetInt64(21),
+            MaxSpills = reader.IsDBNull(22) ? 0 : reader.GetInt64(22),
+            CachedTime = reader.IsDBNull(23) ? null : reader.GetDateTime(23),
+            LastExecutionTime = reader.IsDBNull(24) ? null : reader.GetDateTime(24),
+            SqlHandle = reader.IsDBNull(25) ? "" : reader.GetString(25),
+            PlanHandle = reader.IsDBNull(26) ? "" : reader.GetString(26),
+            AvgSpills = reader.IsDBNull(27) ? 0 : Convert.ToDouble(reader.GetValue(27)),
+            HasQueryPlan = !reader.IsDBNull(28) && reader.GetBoolean(28),
+        };
+    }
+
+    /// <summary>#10177: the fewest whole hours a window needs before the grid ranks from the hourly rollup. Under it the rollup saves
+    /// too little raw to pay for the second statement that reads the winners' rows.</summary>
+    internal const int RankedFromRollupMinWholeHours = 6;
+
+    /// <summary>
+    /// #10177: the ranking pass of <see cref="TryReadTopProceduresRankedByRollupAsync"/>: the 50 (database, schema, object) keys with the
+    /// most elapsed time, read from raw rows in the partial hour at the window's start (($2, $7)), the io hourly rollup in the whole hours
+    /// ([$7, $8), spliced as <paramref name="fromClause"/> through <see cref="RollupCoverage.StitchedRelationSql"/>), raw rows from the last
+    /// whole hour to the end ([$8, $3]), and the raw zero-interval rows of the whole hours (the rollup leaves those out, the grid's raw read
+    /// counts them, and <see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/> reads them from this server only, which is why
+    /// the grid ranks this way only where that index exists), so each stored row is in exactly one part. The sums are bigint deltas added as numeric, so they equal the raw read's
+    /// to the unit. $1 server_id, $2/$3 window, $4 top, $5 databases chosen, $6 databases left out, $7/$8 the whole hours.
+    /// </summary>
+    internal static string BuildRankedWinnersSql(string fromClause) => $"""
+        WITH parts AS
+        (
+            SELECT database_name, schema_name, object_name, delta_elapsed_time AS e, delta_execution_count AS x
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time < $7
+            AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
+            /*TAG:object:database_name,schema_name,object_name*/
+            UNION ALL
+            SELECT database_name, schema_name, object_name, elapsed_time_sum, execution_count_sum
+            FROM {fromClause}
+            WHERE server_id = $1
+            AND   bucket >= $7
+            AND   bucket < $8
+            AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
+            /*TAG:object:database_name,schema_name,object_name*/
+            UNION ALL
+            SELECT database_name, schema_name, object_name, delta_elapsed_time, delta_execution_count
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time >= $7
+            AND   collection_time < $8
+            AND   sample_interval_seconds = 0
+            AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
+            /*TAG:object:database_name,schema_name,object_name*/
+            UNION ALL
+            SELECT database_name, schema_name, object_name, delta_elapsed_time, delta_execution_count
+            FROM procedure_stats
+            WHERE server_id = $1
+            AND   collection_time >= $8
+            AND   collection_time <= $3
+            AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
+            /*TAG:object:database_name,schema_name,object_name*/
+        )
+        SELECT database_name, schema_name, object_name
+        FROM parts
+        GROUP BY database_name, schema_name, object_name
+        HAVING SUM(x) > 0 OR SUM(e) > 0
+        ORDER BY SUM(e) DESC
+        LIMIT $4
+        """;
+
+    /// <summary>
+    /// #10177: the detail pass: <see cref="TopProceduresSql"/>'s own select list, read for the keys of the ranking pass only, in one
+    /// statement. The winners' rows over the whole window are a multi-key range of <see cref="ProcedureStatsNameIndex"/> (the database
+    /// and the full-name expression it keys), so the read touches those procedures' rows and not every row the server stored. The
+    /// winners are grouped by database and the WHERE holds one OR arm per distinct database, <c>database_name = $n AND full name =
+    /// ANY($n+1::text[])</c>, because one database array and one name array would match every database against every name, and
+    /// tenant databases that share procedure names would read each shared name in every database, not only in the database that won.
+    /// The arms are an OR, so the planner reads each from the name index and ORs the bitmaps. The
+    /// join to the keys after the grouping keeps the exact winners (two keys can share a full name in one database, a schema that is NULL
+    /// against one that is empty). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema and object names (the join), then
+    /// two parameters per distinct database from $7: its name and its keys' full names, which
+    /// <see cref="BuildRankedWinnersDetail"/> returns with the SQL.
+    /// </summary>
+    internal static (string Sql, List<Npgsql.NpgsqlParameter> Parameters) BuildRankedWinnersDetail(
+        IReadOnlyList<string?> databaseKeys, IReadOnlyList<string?> schemaKeys, IReadOnlyList<string?> objectKeys)
+    {
+        /* The select list is the grid's own, cut from TopProceduresSql ahead of its FROM, so the two reads can never name different columns. */
+        var selectList = TopProceduresSql[..TopProceduresSql.IndexOf("FROM procedure_stats", StringComparison.Ordinal)];
+        var parameters = new List<Npgsql.NpgsqlParameter>
+        {
+            TextArray(databaseKeys), TextArray(schemaKeys), TextArray(objectKeys),
+        };
+
+        /* Each arm's full names are worked out here, as ProcedureFullNameSql works them out: a NULL or empty schema gives the bare object. */
+        var arms = new List<string>();
+        var databases = databaseKeys.Distinct().ToList();
+        foreach (var database in databases)
+        {
+            var fullNames = Enumerable.Range(0, databaseKeys.Count)
+                .Where(i => databaseKeys[i] == database)
+                .Select(i => (string.IsNullOrEmpty(schemaKeys[i]) ? "" : schemaKeys[i] + ".") + objectKeys[i])
+                .Distinct()
+                .ToArray();
+            var databaseParameter = parameters.Count + 4; // the list starts at $4, after the server and window
+            parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = database });
+            parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = fullNames });
+            arms.Add($"(database_name = ${databaseParameter} AND {DurationTrendRouting.ProcedureFullNameSql} = ANY(${databaseParameter + 1}::text[]))");
+        }
+
+        var armsSql = string.Join("\n                       OR ", arms);
+        var sql = $"""
+            SELECT s.*
+            FROM
+            (
+                {selectList}
+                FROM procedure_stats
+                WHERE server_id = $1
+                AND   collection_time > $2
+                AND   collection_time <= $3
+                AND   (
+                          {armsSql}
+                      )
+                GROUP BY database_name, schema_name, object_name, object_type
+                HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
+            ) AS s
+            JOIN unnest($4::text[], $5::text[], $6::text[]) AS w(win_database_name, win_schema_name, win_object_name)
+              ON  s.database_name = w.win_database_name
+              AND s.schema_name IS NOT DISTINCT FROM w.win_schema_name
+              AND s.object_name = w.win_object_name
+            ORDER BY s.total_elapsed_us DESC
+            """;
+        return (sql, parameters);
+
+        static Npgsql.NpgsqlParameter TextArray(IReadOnlyList<string?> values) =>
+            new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = values.ToArray() };
+    }
+
+    /// <summary>
+    /// #10177: the Top Procedures grid's read for a window the raw tier answers, ranked from the hourly rollup. A one-day window read
+    /// every raw row of the server in it (bitmap heap scans over most pages of each recent chunk), and only the two partial hours at its
+    /// edges need that. The whole hours come from <c>procedure_stats_io_hourly</c> (<see cref="BuildRankedWinnersSql"/>), the 50 winners'
+    /// rows are then read from raw by name (<see cref="BuildRankedWinnersDetail"/>), and the rows are the raw read's own: the same
+    /// procedures, order and every column, because only the ranking comes from the rollup and every shown value is summed from raw rows.
+    /// Null, so the caller reads raw as before, when the io rollup does not reach the window's start, the window has fewer than
+    /// <see cref="RankedFromRollupMinWholeHours"/> whole hours before the rollup's ceiling, the store lacks the name index or the per-server restart-row index (<see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, which keeps the zero-interval part of the ranking pass to this server's rows), a winner has no
+    /// database or object name (the index seek cannot match it), or a winner holds two object types (the rollup ranks them together, raw
+    /// apart).
+    /// </summary>
+    private async Task<List<ViewerProcedureStatsRow>?> TryReadTopProceduresRankedByRollupAsync(
+        CollectionHealthRollupSupport.WorkMemReadScope scope, RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
+        IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
+    {
+        const string view = TimescaleSupport.ProcedureStatsIoHourlyView;
+        if (!IoHourlyCoversWindow(rollups, coverage, view, startUtc)
+            || ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(view, startUtc)) is not { } whole
+            || (whole.End - whole.Start).TotalHours < RankedFromRollupMinWholeHours
+            || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken)
+            || !await ProcedureStatsServerRestartRowIndex.IsPresentAsync(_dataSource, cancellationToken))
+        {
+            return null;
+        }
+
+        var fromClause = coverage.StitchedRelationSql(view, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        var databaseKeys = new List<string?>();
+        var schemaKeys = new List<string?>();
+        var objectKeys = new List<string?>();
+        await using (var winners = scope.CreateCommand(QueryTagReadJoin.Apply(BuildRankedWinnersSql(fromClause), serverId, tags)))
+        {
+            winners.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            AddServerWindowParameters(winners, serverId, startUtc, endUtc);
+            winners.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = top });
+            winners.Parameters.Add(DatabaseFilterParameter(databaseNames));
+            winners.Parameters.Add(databases.ExcludeParameter());
+            winners.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
+            winners.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
+            await using var reader = await winners.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                databaseKeys.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+                schemaKeys.Add(reader.IsDBNull(1) ? null : reader.GetString(1));
+                objectKeys.Add(reader.IsDBNull(2) ? null : reader.GetString(2));
+            }
+        }
+
+        if (databaseKeys.Count == 0 || databaseKeys.Contains(null) || objectKeys.Contains(null))
+        {
+            return null;
+        }
+
+        var rows = new List<ViewerProcedureStatsRow>();
+        var (detailSql, detailParameters) = BuildRankedWinnersDetail(databaseKeys, schemaKeys, objectKeys);
+        await using var detail = scope.CreateCommand(detailSql);
+        detail.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        AddServerWindowParameters(detail, serverId, startUtc, endUtc);
+        foreach (var parameter in detailParameters)
+        {
+            detail.Parameters.Add(parameter);
+        }
+
+        await using var detailReader = await detail.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await detailReader.ReadAsync(cancellationToken))
+        {
+            rows.Add(RawProcedureRow(detailReader));
+        }
+
+        /* One row per winner, or the ranking and the raw read could disagree (two object types of one procedure rank apart in raw). */
+        return rows.Count == databaseKeys.Count ? rows : null;
     }
 
     /// <summary>#6651: the procedure_stats collector's own run history (successful runs, and how many fell inside the window), the
@@ -684,7 +894,8 @@ public sealed partial class ViewerDataService
     /// <para>#10111: the slicer reads the tier the grid below it reads (<see cref="ResolveProcedureStatsTierAsync"/>). A window the grid
     /// routes to the hourly rollup, drawn by the hour, reads the io hourly rollup for its whole hours when that rollup covers the window
     /// (<see cref="IoHourlyCoversWindow"/>), and raw rows only for the partial hours at its edges, so a month-wide strip does not read a
-    /// month of raw rows. Every bucket equals what <see cref="ProcStatsSlicerSql"/> answers over the same rows, and the rollup also
+    /// month of raw rows. #10177: a window the grid reads from raw (a one-day pick) does the same once it holds
+    /// <see cref="RankedFromRollupMinWholeHours"/> whole hours. Every bucket equals what <see cref="ProcStatsSlicerSql"/> answers over the same rows, and the rollup also
     /// answers the hours raw no longer holds. A window drawn by the minute (two hours or less), a window the rollup does not cover,
     /// and a window with no whole hour keep the raw read.</para>
     /// </summary>
@@ -694,12 +905,14 @@ public sealed partial class ViewerDataService
         if (SlicerBuckets.MinutesFor(startUtc, endUtc) == SlicerHourlyMinutes)
         {
             var (rollups, coverage, tier) = await ResolveProcedureStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
-            if (tier == RetentionTier.Hourly
-                && IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc))
+            if (IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc))
             {
                 var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
                 var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, startUtc);
-                if (ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } whole)
+                /* #10177: a window the raw tier answers (a one-day pick) reads its whole hours from the rollup too, once it holds enough of
+                   them to save a real read of raw rows (the grid above ranks the same way, TryReadTopProceduresRankedByRollupAsync). */
+                if (ProcSlicerWholeHours(startUtc, endUtc, ceiling) is { } whole
+                    && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
                 {
                     return await ReadProcStatsSlicerHourlyAsync(fromClause, serverId, startUtc, endUtc, whole, databaseNames, cancellationToken);
                 }

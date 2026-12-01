@@ -332,6 +332,7 @@ public static class PgTableTuning
         LegacyRowIndexName,
         QueryStatsRestartRowIndexName,
         ProcedureStatsRestartRowIndexName,
+        ProcedureStatsServerRestartRowIndexName,
         ProcedureStatsNameIndex.IndexName,
         WaitStatsDailyCoverIndexName,
         CpuWindowCoverIndexName,
@@ -464,6 +465,13 @@ public static class PgTableTuning
 
     /// <summary>The restart-row partial index on <c>collect.procedure_stats</c>, built and read like <see cref="QueryStatsRestartRowIndexName"/>.</summary>
     public const string ProcedureStatsRestartRowIndexName = "idx_procedure_stats_restart_rows_time";
+
+    /// <summary>
+    /// #10177: the per-server twin of <see cref="ProcedureStatsRestartRowIndexName"/>: <c>(server_id, collection_time) WHERE
+    /// sample_interval_seconds = 0</c>. The Top Procedures grid's ranking pass reads one server's zero-interval rows of a window through it.
+    /// The statement that builds it carries the account.
+    /// </summary>
+    public const string ProcedureStatsServerRestartRowIndexName = "idx_procedure_stats_server_restart_rows_time";
 
     /// <summary>#7147: the covering index for the Daily Summary's per-day wait sums, on a store where <c>collect.wait_stats</c> is a plain table.</summary>
     public const string WaitStatsDailyCoverIndexName = "idx_wait_stats_daily_cover";
@@ -745,6 +753,23 @@ public static class PgTableTuning
            start; the hourly pass never builds it. RestartRowIndexLiveTests holds the plan and the definitions. */
         "CREATE INDEX IF NOT EXISTS " + QueryStatsRestartRowIndexName + " ON collect.query_stats (collection_time) WHERE sample_interval_seconds = 0",
         "CREATE INDEX IF NOT EXISTS " + ProcedureStatsRestartRowIndexName + " ON collect.procedure_stats (collection_time) WHERE sample_interval_seconds = 0",
+        /* #10177: the Top Procedures grid's ranking pass adds one server's zero-interval rows of the whole hours to the hourly rollup
+           (the rollup leaves them out). The restart-row index above has no server_id, so on a store of many servers the planner
+           could plain-scan it: every server's restart rows, tens of thousands of pages, to keep one server's few. This is the same
+           partial index led by the server, so the read is a range of one server's rows. The restart-row index above stays, because the interval rollup's cross-server restart-row reader
+           (IntervalRollupRestartRows) is the read it serves. The grid ranks from the rollup only where this index and the name
+           index both exist, and reads raw as before where either is missing (ProcedureStatsServerRestartRowIndex.IsPresentAsync).
+
+           WHAT IT HOLDS: only rows WHERE sample_interval_seconds = 0, a small fraction of the table, so it costs few writes and
+           little WAL, as the restart-row indexes above do. WHY THE START PATH: the plain CREATE INDEX takes a ShareLock on the
+           hypertable root, which is safe before collectors start and not while they write, and CONCURRENTLY is refused on
+           hypertables, so the build runs only here and shares the start's build time budget (s_startBuildBudget, #9795). COMPRESSED
+           CHUNKS: each gets an empty 8 KB index and the columnar scan reads them, as for the indexes above.
+
+           THE BUILD'S COST: it scans each uncompressed chunk's heap once, the same read as the restart-row index above, whose
+           build that comment prices. A build that runs out of time is abandoned and
+           retried at the next start, and the grid keeps reading raw until then. */
+        "CREATE INDEX IF NOT EXISTS " + ProcedureStatsServerRestartRowIndexName + " ON collect.procedure_stats (server_id, collection_time) WHERE sample_interval_seconds = 0",
         /* #8570: the one-procedure duration trend (DarlingTrendReader.ProcedureDurationTrendOneProcedureByNameSql) fetches its
            procedure's rows WHERE server_id = $1, the database and the procedure's full name, inside its collection_time window.
            Every other index on the table leads on the server and the time, or on the time alone, so without this one that read
