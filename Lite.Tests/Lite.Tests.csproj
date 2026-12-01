@@ -72,6 +72,10 @@
     <Compile Include="..\Darling\Darling.Tests\StatementScrubCanary.cs" Link="StatementScrubCanary.cs" />
     <!-- #5602 (was #5559's WpfStaGate): the one shared STA thread every WPF test body runs on, and the gate that keeps one body in at a time. -->
     <Compile Include="..\Darling\Darling.Tests\StaTestThread.cs" Link="StaTestThread.cs" />
+    <!-- #10143: the plan analysis parity cases run against both apps; the plan helper and fixtures are the Darling.Tests ones. -->
+    <Compile Include="..\Darling\Darling.Tests\PlanAnalysisParity10143Tests.cs" Link="PlanAnalysisParity10143Tests.cs" />
+    <Compile Include="..\Darling\Darling.Tests\CappedCostPlans.cs" Link="CappedCostPlans.cs" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\*.sqlplan" Link="Fixtures\OriginPlans\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- #8395: fails a test that changes the process-wide theme from a parallel collection; StaTestThread.cs calls it around every body. -->
     <Compile Include="..\Darling\Darling.Tests\ApplicationThemeGuard.cs" Link="ApplicationThemeGuard.cs" />
     <!-- #8433: the first body of a process that merges and removes a theme dictionary is failed by the guard; a child process proves it against this suite's own host. -->
