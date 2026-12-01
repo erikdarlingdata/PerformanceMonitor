@@ -90,6 +90,38 @@ VALUES ($1, $2, $3, 'test-server', $4, $5, $6, 'running', $7, 5, 5, 5, $8, $9, $
     }
 
     /// <summary>
+    /// #10169: the backups switch drops a BACKUP or RESTORE statement whatever wait it is in at capture time, as well as the two
+    /// backup waits, and is off when the switch is off. A SELECT that only mentions a backup column, a statement with no text and a
+    /// statement in no wait stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task TheBackupsSwitch_DropsBackupAndRestoreStatementsInAnyWait()
+    {
+        var collected = OneMinuteAgo();
+        await InsertRequestAsync(collected, 101, "ASYNC_IO_COMPLETION", queryText: "BACKUP DATABASE StackOverflow TO DISK = 'NUL'");
+        await InsertRequestAsync(collected, 102, "ASYNC_IO_COMPLETION", queryText: "\r\n\t restore database StackOverflow from disk = 'x'");
+        await InsertRequestAsync(collected, 103, "CXPACKET", queryText: "SELECT backup_finish_date FROM msdb.dbo.backupset");
+        await InsertRequestAsync(collected, 104, "BACKUPIO");
+        await InsertRequestAsync(collected, 105, "BACKUPTHREAD");
+        await InsertRequestAsync(collected, 106, waitType: null, queryText: "BACKUP LOG StackOverflow TO DISK = 'NUL'");
+        await InsertRequestAsync(collected, 107, "CXPACKET", queryText: null);
+
+        var service = new LocalDataService(_duckDb);
+
+        async Task<int[]> ReadAsync(bool backups)
+        {
+            var read = await service.GetLongRunningQueriesAsync(
+                ServerId, thresholdMinutes: 5, maxResults: 10,
+                excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                excludeMiscWaits: false, excludeCdc: true);
+            return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+        }
+
+        Assert.Equal(new[] { 103, 107 }, await ReadAsync(backups: true));
+        Assert.Equal(new[] { 101, 102, 103, 104, 105, 106, 107 }, await ReadAsync(backups: false));
+    }
+
+    /// <summary>
     /// The program-prefix, login and database exclusions, the CDC opt-out, the monitor-session filter and the statement-text half of
     /// the sp_server_diagnostics opt-out each keep a row whose column is NULL. The three named rows show each exclusion is on and counted.
     /// </summary>
