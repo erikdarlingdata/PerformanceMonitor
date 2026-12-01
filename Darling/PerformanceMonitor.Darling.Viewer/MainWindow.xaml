@@ -194,6 +194,46 @@
             </Setter>
         </Style>
 
+        <!-- #10149: the DarkButton frame for a switch. A CheckBox, so it still announces on or off, drawn with DarkButton's
+             own brushes, border and corner radius so every theme follows. The check glyph and the accent border show the
+             checked state, so it never rests on colour alone. -->
+        <Style x:Key="DarkToggle" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ViewerSelectionBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ViewerButtonBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                                <TextBlock x:Name="CheckGlyph" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ViewerButtonBorderBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ViewerDisabledBgBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource ViewerDisabledTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="DarkCombo" TargetType="ComboBox">
             <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
             <Setter Property="Background" Value="{DynamicResource BackgroundDarkBrush}"/>
@@ -360,8 +400,16 @@
                                 <TextBlock Text="Manage Tags" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <CheckBox x:Name="AdvancedWebAccessCheckBox" Content="Enable advanced web access"
-                                  Visibility="Collapsed" Margin="0,8,0,0" Click="AdvancedWebAccess_Click"/>
+                        <CheckBox x:Name="AdvancedWebAccessCheckBox" Click="AdvancedWebAccess_Click" Visibility="Collapsed"
+                                  AutomationProperties.Name="Enable advanced web access"
+                                  Style="{StaticResource DarkToggle}" Padding="8,5" Margin="0,8,0,0"
+                                  ToolTip="Lets web access groups sign people in to the web dashboard with read-only tokens limited to server tags. Switching it on or off ends every group session.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Enable advanced web access" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </CheckBox>
                         <Button x:Name="WebAccessGroupsSidebarButton" Click="WebAccessGroups_Click" Visibility="Collapsed"
                                 AutomationProperties.Name="Manage web access groups"
                                 Style="{StaticResource DarkButton}" Padding="8,5" Margin="0,8,0,0"
