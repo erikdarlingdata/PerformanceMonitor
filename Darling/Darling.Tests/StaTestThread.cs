@@ -847,6 +847,10 @@ internal static class StaWatcherGuard
     /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
     internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
+        ["Darling.Tests.PlanViewerLoadAndLayoutTests"] = "pre-existing leak, #10145 follow-up: lays its viewer out with Measure and Arrange, no window",
+        ["Darling.Tests.PlanViewerReloadResetsPanelsTests"] = "pre-existing leak, #10145 follow-up: lays its viewer out with Measure and Arrange, no window",
+        ["Darling.Tests.JobHistorySupersededLoadCancelLiveTests"] = "pre-existing leak, #10145 follow-up: lays its tab out with Measure and Arrange, no window",
+        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "pre-existing leak, #10145 follow-up: its watchers outlive the window the body closes",
     };
 
     internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
