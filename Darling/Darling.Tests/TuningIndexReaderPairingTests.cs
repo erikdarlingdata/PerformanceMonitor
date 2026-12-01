@@ -109,6 +109,17 @@ public sealed class TuningIndexReaderPairingTests
            is created twice, and every pairing names an index the list still creates. */
         Assert.NotEmpty(created);
 
+        /* CreatedIndexes() skips what its regex cannot read, so a UNIQUE index, another schema or odd spacing would
+           escape the pairing rule with no failure (#10197). Count the create statements loosely and compare. */
+        var loosePattern = new Regex(@"\bCREATE\s+(UNIQUE\s+)?INDEX\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var looseCreates = PgTableTuning.Statements.Where(s => loosePattern.IsMatch(s)).ToList();
+        var unread = looseCreates
+            .Where(s => !created.Any(c => s.Contains(" " + c.IndexName + " ", StringComparison.Ordinal)))
+            .Select(s => s.Length <= 120 ? s : s.Substring(0, 120))
+            .ToList();
+        Assert.True(looseCreates.Count == created.Count,
+            $"{looseCreates.Count} start-list statements create an index but CreatedIndexes() read {created.Count}. Not read: {string.Join(" | ", unread)}. Widen CreatedIndexes() or pair the index.");
+
         var duplicates = created.GroupBy(c => c.IndexName).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
         Assert.True(duplicates.Count == 0, $"the start list creates {string.Join(", ", duplicates)} more than once.");
 
