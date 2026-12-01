@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// cannot finish a pass inside the 30 s cadence overruns on nearly every pass, and a Warning for each one buried the
 /// Warnings that need a person (about 30 an hour in the field report). This lets one Warning through per
 /// <see cref="MinGap"/>, carrying how many passes overran since the previous line and the longest overrun seen.
-/// The overruns in between are counted and still reach Debug. Used on the sweep loop's thread only.
+/// The overruns in between are only counted, for the next line. Used on the sweep loop's thread only.
 /// </summary>
 internal sealed class PassOverrunThrottle
 {
