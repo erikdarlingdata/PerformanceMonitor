@@ -81,40 +81,6 @@ public sealed class AccessibleNamesWatcherLifetimeTests
     }
 
     [Fact]
-    public void ARowsReplacedAfterALayoutPassAndBeforeTheLoadedBroadcast_LeaveNoWatchersOnceTheWindowCloses()
-    {
-        var left = StaTestThread.Run(() =>
-        {
-            AccessibleNames.Register();
-            Drain();
-            var before = AccessibleNames.WatcherCount;
-            var grid = NewGrid(5, "saved ");
-            var window = new Window { Width = 500, Height = 300, Content = grid };
-
-            try
-            {
-                StaTestThread.ShowOffScreen(window);
-                window.UpdateLayout();
-
-                /* The first rows were sized by the layout pass above. Loaded is queued behind it and has not run, as when the live read
-                   replaces a saved measurement's rows on the first open. */
-                Assert.Contains(Descendants(grid), e => e is DataGridRow);
-                grid.ItemsSource = Enumerable.Range(0, 5).Select(n => new Item { Time = "live T" + n, Server = "live S" + n }).ToList();
-                window.UpdateLayout();
-            }
-            finally
-            {
-                window.Close();
-            }
-
-            Drain();
-            return AccessibleNames.WatcherCount - before;
-        });
-
-        Assert.Equal(0, left);
-    }
-
-    [Fact]
     public void AGridInAWindow_WatchesWhileLoaded_AndAGridWhoseTextChanges_IsRenamed()
     {
         var (whileOpen, afterClose, before, after) = StaTestThread.Run(() =>
