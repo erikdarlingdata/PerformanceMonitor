@@ -55,6 +55,7 @@ internal sealed class PassOverrunThrottle
         }
 
         /* Passes are single-flight and this runs only while one overruns, so a count of 0 at a due Warning means the pass counted in an earlier window is still running. */
+        passes = Math.Max(_passesSinceWarning, 1);
         _lastWarningUtc = nowUtc;
         _passesSinceWarning = 0;
         _longestSinceWarning = TimeSpan.Zero;
