@@ -870,9 +870,15 @@ public class RunSchedulerTests
         {
             while (!Volatile.Read(ref stop))
             {
-                try { JsonNode.Parse(File.ReadAllText(r.StatePath)); reads++; }
+                try
+                {
+                    // Share delete, as a polite reader does: on Windows a reader that does not share delete blocks every replace of the file.
+                    using var stream = new FileStream(r.StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    JsonNode.Parse(new StreamReader(stream).ReadToEnd()); reads++;
+                }
                 catch (System.Text.Json.JsonException) { torn++; }
                 catch (IOException) { }   // a move in flight can briefly deny the open on Windows; that is not a torn file
+                catch (UnauthorizedAccessException) { }   // the same swap, reported as access denied
             }
         });
         for (var i = 0; i < 60; i++)
