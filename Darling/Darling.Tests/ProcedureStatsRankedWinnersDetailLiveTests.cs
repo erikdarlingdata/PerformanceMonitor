@@ -36,9 +36,8 @@ public sealed class ProcedureStatsRankedWinnersDetailLiveTests
     internal const int ServerId = -101772;
     internal const string ServerName = "proc-detail-shared-names";
 
-    internal static readonly DateTime Hour = FloorToHour(DateTime.UtcNow);
-
-    private static DateTime FloorToHour(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, 0, 0, DateTimeKind.Unspecified);
+    /// <summary>The window's end: a fixed point inside one chunk (#5608), so the plan's chunk layout does not move with the hour the test runs.</summary>
+    internal static readonly DateTime Hour = DateTime.SpecifyKind(LiveClock.AnchoredEnd(), DateTimeKind.Unspecified);
 
     internal const int Databases = 4;
     internal const int Names = 60;
