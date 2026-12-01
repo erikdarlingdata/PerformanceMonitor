@@ -605,7 +605,16 @@ ANALYZE;";
             var savedIndexes = Assert.IsType<PerformanceMonitor.Darling.Viewer.StoreIndexHealth>(last.Indexes);
             var liveIndexes = await GetIndexesAsync(store, ct);
             Assert.Contains(liveIndexes, i => i.SchemaName == "zz9374");
-            Assert.Equal(IndexRows(liveIndexes), IndexRows(savedIndexes.Indexes));
+            // #10112: the saved rows are the live rows without the estimate, which the live read fills after the first open.
+            static StoreIndexHealthRow WithoutEstimate(StoreIndexHealthRow r) => r with
+            {
+                EstimatedReclaimableBytes = null,
+                EstimatedBloatShare = null,
+                EstimateIndexesUsable = 0,
+                EstimateSkippedReason = EstimatePendingReason,
+                EstimatedBasisBytes = null,
+            };
+            Assert.Equal(IndexRows(liveIndexes).Select(WithoutEstimate), IndexRows(savedIndexes.Indexes));
             var liveCoverage = await GetIndexCoverageAsync(store, ct);
             Assert.Equal(
                 liveCoverage.Select(c => (c.SchemaName, c.TableName, c.IndexName)),

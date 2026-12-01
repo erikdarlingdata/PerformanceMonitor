@@ -647,6 +647,42 @@ public sealed class ViewerStoreHealthRefreshTests
         });
     }
 
+    /// <summary>#10112: the index rows of the first open carry no estimate and say it is read after the first open. The live index read that follows
+    /// replaces them, and the estimate shows.</summary>
+    [Fact]
+    public void AFirstOpen_ShowsTheEstimatePendingNote_ThenTheLiveIndexReadFillsTheEstimate()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var pending = IndexRow("ix_things") with { EstimateSkippedReason = EstimatePendingReason };
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(
+                LastSizes(reads) with { Indexes = new StoreIndexHealth([pending], [], ReadAtUtc: reads.ReadAt) });
+            var liveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            tab.IndexesRead = async _ =>
+            {
+                await liveGate.Task;
+                return new StoreIndexHealth(
+                    [IndexRow("ix_things") with
+                    {
+                        EstimatedReclaimableBytes = 4096, EstimatedBloatShare = 0.25, EstimateIndexesUsable = 1, EstimateSkippedReason = null, EstimatedBasisBytes = 16384,
+                    }],
+                    [],
+                    ReadAtUtc: reads.ReadAt);
+            };
+
+            var refresh = tab.RefreshAsync();
+            await UntilAsync(() => tab.IndexesDataGrid.Items.Count == 1);
+            Assert.Equal(EstimatePendingReason, ((StoreIndexRow)tab.IndexesDataGrid.Items[0]).Reclaimable);
+
+            liveGate.SetResult();
+            await refresh;
+
+            var live = (StoreIndexRow)Assert.Single(tab.IndexesDataGrid.Items);
+            Assert.NotEqual(EstimatePendingReason, live.Reclaimable);
+            Assert.NotNull(live.ReclaimableSort);
+        });
+    }
+
     /// <summary>Saved measurement absent: the live reads wait for the saved read's answer, then run once each on the first open's clock.</summary>
     [Fact]
     public void AFirstOpen_WithNoSavedMeasurement_ReadsLiveOnceAfterTheAnswer_OnTheFirstOpensClock()

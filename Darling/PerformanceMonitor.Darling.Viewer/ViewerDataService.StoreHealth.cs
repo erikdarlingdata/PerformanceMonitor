@@ -106,8 +106,9 @@ public sealed partial class ViewerDataService
         ReadLastSizesHealthAsync(_dataSource, StoreRelationSizesStore.ReadLastSizesAsync, DateTime.UtcNow, cancellationToken);
 
     /// <summary>The read behind <see cref="GetStoreLastSizesHealthAsync"/> over <paramref name="readLastSizes"/>, as of <paramref name="asOfUtc"/>.
-    /// #10112: the tables read and the indexes read both run from the pass, started together, so neither sizes a relation. The tab starts
-    /// its live reads only after this one answers.</summary>
+    /// #10112: the tables read and the indexes read both run from the pass, started together, so neither sizes a relation. The index
+    /// rows carry no bloat estimate, which looks up the column statistics of every key column and on a cold store is most of the read: the live
+    /// read the tab starts after this one answers fills it.</summary>
     internal static async Task<StoreLastSizesHealth?> ReadLastSizesHealthAsync(
         NpgsqlDataSource store,
         Func<NpgsqlDataSource, CancellationToken, Task<MeasuredSizePass?>> readLastSizes,
@@ -137,7 +138,7 @@ public sealed partial class ViewerDataService
         }
     }
 
-    /// <summary>#10112: the index half from the store's last measured sizes: the index rows sized from <paramref name="pass"/>, then the
+    /// <summary>#10112: the index half from the store's last measured sizes: the index rows sized from <paramref name="pass"/> without the bloat estimate, then the
     /// partition coverage (a catalog read that sizes nothing). Null when the index rows could not be read, so the tables rows of the same
     /// measurement still show. A coverage read past its limit leaves the index rows with the reader's note, as the live read does.</summary>
     private static async Task<StoreIndexHealth?> ReadLastSizesIndexesAsync(
@@ -145,7 +146,7 @@ public sealed partial class ViewerDataService
     {
         try
         {
-            var indexes = await DarlingStoreTableHealthReader.GetIndexesAsync(store, pass, cancellationToken);
+            var indexes = await DarlingStoreTableHealthReader.GetIndexesWithoutEstimateAsync(store, pass, cancellationToken);
             try
             {
                 var coverage = await DarlingStoreTableHealthReader.GetIndexCoverageAsync(store, cancellationToken);
