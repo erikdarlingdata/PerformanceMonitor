@@ -176,9 +176,9 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
         var cases = new (string Label, string Sql, bool Raw, bool Proc)[]
         {
             ("Q hourly OLD", ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), false, false),
-            ("Q hourly A narrow-distinct", VariantA(fromClause, false), false, false),
-            ("Q hourly B narrow-group", VariantB(fromClause), false, false),
+            ("Q hourly B narrow-group", VariantB(fromClause, false), false, false),
             ("Q hourly C narrow-distinct-C", VariantA(fromClause, true), false, false),
+            ("Q hourly D narrow-group-C", VariantB(fromClause, true), false, false),
             ("Q raw(6d) OLD", ViewerDataService.QueryStatsSlicerSql, true, false),
             ("Q raw(6d) A", RawA, true, false),
         };
@@ -224,6 +224,7 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             say($"{label}: warm {string.Join(",", times.Skip(1))} median {times.Skip(1).OrderBy(x => x).ElementAt(2)} ms, same rows as OLD: {same}, rows {rowsText.Split('\n').Length - 1}");
         }
 
+        if (!name.StartsWith("COMPRESSED", StringComparison.Ordinal)) { return; }
         await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), connection))
         {
             AddHourlyParams(cmd, whole);
@@ -231,10 +232,10 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             await PlanTop(cmd, say, ct);
         }
 
-        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + VariantA(fromClause, false), connection))
+        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + VariantB(fromClause, true), connection))
         {
             AddHourlyParams(cmd, whole);
-            say("--- Q hourly A plan ---");
+            say("--- Q hourly D plan ---");
             await PlanTop(cmd, say, ct);
         }
 
@@ -306,10 +307,10 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
         SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
         FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket ORDER BY s.bucket";
 
-    private static string VariantB(string fromClause) => "WITH " + PartsFor("parts", fromClause, false) + ", " + PartsFor("hashes", fromClause, true) + $@",
+    private static string VariantB(string fromClause, bool c) => "WITH " + PartsFor("parts", fromClause, false) + ", " + PartsFor("hashes", fromClause, true) + $@",
         sums AS (SELECT {Bucket} AS bucket, COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms, COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
                  COALESCE(SUM(reads), 0) AS total_reads, COALESCE(SUM(writes), 0) AS total_writes, COALESCE(SUM(physical), 0) AS total_physical_reads FROM parts GROUP BY 1),
-        counts AS (SELECT bucket, COUNT(query_hash) AS query_count FROM (SELECT {Bucket} AS bucket, query_hash FROM hashes GROUP BY 1, 2) g GROUP BY bucket)
+        counts AS (SELECT bucket, COUNT(query_hash) AS query_count FROM (SELECT {Bucket} AS bucket, query_hash FROM hashes GROUP BY 1, query_hash{Collate(c)}) g GROUP BY bucket)
         SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
         FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket ORDER BY s.bucket";
 
