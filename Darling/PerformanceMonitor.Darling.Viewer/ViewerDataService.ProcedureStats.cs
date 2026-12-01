@@ -362,7 +362,13 @@ public sealed partial class ViewerDataService
     {
         var rows = new List<ViewerProcedureStatsRow>();
 
-        await using var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(TopProceduresSql, serverId, tags));
+        /* #10177: a day of raw rows groups thousands of (database, schema, object, type) keys, and at the default 4MB of work memory the
+           grouping spills to disk (about 80,000 temp blocks on 1.8 million rows in the lab). The same 64MB the Top Queries grid and the
+           fleet collection-health reads use (raised for this read's own transaction only, never lowered) holds it in memory: 2.8 to 4.2 s
+           down to 0.8 s there, the same rows. The scope lives until the reader below closes. */
+        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
+            _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        await using var command = workMemScope.CreateCommand(QueryTagReadJoin.Apply(TopProceduresSql, serverId, tags));
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerWindowParameters(command, serverId, startUtc, endUtc);
         command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = top });
