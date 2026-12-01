@@ -876,7 +876,8 @@ SELECT
     blocking_priority,
     contentious_object,
     monitor_loop,
-    blocking_open_transaction_count
+    blocking_open_transaction_count,
+    " + PerformanceMonitor.Common.BlockingWaits.SelfWaitSql + @" AS self_wait
 FROM " + xeRows + @" AS ev
 ORDER BY event_time DESC, collection_time DESC, blocked_report_id DESC
 LIMIT $4";
@@ -934,7 +935,9 @@ LIMIT $4";
                     ContentiousObject = reader.IsDBNull(35) ? "" : reader.GetString(35),
                     MonitorLoop = reader.IsDBNull(36) ? (int?)null : reader.GetInt32(36),
                     /* #7497: the report's own trancount for the blocking process; NULL on a row stored before v79 and on a report without the attribute. */
-                    BlockingOpenTransactionCount = reader.IsDBNull(37) ? (int?)null : reader.GetInt32(37)
+                    BlockingOpenTransactionCount = reader.IsDBNull(37) ? (int?)null : reader.GetInt32(37),
+                    /* #10168: BlockingWaits.SelfWaitSql, the text the counting reads negate. */
+                    SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38)
                 });
             }
         }
@@ -1005,7 +1008,8 @@ SELECT
     blocked_login_name, blocked_host_name, blocked_client_app,
     blocked_last_tran_started, blocking_last_tran_started, monitor_loop,
     blocking_login_name, blocking_host_name, blocking_client_app,
-    blocking_login_time, blocking_last_request_end_time, blocking_open_transaction_count, blocking_tran_log_bytes_used
+    blocking_login_time, blocking_last_request_end_time, blocking_open_transaction_count, blocking_tran_log_bytes_used,
+    " + PerformanceMonitor.Common.BlockingWaits.SelfWaitSql + @" AS self_wait
 FROM v_dmv_blocking_snapshots
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + (excludeMonitorOnlyPairs ? " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate : string.Empty) + dbClause + @"
 ORDER BY event_time DESC
@@ -1051,6 +1055,7 @@ LIMIT $4";
                     BlockingLastRequestEndTime = reader.IsDBNull(23) ? null : reader.GetDateTime(23),
                     BlockingOpenTransactionCount = reader.IsDBNull(24) ? null : reader.GetInt32(24),
                     BlockingTranLogBytesUsed = reader.IsDBNull(25) ? null : reader.GetInt64(25),
+                    SelfWait = !reader.IsDBNull(26) && reader.GetBoolean(26),
                     Source = BlockedProcessAlertRow.DmvSnapshotSource
                 });
             }

@@ -53,7 +53,14 @@ public static class BlockingWaits
     /// carries <c>blocked_spid &lt;&gt; 0</c>; a NULL spid makes the test NULL, which COALESCE turns to FALSE and keeps
     /// the row. Column names are unqualified: every use has one source relation in scope.
     /// </summary>
-    public const string NotSelfWaitSql = "NOT COALESCE(blocked_spid = blocking_spid AND blocked_spid <> 0, FALSE)";
+    public const string NotSelfWaitSql = "NOT " + SelfWaitSql;
+
+    /// <summary>
+    /// #10168: the same rule as <see cref="NotSelfWaitSql"/>, positively: true for a parallel query's thread waiting on its own
+    /// session. <see cref="NotSelfWaitSql"/> is built from this text, so the <c>self_wait</c> flag the raw blocking lists carry and
+    /// the counting reads' filter cannot disagree about a row. Select it as a column: <c>SelfWaitSql AS self_wait</c>.
+    /// </summary>
+    public const string SelfWaitSql = "COALESCE(blocked_spid = blocking_spid AND blocked_spid <> 0, FALSE)";
 
     /// <summary>How far apart (milliseconds) two reports' derived wait starts may be and still be one wait. The
     /// threshold is at least 5 s, so 2 s cannot merge two blocked-process-report waits and is far above the few
