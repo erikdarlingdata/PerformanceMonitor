@@ -64,6 +64,7 @@ internal static class StoreRelationSizesWriter
         ArgumentNullException.ThrowIfNull(logger);
         Attach(cache, logger);
         await RunLoopAsync(
+            () => cache.IsSizePassDue(cadence()),
             (token) => cache.RunDueSizePassAsync(postgres, cadence(), token),
             async (token) => StoreMaintenanceBusy.IsBusy || await StoreMaintenanceBusy.PolicyJobRunningAsync(postgres, token).ConfigureAwait(false),
             MaxDeferral, FirstPassDelay, CheckInterval, logger, stoppingToken).ConfigureAwait(false);
@@ -73,9 +74,11 @@ internal static class StoreRelationSizesWriter
     /// is awaited before the next check. #10112: a check that finds <paramref name="busy"/> (a store retention pass or a store policy job is running)
     /// takes no pass and looks again a check later, so the measurement never sizes every relation beside one. A busy streak that has lasted
     /// <paramref name="maxDeferral"/> lets the pass through, and the loop logs that once. A busy check that throws is logged once until it answers
-    /// again and counts as not busy, so a store that cannot answer it still gets its measurement.</summary>
+    /// again and counts as not busy, so a store that cannot answer it still gets its measurement. <paramref name="isDue"/> is the in-memory
+    /// held-read against cadence comparison: <paramref name="busy"/> (a store round-trip) is asked only on a check where a pass is due, and a
+    /// check where none is due ends the busy streak, so the 30-minute cap counts from the first busy check of a due pass.</summary>
     internal static async Task RunLoopAsync(
-        Func<CancellationToken, Task<bool>> runDuePass, Func<CancellationToken, Task<bool>> busy, TimeSpan maxDeferral,
+        Func<bool> isDue, Func<CancellationToken, Task<bool>> runDuePass, Func<CancellationToken, Task<bool>> busy, TimeSpan maxDeferral,
         TimeSpan firstPassDelay, TimeSpan checkInterval, ILogger logger, CancellationToken stoppingToken)
     {
         try
@@ -87,6 +90,13 @@ internal static class StoreRelationSizesWriter
             {
                 try
                 {
+                    if (!isDue())
+                    {
+                        deferredSince = null;
+                        await Task.Delay(checkInterval, stoppingToken).ConfigureAwait(false);
+                        continue;
+                    }
+
                     var isBusy = false;
                     try
                     {

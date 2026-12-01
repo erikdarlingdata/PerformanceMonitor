@@ -64,6 +64,7 @@ public sealed class StoreRelationSizesLoopTests
         var maxInFlight = 0;
         var passes = 0;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             async _ =>
             {
                 var now = Interlocked.Increment(ref inFlight);
@@ -92,6 +93,7 @@ public sealed class StoreRelationSizesLoopTests
         var logger = new CapturingLogger();
         var calls = 0;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             _ => Interlocked.Increment(ref calls) <= 2 ? throw new InvalidOperationException("scripted") : Task.FromResult(true),
             static _ => Task.FromResult(false), Long, Tick, Tick, logger, stop.Token);
 
@@ -112,6 +114,7 @@ public sealed class StoreRelationSizesLoopTests
         var passes = 0;
         var retentionRunning = true;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
             _ => Task.FromResult(Volatile.Read(ref retentionRunning)), Long, Tick, Tick, new CapturingLogger(), stop.Token);
 
@@ -131,6 +134,7 @@ public sealed class StoreRelationSizesLoopTests
         var passes = 0;
         var jobRunning = true;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
             async _ => { await Task.Yield(); return Volatile.Read(ref jobRunning); }, Long, Tick, Tick, new CapturingLogger(), stop.Token);
 
@@ -150,6 +154,7 @@ public sealed class StoreRelationSizesLoopTests
         var logger = new CapturingLogger();
         var passes = 0;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
             static _ => Task.FromResult(true), TimeSpan.FromMilliseconds(150), Tick, Tick, logger, stop.Token);
 
@@ -173,6 +178,7 @@ public sealed class StoreRelationSizesLoopTests
         var logger = new CapturingLogger();
         var passes = 0;
         var loop = StoreRelationSizesWriter.RunLoopAsync(
+            static () => true,
             _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
             static _ => throw new InvalidOperationException("scripted"), Long, Tick, Tick, logger, stop.Token);
 
@@ -184,6 +190,57 @@ public sealed class StoreRelationSizesLoopTests
         {
             Assert.Single(logger.Warnings);
         }
+    }
+
+    [Fact]
+    public async Task WhileNoPassIsDue_TheBusyCheckIsNeverAsked_AndOnceAPassIsDueItIs()
+    {
+        using var stop = new CancellationTokenSource();
+        var due = false;
+        var busyCalls = 0;
+        var passes = 0;
+        var loop = StoreRelationSizesWriter.RunLoopAsync(
+            () => Volatile.Read(ref due),
+            _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
+            _ => { Interlocked.Increment(ref busyCalls); return Task.FromResult(false); },
+            Long, Tick, Tick, new CapturingLogger(), stop.Token);
+
+        await Task.Delay(150);
+        Assert.Equal(0, Volatile.Read(ref busyCalls));
+        Assert.Equal(0, Volatile.Read(ref passes));
+
+        Volatile.Write(ref due, true);
+        await UntilAsync(() => Volatile.Read(ref passes) >= 1);
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.True(Volatile.Read(ref busyCalls) >= 1);
+    }
+
+    [Fact]
+    public async Task ANoPassDueCheck_EndsTheBusyStreak_SoTheCapCountsFromTheNextDueCheck()
+    {
+        using var stop = new CancellationTokenSource();
+        var due = true;
+        var passes = 0;
+        var cap = TimeSpan.FromMilliseconds(400);
+        var loop = StoreRelationSizesWriter.RunLoopAsync(
+            () => Volatile.Read(ref due),
+            _ => { Interlocked.Increment(ref passes); return Task.FromResult(true); },
+            static _ => Task.FromResult(true), cap, Tick, Tick, new CapturingLogger(), stop.Token);
+
+        await Task.Delay(150);
+        Volatile.Write(ref due, false);
+        await Task.Delay(150);
+        Volatile.Write(ref due, true);
+
+        /* Without the cleared streak the cap would be reached 400 ms after the start, 100 ms after this point. */
+        await Task.Delay(200);
+        Assert.Equal(0, Volatile.Read(ref passes));
+
+        await UntilAsync(() => Volatile.Read(ref passes) >= 1);
+        await stop.CancelAsync();
+        await loop;
     }
 
     [Fact]
