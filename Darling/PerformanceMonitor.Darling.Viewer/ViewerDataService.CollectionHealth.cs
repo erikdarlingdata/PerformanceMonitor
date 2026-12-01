@@ -412,7 +412,7 @@ public sealed partial class ViewerDataService
             : null;
         /* The composed statement takes $2 (and $3 for hole hours), the raw one only $1: the filter is the next number. */
         var serverParameter = plan.Usable ? (plan.HoleHours.Count > 0 ? 4 : 3) : 2;
-        var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id <> 0 OR ${serverParameter} = 0";
+        var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id = ${serverParameter}";
 
         var rows = new List<CollectorHealthRow>();
         await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
