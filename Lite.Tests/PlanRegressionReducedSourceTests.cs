@@ -500,8 +500,8 @@ FROM range(2000) AS r(i)");
         Assert.Equal(full, reduced);
 
         /* The reduced statement's own profile: the Parquet rows it read. The newest rows of both files are read once per use of the
-           source (the multi-plan gate and the dedup), so a statement that took the straddling keys from every derived file reads them
-           again for each window as well. */
+           source (the multi-plan gate, the keys the source holds more than once, the aggregate and the pass-through), so a statement
+           that took the straddling keys from every derived file reads them again for each window as well. */
         var token = TestContext.Current.CancellationToken;
         var context = Context(Now);
         var first = Scan(Now.AddHours(-2));
@@ -521,7 +521,7 @@ FROM range(2000) AS r(i)");
 
         var profile = Assert.Single(Directory.GetFiles(profiles, "plan-regression-cost-*.json"));
         var parquetRows = ParquetRowsRead(profile);
-        Assert.True(parquetRows < 3 * derivedRows, $"the reduced statement read {parquetRows} Parquet rows, {derivedRows} derived rows in the archive");
+        Assert.True(parquetRows < 5 * derivedRows, $"the reduced statement read {parquetRows} Parquet rows, {derivedRows} derived rows in the archive");
 
         /* A batch of one database: the 5000 keys of Db3 never leave the scans, the straddling key side's included. */
         File.Delete(profile);
