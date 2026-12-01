@@ -744,7 +744,13 @@ public sealed partial class ViewerDataService
         List<ViewerQueryStatsRow> rows;
         try
         {
-            await using (var command = _dataSource.CreateCommand(sql))
+            /* #10111: a 30 day window groups hundreds of thousands of (database, query hash) pairs, and at the default 4MB of work
+               memory the Finalize HashAggregate over them spills (65 batches, 175MB of disk in the lab). The same 64MB the fleet
+               collection-health reads use (SET LOCAL, in this read's own transaction) holds it in one batch: 1.64 s to 1.27 s,
+               the same rows. Not higher: at 128MB the lab planner left the parallel plan and the read took 2.5 s. */
+            await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
+                _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            await using (var command = workMemScope.CreateCommand(sql))
             {
                 command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
                 AddServerWindowParameters(command, serverId, startUtc, endUtc);
@@ -883,7 +889,9 @@ public sealed partial class ViewerDataService
     /// state where a numeric sum is arbitrary-precision arithmetic. A double holds every whole number up to 2^53 (9,007,199,254,740,992) exactly, so a
     /// group whose total is at or under 2^53 gets the numeric sum's own value, in whatever order its rows are added: that is about 285
     /// years of microseconds. A total above 2^53 is rounded to the nearest double, 15 to 16 significant digits. The casts back to
-    /// bigint keep the reader's column types.</para></summary>
+    /// bigint keep the reader's column types.</para>
+    /// <para>#10111: the order ends in <c>database_name, query_hash</c>, as the raw routes' orders do, so a tie on the boundary of the page
+    /// picks the same rows on every run and under any plan (the NULL hash sorts last).</para></summary>
     internal static string BuildTopQueriesHourlySql(string fromClause, bool withIo = false, DateTime? ceiling = null) => $"""
         SELECT
             database_name,
@@ -899,7 +907,7 @@ public sealed partial class ViewerDataService
         /*TAG:hash:query_hash*/
         GROUP BY database_name, query_hash
         HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
-        ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC
+        ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC, database_name, query_hash
         LIMIT $4
         """;
 

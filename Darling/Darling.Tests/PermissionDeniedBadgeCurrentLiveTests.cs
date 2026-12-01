@@ -93,7 +93,26 @@ public sealed class PermissionDeniedBadgeCurrentLiveTests
     /// fleet read stay the same answer.
     /// </summary>
     [Fact]
-    public async Task TheHeaderCount_ReadsOnlyItsOwnServersRows_FromTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres()
+    public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_FromTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
+        ReadsOnlyItsOwnServerAsync(BadgeRoute.Rollup);
+
+    /// <summary>The badge's composed route with a hole (#10111): the rollup is usable but one hour of it is missing below its watermark, so the read
+    /// is the composed statement with that hour read from raw, and the server filter is the fourth parameter. Each server's count is its own
+    /// and equals the fleet read's count for it.</summary>
+    [Fact]
+    public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_WithAHoleHourInTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
+        ReadsOnlyItsOwnServerAsync(BadgeRoute.HoleHour);
+
+    /// <summary>The badge's raw route (#10111): more whole hours are missing than a repair covers, so the rollup is not used and the read is
+    /// the raw statement over the whole window, with the server filter as the second parameter. Each server's count is its own and equals the
+    /// fleet read's count for it.</summary>
+    [Fact]
+    public Task TheHeaderCount_ReadsOnlyItsOwnServersRows_WhenTheRollupIsUnusable_AndAgreesWithTheFleetRead_AgainstDevPostgres() =>
+        ReadsOnlyItsOwnServerAsync(BadgeRoute.RawWhenUnusable);
+
+    private enum BadgeRoute { Rollup, HoleHour, RawWhenUnusable }
+
+    private static async Task ReadsOnlyItsOwnServerAsync(BadgeRoute route)
     {
         var ct = TestContext.Current.CancellationToken;
         var store = await CollectionHealthAggregateTests.OpenStoreAsync(ct);
@@ -127,9 +146,45 @@ FROM (SELECT (now() AT TIME ZONE 'UTC') - g * interval '1 hour' - interval '20 m
             }
 
             await CollectionHealthAggregateTests.RunPolicyAsync(connection, jobId, ct);
+
+            /* The other two routes are made by deleting hours of the aggregate's materialization: one hour is a hole the read repairs from
+               raw, and more than MaxRepairableHoleHours is too many holes to repair, so the rollup is not used at all. */
+            if (route != BadgeRoute.Rollup)
+            {
+                string materialization;
+                await using (var find = new NpgsqlCommand(
+                    "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) " +
+                    "FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '" +
+                    TimescaleSupport.CollectionHealthHourlyView + "'", connection))
+                {
+                    materialization = (string)(await find.ExecuteScalarAsync(ct))!;
+                }
+
+                var hours = route == BadgeRoute.HoleHour ? 1 : CollectionHealthRollupSupport.MaxRepairableHoleHours + 1;
+                var days = route == BadgeRoute.HoleHour ? 3 : 6;
+                await using var wipe = new NpgsqlCommand(
+                    $"DELETE FROM {materialization} WHERE bucket >= date_trunc('hour', (now() AT TIME ZONE 'UTC') - INTERVAL '{days} days') " +
+                    $"AND bucket < date_trunc('hour', (now() AT TIME ZONE 'UTC') - INTERVAL '{days} days') + INTERVAL '{hours} hours'", connection);
+                Assert.True(await wipe.ExecuteNonQueryAsync(ct) >= hours);
+            }
+
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var headEnd = CollectionHealthRollupSupport.CeilingHour(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddDays(-7));
-            Assert.True((await CollectionHealthRollupSupport.RollupPlanAsync(postgres, headEnd, ct)).Usable, "the rollup is not usable, so the read below would be the raw one");
+            var plan = await CollectionHealthRollupSupport.RollupPlanAsync(postgres, headEnd, ct);
+            switch (route)
+            {
+                case BadgeRoute.Rollup:
+                    Assert.True(plan.Usable, "the rollup is not usable, so the read below would be the raw one");
+                    Assert.Empty(plan.HoleHours);
+                    break;
+                case BadgeRoute.HoleHour:
+                    Assert.True(plan.Usable);
+                    Assert.Single(plan.HoleHours);
+                    break;
+                default:
+                    Assert.False(plan.Usable, "the rollup is still usable, so the read below would not be the raw one");
+                    break;
+            }
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var fleet = await viewer.GetFleetCollectionHealthByServerAsync(ct);
