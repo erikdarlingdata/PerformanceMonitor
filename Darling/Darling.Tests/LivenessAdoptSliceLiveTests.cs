@@ -453,6 +453,98 @@ public sealed class LivenessAdoptSliceLiveTests
                 ct));
     }
 
+    /// <summary>
+    /// #10140: a slice inside one server and one database has a cursor and an upper key that share their leading columns,
+    /// and PostgreSQL estimates a row comparison from its leading column alone, so each range reads as about one row. The
+    /// statement must not depend on that estimate: the executed plan reads the liveness table's primary key once for the
+    /// whole slice, never once per source key, and the slice's missing keys are adopted.
+    /// </summary>
+    [Fact]
+    public async Task ASliceInsideOneServerAndDatabase_ReadsTheLivenessPrimaryKeyOnce_AndAdoptsTheMissingKeys()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        const string seenTable = QueryStoreTextSeen.TableName;
+        var lastSeen = WholeSecondNow().AddHours(-1);
+
+        /* Six thousand texts in one server and one database, each stamped by the trigger. Every thousandth loses its seen row:
+           the slice from query id 500 up to 4500 holds four of them, and the two past it stay missing. */
+        await ExecuteAsync(
+            connection,
+            "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen) "
+            + "SELECT 7, 'one_database', q, 'SELECT ' || q, $1 FROM generate_series(1, 6000) AS q",
+            ct, lastSeen);
+        await ExecuteAsync(connection, $"DELETE FROM {seenTable} WHERE query_id % 1000 = 0", ct);
+        await ExecuteAsync(connection, "ANALYZE collect.query_store_text", ct);
+        await ExecuteAsync(connection, $"ANALYZE {seenTable}", ct);
+        Assert.Equal(
+            new[] { "7/one_database/1000", "7/one_database/2000", "7/one_database/3000", "7/one_database/4000", "7/one_database/5000", "7/one_database/6000" },
+            await TextKeysAsync(connection, MissingTextsSql, ct));
+
+        /* The statement runs under EXPLAIN ANALYZE, which executes it, with a cursor and an upper key that differ only in the
+           query id. */
+        var slice = QueryStoreTextSeen.AdoptSlice;
+        string plan;
+        await using (var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + slice.InsertSql(hasCursor: true), connection))
+        {
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lastSeen.AddDays(-30) });
+            AddTextKey(explain, 500);
+            AddTextKey(explain, 4500);
+            plan = (string)(await explain.ExecuteScalarAsync(ct))!;
+        }
+
+        /* Every scan of the seen table's primary key in the executed plan has one loop. A plan that re-reads the range once per
+           source key shows a count of source keys instead. */
+        var livenessRelation = seenTable[(seenTable.IndexOf('.', StringComparison.Ordinal) + 1)..];
+        var loops = new List<long>();
+        using (var document = System.Text.Json.JsonDocument.Parse(plan))
+        {
+            CollectLoops(document.RootElement[0].GetProperty("Plan"), livenessRelation, loops);
+        }
+
+        Assert.NotEmpty(loops);
+        Assert.True(loops.All(count => count == 1), $"Actual Loops of the scans of {livenessRelation}: [{string.Join(", ", loops)}]\n{plan}");
+
+        /* The four missing keys inside the slice have their seen rows, stamped with the text row's own stamp, and the two past
+           the upper key are still missing. */
+        Assert.Equal(new[] { "7/one_database/5000", "7/one_database/6000" }, await TextKeysAsync(connection, MissingTextsSql, ct));
+        Assert.Equal(
+            4L,
+            await CountAsync(
+                connection,
+                $"SELECT count(*) FROM collect.query_store_text AS t JOIN {seenTable} AS s "
+                + "ON s.server_id = t.server_id AND s.database_name = t.database_name AND s.query_id = t.query_id AND s.last_seen = t.last_seen "
+                + "WHERE t.query_id IN (1000, 2000, 3000, 4000)",
+                ct));
+    }
+
+    /// <summary>Adds the three bind values of one text key in server one, database 'one_database' and the given query id.</summary>
+    private static void AddTextKey(NpgsqlCommand command, long queryId)
+    {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 7 });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "one_database" });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId });
+    }
+
+    /// <summary>Collects the Actual Loops of every plan node that scans <paramref name="relation"/>, below <paramref name="node"/>.</summary>
+    private static void CollectLoops(System.Text.Json.JsonElement node, string relation, List<long> loops)
+    {
+        if (node.TryGetProperty("Relation Name", out var name) && name.GetString() == relation)
+        {
+            loops.Add(node.GetProperty("Actual Loops").GetInt64());
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectLoops(child, relation, loops);
+            }
+        }
+    }
+
     [Fact]
     public void TheCursorTextForm_RoundTripsEveryKeyType_AndReadsWhatDoesNotFitAsNoCursor()
     {
@@ -578,11 +670,8 @@ public sealed class LivenessAdoptSliceLiveTests
         return (string)status!;
     }
 
-    private static DateTime WholeSecondNow()
-    {
-        var now = DateTime.UtcNow;
-        return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
-    }
+    /* The live clock (#5608): this file reads a plan, so its seeded stamps come from the one clock a live test seeds against. */
+    private static DateTime WholeSecondNow() => LiveClock.Now();
 
     private static string Hex(byte[] digest) => Convert.ToHexString(digest);
 

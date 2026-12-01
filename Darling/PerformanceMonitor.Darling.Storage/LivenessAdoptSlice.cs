@@ -27,8 +27,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// source table's keys alone, and the comparison only asks whether a source key is missing from the liveness side. Compared whole, that is a read of both indexes from
 /// end to end, which grows with the table. A slice is the keys after a cursor up to the Nth key in key order: the first
 /// statement (<see cref="UpperKeySql"/>) finds that Nth key with a read of the source table's primary key alone, and the
-/// second (<see cref="InsertSql"/>) carries the range on both primary keys, so each side of the comparison starts at the
-/// cursor and ends at the upper key.</para>
+/// second (<see cref="InsertSql"/>) carries the range on both primary keys and compares the two ranges with <c>EXCEPT</c>,
+/// so each side of the comparison starts at the cursor and ends at the upper key and is read once.</para>
 ///
 /// <para>The key columns are compared as a row in primary key order, which a multi-column primary key reads as one
 /// range. The caller carries the upper key of one slice as the cursor of the next.</para>
@@ -95,11 +95,16 @@ LIMIT 1";
 
     /// <summary>
     /// Writes the liveness row of every source row of one slice that has none, stamped with the source row's own stamp. The
-    /// slice is the keys after the cursor up to and including the upper key, and the range is on the source table's key and
-    /// on the liveness table's key, so the comparison reads that range of each primary key and no more. The keys are compared
-    /// first, key against key, and only a missing key reads its source row: the <c>LATERAL ... OFFSET 0</c> keeps that read a
-    /// primary key probe per missing key, where a plain join leaves the planner free to read the slice's source rows, or the
-    /// source table, whole. <c>ON CONFLICT DO NOTHING</c> keeps the liveness row a concurrent insert's trigger wrote first.
+    /// slice is the keys after the cursor up to and including the upper key. The missing keys are the source table's keys in
+    /// that range <c>EXCEPT</c> the liveness table's keys in that range, so each primary key is read once as one range and no
+    /// more. The comparison is a set operation and not an anti join on purpose: PostgreSQL estimates a row comparison from its
+    /// leading column alone, so inside one server a multi-column range is estimated at about one row on both sides, and an
+    /// anti join planned from that estimate reads the liveness range again for every source key. A set operation leaves the
+    /// planner no join order or method to choose, so each range is read once whatever it estimates, and a probe per key that
+    /// could turn into a read of the whole liveness table never enters the plan. Only a missing key reads its source row: the
+    /// <c>LATERAL ... OFFSET 0</c> keeps that read a primary key probe per missing key, where a plain join leaves the planner
+    /// free to read the slice's source rows, or the source table, whole. <c>ON CONFLICT DO NOTHING</c> keeps the liveness row
+    /// a concurrent insert's trigger wrote first.
     ///
     /// <para>Binds: <c>$1</c> the retention pass's cutoff, which every purge statement is bound with and which is named only
     /// so the bind matches the statement, then the cursor's key values when <paramref name="hasCursor"/>, then the upper
@@ -119,11 +124,10 @@ FROM (
     FROM {_sourceTable} AS k
     WHERE $1::timestamp IS NOT NULL
     AND   {Range("k")}
-    AND   NOT EXISTS (
-        SELECT 1 FROM {LivenessTable} AS s
-        WHERE {KeyMatch("s", "k")}
-        AND   {Range("s")})
-    OFFSET 0
+    EXCEPT
+    SELECT {KeyList("s")}
+    FROM {LivenessTable} AS s
+    WHERE {Range("s")}
 ) AS missing
 CROSS JOIN LATERAL (
     SELECT {KeyList("t")}, t.{_lastSeenColumn}
