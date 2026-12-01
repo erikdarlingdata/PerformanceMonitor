@@ -1332,7 +1332,7 @@ public sealed partial class ViewerDataService
         ),
         counts AS
         (
-            SELECT bucket, COUNT(query_hash) AS query_count
+            SELECT bucket, COUNT(*) AS query_count
             FROM
             (
                 SELECT date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket, query_hash
