@@ -232,6 +232,16 @@ public sealed class ViewerScreenReaderRowNamesTests
             StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
             var leftBehind = AccessibleNames.WatcherCount - before;
             var result = ScrollARecycledGrid();
+
+            /* #10145: the check is made, so unload what the grids sized, as a closed window would. The host fails a body that leaves watchers. */
+            foreach (var host in held)
+            {
+                foreach (var element in Descendants(host).Where(e => e is DataGridCell or DataGridRow))
+                {
+                    ((FrameworkElement)element).RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+                }
+            }
+
             GC.KeepAlive(held);
             return (leftBehind, result);
         });

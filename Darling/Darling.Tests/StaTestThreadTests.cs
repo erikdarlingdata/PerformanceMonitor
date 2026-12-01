@@ -14,7 +14,9 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -544,6 +546,54 @@ public sealed class StaTestThreadTests
 
         Assert.True(queuedRan, "work the body queued must run before the next test, not during it");
         Assert.False(StaTestThread.Run(() => left!.IsVisible), "a window the body left open must be closed by the drain");
+    }
+
+    /* #10145: a cell sized with no window never loads, so it never unloads, and its watcher stays on the thread. Raising Unloaded is what a
+       closed window does to a cell that was loaded. A host of its own, so the leak stays on a thread that ends with the test. */
+    [Fact]
+    public void ABodyThatLeavesWatchersOnTheThread_FailsItsOwnTest_NamingTheCount_AndOneThatUnloadsThemPasses()
+    {
+        var host = new StaHost();
+        try
+        {
+            var leak = Assert.Throws<InvalidOperationException>(() => host.Run(() =>
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    AccessibleNames.OnCellSized(new DataGridCell(), new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
+                }
+            }));
+            Assert.Contains("left 3 ", leak.Message, StringComparison.Ordinal);
+
+            var before = host.Run(() => AccessibleNames.WatcherCount);
+            host.Run(() =>
+            {
+                var cell = new DataGridCell();
+                AccessibleNames.OnCellSized(cell, new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
+                Assert.Equal(before + 1, AccessibleNames.WatcherCount);
+                cell.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            });
+
+            Assert.Equal(before, host.Run(() => AccessibleNames.WatcherCount));
+        }
+        finally
+        {
+            host.Shutdown();
+        }
+    }
+
+    [Fact]
+    public void AClassOnTheWatcherAllowList_MayLeaveWatchers_AndEveryEntryGivesAReason()
+    {
+        Assert.Throws<InvalidOperationException>(() => StaWatcherGuard.Judge(2, 3, "Some.Class"));
+        StaWatcherGuard.Judge(3, 3, "Some.Class");
+        StaWatcherGuard.Judge(3, 1, "Some.Class");
+
+        var allowed = new Dictionary<string, string> { ["Some.Class"] = "a reason of some length, for the test" };
+        StaWatcherGuard.Judge(2, 9, "Some.Class", allowed);
+        Assert.Throws<InvalidOperationException>(() => StaWatcherGuard.Judge(2, 9, "Other.Class", allowed));
+
+        Assert.All(StaWatcherGuard.Allowed, entry => Assert.True(entry.Value.Length >= 20, entry.Key + " is on the watcher allow list without a reason"));
     }
 
     [Fact]
