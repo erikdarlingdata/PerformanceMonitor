@@ -249,24 +249,13 @@ public sealed class PgFactCollectorTests
     }
 
     [Fact]
-    public void AllSql_AnyValue_OnlyInThePlanRegressionQuery()
+    public void AllSql_HasNoAnyValue()
     {
-        /* any_value() is standard SQL:2023, in Postgres since 16 (product minimum PG is 16).
-           It is deliberate in the plan-regression aggregation and nowhere else. */
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionSql, StringComparison.Ordinal);
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionTableSql, StringComparison.Ordinal);
-        Assert.Contains("any_value(query_plan_hash)", PgFactCollector.PlanRegressionDailySql, StringComparison.Ordinal);
+        /* A plan_id's hash is picked by the newest row (#10200), which the PLAN_REGRESSION reads' own tests run; no read of
+           the collector picks an arbitrary value. */
         foreach (var sql in PgFactCollector.AllSql)
         {
-            if (sql.Contains("any_value", StringComparison.OrdinalIgnoreCase))
-            {
-                /* The three PLAN_REGRESSION reads (#3953: raw, and its interval-table twin; #5448: the daily-totals twin),
-                   and nothing else. */
-                Assert.True(
-                    sql == PgFactCollector.PlanRegressionSql || sql == PgFactCollector.PlanRegressionTableSql
-                        || sql == PgFactCollector.PlanRegressionDailySql,
-                    "any_value() outside the PLAN_REGRESSION reads:\n" + sql);
-            }
+            Assert.DoesNotContain("any_value", sql, StringComparison.OrdinalIgnoreCase);
         }
     }
 

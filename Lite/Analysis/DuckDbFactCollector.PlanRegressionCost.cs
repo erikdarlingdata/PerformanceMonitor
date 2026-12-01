@@ -151,7 +151,11 @@ plan_agg AS
         plan_id,
         replica_role," + Pair(@"
         win,") + @"
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash (the same pick as Darling's reads). One plan_id can carry two hashes: Query
+        -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
+        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id (the plan fetch's hash_stale
+        -- case). An arbitrary pick moved the plan's executions between plan_dedup's hash groups from run to run (#10200). arg_max skips a NULL hash.
+        arg_max(query_plan_hash, (last_execution_time, query_plan_hash)) AS query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
         SUM(avg_duration_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS dur_per_exec,

@@ -54,9 +54,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// PgFindingStore/DarlingAlertReadAdapter convention. */</description></item>
 /// </list>
 /// No query used <c>NOW()</c>/<c>CURRENT_TIMESTAMP</c> (every window bound is a parameter), no
-/// <c>QUALIFY</c> appears (that lives in BaselineProvider, a different slice), and the one
-/// <c>any_value()</c> use is standard SQL:2023, in Postgres since 16 (the product's minimum PG
-/// is 16) — all pinned by <c>PgFactCollectorTests</c>.
+/// <c>QUALIFY</c> appears (that lives in BaselineProvider, a different slice), and no read picks
+/// a plan_id's hash with <c>any_value()</c> (#10200) — all pinned by <c>PgFactCollectorTests</c>.
 /// </para>
 /// </summary>
 public sealed partial class PgFactCollector : IFactCollector

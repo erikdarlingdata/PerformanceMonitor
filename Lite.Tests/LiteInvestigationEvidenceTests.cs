@@ -555,6 +555,31 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, {plan}, 'Regular', '{Ts
         Assert.Equal(10.0, target["regression_factor"]!.GetValue<double>(), 3);
     }
 
+    /// <summary>#10200: a plan_id whose rows carry two hashes (Query Store renumbered its ids) is shown with the hash of its newest row.</summary>
+    [Fact]
+    public async Task RegressionTargetsSection_ShowsThePlanIdsNewestHash_WhenItsRowsCarryTwoHashes()
+    {
+        var opened = await Open("Query Slow", InvestigationFamily.QueryPerformance);
+        var seen = T0.AddMinutes(-5);
+        void Plan(int id, int plan, int interval, long avgCpu, long executions, string hash, int lastMinutes) =>
+            Exec($@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, runtime_stats_interval_id)
+VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, {plan}, 'Regular', '{Ts(seen.AddHours(-1))}', '{Ts(seen.AddMinutes(lastMinutes))}', {executions}, {avgCpu}, {avgCpu}, '{hash}', {interval})");
+        /* The older hash of plan 2 is written first, so a pick that takes the first row it meets takes it. */
+        Plan(1, 2, 90, 1000, 40, "0xOLDHASH2", -30);
+        Plan(2, 1, 1, 100, 50, "0xHASH1", 1);
+        Plan(3, 2, 2, 1000, 40, "0xHASH2", 2);
+        CollectorRan("query_store", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var ready = Assert.Single(await _store.ReadEvidenceAsync(opened.RequestId, Ct));
+        var target = OnlyRow(JsonNode.Parse(ready.ContentJson!)!);
+        Assert.Equal(1L, target["good_plan_id"]!.GetValue<long>());
+        Assert.Equal("0xHASH1", target["good_plan_hash"]!.GetValue<string>());
+        Assert.Equal(2L, target["bad_plan_id"]!.GetValue<long>());
+        Assert.Equal("0xHASH2", target["bad_plan_hash"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task RegressionTargetsSection_LeavesOutSqlServerOwnHousekeepingStatements_SoTheApplicationQueryLeads()
     {

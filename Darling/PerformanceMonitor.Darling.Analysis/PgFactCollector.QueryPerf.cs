@@ -416,9 +416,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
-    /* PG port: any_value() below is standard SQL:2023, in Postgres since 16 — the product's
-       minimum supported PG is 16, so it stays verbatim (DuckDB and PG agree on its semantics:
-       an arbitrary non-null value from the group). */
+    /* PG port: a plan_id's query_plan_hash is picked by an ordered array_agg, the twin of DuckDB's
+       arg_max(query_plan_hash, (last_execution_time, query_plan_hash)) in Lite's reads (#10200). */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
@@ -515,7 +514,12 @@ plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash (#10200), as Lite's reads pick it (arg_max over
+        -- (last_execution_time, query_plan_hash)); a NULL hash is skipped. One plan_id can carry two hashes: Query Store renumbers
+        -- its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
+        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. An arbitrary pick
+        -- moved the plan's executions between plan_dedup's hash groups from run to run.
+        (array_agg(query_plan_hash ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -564,7 +568,8 @@ WITH plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree.
+        (array_agg(query_plan_hash ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -674,7 +679,9 @@ WITH plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row (the row's last_exec), ties on the hash: the raw twin's pick (#10200). Each row here is one
+        -- plan_id and hash, so a plan_id that carries two hashes has a row per hash, and the newest row names the plan's hash.
+        (array_agg(query_plan_hash ORDER BY last_exec DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
