@@ -548,36 +548,44 @@ public sealed class StaTestThreadTests
         Assert.False(StaTestThread.Run(() => left!.IsVisible), "a window the body left open must be closed by the drain");
     }
 
-    /* #10145: a cell sized with no window never loads, so it never unloads, and its watcher stays on the thread. Raising Unloaded is what a
-       closed window does to a cell that was loaded. A host of its own, so the leak stays on a thread that ends with the test. */
+    /* #10145: the guard fails a body that ends with more watchers than it began with. #10148 stopped a cell sized with no window from taking a watcher,
+       so no product path leaves one for the fact to use: the first half gives the host a reader it moves by hand. The second half is the real count: a
+       cell in a shown window loads and takes its watcher, and closing the window unloads it. A host of its own, so the thread ends with the test. */
     [Fact]
     public void ABodyThatLeavesWatchersOnTheThread_FailsItsOwnTest_NamingTheCount_AndOneThatUnloadsThemPasses()
     {
+        var fake = 5;
+        var leaking = new StaHost { WatcherCount = () => fake };
         var host = new StaHost();
         try
         {
-            var leak = Assert.Throws<InvalidOperationException>(() => host.Run(() =>
-            {
-                for (var i = 0; i < 3; i++)
-                {
-                    AccessibleNames.OnCellSized(new DataGridCell(), new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
-                }
-            }));
+            var leak = Assert.Throws<InvalidOperationException>(() => leaking.Run(() => { fake += 3; }));
             Assert.Contains("left 3 ", leak.Message, StringComparison.Ordinal);
 
             var before = host.Run(() => AccessibleNames.WatcherCount);
             host.Run(() =>
             {
                 var cell = new DataGridCell();
-                AccessibleNames.OnCellSized(cell, new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
-                Assert.Equal(before + 1, AccessibleNames.WatcherCount);
-                cell.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+                var window = new Window { Content = cell, Width = 100, Height = 100, ShowInTaskbar = false };
+                try
+                {
+                    StaTestThread.Settle(window);
+                    AccessibleNames.OnCellSized(cell, new RoutedEventArgs(FrameworkElement.SizeChangedEvent));
+                    Assert.Equal(before + 1, AccessibleNames.WatcherCount);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
             });
 
             Assert.Equal(before, host.Run(() => AccessibleNames.WatcherCount));
         }
         finally
         {
+            leaking.Shutdown();
             host.Shutdown();
         }
     }
