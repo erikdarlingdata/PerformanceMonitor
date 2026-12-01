@@ -123,9 +123,19 @@ public sealed class IncidentCooldown
                    undo ClearMetric whenever the map entry is gone from memory but the history row is not
                    (the pair-of-points this fix exists for). A seed newer than the clear still applies: a
                    genuinely new send happened after the resolve, and that send's row re-arms the window
-                   normally. */
+                   normally.
+
+                   #10161: a metric-level key (no incident fingerprint, such as AG Replica Disconnected) names
+                   no incident, so a send older than Evict's horizon (2x the window) belongs to an EARLIER
+                   episode and is not read back. Without the bound Evict forgot the key and the next evaluation
+                   re-seeded it from the log, so the key never read as a first notice again, and a new outage
+                   that landed inside another server's carrier window was folded, then expired unnamed. A send
+                   inside the horizon still seeds, so a restart does not re-announce a recent one. A
+                   fingerprinted key is left as it was: the fingerprint IS the incident's identity, so an old
+                   send of the same fingerprint is that incident recurring, which #3430's ceiling caps. */
                 if (lastSent.HasValue &&
-                    (!_clearedAtUtc.TryGetValue(key, out var clearedAtUtc) || lastSent.Value > clearedAtUtc))
+                    (!_clearedAtUtc.TryGetValue(key, out var clearedAtUtc) || lastSent.Value > clearedAtUtc) &&
+                    (dedupKey is not null || lastSent.Value >= now - TimeSpan.FromTicks(window.Ticks * 2)))
                 {
                     /* #5469: a restart loses the in-memory clears, so the history stands in for them. The
                        pair's other edge sending after this one is the same fact a clear records (the next
