@@ -479,6 +479,34 @@ internal static class DarlingAgReader
 
     private static HealthSeverity Worse(HealthSeverity a, HealthSeverity b) => a > b ? a : b;
 
+    /// <summary>#10161: the state that makes get_ag_health grade this replica Warning or worse (the column that tripped its band), or null when the replica is
+    /// Healthy or Unknown. The Fleet card reads this, so a replica the AG page calls unhealthy is the one the card names, by the same banding.</summary>
+    internal static string? UnhealthyState(ReplicaRow row)
+    {
+        var view = ToReplicaView(row);
+        if (view.Severity < HealthSeverity.Warning)
+        {
+            return null;
+        }
+
+        if (view.ConnectedStateSeverity >= HealthSeverity.Warning)
+        {
+            return row.ConnectedStateDesc;
+        }
+
+        if (view.SynchronizationHealthSeverity >= HealthSeverity.Warning)
+        {
+            return row.SynchronizationHealthDesc;
+        }
+
+        if (view.OperationalStateSeverity >= HealthSeverity.Warning)
+        {
+            return row.OperationalStateDesc;
+        }
+
+        return view.RecoveryHealthSeverity >= HealthSeverity.Warning ? "recovery " + row.RecoveryHealthDesc : row.RoleDesc;
+    }
+
     private static AgReplicaView ToReplicaView(ReplicaRow row)
     {
         var syncHealth = SynchronizationHealthSeverity(row.SynchronizationHealthDesc);
@@ -679,7 +707,7 @@ internal static class DarlingAgReader
     /// <summary>Maps <see cref="DarlingAgStatesReader"/>'s raw rows (#4228) into this file's own
     /// <see cref="ReplicaRow"/>, field for field, so <see cref="Build"/> and every banding rule below it needed
     /// no change when the read moved.</summary>
-    private static async Task<List<ReplicaRow>> ReadReplicasAsync(
+    internal static async Task<List<ReplicaRow>> ReadReplicasAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
