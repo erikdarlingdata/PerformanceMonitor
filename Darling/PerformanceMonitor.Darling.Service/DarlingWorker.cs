@@ -1278,7 +1278,7 @@ public sealed partial class DarlingWorker : BackgroundService
        pass's overrun clock starts here. Written by the pass's task, read by the sweep loop, so through Volatile. */
     private long _alertEnginePassWorkStartedTicks;
 
-    /* #10164: the store pool's size, remembered by ApplyDailyRunCap, which sizes the alert passes (AlertPassBudgetFor)
+    /* #10164: the store pool's size, remembered by ApplyDailyRunCap, which sizes the alert passes (SelfAlertPassWidthFor)
        beside the daily-run cap. Null before the loop starts or when pooling is off. */
     private int? _storePoolMaxSize;
 

@@ -456,6 +456,31 @@ public sealed class AlertCadenceTests
     }
 
     /// <summary>
+    /// #10164: one pass that keeps overrunning past <see cref="PassOverrunThrottle.MinGap"/> gets a second Warning that
+    /// counts it once (the still-running pass is the one pass in the new window), not "0 pass(es)", and its longest is
+    /// the running time. Ticks inside the gap and a repeat tick of the same pass add no second count.
+    /// </summary>
+    [Fact]
+    public void OnePassThatOutlastsTheGap_GetsASecondWarningCountingItOnce()
+    {
+        var throttle = new PassOverrunThrottle();
+        var start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        throttle.PassStarted();
+
+        Assert.True(throttle.RecordOverrun(TimeSpan.FromSeconds(40), start + TimeSpan.FromSeconds(40), out var passes, out var longest));
+        Assert.Equal(1, passes);
+        Assert.Equal(TimeSpan.FromSeconds(40), longest);
+
+        Assert.False(throttle.RecordOverrun(TimeSpan.FromMinutes(30), start + TimeSpan.FromMinutes(30), out _, out _));
+
+        var later = start + PassOverrunThrottle.MinGap + TimeSpan.FromMinutes(1);
+        var runningFor = later - start;
+        Assert.True(throttle.RecordOverrun(runningFor, later, out passes, out longest));
+        Assert.Equal(1, passes);
+        Assert.Equal(runningFor, longest);
+    }
+
+    /// <summary>
     /// The two passes split the store pool's alert share between them (#5642): their widths add up to
     /// <see cref="DarlingWorker.SelfAlertPassWidthFor"/> (one each at the smallest width), so running side by side
     /// they still leave half of the reserve for the web viewer and the MCP tools.
