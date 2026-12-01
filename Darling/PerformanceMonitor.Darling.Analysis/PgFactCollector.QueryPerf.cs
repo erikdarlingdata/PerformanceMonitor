@@ -416,9 +416,13 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
-    /* PG port: a plan_id's query_plan_hash is picked by an ordered array_agg, the twin of DuckDB's
-       arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
-       the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. */
+    /* PG port: a plan_id's query_plan_hash is the second element of the largest (time text, hash) pair, a plain max(text[]), the twin of
+       DuckDB's arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
+       the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. The time is to_char(..., 'YYYYMMDDHH24MISSUS'),
+       a fixed-width digit string that sorts as the time does ('' for a NULL time, below every date), and the hash carries COLLATE "C", which
+       sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate keeps plan_agg a HashAggregate with
+       no output order: an ordered array_agg would make it a sort plus GroupAggregate, and that known order lets the planner run the two candidate
+       lookups as a merge join over the whole CTE. Every source column is timestamp (no zone) and text, so the pick reads no session setting. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
@@ -519,8 +523,9 @@ plan_agg AS
         -- (last_execution_time, query_plan_hash), a NULL time ranked last); a NULL hash is skipped. One plan_id can carry two hashes: Query
         -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
         -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
-        -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run.
-        (array_agg(query_plan_hash ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
+        -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run. The pick is a plain max over
+        -- (time text, hash), so plan_agg is a HashAggregate (the block comment above PlanRegressionSql says why not an ordered aggregate).
+        (max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -570,7 +575,7 @@ WITH plan_agg AS
         plan_id,
         replica_role,
         -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree.
-        (array_agg(query_plan_hash ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
+        (max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
         SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
@@ -682,7 +687,7 @@ WITH plan_agg AS
         replica_role,
         -- The hash of the plan_id's newest row (the row's last_exec), ties on the hash: the raw twin's pick (#10200). Each row here is one
         -- plan_id and hash, so a plan_id that carries two hashes has a row per hash, and the newest row names the plan's hash.
-        (array_agg(query_plan_hash ORDER BY last_exec DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
+        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,

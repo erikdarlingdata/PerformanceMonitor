@@ -29,6 +29,10 @@ namespace Darling.Tests;
 /// <para>Two halves. One reads the executed plan of <see cref="PgFactCollector.PlanRegressionDailySql"/> and fails when a sort
 /// keyed on <c>plan_id</c> sees more than the candidates' rows. The other reads the statement's output for queries built so the
 /// tie-breaks decide (equal last run, equal executions) with a NULL and a non-NULL replica_role, and checks the picks.</para>
+///
+/// <para>#10200: a third reads the executed plans of the daily, raw and interval table reads. <c>plan_agg</c>, the aggregate at the
+/// plan_id grain, is a HashAggregate in the daily and interval table reads and sorts nothing on the hash in the raw read, so the
+/// plan_id's hash pick stays a plain aggregate.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It CREATEs and DROPs its own database through ScratchPostgres
    and then works entirely inside it. */
@@ -41,6 +45,9 @@ public sealed class PlanRegressionPlanPickLiveTests
 
     /// <summary>Single-plan queries that stay in the window with enough executions to survive the floor.</summary>
     private const int Filler = 3000;
+
+    /// <summary>Plans (three intervals each) the raw and interval table reads of the plan shape test group.</summary>
+    private const int PlanGroups = 4000;
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -104,6 +111,117 @@ public sealed class PlanRegressionPlanPickLiveTests
         /* Both replica spellings are in the 100 rows, so the NULL-safe match was exercised. */
         Assert.Contains(rows, r => r.QueryId % 3 == 0);
         Assert.Contains(rows, r => r.QueryId % 3 != 0);
+    }
+
+    /// <summary>
+    /// #10200: plan_agg takes a plan_id's hash with a plain aggregate, so it is a HashAggregate. An ordered aggregate there is a sort plus a
+    /// GroupAggregate, and the sorted output tells the planner the CTE's order, which it spends on a merge join per candidate lookup.
+    /// Read from the executed plan of each read: the Aggregate whose group key is the plan_id grain (database, query, plan, replica).
+    /// The daily and interval table reads hash it. The raw read's <c>deduped</c> CTE already sorts on the same leading columns for its own
+    /// ordered aggregates, so its plan_agg may stream over that order; what it must not do is sort again on the hash pick.
+    /// </summary>
+    [Fact]
+    public async Task TheDailyReadsPlanAgg_IsAHashAggregate()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8570 plan pick test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var (floor, built) = await SeedAsync(connection, ct);
+
+        var root = await RunAsync(connection, floor, built, explain: true, ct);
+        AssertPlanAggTakesThePick(root, hashed: true);
+    }
+
+    [Fact]
+    public async Task TheRawAndIntervalTableReadsPlanAgg_AddNoSortForThePick_AndTheTableReadIsHashed()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8570 plan pick test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var today = DateTime.SpecifyKind(LiveClock.Now().Date, DateTimeKind.Unspecified);
+
+        /* Three intervals of each of PlanGroups plans, in the raw table and in the interval table; half the plans carry two hashes. */
+        const string columns = @"server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, collection_time,
+    query_plan_hash, execution_count, avg_cpu_time_us, avg_duration_us, avg_rowcount, last_execution_time";
+        const string selectList = @"@s, 'shapedb', g, g, NULL, k, @t::timestamp - interval '3 days' + k * interval '1 hour', @t::timestamp - interval '2 days' + k * interval '1 hour',
+    CASE WHEN g % 2 = 0 THEN 'H' || g WHEN k = 0 THEN 'H' || g || 'old' ELSE 'H' || g END, 40, 1000 + k, 3000 + k, 5,
+    @t::timestamp - interval '2 days' + k * interval '1 hour'";
+        const string fromClause = "\nFROM generate_series(1, @g) AS g CROSS JOIN generate_series(0, 2) AS k";
+        await ExecAsync(connection, "INSERT INTO collect.query_store_interval_latest (" + columns + ")\nSELECT " + selectList + fromClause,
+            ("s", ServerA), ("t", today), ("g", PlanGroups));
+        await ExecAsync(connection, "INSERT INTO collect.query_store_stats (collection_id, server_name, execution_type_desc, " + columns + ")\nSELECT 910000000 + g * 10 + k, 'shape', 'Regular', " + selectList + fromClause,
+            ("s", ServerA), ("t", today), ("g", PlanGroups));
+        await ExecAsync(connection, "ANALYZE collect.query_store_interval_latest");
+        await ExecAsync(connection, "ANALYZE collect.query_store_stats");
+        await ExecAsync(connection, "SET max_parallel_workers_per_gather = 0; SET work_mem = '64MB'");
+
+        foreach (var (sql, hashed) in new[] { (PgFactCollector.PlanRegressionSql, false), (PgFactCollector.PlanRegressionTableSql, true) })
+        {
+            await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection) { CommandTimeout = 300 };
+            command.Parameters.AddWithValue(ServerA);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-14));
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
+            if (hashed)
+            {
+                command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
+            }
+
+            AssertPlanAggTakesThePick(JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!), hashed);
+        }
+    }
+
+    /// <summary>The plan_agg aggregate sorts nothing on the hash pick, and is a HashAggregate where <paramref name="hashed"/>.</summary>
+    private static void AssertPlanAggTakesThePick(JsonDocument explain, bool hashed)
+    {
+        var found = new List<(string Strategy, string Keys, bool SortsOnHash)>();
+        CollectPlanAggs(explain.RootElement[0].GetProperty("Plan"), found);
+        Assert.NotEmpty(found);
+        Assert.All(found, a => Assert.False(a.SortsOnHash, $"plan_agg ({a.Keys}) reads a sort keyed on query_plan_hash: the pick is an ordered aggregate"));
+        if (hashed)
+        {
+            Assert.All(found, a => Assert.True(a.Strategy == "Hashed", $"plan_agg ({a.Keys}) ran as the {a.Strategy} aggregate, not a HashAggregate"));
+        }
+    }
+
+    private static void CollectPlanAggs(JsonElement node, List<(string Strategy, string Keys, bool SortsOnHash)> found)
+    {
+        if (node.GetProperty("Node Type").GetString() == "Aggregate" && node.TryGetProperty("Group Key", out var keys))
+        {
+            var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
+            if (list.Count == 4 && new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal))))
+            {
+                found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnQueryPlanHash(node)));
+            }
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectPlanAggs(child, found);
+            }
+        }
+    }
+
+    /// <summary>Whether a sort at or below <paramref name="node"/> has the hash in its key (the ordered pick's tie-break).</summary>
+    private static bool SortsOnQueryPlanHash(JsonElement node)
+    {
+        var type = node.GetProperty("Node Type").GetString();
+        if ((type == "Sort" || type == "Incremental Sort") && node.TryGetProperty("Sort Key", out var keys)
+            && keys.EnumerateArray().Any(k => (k.GetString() ?? string.Empty).Contains("query_plan_hash", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return node.TryGetProperty("Plans", out var children) && children.EnumerateArray().Any(SortsOnQueryPlanHash);
     }
 
     private static NpgsqlCommand BuildCommand(NpgsqlConnection connection, DateTime floor, List<PlanRegressionDaily.BuiltDay> built, bool explain)
