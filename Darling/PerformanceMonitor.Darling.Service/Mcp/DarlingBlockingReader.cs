@@ -297,9 +297,7 @@ internal static class DarlingBlockingReader
             collection_time,
             blocked_report_id,
             blocking_open_transaction_count,
-        """ + "
-    " + BlockingWaits.SelfWaitSql + " AS self_wait
-" + """
+        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait\n" + """
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
