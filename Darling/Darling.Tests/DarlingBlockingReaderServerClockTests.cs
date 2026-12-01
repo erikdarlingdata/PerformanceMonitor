@@ -149,6 +149,7 @@ public sealed class DarlingBlockingReaderServerClockTests
             table.Columns.Add("c35", typeof(DateTime));
             table.Columns.Add("c36", typeof(long));
             table.Columns.Add("c37", typeof(int));
+            table.Columns.Add("c38", typeof(bool));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }
@@ -184,6 +185,7 @@ public sealed class DarlingBlockingReaderServerClockTests
         {
             var table = Table(37, [0, .. XeStamps]);
             table.Columns.Add("c37", typeof(int));
+            table.Columns.Add("c38", typeof(bool));
             AddRow(table, [(0, Naive(2026, 11, 2, 15)), .. values]);
             return table;
         }
