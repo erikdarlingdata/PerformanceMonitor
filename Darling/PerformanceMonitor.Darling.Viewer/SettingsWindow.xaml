@@ -342,7 +342,7 @@
                                           Content="Exclude WAITFOR / BROKER__RECEIVE__WAITFOR"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeBackupsCheckBox"
-                                          Content="Exclude backup waits (BACKUPTHREAD, BACKUPIO)"
+                                          Content="Exclude backups (BACKUP/RESTORE statements, BACKUPTHREAD/BACKUPIO waits)"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeMiscWaitsCheckBox"
                                           Content="Exclude miscellaneous waits (XE__LIVE__TARGET__TVF)"

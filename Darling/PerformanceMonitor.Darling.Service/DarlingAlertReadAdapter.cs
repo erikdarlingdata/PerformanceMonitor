@@ -1191,7 +1191,12 @@ LIMIT $3";
     public const string SpServerDiagnosticsFilter =
         "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')\n    AND (r.query_text IS NULL OR r.query_text NOT ILIKE '%sp_server_diagnostics%')";
     public const string WaitForFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('WAITFOR', 'BROKER_RECEIVE_WAITFOR'))";
-    public const string BackupsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))";
+    /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits. A backup sample that is waiting on
+       something else (ASYNC_IO_COMPLETION, say) used to stay in the read, so a long backup still raised the alert and one that
+       alternated between waits left the read and came back. The statement test is anchored at the start of the text (leading
+       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept. */
+    public const string BackupsFilter =
+        "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')";
     public const string MiscWaitsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('XE_LIVE_TARGET_TVF'))";
     public const string CdcFilter = "AND COALESCE(r.is_cdc_capture, FALSE) = FALSE";
 
