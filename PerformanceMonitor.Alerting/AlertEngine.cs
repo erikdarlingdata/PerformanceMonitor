@@ -5106,11 +5106,12 @@ public sealed class AlertEngine
 
     /// <summary>Saves what an instance-event alert fired for. A failed save is logged and does not undo the alert: the in-memory mark still stops a repeat in this process,
     /// and a host restart inside the window is the only way the alert can then repeat.</summary>
-    private async Task SaveInstanceEventMarkAsync(string key, string metric, int mark, CancellationToken ct)
+    private async Task<bool> SaveInstanceEventMarkAsync(string key, string metric, int mark, CancellationToken ct)
     {
         try
         {
             await _stateStore.SaveEdgeTriggerWatermarkAsync(key, metric, mark);
+            return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -5119,6 +5120,7 @@ public sealed class AlertEngine
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Could not save what the {Metric} alert fired for on {ServerKey}: {Message}", metric, key, ex.Message);
+            return false;
         }
     }
 
@@ -5208,6 +5210,25 @@ public sealed class AlertEngine
         /// <summary>#10179: per error number, the mark just below the collection time of a group whose every channel failed. The group stays held and the retry
         /// sends it. The saved mark never goes above the lowest of these, so a host restart before the retry reads the errors again.</summary>
         public readonly Dictionary<int, int> UnsentFloor = new();
+
+        /// <summary>The value last written to (or read from) the state store, so a pass saves only when the value to save changed.</summary>
+        public int? Saved;
+    }
+
+    /// <summary>#10179: saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
+    /// clears with no new error is saved too, and a quiet pass writes nothing. A failed save leaves <see cref="SevereErrorFired.Saved"/> alone, so the next pass retries.</summary>
+    private async Task SaveSevereErrorMarkIfChangedAsync(SevereErrorFired fired, string key, CancellationToken ct)
+    {
+        if (fired.Mark is not { } mark)
+        {
+            return;
+        }
+
+        var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
+        if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, save, ct))
+        {
+            fired.Saved = save;
+        }
     }
 
     /// <summary>
@@ -5221,8 +5242,10 @@ public sealed class AlertEngine
     /// text. A number inside its alert cooldown is not sent again: its errors are held, and the next message for the number carries them, or they go out on
     /// their own when the cooldown ends. Held errors live in memory only, so a host restart drops them;</item>
     /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning;</item>
-    /// <item>a send that reaches no channel is tried again like every other family (#10179, <see cref="AfterFire"/>): the errors stay held, and the saved mark stays below them
-    /// until a send reaches a channel. A switched-off alert or a suppressed server drops the held errors, so they never go out late.</item>
+    /// <item>a send that reaches no channel is tried again like every other family (#10179, <see cref="AfterFire"/>): the errors stay held. Errors held for a
+    /// cooldown stay held too. For both, the saved mark stays below them until a send for the number reaches a channel, so a host restart reads them again (a
+    /// restart in a cooldown sends them at once, as the cooldown is in memory). The mark is saved whenever the value to save changes. A switched-off alert or
+    /// a suppressed server drops the held errors and the floors, and saves the mark, so they never go out late.</item>
     /// </list>
     /// An error is an event, not a standing condition, so there is no resolution. A muted error is still recorded as muted, like every other family. Azure SQL
     /// Database is skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass reads the same window again.
@@ -5242,6 +5265,7 @@ public sealed class AlertEngine
             if (_severeErrorFired.TryGetValue(key, out var off))
             {
                 off.UnsentFloor.Clear();
+                await SaveSevereErrorMarkIfChangedAsync(off, key, ct);
             }
 
             return;
@@ -5277,6 +5301,7 @@ public sealed class AlertEngine
                 try
                 {
                     fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorFiredMetric);
+                    fired.Saved = fired.Mark;
                     fired.Seeded = true;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -5319,13 +5344,14 @@ public sealed class AlertEngine
             groups.Add((number, group));
         }
 
-        var floorCleared = false;
         foreach (var (number, group) in groups.OrderBy(g => g.Errors.Min(e => e.EventTimeUtc)))
         {
             var cooldownKey = (key, number);
             if (_lastSevereErrorAlert.TryGetValue(cooldownKey, out var lastAlert) && now - lastAlert < alertCooldown)
             {
+                /* #10179: held in memory only, so the saved mark stays below it until it is sent. A restart in the cooldown reads it again. */
                 _heldSevereErrors[cooldownKey] = group;
+                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
                 continue;
             }
 
@@ -5341,17 +5367,10 @@ public sealed class AlertEngine
             }
 
             _heldSevereErrors.TryRemove(cooldownKey, out _);
-            if (fired.UnsentFloor.Remove(number))
-            {
-                floorCleared = true;
-            }
+            fired.UnsentFloor.Remove(number);
         }
 
-        if ((newMark is not null || floorCleared) && fired.Mark is { } current)
-        {
-            var save = fired.UnsentFloor.Count > 0 ? Math.Min(current, fired.UnsentFloor.Values.Min()) : current;
-            await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, save, ct);
-        }
+        await SaveSevereErrorMarkIfChangedAsync(fired, key, ct);
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(
