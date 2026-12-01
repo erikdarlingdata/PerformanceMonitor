@@ -525,20 +525,69 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal const double PlanRegressionStatementRowListTimes = 20;
 
     /// <summary>
+    /// The lowest statement / list ratio a measurement prices a first batch at (#9994): the lab constants' own total
+    /// (<see cref="PlanRegressionStatementFixedListTimes"/> plus <see cref="PlanRegressionStatementRowListTimes"/>). A server's ratio
+    /// moves with the window as well as the data (13 to 59 on one server), so one cheap window must not price a heavier one below
+    /// what the lab measured. A measurement can only make the estimate longer than the constants, never shorter.
+    /// </summary>
+    internal const double PlanRegressionStatementRatioFloor = PlanRegressionStatementFixedListTimes + PlanRegressionStatementRowListTimes;
+
+    /// <summary>
+    /// The highest ratio a measurement prices a first batch at (#9994): four times the floor, above every ratio seen in the field (59
+    /// at most). A ratio past it is a hold that stalled on a busy host, and pricing the next read from it would split reads that fit.
+    /// At the ceiling the first batch is already the largest database alone for any list over about 25 ms.
+    /// </summary>
+    internal const double PlanRegressionStatementRatioCeiling = 4 * PlanRegressionStatementRatioFloor;
+
+    /// <summary>
+    /// The statement / list ratio a first batch is priced at: <paramref name="measured"/>, the store's own last measurement for the
+    /// server, held between <see cref="PlanRegressionStatementRatioFloor"/> and <see cref="PlanRegressionStatementRatioCeiling"/>, or
+    /// the floor (the lab constants) when the server has none.
+    /// </summary>
+    internal static double StatementRatioUsed(double? measured) =>
+        measured is { } m && double.IsFinite(m)
+            ? Math.Clamp(m, PlanRegressionStatementRatioFloor, PlanRegressionStatementRatioCeiling)
+            : PlanRegressionStatementRatioFloor;
+
+    /// <summary>
+    /// The statement / list ratio a first batch's statement showed, as it would read for every listed row: the fixed cost is the lab's
+    /// (it does not move with the data), and the rest of the statement's time is scaled from the <paramref name="rowsRead"/> the
+    /// statement read to <paramref name="listedRows"/>. A statement that took less than the fixed cost has no row cost to scale, so it
+    /// shows the fixed cost alone. Null when the list was too quick to time or no row was read.
+    /// </summary>
+    internal static double? MeasuredStatementRatio(TimeSpan statement, TimeSpan listTime, long rowsRead, long listedRows)
+    {
+        if (listTime <= TimeSpan.Zero || rowsRead <= 0 || listedRows <= 0) return null;
+        var rowListTimes = Math.Max(0, statement.TotalSeconds / listTime.TotalSeconds - PlanRegressionStatementFixedListTimes);
+        var ratio = PlanRegressionStatementFixedListTimes + rowListTimes * ((double)listedRows / Math.Min(rowsRead, listedRows));
+        return double.IsFinite(ratio) ? ratio : null;
+    }
+
+    /// <summary>
     /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994): the rows whose statement
     /// is expected to end inside <paramref name="target"/>, counted from the start of the hold. Nothing has been read at a known rate
     /// yet, so the statement's time is estimated from the list's: a fixed <see cref="PlanRegressionStatementFixedListTimes"/> list
-    /// times, plus <see cref="PlanRegressionStatementRowListTimes"/> list times for every <paramref name="listedRows"/> rows. Both
-    /// factors are above what was measured, so the batch is smaller than it could be, never larger. Zero when even the fixed cost does
-    /// not fit: the batch is then the largest database alone.
+    /// times, plus the rest of <see cref="StatementRatioUsed"/> list times for all the <paramref name="listedRows"/>. The lab's
+    /// constants are above what the lab measured, so the batch is smaller than it could be, never larger. The store's own ratio
+    /// (<paramref name="statementListRatio"/>, the last first batch's measured statement / list ratio for the server) replaces the
+    /// lab's rest when it has one, because the ratio follows the data's key uniqueness and a list is a cheap scan that does not.
+    /// Zero when even the fixed cost does not fit: the batch is then the largest database alone.
     /// </summary>
-    internal static long FirstBatchRows(long listedRows, TimeSpan listTime, TimeSpan heldSoFar, TimeSpan target)
+    internal static long FirstBatchRows(long listedRows, TimeSpan listTime, TimeSpan heldSoFar, TimeSpan target, double? statementListRatio = null)
     {
         if (listTime <= TimeSpan.Zero) return long.MaxValue;
         var listTimes = (target - heldSoFar).TotalSeconds / listTime.TotalSeconds - PlanRegressionStatementFixedListTimes;
         if (!(listTimes > 0)) return 0;
-        var rows = listedRows * (listTimes / PlanRegressionStatementRowListTimes);
+        var rows = listedRows * (listTimes / (StatementRatioUsed(statementListRatio) - PlanRegressionStatementFixedListTimes));
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+    }
+
+    /// <summary>The time <see cref="FirstBatchRows"/> expects a statement over <paramref name="batchRows"/> of <paramref name="listedRows"/> to take.</summary>
+    internal static TimeSpan EstimatedFirstStatement(long batchRows, long listedRows, TimeSpan listTime, double? statementListRatio)
+    {
+        var share = listedRows > 0 ? Math.Min(1.0, (double)batchRows / listedRows) : 1.0;
+        var listTimes = PlanRegressionStatementFixedListTimes + (StatementRatioUsed(statementListRatio) - PlanRegressionStatementFixedListTimes) * share;
+        return listTime * listTimes;
     }
 
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
@@ -585,14 +634,15 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <see cref="FirstBatchRows"/>, and always at least one. When it takes every listed database and <paramref name="onlyDatabases"/>
     /// is null, it is one statement with no database predicate, and the read is that statement under one hold. A read that does not
     /// fit goes on in batches, each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the
-    /// whole hold before it.
+    /// whole hold before it. The first batch is priced from the statement / list ratio <paramref name="keep"/> holds for the server
+    /// when it holds one (<see cref="FirstBatchRows"/>), and the first statement's own ratio is kept for the next read.
     /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
         TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
-        bool firstBatchInListHold = false)
+        bool firstBatchInListHold = false, PlanRegressionCostKeep? keep = null)
     {
         var time = default(PlanRegressionStatementTime);
         var rows = new List<T>();
@@ -601,10 +651,17 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var readBatches = false;
         var budget = 0L;
         var first = true;
+        var listedRows = 0L;
+        var firstList = TimeSpan.Zero;
+        var firstRatio = PlanRegressionStatementRatioFloor;
+        var firstMeasured = false;
+        var firstEstimatedHold = TimeSpan.Zero;
+        var firstPriced = false;
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
             if (onlyDatabases is not null) databases = databases.Where(d => onlyDatabases.Contains(d.Name)).ToList();
+            listedRows = databases.Sum(d => d.Rows);
             readBatches = databases.Count > 1;
             /* Largest first, name second, so the order is the same every time. */
             if (readBatches) pending = databases.OrderByDescending(d => d.Rows).ThenBy(d => d.Name, StringComparer.Ordinal).ToList();
@@ -656,18 +713,33 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     {
                         var listFrom = Stopwatch.GetTimestamp();
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
-                        budget = FirstBatchRows(pending.Sum(d => d.Rows), Stopwatch.GetElapsedTime(listFrom), Stopwatch.GetElapsedTime(heldFrom), target);
+                        firstList = Stopwatch.GetElapsedTime(listFrom);
+                        var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                        double? remembered = keep is not null && keep.TryGetStatementRatio(context.ServerId, out var kept) ? kept : null;
+                        firstPriced = true;
+                        firstMeasured = remembered is not null;
+                        firstRatio = StatementRatioUsed(remembered);
+                        budget = FirstBatchRows(listedRows, firstList, heldBefore, target, remembered);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
                         /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
                         if (pending.Count == 0 && onlyDatabases is null) batch = null;
-                        return await readOne(connection, batch, source);
+                        var covered = batch is null ? listedRows : batchRows;
+                        firstEstimatedHold = heldBefore + EstimatedFirstStatement(covered, listedRows, firstList, remembered);
+
+                        var statementStarted = Stopwatch.GetTimestamp();
+                        var read = await readOne(connection, batch, source);
+                        /* The next read for this server prices its first batch from what this statement cost against the list. */
+                        if (MeasuredStatementRatio(Stopwatch.GetElapsedTime(statementStarted), firstList, covered, listedRows) is { } measured)
+                            keep?.RememberStatementRatio(context.ServerId, measured);
+                        return read;
                     },
                     context.CancellationToken));
                 first = false;
             }
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
+            if (firstPriced) time.FirstBatch = new FirstBatchPricing(firstList, firstRatio, firstMeasured, firstEstimatedHold, time.Held);
             if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
 
@@ -840,7 +912,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 },
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests ?? PlanRegressionComparePairHoldTarget, both,
                 [new QueryStoreReducedSource.Window(firstScan.ScanStart, firstScan.ScanEnd), new QueryStoreReducedSource.Window(secondScan.ScanStart, secondScan.ScanEnd)],
-                firstBatchInListHold: true);
+                firstBatchInListHold: true, keep: keep);
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
@@ -853,7 +925,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     string.Create(System.Globalization.CultureInfo.InvariantCulture,
                         $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan, " +
                         $"statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
-                        $"longest single read lock hold {Ms(time.Held)} ms"));
+                        $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
             return true;
@@ -864,6 +936,20 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             ReportCollectionFailure(ex, first, record: false);
             return false;
         }
+    }
+
+    /// <summary>
+    /// The log line's account of how the first batch was priced (#9994), so a slow hold can be read without a replica: the database
+    /// list's time, the statement / list ratio the estimate used and where it came from, the estimated hold and the first hold's actual
+    /// time. Empty when the read priced no batch.
+    /// </summary>
+    internal static string DescribeFirstBatch(FirstBatchPricing? pricing)
+    {
+        if (pricing is not { } p) return "";
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $", first batch priced from list {Ms(p.List)} ms at statement / list ratio {p.Ratio:0.0} ({(p.Measured ? "measured by an earlier read" : "lab constants")}): " +
+            $"estimated hold {Ms(p.EstimatedHold)} ms, actual hold {Ms(p.ActualHold)} ms");
     }
 
     /// <summary>
