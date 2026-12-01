@@ -610,7 +610,7 @@ public sealed class ViewerStoreHealthRefreshTests
                 liveCallsAtThePaint = (reads.Tables, reads.Indexes);
                 return answer;
             };
-            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
+            tab.UtcNow = () => SizesMeasured.AddMinutes(150);
             reads.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var refresh = tab.RefreshAsync();
@@ -628,7 +628,7 @@ public sealed class ViewerStoreHealthRefreshTests
             Assert.Equal(["ix_saved_a", "ix_saved_b"], IndexNames(tab));
             Assert.Single(tab.CoverageDataGrid.Items);
             Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. A live read is running…",
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 2 h 30 min ago. A live read is running…",
                 tab.LastRefreshedIndicator.Text);
 
             /* The live pass follows the paint, once, and is held at its gate. */
@@ -772,8 +772,8 @@ public sealed class ViewerStoreHealthRefreshTests
 
     /// <summary>The strip gives the measurement's age, fresh or stale, while the saved rows are on screen.</summary>
     [Theory]
-    [InlineData(0, "under 1 min")]
-    [InlineData(12, "12 min")]
+    [InlineData(120, "2 h 0 min")]
+    [InlineData(150, "2 h 30 min")]
     [InlineData(3065, "2 d 3 h")]
     public void TheStrip_SaysHowOldTheSavedMeasurementIs_FreshOrStale(int minutesOld, string age)
     {
@@ -802,7 +802,7 @@ public sealed class ViewerStoreHealthRefreshTests
         RunTab(async (tab, reads) =>
         {
             tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
-            tab.UtcNow = () => SizesMeasured.AddMinutes(12);
+            tab.UtcNow = () => SizesMeasured.AddMinutes(150);
             tab.IndexesRead = _ => { reads.Indexes++; return Task.FromException<StoreIndexHealth>(new InvalidOperationException("scripted failure")); };
 
             await tab.RefreshAsync();
@@ -811,7 +811,7 @@ public sealed class ViewerStoreHealthRefreshTests
             Assert.Single(tab.TablesDataGrid.Items);
             Assert.Equal(["ix_saved_a", "ix_saved_b"], IndexNames(tab));
             Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 12 min ago. The live read failed.",
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 2 h 30 min ago. The live read failed.",
                 tab.LastRefreshedIndicator.Text);
         });
     }
@@ -948,6 +948,117 @@ public sealed class ViewerStoreHealthRefreshTests
             var line = lines[0];
             Assert.Contains("store last sizes read", line, StringComparison.Ordinal);
             Assert.Contains("sized 2 relations, from the store's last measurement taken ", line, StringComparison.Ordinal);
+        });
+    }
+
+    /* #10112: a measurement younger than two hours is the open's answer: no live tables or indexes read runs. */
+
+    [Fact]
+    public void AFirstOpen_WithAMeasurementUnderTwoHours_ReadsNothingLive_AndTheRowsAndStripComeFromTheMeasurement()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(90);
+
+            await tab.RefreshAsync();
+
+            Assert.Equal((0, 0, 1), (reads.Tables, reads.Indexes, reads.Readiness));
+            Assert.Equal(2, tab.TablesDataGrid.Items.Count);
+            Assert.Equal(["ix_saved_a", "ix_saved_b"], IndexNames(tab));
+            Assert.Equal(
+                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", 1 h 30 min ago. The Refresh button reads them live.",
+                tab.LastRefreshedIndicator.Text);
+            Assert.Contains(status, m => m.StartsWith("store health: refreshed", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void AFirstOpen_WithAMeasurementOfTwoHoursOrMore_OrOneWithNoIndexHalf_StillReadsLive()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(120);
+            await tab.RefreshAsync();
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+        });
+
+        RunTab(async (tab, reads) =>
+        {
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(10);
+            await tab.RefreshAsync();
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+        });
+    }
+
+    [Fact]
+    public void TheRefreshButton_AfterAnOpenThatReadNothingLive_ReadsLive()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads));
+            tab.UtcNow = () => SizesMeasured.AddMinutes(10);
+            await tab.RefreshAsync();
+            Assert.Equal((0, 0), (reads.Tables, reads.Indexes));
+
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+            Assert.Equal(["ix_things"], IndexNames(tab));
+            Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10112: the saved index rows carry the reader's "read after the first open" note. On an open that reads nothing live that is
+    /// not true, so the cell says how to get the estimate. The live read's own note stays as it is.</summary>
+    [Fact]
+    public void AFirstOpen_OnAFreshMeasurement_SaysPressRefreshToEstimate_AndALiveReadKeepsItsOwnNote()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var pending = IndexRow("ix_things") with { EstimateSkippedReason = EstimatePendingReason };
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(
+                LastSizes(reads) with { Indexes = new StoreIndexHealth([pending], [], ReadAtUtc: reads.ReadAt) });
+            tab.UtcNow = () => SizesMeasured.AddMinutes(90);
+
+            await tab.RefreshAsync();
+
+            Assert.Equal((0, 0), (reads.Tables, reads.Indexes));
+            Assert.Equal("Press Refresh to estimate", Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items)).Reclaimable);
+
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+            Assert.Equal("below_size_floor", Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items)).Reclaimable);
+        });
+    }
+
+    [Fact]
+    public void ATimerRefresh_AfterAnOpenThatReadNothingLive_FollowsTheSameRule_UntilTheMeasurementIsTwoHoursOld()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var now = SizesMeasured.AddMinutes(10);
+            var lastCalls = 0;
+            tab.LastSizesRead = () => { lastCalls++; return Task.FromResult<StoreLastSizesHealth?>(LastSizesWithIndexes(reads)); };
+            tab.UtcNow = () => now;
+            tab.FreshFor = TimeSpan.Zero;
+            await tab.RefreshAsync();
+
+            /* Still young: the timer's refresh runs the maintenance check and sizes nothing. */
+            now = SizesMeasured.AddMinutes(100);
+            await tab.RefreshAsync();
+            Assert.Equal((0, 0, 1, 2), (reads.Tables, reads.Indexes, lastCalls, reads.Readiness));
+
+            /* Two hours old: the newest measurement is read first, and being old, the live reads follow. */
+            now = SizesMeasured.AddMinutes(130);
+            await tab.RefreshAsync();
+            Assert.Equal((1, 1, 2), (reads.Tables, reads.Indexes, lastCalls));
+            Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
         });
     }
 
