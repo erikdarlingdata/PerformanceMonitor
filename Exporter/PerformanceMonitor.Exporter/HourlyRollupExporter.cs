@@ -46,6 +46,8 @@ public static class HourlyRollupExporter
     /// <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="spec"/>.Name/. Rows before
     /// <paramref name="fromUtc"/> are bridge samples for the counters (see <see cref="CounterBridgeLookback"/>): they
     /// are read and appended, but only the counters' `_delta_hour_bridged` sees them.
+    /// <paramref name="tempDirectory"/> is where the working database and its spill folder live (default: the system temp
+    /// folder). A test passes its own empty folder so it sees only its own export's files (#10175).
     /// </summary>
     public static async Task<HourlyRollupExportResult> ExportAsync(
         RollupSpec spec,
@@ -54,7 +56,8 @@ public static class HourlyRollupExporter
         DateTime fromUtc,
         DateTime toUtc,
         Func<CancellationToken, Task<DbDataReader>> readerFactory,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? tempDirectory = null)
     {
         var storeStopwatch = System.Diagnostics.Stopwatch.StartNew();
         await using var reader = await readerFactory(ct).ConfigureAwait(false);
@@ -82,7 +85,7 @@ public static class HourlyRollupExporter
 
         // On disk, not :memory:. The raw rows of a large hour (pg_statement_stats) took 345 MB of memory per million rows held in
         // memory, against about 16 MB in a database file, and DuckDB pages a file-backed table out under the memory limit.
-        var tempDbPath = Path.Combine(Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}.duckdb");
+        var tempDbPath = Path.Combine(tempDirectory ?? Path.GetTempPath(), $"darling-export-hourly-{Guid.NewGuid():N}.duckdb");
         try
         {
             using var connection = DuckDbSession.Open(tempDbPath);
