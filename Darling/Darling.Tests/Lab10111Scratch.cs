@@ -252,9 +252,7 @@ FROM generate_series('{hour.AddDays(-7).AddMinutes(3):yyyy-MM-dd HH:mm:ss}'::tim
             ViewerDataService.AddHourlyCeilingParameter(cmd, ceiling);
         }
 
-        var gridOldSql = gridSql.Replace(", database_name, query_hash
-        LIMIT", "
-        LIMIT", StringComparison.Ordinal);
+        var gridOldSql = System.Text.RegularExpressions.Regex.Replace(gridSql, @", database_name, query_hash(\s*LIMIT)", "$1");
         var off = "SET LOCAL timescaledb.enable_chunkwise_aggregation = off";
         string? gridBase = null;
         var gridVariants = new (string Label, string Sql, string? Set)[]
