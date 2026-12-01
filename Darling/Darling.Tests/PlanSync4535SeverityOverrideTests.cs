@@ -97,10 +97,10 @@ public sealed class PlanSync4535SeverityOverrideTests
             WarningType = "Test Finding",
             Message = "test",
             Severity = PlanWarningSeverity.Warning,
-            RuleNumber = 41
+            RuleNumber = 99
         });
 
-        PlanAnalysisPipeline.Run(plan, OverrideRule(41, PlanWarningSeverity.Critical), null, CancellationToken.None);
+        PlanAnalysisPipeline.Run(plan, OverrideRule(99, PlanWarningSeverity.Critical), null, CancellationToken.None);
 
         var warning = plan.Batches[0].Statements[0].PlanWarnings.Single(w => w.WarningType == "Test Finding");
         Assert.Equal(PlanWarningSeverity.Critical, warning.Severity);
@@ -168,12 +168,12 @@ public sealed class PlanSync4535SeverityOverrideTests
             WarningType = "Test Finding",
             Message = "test",
             Severity = PlanWarningSeverity.Warning,
-            RuleNumber = 41
+            RuleNumber = 99
         });
 
         var cfg = new AnalyzerConfig
         {
-            Rules = new RulesConfig { SeverityOverrides = { [41] = "NotASeverity" } }
+            Rules = new RulesConfig { SeverityOverrides = { [99] = "NotASeverity" } }
         };
         PlanAnalysisPipeline.Run(plan, cfg, null, CancellationToken.None);
 
