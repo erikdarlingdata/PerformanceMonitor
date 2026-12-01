@@ -4629,9 +4629,11 @@ public sealed class AlertEngine
             var failedJobs = (hasWatermark ? fetchedJobs.Where(j => j.FailureInstant > lastFailure) : inLookback)
                 .OrderByDescending(j => j.FailureInstant)
                 .ToList();
-            /* The window the alert states: the lookback, widened to the cooldown only when a watermark makes the list reach back that far. */
+            /* The window the alert states is the window the list covers: with a watermark the list reaches back the whole read
+               (the larger of the lookback and the cooldown, plus the minute for the sweep after it), so the title, the "last Nm" text and
+               the Failure Window heading say that. Without one the list is the lookback. */
             int failedJobWindowMinutes = hasWatermark
-                ? Math.Max(failedJobLookbackMinutes, (int)Math.Ceiling(alertCooldown.TotalMinutes))
+                ? failedJobReadMinutes
                 : failedJobLookbackMinutes;
 
             if (failedJobs.Count > 0)
