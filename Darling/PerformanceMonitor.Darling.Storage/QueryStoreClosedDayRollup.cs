@@ -1023,7 +1023,7 @@ ORDER BY day_utc;";
             {
                 label = null;
             }
-            else if (midnight.AddDays(1) + CloseAfter > now)
+            else if (day >= DateOnly.FromDateTime(now))
             {
                 label = "not closed yet";
             }
@@ -1036,6 +1036,11 @@ ORDER BY day_utc;";
             else if (retentionDays is { } retention && MayBeThinned(day, now, retention))
             {
                 label = "never built at the retention edge";
+            }
+            else if (midnight.AddDays(1) + CloseAfter > now)
+            {
+                /* #10111: a day before today is closed (a trusted server closes it a couple of hours after midnight), so it is never called open. */
+                label = "not built yet";
             }
             else
             {
@@ -1201,6 +1206,12 @@ ORDER BY day_utc;";
             try
             {
                 var (_, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, id, nowUtc.AddDays(-3), nowUtc, CommandTimeoutSeconds, cancellationToken);
+                /* A good look frees its savepoint, so they do not stack up one per server. */
+                await using (var release = new NpgsqlCommand("RELEASE SAVEPOINT close_after", connection, transaction))
+                {
+                    await release.ExecuteNonQueryAsync(cancellationToken);
+                }
+
                 var close = span + WatermarkPolicy.MaxCatchup;
                 if (close < CloseAfter)
                 {
