@@ -677,7 +677,7 @@ public sealed class ViewerStoreHealthRefreshTests
             liveGate.SetResult();
             await refresh;
 
-            var live = (StoreIndexRow)Assert.Single(tab.IndexesDataGrid.Items);
+            var live = Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items));
             Assert.NotEqual(EstimatePendingReason, live.Reclaimable);
             Assert.NotNull(live.ReclaimableSort);
         });
