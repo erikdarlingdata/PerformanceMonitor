@@ -49,6 +49,7 @@ public sealed class TuningIndexReaderPairingTests
             [PgTableTuning.DatabaseStatesNameCoverIndexName] = ("server_id", QueryStoreBackfillState.LastSeenPerDatabaseSql),
             [PgTableTuning.CpuWindowCoverIndexName] = ("collection_time", DarlingFinOpsInventoryReader.ServerMetricsSql),
             [PgTableTuning.QueryStoreServerHashIndexName] = ("server_id", DarlingMcpQueryFleetSummaryTools.BuildQueryStoreSql(useRollup: true, byServerIndex: true)),
+            [PgTableTuning.CollectionLogHourlyCoverIndexName] = ("server_id", DailySummarySql.RangeSql),
         };
 
     /// <summary>Every <c>CREATE INDEX IF NOT EXISTS &lt;name&gt; ON ... (&lt;leading&gt;, ...)</c> statement
@@ -101,9 +102,9 @@ public sealed class TuningIndexReaderPairingTests
     {
         var created = CreatedIndexes().ToList();
 
-        /* Sanity: this must actually see the thirteen indexes the list ships today (#4247 dropped five others),
+        /* Sanity: this must actually see the fourteen indexes the list ships today (#4247 dropped five others),
            or the regex/list drifted and the pairing check below would be vacuously true. */
-        Assert.Equal(13, created.Count);
+        Assert.Equal(14, created.Count);
 
         foreach (var (indexName, leadingColumn) in created)
         {
