@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 /// <summary>
@@ -492,12 +493,15 @@ internal sealed class StaHost
     private async Task Job(Func<Task> body, Action<ExceptionDispatchInfo> fail)
     {
         t_running = this;
+        var watchersBefore = AccessibleNames.WatcherCount;
+        var bodyFailed = false;
         try
         {
             await body();
         }
         catch (Exception ex)
         {
+            bodyFailed = true;
             fail(ExceptionDispatchInfo.Capture(ex));
         }
 
@@ -508,6 +512,12 @@ internal sealed class StaHost
             Step("the host's drain after the body: closing leftover windows, then waiting for application idle");
             CloseLeftoverWindows();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+            /* #10145: a body that failed on its own may have stopped before its cleanup, so its leftovers are not judged. */
+            if (!bodyFailed)
+            {
+                StaWatcherGuard.Judge(watchersBefore, AccessibleNames.WatcherCount, CurrentTestClass());
+            }
         }
         catch (Exception ex)
         {
@@ -555,6 +565,8 @@ internal sealed class StaHost
                 + "That body has not returned yet (#6632), and a later test runs once it does (#7600).");
         }
     }
+
+    private static string? CurrentTestClass() => TestContext.Current.TestClass?.TestClassName;
 
     private static string CurrentTestName() => TestContext.Current.Test?.TestDisplayName ?? "(test name unavailable)";
 
@@ -819,5 +831,35 @@ internal sealed class StaHost
                 gate.Release();
             }
         }
+    }
+}
+
+/// <summary>
+/// #10145: state a WPF body leaves on the shared STA thread stays there for every body after it, so a later test that reads that state as an
+/// absolute count passes or fails with the class order. <see cref="AccessibleNames.WatcherCount"/> is such state: it is per thread, rises when a
+/// row or cell is first sized, and falls only when that element unloads. A tab laid out with <c>Measure</c> and <c>Arrange</c> and no window never
+/// loads, so never unloads, and its watchers stay (583 from one picker class, which turned #10142 red). <see cref="Judge"/> runs on the host
+/// thread after each body and its drain and fails the test that raised the count. The fix is to host the content in a <c>Window</c> and close it,
+/// or to unload what the body sized. A test class that has to leave watchers for a reason goes on <see cref="Allowed"/>, with the reason.
+/// </summary>
+internal static class StaWatcherGuard
+{
+    /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
+    internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
+    {
+    };
+
+    internal static void Judge(int before, int after, string? testClass)
+    {
+        if (after <= before || (testClass is not null && Allowed.ContainsKey(testClass)))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"This WPF test body left {after - before} accessible-name text watchers on the shared STA thread ({before} before, {after} after its drain) (#10145). "
+            + "They stay for every test that runs after it, and a test that reads the count as an absolute number then depends on class order. "
+            + "Host the content in a Window and Close it in a finally, or raise Unloaded on what the body sized, so the count returns to where it started. "
+            + "A test that must leave them goes on StaWatcherGuard.Allowed with the reason.");
     }
 }
