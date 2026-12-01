@@ -5,6 +5,7 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -75,6 +76,68 @@ public sealed class PermissionDeniedBadgeCurrentLiveTests
             Assert.Equal(0, await viewer.GetPermissionDeniedCollectorCountAsync(GrantedSinceServerId, ct));
             Assert.Equal(1, await viewer.GetPermissionDeniedCollectorCountAsync(NeverGrantedServerId, ct));
             Assert.Equal(1, await viewer.GetPermissionDeniedCollectorCountAsync(RevokedServerId, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
+    /// <summary>
+    /// #10111: the header count reads one server's rows, not the whole fleet's. Three servers on a store with the rollup, each with a week of
+    /// hourly runs the rollup holds and a refusal pattern of its own, and the count of each must be its own: a read that kept another server's
+    /// rows in would count them here. Each count is also checked against the fleet read's rows for the same server, so the one-server read and the
+    /// fleet read stay the same answer.
+    /// </summary>
+    [Fact]
+    public async Task TheHeaderCount_ReadsOnlyItsOwnServersRows_FromTheRollup_AndAgreesWithTheFleetRead_AgainstDevPostgres()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CollectionHealthAggregateTests.OpenStoreAsync(ct);
+        Assert.SkipWhen(store is null, "Set DARLING_TEST_PG to a Postgres connection string with TimescaleDB to run the live permission badge test.");
+        var (scratch, connection, jobId) = store!.Value;
+        await using var _s = scratch;
+        await using var _c = connection;
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, GrantedSinceServerId, "badge-granted-since", ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, NeverGrantedServerId, "badge-never-granted", ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, RevokedServerId, "badge-revoked", ct);
+
+            /* A run every hour from 8 days back to 20 minutes ago, so every whole hour of the 7-day window is in the rollup once it is built. */
+            foreach (var (serverId, name, collector, status) in new[]
+            {
+                (GrantedSinceServerId, "badge-granted-since", "agent_alerts", "CASE WHEN t < (now() AT TIME ZONE 'UTC') - interval '6 days' THEN 'PERMISSIONS' ELSE 'SUCCESS' END"),
+                (NeverGrantedServerId, "badge-never-granted", "msdb_jobs", "'PERMISSIONS'"),
+                (RevokedServerId, "badge-revoked", "msdb_jobs", "CASE WHEN t < (now() AT TIME ZONE 'UTC') - interval '1 day' THEN 'SUCCESS' ELSE 'PERMISSIONS' END"),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, $@"
+INSERT INTO collection_log
+    (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+SELECT {-serverId} * 1000000::bigint + row_number() OVER (ORDER BY t), $1, $2, $3, t, 100, {status}, NULL, 5, 80, 20
+FROM (SELECT (now() AT TIME ZONE 'UTC') - g * interval '1 hour' - interval '20 minutes' AS t FROM generate_series(0, 8 * 24) AS g) AS runs",
+                    serverId, name, collector);
+            }
+
+            await CollectionHealthAggregateTests.RunPolicyAsync(connection, jobId, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var headEnd = CollectionHealthRollupSupport.CeilingHour(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddDays(-7));
+            Assert.True((await CollectionHealthRollupSupport.RollupPlanAsync(postgres, headEnd, ct)).Usable, "the rollup is not usable, so the read below would be the raw one");
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var fleet = await viewer.GetFleetCollectionHealthByServerAsync(ct);
+            foreach (var (serverId, expected) in new[] { (GrantedSinceServerId, 0), (NeverGrantedServerId, 1), (RevokedServerId, 1) })
+            {
+                Assert.Equal(expected, await viewer.GetPermissionDeniedCollectorCountAsync(serverId, ct));
+                Assert.Equal(expected, fleet[serverId].Count(row => !row.EngineGated && CollectorHealthClassifier.DeniedSinceLastSuccess(
+                    row.PermissionDeniedCount, row.ErrorCount, row.LastSuccessTime, row.LastRunTime)));
+            }
 
             bodySucceeded = true;
         }

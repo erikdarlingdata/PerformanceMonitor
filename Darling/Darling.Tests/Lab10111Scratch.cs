@@ -145,12 +145,35 @@ FROM generate_series('{hour.AddDays(-7).AddMinutes(3):yyyy-MM-dd HH:mm:ss}'::tim
             await Phase(viewer, connection, start, end, Say, ct);
         }
 
+        var winStart = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-7), DateTimeKind.Unspecified);
+        var headEnd = CollectionHealthRollupSupport.CeilingHour(winStart);
+        var composed = CollectionHealthRollupSupport.ComposeFleetSql(ViewerDataService.FleetCollectionHealthByServerSql);
+        var scoped = "SELECT * FROM (" + composed + ") AS fleet WHERE fleet.server_id = $3";
+        void PermParams(NpgsqlCommand cmd, bool one)
+        {
+            cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = winStart });
+            cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
+            if (one) { cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 20001 }); }
+        }
+
+        await RunVariant(connection, "perm statement FLEET", composed, c => PermParams(c, false), "SET LOCAL work_mem = '64MB'", null, Say, ct);
+        await RunVariant(connection, "perm statement ONE SERVER", scoped, c => PermParams(c, true), "SET LOCAL work_mem = '64MB'", null, Say, ct);
+        await Plan(connection, "perm statement ONE SERVER", scoped, c => PermParams(c, true), "SET LOCAL work_mem = '64MB'", Say, ct);
+
         for (var i = 0; i < 6; i++)
         {
             await using var v = new ViewerDataService(scratch.ConnectionString);
             var t = Stopwatch.StartNew();
             var n = await v.GetPermissionDeniedCollectorCountAsync(20001, ct);
-            Say($"permission count run {i}: {t.ElapsedMilliseconds} ms -> {n}");
+            Say($"permission count (one server read) run {i}: {t.ElapsedMilliseconds} ms -> {n}");
+        }
+
+        for (var i = 0; i < 6; i++)
+        {
+            await using var v = new ViewerDataService(scratch.ConnectionString);
+            var t = Stopwatch.StartNew();
+            var byServer = await v.GetFleetCollectionHealthByServerAsync(ct);
+            Say($"fleet read (old badge path) run {i}: {t.ElapsedMilliseconds} ms -> servers {byServer.Count}");
         }
     }
 
@@ -182,9 +205,8 @@ FROM generate_series('{hour.AddDays(-7).AddMinutes(3):yyyy-MM-dd HH:mm:ss}'::tim
 
         /* ---- slicer: new (branch) against the old COUNT(DISTINCT) statement ---- */
         var current = ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause);
-        var partsStart = current.IndexOf("WITH parts AS", StringComparison.Ordinal);
-        var partsEnd = current.IndexOf("),\n        /* #10111", StringComparison.Ordinal);
-        var partsCte = current[partsStart..(partsEnd + 1)];
+        var partsMethod = typeof(ViewerDataService).GetMethod("QueryStatsSlicerHourlyParts", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var partsCte = "WITH parts AS (" + (string)partsMethod.Invoke(null, new object[] { fromClause, false })! + ")";
         var old = partsCte + @"
         SELECT
             date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
@@ -210,8 +232,12 @@ FROM generate_series('{hour.AddDays(-7).AddMinutes(3):yyyy-MM-dd HH:mm:ss}'::tim
         string? slicerBase = null;
         foreach (var (label, sql) in new[] { ("slicer OLD", old), ("slicer NEW", current) })
         {
-            slicerBase = await RunVariant(connection, label, sql, SlicerParams, null, slicerBase, say, ct);
-            await Plan(connection, label, sql, SlicerParams, null, say, ct);
+            try
+            {
+                slicerBase = await RunVariant(connection, label, sql, SlicerParams, null, slicerBase, say, ct);
+                await Plan(connection, label, sql, SlicerParams, null, say, ct);
+            }
+            catch (Exception ex) { say("FAILED " + label + ": " + ex.Message.Replace((char)10, (char)32) + " SQL " + sql[..Math.Min(600, sql.Length)].Replace((char)10, (char)32)); }
         }
 
         /* ---- grid: current statement, with and without chunk-wise aggregation ---- */
@@ -226,14 +252,32 @@ FROM generate_series('{hour.AddDays(-7).AddMinutes(3):yyyy-MM-dd HH:mm:ss}'::tim
             ViewerDataService.AddHourlyCeilingParameter(cmd, ceiling);
         }
 
+        var gridOldSql = gridSql.Replace(", database_name, query_hash
+        LIMIT", "
+        LIMIT", StringComparison.Ordinal);
+        var off = "SET LOCAL timescaledb.enable_chunkwise_aggregation = off";
         string? gridBase = null;
-        gridBase = await RunVariant(connection, "grid G0 current", gridSql, GridParams, null, gridBase, say, ct);
-        await Plan(connection, "grid G0 current", gridSql, GridParams, null, say, ct);
-        gridBase = await RunVariant(connection, "grid G1 chunkwise off", gridSql, GridParams, "SET LOCAL timescaledb.enable_chunkwise_aggregation = off", gridBase, say, ct);
-        await Plan(connection, "grid G1 chunkwise off", gridSql, GridParams, "SET LOCAL timescaledb.enable_chunkwise_aggregation = off", say, ct);
-        gridBase = await RunVariant(connection, "grid G2 chunkwise off + 256MB work_mem", gridSql, GridParams, "SET LOCAL timescaledb.enable_chunkwise_aggregation = off; SET LOCAL work_mem = '256MB'", gridBase, say, ct);
-        gridBase = await RunVariant(connection, "grid G3 chunkwise off, no parallel", gridSql, GridParams, "SET LOCAL timescaledb.enable_chunkwise_aggregation = off; SET LOCAL max_parallel_workers_per_gather = 0", gridBase, say, ct);
-        gridBase = await RunVariant(connection, "grid G4 chunkwise off, no columnar vector agg", gridSql, GridParams, "SET LOCAL timescaledb.enable_chunkwise_aggregation = off; SET LOCAL timescaledb.enable_vectorized_aggregation = off", gridBase, say, ct);
+        var gridVariants = new (string Label, string Sql, string? Set)[]
+        {
+            ("grid G0 old statement, chunkwise on", gridOldSql, null),
+            ("grid G1 old statement, chunkwise off", gridOldSql, off),
+            ("grid G1t new statement (tiebreak), chunkwise off", gridSql, off),
+            ("grid G2 chunkwise off + 256MB work_mem", gridOldSql, off + "; SET LOCAL work_mem = '256MB'"),
+            ("grid G3 chunkwise off, no parallel", gridOldSql, off + "; SET LOCAL max_parallel_workers_per_gather = 0"),
+            ("grid G4 chunkwise off, no vectorized agg", gridOldSql, off + "; SET LOCAL timescaledb.enable_vectorized_aggregation = off"),
+        };
+        foreach (var (label, sql, set) in gridVariants)
+        {
+            try
+            {
+                gridBase = await RunVariant(connection, label, sql, GridParams, set, gridBase, say, ct);
+                if (label.StartsWith("grid G0", StringComparison.Ordinal) || label.StartsWith("grid G1 ", StringComparison.Ordinal) || label.StartsWith("grid G1t", StringComparison.Ordinal))
+                {
+                    await Plan(connection, label, sql, GridParams, set, say, ct);
+                }
+            }
+            catch (Exception ex) { say("FAILED " + label + ": " + ex.Message.Replace((char)10, (char)32)); }
+        }
     }
 
     private static async Task<string> RunVariant(NpgsqlConnection connection, string label, string sql, Action<NpgsqlCommand> addParams, string? setLocal, string? baseline, Action<string> say, CancellationToken ct)
