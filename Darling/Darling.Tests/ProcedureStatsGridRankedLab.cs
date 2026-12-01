@@ -56,7 +56,24 @@ public sealed class ProcedureStatsGridRankedLab
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the lab.");
         var ct = TestContext.Current.CancellationToken;
         var output = new StringBuilder();
+        var timings = new StringBuilder();
         void Say(string line) { output.AppendLine(line); }
+        static bool Keep(string line)
+        {
+            var t = line.TrimStart();
+            if (t.StartsWith("->  Subquery", StringComparison.Ordinal) || t.StartsWith("->  Append", StringComparison.Ordinal) || t.StartsWith("->  Sort", StringComparison.Ordinal)
+                || t.StartsWith("->  HashAggregate", StringComparison.Ordinal) || t.StartsWith("->  Result", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return t.StartsWith("->", StringComparison.Ordinal) || t.StartsWith("Index Cond", StringComparison.Ordinal) || t.StartsWith("Recheck", StringComparison.Ordinal)
+                || t.StartsWith("Execution Time", StringComparison.Ordinal) || t.StartsWith("Filter", StringComparison.Ordinal) || t.StartsWith("Join Filter", StringComparison.Ordinal);
+        }
+
+        static string Trim(string line) => line.Replace("::timestamp without time zone", "", StringComparison.Ordinal).Replace("'-101772'::integer", "S", StringComparison.Ordinal)
+            .Replace("(actual rows=", "(r=", StringComparison.Ordinal).Replace(" loops=1)", ")", StringComparison.Ordinal).Replace("_hyper_24_", "c", StringComparison.Ordinal)
+            .Replace("_chunk", "", StringComparison.Ordinal).Replace("idx_procedure_stats_", "", StringComparison.Ordinal).Replace("2026-", "", StringComparison.Ordinal);
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -170,7 +187,12 @@ FROM generate_series(1, 40) AS s, generate_series(1, 3600) AS g", ct);
             {
                 while (await r.ReadAsync(ct))
                 {
-                    Say(r.GetString(0));
+                    var line = r.GetString(0);
+                    if (Keep(line))
+                    {
+                        var t = Trim(line.TrimStart());
+                        Say((t.Length > 175 ? t[..175] : t));
+                    }
                 }
             }
         }
@@ -203,12 +225,12 @@ FROM generate_series(1, 40) AS s, generate_series(1, 3600) AS g", ct);
                     cpu.Add(spent.TotalMilliseconds);
                 }
 
-                if (i == 0) { Say(title + " rows=" + rows); }
+                if (i == 0) { timings.AppendLine(title + " rows=" + rows); }
             }
 
             ms.Sort();
             cpu.Sort();
-            Say($"TIMING {title}: median duration {ms[2]:F1} ms (runs {string.Join(" ", ms.Select(m => m.ToString("F1", CultureInfo.InvariantCulture)))}), median cpu {cpu[2]:F1} ms");
+            timings.AppendLine($"TIMING {title}: median duration {ms[2]:F1} ms (runs {string.Join(" ", ms.Select(m => m.ToString("F1", CultureInfo.InvariantCulture)))}), median cpu {cpu[2]:F1} ms");
         }
 
         const string explain = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY ON) ";
@@ -229,9 +251,9 @@ FROM generate_series(1, 40) AS s, generate_series(1, 3600) AS g", ct);
         await PlanAsync("detail after", Detail(ViewerDataService.RankedWinnersDetailSql, explain));
         await TimeAsync("detail after", () => Detail(ViewerDataService.RankedWinnersDetailSql));
         var newLines = await Lines(Detail(ViewerDataService.RankedWinnersDetailSql), ct);
-        Say("detail rows equal: " + oldLines.SequenceEqual(newLines) + " (" + newLines.Count + ")");
+        timings.AppendLine("detail rows equal: " + oldLines.SequenceEqual(newLines) + " (" + newLines.Count + ")");
 
-        await File.WriteAllTextAsync("lab-out.txt", output.ToString(), ct);
+        await File.WriteAllTextAsync("lab-out.txt", timings.ToString() + output, ct);
         Assert.True(oldLines.SequenceEqual(newLines));
     }
 
