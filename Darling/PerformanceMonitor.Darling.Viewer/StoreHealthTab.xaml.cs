@@ -77,10 +77,6 @@ public partial class StoreHealthTab : UserControl
     private bool _tablesFromLastSizes;
     private bool _indexesFromLastSizes;
 
-    /// <summary>#10112: true while the rows on screen are a store measurement younger than <see cref="FreshMeasurementAge"/> that the tab
-    /// chose not to size live. Cleared when a live pass starts.</summary>
-    private bool _liveSkipped;
-
     /// <summary>The clock the strip reads a measurement's age against. A test fixes it.</summary>
     internal Func<DateTime> UtcNow { get; set; } = static () => DateTime.UtcNow;
 
@@ -193,48 +189,25 @@ public partial class StoreHealthTab : UserControl
             /* #9364: the rows the Viewer saved after its last live read (a local file, read at once) and the store's last measured sizes
                are both read, and each grid shows whichever was measured later (the store's last sizes win a tie). */
             var snapshot = firstOpen ? ShowSnapshotAsync(timer) : Task.FromResult(false);
-            /* #10112: a refresh the timer or a tab pick runs (not the Refresh button) while the rows on screen are a measurement the store
-               kept fresh follows the first open's rule: it sizes nothing live until that measurement is older than FreshMeasurementAge,
-               and then the store's newest measurement is read again before any live read. */
-            var onFreshSizes = !force && !firstOpen && _liveSkipped;
-            var skipLive = onFreshSizes && !MeasurementIsOld(_lastSizesAtUtc);
-            if (firstOpen || (onFreshSizes && !skipLive))
+            if (firstOpen)
             {
-                if (firstOpen)
-                {
-                    ShowTablesLoading();
-                    ShowIndexesLoading();
-                }
-
+                ShowTablesLoading();
+                ShowIndexesLoading();
                 /* #10112: the first open, with nothing on screen and no read held, reads the tables and the indexes from the store's last
-                   measured sizes and sizes nothing live until they have answered. When the measurement is younger than FreshMeasurementAge
-                   the open ends at that paint (with the maintenance check) and no live tables or indexes read follows. An older measurement
-                   ends the first open at the paint too, and the live reads follow on their own clock and replace the rows. A store with no
-                   measurement to give reads live on the first open's clock. */
+                   measured sizes and sizes nothing live until they have answered. When the store holds a measurement the first open ends
+                   at that paint (with the maintenance check), and the live reads follow on their own clock and replace the rows. A store
+                   with no measurement to give reads live on the first open's clock. */
                 if (await ShowLastSizesAsync(timer))
                 {
-                    skipLive = _liveSkipped;
-                    if (firstOpen)
-                    {
-                        liveTimer = new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
-                        firstPaint = EndFirstOpenAsync(timer, readiness, snapshot);
-                    }
+                    liveTimer = new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
+                    firstPaint = EndFirstOpenAsync(timer, readiness, snapshot);
                 }
             }
 
-            if (skipLive)
+            await Task.WhenAll(LoadTablesAsync(liveTimer, fresh: force), LoadIndexesAsync(liveTimer, fresh: force), readiness, snapshot, firstPaint);
+            if (!StampIfLoaded())
             {
-                await Task.WhenAll(LoadAutovacuumSettingsAsync(liveTimer), readiness, snapshot, firstPaint);
-                SettleOnStoreSizes();
-            }
-            else
-            {
-                _liveSkipped = false;
-                await Task.WhenAll(LoadTablesAsync(liveTimer, fresh: force), LoadIndexesAsync(liveTimer, fresh: force), readiness, snapshot, firstPaint);
-                if (!StampIfLoaded())
-                {
-                    ShowStamp();
-                }
+                ShowStamp();
             }
         }
         finally
@@ -243,37 +216,6 @@ public partial class StoreHealthTab : UserControl
             await firstPaint;
             liveTimer.FinishAndLog(ReferenceEquals(liveTimer, timer) ? "Store Health" : LiveSizesSurface, SlowLoadSink);
         }
-    }
-
-    /// <summary>#10112: a store measurement younger than this (the service measures hourly, so two missed measurements) is shown as the open's
-    /// sizes with no live read behind it. An older one is shown and a live read follows. The Refresh button always reads live.</summary>
-    internal static readonly TimeSpan FreshMeasurementAge = TimeSpan.FromHours(2);
-
-    private bool MeasurementIsOld(DateTime? measuredAtUtc) => measuredAtUtc is not { } at || UtcNow() - at >= FreshMeasurementAge;
-
-    /// <summary>#10112: the end of a refresh whose rows are the store's fresh measurement and ran no live read: the stamp and the status
-    /// line say so, and the strip keeps saying where the sizes are from and how old they are.</summary>
-    private void SettleOnStoreSizes()
-    {
-        UpdateMeasureButton();
-        if (!_readinessLoaded)
-        {
-            ShowStamp();
-            return;
-        }
-
-        _lastStamp = ViewerTimeHelper.RefreshedStamp();
-        _lastLoadedAt = Stopwatch.GetTimestamp();
-        ShowStamp();
-        StatusChanged?.Invoke($"store health: refreshed {_lastStamp}, sizes from the store's last measurement");
-    }
-
-    /// <summary>#10112: the autovacuum settings line, read when no live tables read follows to fill it.</summary>
-    private async Task LoadAutovacuumSettingsAsync(ViewerLoadTimer timer)
-    {
-        var (settingsText, _) = await AutovacuumSettingsOutcomeAsync(timer, fresh: false);
-        AutovacuumSettingsTextBlock.Text = settingsText;
-        AutovacuumSettingsTextBlock.Visibility = settingsText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>#10112: the name a slow live pass is logged under when it follows a first open that painted from the store's last measurement,
@@ -296,7 +238,7 @@ public partial class StoreHealthTab : UserControl
 
     /// <summary>True when the last refresh loaded all three reads less than <see cref="FreshFor"/> ago.</summary>
     private bool LastLoadIsRecent() =>
-        _lastLoadedAt is { } at && (_liveSkipped || (_tablesLoaded && _indexesLoaded)) && _readinessLoaded && Stopwatch.GetElapsedTime(at) < FreshFor;
+        _lastLoadedAt is { } at && _tablesLoaded && _indexesLoaded && _readinessLoaded && Stopwatch.GetElapsedTime(at) < FreshFor;
 
     /// <summary>The shell calls this the moment the tab is picked, before the fleet lane may have started its load (another tab's load can
     /// hold the lane for seconds), so the tab says it is refreshing at once. A tab with nothing on screen already says "Loading…".</summary>
@@ -310,12 +252,12 @@ public partial class StoreHealthTab : UserControl
 
     /// <summary>The strip beside Refresh while a refresh runs: it keeps the last stamp, so the page is still read against the time it was true.</summary>
     private void ShowRefreshing() =>
-        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + (_liveSkipped ? "" : " A live read is running…")
+        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + " A live read is running…"
             : _lastStamp is null ? "Loading…" : $"Refreshing… (last refreshed {_lastStamp}{CatalogsReadText()})";
 
     /// <summary>The strip beside Refresh when no refresh runs: the last stamp, or nothing before the first.</summary>
     private void ShowStamp() =>
-        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + (_liveSkipped ? " The Refresh button reads them live." : " The live read failed.")
+        LastRefreshedIndicator.Text = ProvisionalText() is { } provisional ? provisional + " The live read failed."
             : _lastStamp is null ? "" : "Last refreshed " + _lastStamp + CatalogsReadText();
 
     /// <summary>#9364: what the strip says while any rows on screen are not from a live read of this open: where they are from and how old
@@ -470,17 +412,6 @@ public partial class StoreHealthTab : UserControl
         if (shown)
         {
             _lastSizesAtUtc = last.MeasuredAtUtc;
-        }
-
-        /* #10112: a measurement younger than FreshMeasurementAge, with the index half to show, is the open's answer: no live read follows. */
-        _liveSkipped = last.Indexes is not null && !MeasurementIsOld(last.MeasuredAtUtc);
-        if (_liveSkipped)
-        {
-            _lastSizesAtUtc = last.MeasuredAtUtc;
-        }
-
-        if (shown)
-        {
             ShowRefreshing();
         }
 
