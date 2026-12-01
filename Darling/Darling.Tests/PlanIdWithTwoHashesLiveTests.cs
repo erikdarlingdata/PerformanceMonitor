@@ -27,7 +27,7 @@ namespace Darling.Tests;
 /// #10200: one plan_id can carry two query_plan_hash values (Query Store renumbers its ids after a clear, a restore or a drop and recreate
 /// of a same-named database), and the plan regression reads group plan_ids by that hash. The hash a plan_id takes must be its newest row's
 /// (ties on the hash), so each read returns the same rows on every run. Query 100's plan 1001 carries one hash in an early interval and
-/// another in the last two, and its cheap plan 1002 shares the early hash: a plan 1001 that took the early hash would join plan 1002's group
+/// another in the last two, and its cheap plan 1002 shares the early hash: a plan 1001 that takes the early hash would join plan 1002's group
 /// and leave nothing to compare. The raw read, the interval-table read and the daily-totals read each return the one regression, and the same
 /// one on every run. The investigation evidence read shows the newest hash for its bad plan.
 /// </summary>
@@ -46,8 +46,16 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    [Fact]
-    public async Task TheThreePlanRegressionReads_PickThePlanIdsNewestHash_OnEveryRun()
+    /// <summary>
+    /// With <paramref name="earlyDailyRowHasNoLastExec"/>, the daily-totals row that carries plan 1001's early hash has no last_exec, as a row
+    /// written without a time would: that row never names the plan's hash, so the daily read still picks the newest dated row's hash and
+    /// returns what the raw read returns. The raw and interval-table reads drop a row without a last_execution_time in their window filter,
+    /// so the daily totals are where a NULL time reaches the pick.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheThreePlanRegressionReads_PickThePlanIdsNewestHash_OnEveryRun(bool earlyDailyRowHasNoLastExec)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10200 test.");
@@ -69,11 +77,17 @@ public sealed class PlanIdWithTwoHashesLiveTests
             await BuildDayAsync(connection, day, ct);
         }
 
+        if (earlyDailyRowHasNoLastExec)
+        {
+            await ExecAsync(connection,
+                "UPDATE collect.plan_regression_daily SET last_exec = NULL WHERE server_id = @s AND plan_id = 1001 AND query_plan_hash = '0xPA'", ct);
+        }
+
         var raw = await RawRowsAsync(connection, ct);
         var table = await TableRowsAsync(connection, ct);
         var daily = await DailyRowsAsync(connection, ct);
 
-        /* The one regression is query 100's, found only because plan 1001 took its newest row's hash, and costed over both its hashes' rows
+        /* The one regression is query 100's, found only because plan 1001 takes its newest row's hash, and costed over both its hashes' rows
            (300 executions at 100 us and 40,000 at 1,000 us). */
         var row = Assert.Single(raw);
         var columns = row.Split('|');
@@ -114,6 +128,10 @@ public sealed class PlanIdWithTwoHashesLiveTests
             Row("qsC", 900, 2, 9002, day.AddHours(9), day.AddHours(9).AddMinutes(50), 200, 100, "0xP2"),
             Row("qsC", 900, 1, 9003, day.AddHours(10), day.AddHours(10).AddMinutes(50), 200, 4000, "0xPB"),
         ], end, ct);
+        /* A snapshot of plan 1 with no last_execution_time carries a third hash: it never names the plan's hash, and the read's window filter leaves it out. */
+        var (nullContext, nullServer) = Harness();
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance,
+            new List<QueryStoreCollector.Row> { Row("qsC", 900, 1, 9004, day.AddHours(11), null, 200, 100, "0xPN") }, nullServer, end, nullContext, ct);
 
         var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(connection, null, 60, InvestigationEvidenceCapture.RegressionTargetsSql, ct);
         var first = await TargetsAsync(connection, sql, end, ct);
@@ -128,7 +146,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /* ---- the seed ---------------------------------------------------------------------------------------- */
 
     private static QueryStoreCollector.Row Row(
-        string database, long queryId, long planId, long intervalId, DateTime first, DateTime last, long executions, long cpuUs, string hash) => new()
+        string database, long queryId, long planId, long intervalId, DateTime first, DateTime? last, long executions, long cpuUs, string hash) => new()
         {
             DatabaseName = database,
             QueryId = queryId,

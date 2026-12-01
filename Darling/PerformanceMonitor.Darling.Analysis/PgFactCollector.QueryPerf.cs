@@ -417,7 +417,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
     /* PG port: a plan_id's query_plan_hash is picked by an ordered array_agg, the twin of DuckDB's
-       arg_max(query_plan_hash, (last_execution_time, query_plan_hash)) in Lite's reads (#10200). */
+       arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
+       the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
@@ -515,10 +516,10 @@ plan_agg AS
         plan_id,
         replica_role,
         -- The hash of the plan_id's newest row, ties on the hash (#10200), as Lite's reads pick it (arg_max over
-        -- (last_execution_time, query_plan_hash)); a NULL hash is skipped. One plan_id can carry two hashes: Query Store renumbers
-        -- its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
-        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. An arbitrary pick
-        -- moved the plan's executions between plan_dedup's hash groups from run to run.
+        -- (last_execution_time, query_plan_hash), a NULL time ranked last); a NULL hash is skipped. One plan_id can carry two hashes: Query
+        -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
+        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
+        -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run.
         (array_agg(query_plan_hash ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) FILTER (WHERE query_plan_hash IS NOT NULL))[1] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
         SUM(execution_count::DOUBLE PRECISION) AS execs,
