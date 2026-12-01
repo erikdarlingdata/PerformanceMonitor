@@ -40,8 +40,9 @@ namespace PerformanceMonitor.Alerting;
 public static class FailedJobsQuery
 {
     /// <summary>
-    /// The single parameter <see cref="Sql"/> expects: the lookback window in minutes (int).
-    /// Hosts bind it on their own command (SqlParameter / AddWithValue).
+    /// The single parameter <see cref="Sql"/> expects: the window in minutes (int), measured back from now to the
+    /// instant a run FAILED (its end), not to when it started (#10162). The engine passes the lookback widened to
+    /// cover the alert cooldown. Hosts bind it on their own command (SqlParameter / AddWithValue).
     /// </summary>
     public const string LookbackMinutesParameter = "@lookback_minutes";
 
@@ -63,15 +64,7 @@ SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SELECT TOP (50) /* PerformanceMonitorLite */
     job_name = j.name,
     job_id = CONVERT(varchar(36), j.job_id),
-    run_datetime =
-        DATEADD
-        (
-            SECOND,
-            (jh.run_time / 10000) * 3600 +
-            ((jh.run_time / 100) % 100) * 60 +
-            (jh.run_time % 100),
-            CONVERT(datetime, CONVERT(varchar(8), jh.run_date))
-        ),
+    run_datetime = rs.run_start,
     step_id = ISNULL(fs.step_id, jh.step_id),
     step_name = ISNULL(fs.step_name, jh.step_name),
     message = ISNULL(fs.message, jh.message),
@@ -80,6 +73,34 @@ SELECT TOP (50) /* PerformanceMonitorLite */
 FROM msdb.dbo.sysjobhistory AS jh
 JOIN msdb.dbo.sysjobs AS j
   ON j.job_id = jh.job_id
+CROSS APPLY
+(
+    /* The run START and END as server-local datetimes, from the outcome row's run_date/run_time and
+       run_duration (all HHMMSS integers). Scalar expressions only: no table is read here. */
+    SELECT
+        run_start =
+            DATEADD
+            (
+                SECOND,
+                (jh.run_time / 10000) * 3600 +
+                ((jh.run_time / 100) % 100) * 60 +
+                (jh.run_time % 100),
+                CONVERT(datetime, CONVERT(varchar(8), jh.run_date))
+            )
+) AS rs
+CROSS APPLY
+(
+    SELECT
+        run_end =
+            DATEADD
+            (
+                SECOND,
+                (ISNULL(jh.run_duration, 0) / 10000) * 3600 +
+                ((ISNULL(jh.run_duration, 0) / 100) % 100) * 60 +
+                (ISNULL(jh.run_duration, 0) % 100),
+                rs.run_start
+            )
+) AS re
 OUTER APPLY
 (
     /* The actual failing step (step_id > 0, run_status = 0) from THIS run, correlated by
@@ -107,17 +128,14 @@ OUTER APPLY
 ) AS fs
 WHERE jh.step_id = 0
 AND   jh.run_status = 0
-AND   jh.run_date >= CONVERT(integer, CONVERT(varchar(8), DATEADD(MINUTE, -@lookback_minutes, GETDATE()), 112))
-AND   DATEADD
-      (
-          SECOND,
-          (jh.run_time / 10000) * 3600 +
-          ((jh.run_time / 100) % 100) * 60 +
-          (jh.run_time % 100),
-          CONVERT(datetime, CONVERT(varchar(8), jh.run_date))
-      ) >= DATEADD(MINUTE, -@lookback_minutes, GETDATE())
+/* #10162: the window is on when the run ENDED (msdb writes this outcome row then), so a run longer
+   than the lookback still matches the moment it fails. The coarse run_date prefilter reaches back
+   seven days beyond the window, so a run of up to a week that fails now is still read, and it
+   still keeps the exact datetime test off the older history rows. */
+AND   jh.run_date >= CONVERT(integer, CONVERT(varchar(8), DATEADD(DAY, -7, DATEADD(MINUTE, -@lookback_minutes, GETDATE())), 112))
+AND   re.run_end >= DATEADD(MINUTE, -@lookback_minutes, GETDATE())
 ORDER BY
-    run_datetime DESC
+    re.run_end DESC
 OPTION(RECOMPILE);";
 
     /// <summary>

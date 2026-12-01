@@ -558,6 +558,11 @@ public sealed class AlertEngineTests
         public List<AlertResolution> Resolutions { get; } = new();
         public List<FailedJobInfo> FailedJobs { get; } = new();
         public int FailedJobFetches { get; private set; }
+        /// <summary>#10162: the window, in minutes, the engine asked the failed-jobs fetcher to read on each call.</summary>
+        public List<int> FailedJobWindows { get; } = new();
+        /// <summary>#10162: when true the fetcher answers like the real query, only the failures that ENDED inside the window it was asked for.
+        /// False (the default) returns every entry whatever the window, as every pin above expects.</summary>
+        public bool FailedJobsHonourWindow { get; set; }
         public bool Muted { get; set; }
 
         /* #3539: an optional mute PROBE for pins that need to see which AlertMuteContext the engine asked
@@ -589,7 +594,14 @@ public sealed class AlertEngineTests
             Settings, Adapter, StateStore, Deliverer,
             isAlertMuted: ctx => IsMuted?.Invoke(ctx) ?? Muted,
             failedJobsFetcher: withFailedJobsFetcher
-                ? (_, _, _) => { FailedJobFetches++; return Task.FromResult(new List<FailedJobInfo>(FailedJobs)); }
+                ? (_, window, _) =>
+                {
+                    FailedJobFetches++;
+                    FailedJobWindows.Add(window);
+                    return Task.FromResult(FailedJobsHonourWindow
+                        ? FailedJobs.Where(j => j.FailedWithin(Now, window)).ToList()
+                        : new List<FailedJobInfo>(FailedJobs));
+                }
                 : null,
             agentJobStepResolver: withAgentJobResolver
                 ? (_, keys, _) =>
@@ -5369,9 +5381,9 @@ public sealed class AlertEngineTests
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(firstFailure.AddMinutes(30), h.StateStore.FailedJobWatermarks[Key]);
-        /* #6703: two failures in the window read "2 job failures", the one-failure fire above "1 job failure". */
-        Assert.StartsWith("2 job failures in last 60m", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
-        Assert.StartsWith("2 job failures", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
+        /* #10162: the repeat lists only the failure past the watermark, so it reads "1 job failure" although both are in the window. */
+        Assert.StartsWith("1 job failure in last 61m: Index.Rebuild", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure:", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -5409,6 +5421,126 @@ public sealed class AlertEngineTests
         Assert.Contains(
             $"{AlertContextBuilders.FailureWindowFromLabel}: {AlertTimestamp.Utc(firedAt.AddMinutes(-45))}",
             fired.DetailText!, StringComparison.Ordinal);
+    }
+
+    /// <summary>A failed run on a server whose clock is UTC: it started at <paramref name="start"/> and ran <paramref name="minutes"/>.</summary>
+    private static FailedJobInfo Run(string job, DateTime start, double minutes) => new()
+    {
+        JobName = job, JobId = job, RunDateTime = start, UtcOffsetMinutes = 0, RunDurationSeconds = (int)(minutes * 60)
+    };
+
+    private static DateTime Utc(int hour, int minute, int second = 0) => new(2026, 7, 1, hour, minute, second, DateTimeKind.Utc);
+
+    /// <summary>
+    /// #10162: the watermark is when the run FAILED, so a run that started before an already-reported failure and failed after it
+    /// is new. By start it ranks older (11:00 against 11:20) and was never reported, and the alert body lists only it.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_ALongRunThatFailsAfterAReportedShortFailure_Alerts_AndTheBodyListsOnlyIt()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(11, 30);
+        h.FailedJobs.Add(Run("ShortJob", Utc(11, 20), 5));          /* ends 11:25 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(Utc(11, 25), h.StateStore.FailedJobWatermarks[Key]);
+
+        h.FailedJobs.Add(Run("LongJob", Utc(11, 0), 50));           /* started first, ends 11:50 */
+        h.Now = Utc(11, 55);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        var second = h.Deliverer.Outcomes[1];
+        Assert.StartsWith("1 job failure in last 61m: LongJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("LongJob", second.DetailText!, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShortJob", second.DetailText!, StringComparison.Ordinal);
+        Assert.Equal(Utc(11, 50), h.StateStore.FailedJobWatermarks[Key]);
+    }
+
+    /// <summary>
+    /// #10162: a run that began before the lookback and failed inside it alerts, and the saved watermark is the failure
+    /// instant (start plus duration), not the start. The window itself is applied by the query, which no suite can run.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_ARunStartedBeforeTheLookback_AlertsOnFailure_AndSavesTheFailureInstant()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("Backup.Full", Utc(10, 50), 30));      /* 70 minutes old at its start, ends 11:20 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.StartsWith("1 job failure in last 60m: Backup.Full", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(Utc(11, 20), h.StateStore.FailedJobWatermarks[Key]);
+    }
+
+    /// <summary>
+    /// #10162 effect 2: with the cooldown equal to the lookback, a failure that ends while the cooldown is holding the alert is
+    /// still in the read window when the cooldown ends, and is then reported alone. The fetcher answers by the window it is
+    /// asked for, so an engine that asks for only the lookback never sees it.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_AFailureThatEndsDuringTheCooldown_IsReportedWhenTheCooldownEnds()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.Settings.FailedJobLookbackMinutes = 60;
+        h.Settings.CooldownMinutes = 60;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("FirstJob", Utc(11, 50), 5));          /* ends 11:55 */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.FailedJobs.Add(Run("MidJob", Utc(11, 10), 50.5));         /* ends 12:00:30, inside the cooldown */
+        h.Now = Utc(12, 30);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        /* The first sweep after the cooldown: the failure ended 60 minutes and 10 seconds ago. */
+        h.Now = Utc(13, 0, 40);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        var second = h.Deliverer.Outcomes[1];
+        Assert.StartsWith("1 job failure in last 61m: MidJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.DoesNotContain("FirstJob", second.DetailText!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10162: with no saved watermark the body lists the whole lookback, however many failures that holds. The engine reads a
+    /// little wider than the lookback to cover the cooldown, and a failure in that margin is not part of a first report.
+    /// </summary>
+    [Fact]
+    public async Task FailedJobs_AFirstRun_ListsTheWholeLookback_AndNothingOlder()
+    {
+        var h = new Harness();
+        h.Settings.FailedJobEnabled = true;
+        h.FailedJobsHonourWindow = true;
+        var engine = h.Build(withFailedJobsFetcher: true);
+
+        h.Now = Utc(12, 0);
+        h.FailedJobs.Add(Run("RecentJob", Utc(11, 55), 2));         /* ends 11:57 */
+        h.FailedJobs.Add(Run("EarlierJob", Utc(11, 5), 10));        /* ends 11:15, well inside the lookback */
+        h.FailedJobs.Add(Run("EdgeJob", Utc(10, 50), 9.5));         /* ends 10:59:30, past the lookback but inside the read window */
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(61, Assert.Single(h.FailedJobWindows));
+        Assert.StartsWith("2 job failures in last 60m", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("RecentJob", fired.DetailText!, StringComparison.Ordinal);
+        Assert.Contains("EarlierJob", fired.DetailText!, StringComparison.Ordinal);
+        Assert.DoesNotContain("EdgeJob", fired.DetailText!, StringComparison.Ordinal);
     }
 
     [Fact]
