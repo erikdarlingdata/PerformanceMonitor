@@ -235,6 +235,51 @@ public sealed class PgAlertDigest7082Tests
         Assert.DoesNotContain("reeable", text, StringComparison.Ordinal);
     }
 
+    /* #10160: the memory half of the opening rule. Ratios only: the start is 16 units of free plus cached memory. */
+    private static DarlingWorker.PgCapacityRun RunWithMemory(int? startFree, int? startCached, int? endFree, int? endCached)
+    {
+        var t0 = new DateTime(2026, 11, 1, 3, 0, 0, DateTimeKind.Utc);
+        var start = new DarlingPgCpuUtilizationReader.CpuSample(t0, 2, 100, 8, 8,
+            new DarlingPgCpuUtilizationReader.HostMemory(64, startFree, startCached, null, null, null));
+        var end = new DarlingPgCpuUtilizationReader.CpuSample(t0.AddMinutes(6), 1, 100, 8, 8,
+            new DarlingPgCpuUtilizationReader.HostMemory(64, endFree, endCached, null, null, null));
+        return new DarlingWorker.PgCapacityRun(start, end, true);
+    }
+
+    [Theory]
+    [InlineData(10, 6, 3, 4, true)]   // 16 down to 7: under half
+    [InlineData(10, 6, 4, 4, false)]  // 16 down to 8: exactly half is not enough
+    [InlineData(10, 6, 5, 4, false)]  // 16 down to 9: over half
+    [InlineData(10, 6, 10, 6, false)] // steady
+    [InlineData(10, 6, 14, 9, false)] // growing
+    public void CapacityMemoryEvidence_NeedsFreePlusCachedUnderHalfOfTheRunStart(int startFree, int startCached, int endFree, int endCached, bool evidence)
+    {
+        Assert.Equal(evidence, DarlingWorker.PgCapacityMemoryEvidence(RunWithMemory(startFree, startCached, endFree, endCached)));
+    }
+
+    [Theory]
+    [InlineData(null, 6, 3, 4)]   // start free missing
+    [InlineData(10, null, 3, 4)]  // start cached missing
+    [InlineData(10, 6, null, 4)]  // end free missing
+    [InlineData(10, 6, 3, null)]  // end cached missing
+    public void CapacityMemoryEvidence_IsMetWhenAnyFigureAtEitherEndIsMissing_SoTheFiveSamplesAloneOpenIt(
+        int? startFree, int? startCached, int? endFree, int? endCached)
+    {
+        Assert.True(DarlingWorker.PgCapacityMemoryEvidence(RunWithMemory(startFree, startCached, endFree, endCached)));
+    }
+
+    [Fact]
+    public void CapacityMemoryEvidence_IsMetWhenASampleCarriesNoMemoryAtAll()
+    {
+        var t0 = new DateTime(2026, 11, 1, 3, 0, 0, DateTimeKind.Utc);
+        var withMemory = new DarlingPgCpuUtilizationReader.CpuSample(t0, 2, 100, 8, 8,
+            new DarlingPgCpuUtilizationReader.HostMemory(64, 10, 6, null, null, null));
+        var without = new DarlingPgCpuUtilizationReader.CpuSample(t0.AddMinutes(6), 1, 100, 8, 8, Memory: null);
+
+        Assert.True(DarlingWorker.PgCapacityMemoryEvidence(new DarlingWorker.PgCapacityRun(withMemory, without, true)));
+        Assert.True(DarlingWorker.PgCapacityMemoryEvidence(new DarlingWorker.PgCapacityRun(without, withMemory, true)));
+    }
+
     [Fact]
     public void TheCapacityAlertDetail_SaysSinceForARunThatBeganInThisProcess_AndSinceAtLeastForOneFoundMidRun()
     {
