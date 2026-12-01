@@ -2007,10 +2007,10 @@ SELECT
             return DatabaseProtectionGroupDatabaseId.Version;
         }
 
-        /* V327 (#10099): the stamp table of the query-tag sightings, created on every store and never dropped. Table-existence sentinel, newest-first and the top
-           rung, so a fully migrated store maps to exactly StorageVersion.SchemaVersion. The arm needs V326's marks too (rungs apply in order, so a store that ran V327
+        /* V327 (#10099): the stamp table of the query-tag sightings, created on every store and never dropped. Table-existence sentinel, newest-first, and no longer the
+           top rung now that V328 has landed above it. It keeps its own arm, so a store stopped at V327 maps to V327 and not below. The arm needs V326's marks too (rungs apply in order, so a store that ran V327
            has run V326), so a store that has the stamp table and holds a foreign key again maps to V325 until the service starts and drops the key. */
-        if (hasQueryTagSightingStamps &&hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
+        if (hasQueryTagSightingStamps && hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return QueryTagSightingStamps.Version;
         }

@@ -200,7 +200,10 @@ public sealed class DarlingMcpDatabaseProtectionTools
                 databases = listed.Select(b => DatabaseEntry(b.Fact, b.Band)),
                 note = "All times are UTC. A threshold is the global setting (get_alert_settings) unless a server or database override (set_alert_threshold_override) replaces it; each fact's threshold_minutes is the one its database was judged against. last_time is null when there is no time to show (never, none_in_window, unknown, unavailable). " +
                     "Backups are read from the last 60 days of msdb, so none_in_window means none in 60 days, not never. " +
-                    "An excluded database and a platform-managed target are never overdue. A native-only (Amazon RDS) target's backups are not judged, but its CHECKDB is. A secondary's backups are not judged (they run on the primary), but its CHECKDB is, from its own error log.",
+                    "An excluded database and a platform-managed target are never overdue. A native-only (Amazon RDS) target's backups are not judged, but its CHECKDB is. A secondary's backups are not judged, but its CHECKDB is, from its own error log. " +
+                    "An Availability Group database's backups are judged once, on the primary, from the newest full and log backup on any monitored replica of the same group, " +
+                    "because a backup is recorded only in the msdb of the replica that took it: the last_time and age on the primary are that newest backup, whichever replica took it. " +
+                    "A replica that is not monitored, or whose newest capture is older than the window, adds nothing, so a backup taken only there still reads as missing.",
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
