@@ -878,9 +878,10 @@ public static class PgTableTuning
            - analysis_findings, fleet_sweep_server_verdicts and procedure_stats_totals: inserts plus a retention DELETE of the
              oldest rows. Whole pages empty out, but only a vacuum makes them reusable.
            - collection_log_hourly: UPDATE-heavy. Every pass upserts the newest CollectionLogHourly.RecomputeHours hours, so a
-             row is rewritten many times. The upsert changes only value columns. They are indexed only by the covering
-             index idx_collection_log_hourly_server_hour_cover (#10098, last in this list), so an update there is not HOT
-             and writes a new entry in that index as well as in the heap; fillfactor 80 still leaves room on the page for the new row version.
+             row is rewritten many times. The upsert changes only value columns. total_runs and error_count are carried by the
+             covering index idx_collection_log_hourly_server_hour_cover (#10098), so an update that changes either of them is not
+             HOT and writes a new entry in every index on the table. An update that writes the same values can still be HOT when
+             the page has room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
         "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_compose_fleet SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
@@ -999,15 +1000,14 @@ public static class PgTableTuning
         "CREATE INDEX IF NOT EXISTS " + DatabaseStatesNameCoverIndexName + " ON collect.database_states (server_id, collection_time) INCLUDE (database_name)",
         GuardedDrop(DatabaseStatesNarrowIndexName),
         /* #10098: the Daily Summary's rolled collection log read (coll_rolled in DailySummarySql: server_id, hour_start range, SUM of
-           total_runs and error_count per hour) took one server's rows through the primary key (server_id, collector_name, hour_start) and
-           fetched a heap row for each. Every server's rows for an hour share pages (the rollup writes an hour's rows for every server and
-           collector together), so the read touched about one heap page for each row of one server's range, and a cold first call paid a
-           disk wait for each page. This index is covering for
-           exactly that read, so it is an Index Only Scan over the server's own range, with no heap fetch on a page the visibility map
-           covers. The table is a plain table on every store (V186), and the build is one pass over it under the start's shared build time
-           budget (#9795). The hourly rollup upsert changes total_runs and error_count, which this index carries, so those updates are
-           no longer HOT: each writes an index entry as well as the heap row. The PK and the hour index are untouched. On a missing index
-           the read gives the same rows through the primary key. */
+           total_runs and error_count per hour). Every server's rows for an hour share pages (the rollup writes an hour's rows for every
+           server and collector together), so through the primary key (server_id, collector_name, hour_start) the read touches about one
+           heap page for each row of one server's range, and a cold first call pays a disk wait for each page. This index covers exactly
+           that read, so it is an Index Only Scan over the server's own range, with no heap fetch on a page the visibility map covers.
+           The table is a plain table on every store (V186), and the build is one pass over it under the start's shared build time
+           budget (#9795). The hourly rollup upsert writes total_runs and error_count, which this index carries, so an upsert that
+           changes either value is not HOT and writes a new entry in every index on the table. On a missing index the read gives the
+           same rows through the primary key. */
         "CREATE INDEX IF NOT EXISTS " + CollectionLogHourlyCoverIndexName + " ON collect.collection_log_hourly (server_id, hour_start) INCLUDE (total_runs, error_count)",
     };
 
