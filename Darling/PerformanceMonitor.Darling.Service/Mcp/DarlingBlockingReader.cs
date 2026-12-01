@@ -296,7 +296,10 @@ internal static class DarlingBlockingReader
             contentious_object,
             collection_time,
             blocked_report_id,
-            blocking_open_transaction_count
+            blocking_open_transaction_count,
+        """ + "
+    " + BlockingWaits.SelfWaitSql + " AS self_wait
+" + """
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
@@ -360,7 +363,8 @@ internal static class DarlingBlockingReader
             blocking_login_time,
             blocking_last_request_end_time,
             blocking_open_transaction_count,
-            blocking_tran_log_bytes_used
+            blocking_tran_log_bytes_used,
+            {{BlockingWaits.SelfWaitSql}} AS self_wait
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
@@ -530,7 +534,7 @@ internal static class DarlingBlockingReader
     }
 
     /// <summary>Maps one row of <see cref="BlockedProcessReportsSql"/> / <see cref="BlockedProcessReportsWithXmlSql"/>
-    /// (38 columns, in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
+    /// (39 columns, in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
     /// <see cref="ReadBlockedPlanFlagsAsync"/> fills them for a page). One mapper for both, so the with-XML
     /// variant cannot drift a column from the unfiltered one.</summary>
     internal static BlockedProcessReadRow MapXeRow(DbDataReader reader, ServerClock clock)
@@ -576,6 +580,8 @@ internal static class DarlingBlockingReader
             BlockedReportId = reader.IsDBNull(36) ? null : reader.GetInt64(36),
             /* #7497: the report's own trancount for the blocking process. NULL on a row stored before V241 and on a report without the attribute. */
             BlockingOpenTransactionCount = reader.IsDBNull(37) ? null : reader.GetInt32(37),
+            /* #10168: the self_wait column (BlockingWaits.SelfWaitSql), the counting reads' rule. */
+            SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38),
         };
         ClearSentinelStamps(row);
         return row;
@@ -659,7 +665,7 @@ internal static class DarlingBlockingReader
         }
     }
 
-    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (24 columns, in the SELECT's order).</summary>
+    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (25 columns, in the SELECT's order).</summary>
     internal static BlockedProcessReadRow MapDmvRow(DbDataReader reader, ServerClock clock)
     {
         return new BlockedProcessReadRow
@@ -689,6 +695,7 @@ internal static class DarlingBlockingReader
             BlockingLastRequestEndTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 21),
             BlockingOpenTransactionCount = reader.IsDBNull(22) ? null : reader.GetInt32(22),
             BlockingTranLogBytesUsed = reader.IsDBNull(23) ? null : reader.GetInt64(23),
+            SelfWait = !reader.IsDBNull(24) && reader.GetBoolean(24),
             Source = BlockedProcessAlertRow.DmvSnapshotSource,
         };
     }
