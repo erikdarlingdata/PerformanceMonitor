@@ -136,65 +136,108 @@ public sealed class ViewerScreenReaderRowNamesTests
         Assert.Equal("Server example-sql-01, Time 06:01:12", name);
     }
 
-    [Fact]
-    public void ARowReusedForAnotherItem_IsRenamed_AndWatchersFollowTheRealizedCells_NotTheRowCount()
+    /// <summary>
+    /// Scrolls a 3000-row recycling grid from top to bottom on the shared STA thread. The figures are this grid's own watchers: the count read
+    /// before the grid exists is taken out, so a grid an earlier test left on the thread does not move them.
+    /// </summary>
+    private static (int Mismatches, int CheckedRows, int AtTop, int Peak, int Realized) ScrollARecycledGrid()
     {
-        var (mismatches, checkedRows, atTop, peak, realized) = StaTestThread.Run(() =>
+        AccessibleNames.Register();
+
+        /* WatcherCount is per thread and every WPF test of the process runs on the one shared thread, so the count holds the watchers
+           an earlier test's grid left behind as well as this grid's own. The dispatcher is run to idle first, so the Unloaded handlers
+           an earlier window queued have run, and the count read now is the baseline: every figure below is this grid's own watchers. */
+        StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+        var baseline = AccessibleNames.WatcherCount;
+        var rows = Enumerable.Range(0, 3000).Select(i => new JobRow { Time = "T" + i, Server = "S" + i, Retries = i % 2 == 0 ? "" : "1" }).ToList();
+        var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
+        var window = new Window { Content = grid, Width = 500, Height = 300 };
+        Settle(window);
+        var scroll = Descendants(grid).OfType<ScrollViewer>().First();
+        var top = AccessibleNames.WatcherCount - baseline;
+        var max = top;
+        var bad = 0;
+        var seen = new HashSet<JobRow>();
+
+        /* #6194: the step is one viewport less a row of overlap, read after layout, so every row is visited on any runner.
+           A fixed step visited only as many rows as the runner's row height and window let fit (816 on one). */
+        var step = Math.Max(1, (int)scroll.ViewportHeight - 1);
+
+        for (var offset = 0; offset <= rows.Count; offset += step)
         {
-            AccessibleNames.Register();
-
-            /* WatcherCount is per thread and every WPF test of the process runs on the one shared thread, so the count holds the watchers
-               an earlier test's grid left behind as well as this grid's own. The dispatcher is run to idle first, so the Unloaded handlers
-               an earlier window queued have run, and the count read now is the baseline: every figure below is this grid's own watchers. */
-            StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
-            var baseline = AccessibleNames.WatcherCount;
-            var rows = Enumerable.Range(0, 3000).Select(i => new JobRow { Time = "T" + i, Server = "S" + i, Retries = i % 2 == 0 ? "" : "1" }).ToList();
-            var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
-            var window = new Window { Content = grid, Width = 500, Height = 300 };
+            scroll.ScrollToVerticalOffset(offset);
             Settle(window);
-            var scroll = Descendants(grid).OfType<ScrollViewer>().First();
-            var top = AccessibleNames.WatcherCount - baseline;
-            var max = top;
-            var bad = 0;
-            var seen = new HashSet<JobRow>();
+            max = Math.Max(max, AccessibleNames.WatcherCount - baseline);
 
-            /* #6194: the step is one viewport less a row of overlap, read after layout, so every row is visited on any runner.
-               A fixed step visited only as many rows as the runner's row height and window let fit (816 on one). */
-            var step = Math.Max(1, (int)scroll.ViewportHeight - 1);
-
-            for (var offset = 0; offset <= rows.Count; offset += step)
+            foreach (var row in Descendants(grid).OfType<DataGridRow>())
             {
-                scroll.ScrollToVerticalOffset(offset);
-                Settle(window);
-                max = Math.Max(max, AccessibleNames.WatcherCount - baseline);
-
-                foreach (var row in Descendants(grid).OfType<DataGridRow>())
+                if (row.Item is not JobRow item)
                 {
-                    if (row.Item is not JobRow item)
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    seen.Add(item);
+                seen.Add(item);
 
-                    if (AutomationProperties.GetName(row) != "Time " + item.Time + ", Server " + item.Server)
-                    {
-                        bad++;
-                    }
+                if (AutomationProperties.GetName(row) != "Time " + item.Time + ", Server " + item.Server)
+                {
+                    bad++;
                 }
             }
+        }
 
-            var realizedCells = Descendants(grid).OfType<DataGridCell>().Count();
-            window.Close();
-            return (bad, seen.Count, top, max, realizedCells);
-        });
+        var realizedCells = Descendants(grid).OfType<DataGridCell>().Count();
+        window.Close();
+        return (bad, seen.Count, top, max, realizedCells);
+    }
 
+    private static void AssertWatchersFollowTheRealizedCells((int Mismatches, int CheckedRows, int AtTop, int Peak, int Realized) scrolled)
+    {
+        var (mismatches, checkedRows, atTop, peak, realized) = scrolled;
         Assert.True(checkedRows == 3000, "the scroll visited only " + checkedRows + " of 3000 rows");
         Assert.Equal(0, mismatches);
         /* A few watchers per realized cell and row, never one per data row. Both figures are this grid's own watchers (the baseline is taken out). */
         Assert.True(atTop > 0, "the grid at the top of its scroll holds no watchers, so the count measures nothing");
         Assert.True(peak <= atTop * 2, "watchers grew from " + atTop + " to " + peak + " while scrolling 3000 rows (" + realized + " cells realized at the end)");
         Assert.True(peak < 600, "watchers peaked at " + peak);
+    }
+
+    [Fact]
+    public void ARowReusedForAnotherItem_IsRenamed_AndWatchersFollowTheRealizedCells_NotTheRowCount() =>
+        AssertWatchersFollowTheRealizedCells(StaTestThread.Run(ScrollARecycledGrid));
+
+    [Fact]
+    public void WatchersAnEarlierGridLeftOnTheThread_AreNotCountedAsThisGridsOwn()
+    {
+        var (left, scrolled) = StaTestThread.Run(() =>
+        {
+            AccessibleNames.Register();
+            StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+            var before = AccessibleNames.WatcherCount;
+
+            /* Grids laid out in no window are never loaded, so never unloaded: the watchers they attach stay on the thread, as an
+               earlier test's grid leaves them. Eight of them hold more watchers than the bound on one grid's own. */
+            var held = new List<Border>();
+
+            for (var i = 0; i < 8; i++)
+            {
+                var rows = Enumerable.Range(0, 3000).Select(n => new JobRow { Time = "T" + n, Server = "S" + n, Retries = "1" }).ToList();
+                var grid = NewGrid(new DataGridColumn[] { TextColumn("Time", "Time"), TextColumn("Server", "Server"), TextColumn("Retries", "Retries") }, rows, recycling: true);
+                var host = new Border { Width = 500, Height = 300, Child = grid };
+                host.Measure(new Size(500, 300));
+                host.Arrange(new Rect(0, 0, 500, 300));
+                host.UpdateLayout();
+                held.Add(host);
+            }
+
+            StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
+            var leftBehind = AccessibleNames.WatcherCount - before;
+            var result = ScrollARecycledGrid();
+            GC.KeepAlive(held);
+            return (leftBehind, result);
+        });
+
+        Assert.True(left >= 600, "the earlier grids left " + left + " watchers, fewer than the bound on one grid's own, so the test shows nothing");
+        AssertWatchersFollowTheRealizedCells(scrolled);
     }
 
     [Fact]
