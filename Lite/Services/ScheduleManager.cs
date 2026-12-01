@@ -761,6 +761,54 @@ public class ScheduleManager
         }
     }
 
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = ["server_properties", "server_config", "trace_flags"];
+
+    /// <summary>
+    /// #10166: a restart that no collector run fails on leaves the on-load snapshots of the instance (build, CU, cores, memory, settings,
+    /// trace flags) as the last capture until their daily recapture. Called when a run saw the instance's identity move
+    /// (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, never set on the first sight of a server, where the connect capture has just
+    /// run them), it makes the three due on the next sweep (each one's last run is recorded as a full interval ago). A collector whose
+    /// frequency is above 0 is on an operator's fixed schedule and keeps it, and so does one with a run time or one that is switched off
+    /// or not listed. Returns how many it made due.
+    /// </summary>
+    public int ScheduleInstanceSnapshotsAfterRestartForServer(string serverId, DateTime nowUtc)
+    {
+        lock (_lock)
+        {
+            var schedules = _serverOverrides.TryGetValue(serverId, out var over)
+                ? over.Collectors
+                : _defaultSchedule;
+
+            if (!_serverRunState.TryGetValue(serverId, out var runState))
+            {
+                runState = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+                _serverRunState[serverId] = runState;
+            }
+
+            var made = 0;
+            foreach (var name in s_instanceSnapshotCollectors)
+            {
+                var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (schedule is null || !schedule.Enabled || schedule.FrequencyMinutes != 0)
+                {
+                    continue;
+                }
+
+                var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
+                if (ResolveRunAtMinute(serverId, schedule, intervalMinutes) is not null)
+                {
+                    continue;
+                }
+
+                runState[name] = nowUtc.AddMinutes(-intervalMinutes);
+                made++;
+            }
+
+            return made;
+        }
+    }
+
     /// <summary>
     /// #4938: records an attempt that did not succeed (an error, a denied permission, a declined sign-in, a lock yield)
     /// as the run of a daily-or-longer collector (an effective interval of a day or more, whole days or not, by

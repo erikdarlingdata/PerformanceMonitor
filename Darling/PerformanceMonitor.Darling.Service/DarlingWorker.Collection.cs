@@ -2785,6 +2785,49 @@ public sealed partial class DarlingWorker
         return true;
     }
 
+    /// <summary>The on-load collectors whose rows describe the instance's build and settings, and so go stale across a restart (#10166).</summary>
+    private static readonly string[] s_instanceSnapshotCollectors = { "server_properties", "server_config", "trace_flags" };
+
+    /// <summary>
+    /// #10166: a patch restart that no collector run fails on never drops the connection, so the on-load snapshots of the instance
+    /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
+    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
+    /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
+    /// frequency is above 0 is on an operator's fixed schedule (<c>set_collector_frequency</c>) and keeps it, and so does one with a
+    /// run time of day, or one that is not scheduled. Returns true when the identity moved.
+    /// </summary>
+    internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(measurements);
+
+        if (server.Runtime is null
+            || !measurements.Any(m => string.Equals(m.Label, ServerEpoch.IdentityChangesMeasurement, StringComparison.Ordinal) && m.Value > 0))
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var name in s_instanceSnapshotCollectors)
+        {
+            var effective = StoreConfigProvider.ResolveSchedule(name, server.Runtime.ServerId, _scheduleOverrides);
+            if (!effective.Enabled || effective.FrequencyMinutes != 0)
+            {
+                continue;
+            }
+
+            lock (server.ScheduleLock)
+            {
+                if (!server.RunTimeSlots.ContainsKey(name) && server.NextDue.ContainsKey(name))
+                {
+                    server.NextDue[name] = now;
+                }
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// The half of <see cref="ReconcileLongQueryTraceAsync(ServerLoopState, DarlingCollectorRunner, CancellationToken)"/> that
     /// runs after the engine gate and the schedule: it decides whether the trace needs reconciling, runs it, and records
