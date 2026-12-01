@@ -5361,9 +5361,9 @@ public sealed class AlertEngineTests
         await engine.EvaluateServerAsync(Harness.Snapshot());
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(firstFailure.AddMinutes(30), h.StateStore.FailedJobWatermarks[Key]);
-        /* #6703: two failures in the window read "2 job failures", the one-failure fire above "1 job failure". */
-        Assert.StartsWith("2 job failures in last 60m", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
-        Assert.StartsWith("2 job failures", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
+        /* #10162: the repeat lists only the failure past the watermark, so it reads "1 job failure" although both are in the window. */
+        Assert.StartsWith("1 job failure in last 60m: Index.Rebuild", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure:", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
     }
 
     /// <summary>
