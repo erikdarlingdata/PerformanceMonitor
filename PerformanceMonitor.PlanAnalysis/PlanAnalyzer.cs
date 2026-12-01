@@ -233,14 +233,16 @@ public static partial class PlanAnalyzer
     /// because without time nothing shows the lookup dominating. An estimated plan has neither, so the
     /// operator's share of the plan's estimated cost grades it with the viewer's own expensive-operator bar
     /// (<see cref="PlanNode.IsExpensive"/>, 25 percent): Warning at or past it, Info below, never Critical,
-    /// because cost is an estimate rather than a measurement. Returns the sentence that states the figure the
+    /// because cost is an estimate rather than a measurement. A lookup whose subtree cost was capped at the
+    /// statement cost (<see cref="PlanNode.CostCapped"/>) has no known share, but its real cost is larger than
+    /// the statement's, so it is Warning too. Returns the sentence that states the figure the
     /// grade rests on, or null for an estimated plan, whose cost percentage is already shown on the operator.
     /// A severity override from the analyzer config is applied afterwards, as for every rule.
     /// </summary>
     internal static (PlanWarningSeverity Severity, string? CostLine) GradeKeyLookup(PlanNode node, PlanStatement stmt)
     {
         if (!node.HasActualStats)
-            return (node.IsExpensive ? PlanWarningSeverity.Warning : PlanWarningSeverity.Info, null);
+            return (node.CostCapped || node.IsExpensive ? PlanWarningSeverity.Warning : PlanWarningSeverity.Info, null);
 
         var stmtMs = stmt.QueryTimeStats?.ElapsedTimeMs ?? 0;
         if (stmtMs > 0)
@@ -1311,7 +1313,8 @@ public static partial class PlanAnalyzer
             }
             else
             {
-                isSignificant = (!node.HasTableCardinality || node.TableCardinality >= ScanRuleMinRows) && node.CostPercent >= 20;
+                isSignificant = (!node.HasTableCardinality || node.TableCardinality >= ScanRuleMinRows)
+                    && (node.CostCapped || node.CostPercent >= 20);
             }
 
             if (isSignificant)
@@ -1728,6 +1731,8 @@ public static partial class PlanAnalyzer
             }
         }
 
+        Rule41_NestedLoopsInnerExecutions(node, cfg);
+
         // #4534: an operator warning's origin is the operator it is hanging off, so it is stamped
         // here rather than at each of the many sites above that add one. A rule you have to
         // remember at every construction site eventually gets forgotten, and the UI would quietly
@@ -1740,6 +1745,60 @@ public static partial class PlanAnalyzer
                 warning.OriginNodeIds.Add(node.NodeId);
         }
     }
+
+    // Rule 41 (rule 40 is the skipped-checks note): the inner input of a Nested Loops runs once per
+    // outer row, so its estimated executions should be about the outer input's EstimateRows times
+    // the join's own executions. The join's executions, not the outer input's: a Constant Scan or
+    // Compute Scalar under a repeated loop carries 0 rebinds, so its own count is 1 while the join
+    // runs many times. A ratio well away from 1 means the optimizer costed the inner side for a
+    // different number of rows than the outer side hands it. Same predicate as the claude-plugins
+    // sqlserver-query-plans nested_loops_inner_checks and PerformanceStudio's rule 40. An Adaptive
+    // Join has another PhysicalOp and is not checked. Constant Scan and Merge Interval are skipped
+    // on either side: a Constant Scan is a list of values, and a Merge Interval's EstimateRows is not
+    // the row count that drives the seek beneath it, which gave ratios in the millions. Estimates
+    // only, so it fires on estimated and actual plans alike. Info, and no benefit figure: nothing
+    // here measures a cost.
+    private const double Rule41MinRatio = 0.67;
+    private const double Rule41MaxRatio = 1.5;
+    private const string Rule41Explanation = "A ratio far from 1 means the optimizer costed the inner side for a different number of executions than the outer side feeds it.";
+
+    /// <summary>The <see cref="PlanWarning.WarningType"/> of the Nested Loops inner executions check (rule 41).</summary>
+    public const string NestedLoopsInnerExecutionsWarningType = "Nested Loops Inner Executions";
+
+    private static void Rule41_NestedLoopsInnerExecutions(PlanNode node, AnalyzerConfig cfg)
+    {
+        if (cfg.IsRuleDisabled(41) || node.PhysicalOp != "Nested Loops" || node.Children.Count < 2)
+            return;
+
+        var outer = node.Children[0];
+        var inner = node.Children[1];
+        if (IsRule41SkippedOperator(outer) || IsRule41SkippedOperator(inner))
+            return;
+
+        var joinExecutions = RowEstimateHelper.GetEstimatedExecutions(node);
+        var expectedInnerExecutions = outer.EstimateRows * joinExecutions;
+        if (expectedInnerExecutions < 1)
+            return;
+
+        var innerExecutions = RowEstimateHelper.GetEstimatedExecutions(inner);
+        var ratio = innerExecutions / expectedInnerExecutions;
+        if (ratio >= Rule41MinRatio && ratio <= Rule41MaxRatio)
+            return;
+
+        var culture = CultureInfo.InvariantCulture;
+        node.Warnings.Add(new PlanWarning
+        {
+            RuleNumber = 41,
+            WarningType = NestedLoopsInnerExecutionsWarningType,
+            Message = string.Create(culture,
+                $"Inner node {inner.NodeId} ({inner.PhysicalOp}) is estimated at {MetricFormatter.FormatEstimatedExecutions(innerExecutions, culture)} executions, but outer node {outer.NodeId} ({outer.PhysicalOp}) is estimated to hand it {MetricFormatter.FormatEstimatedRows(expectedInnerExecutions, culture)} rows ({MetricFormatter.FormatEstimatedRows(outer.EstimateRows, culture)} rows × {MetricFormatter.FormatEstimatedExecutions(joinExecutions, culture)} join executions): ratio {ratio:N2}. ")
+                + Rule41Explanation,
+            Severity = PlanWarningSeverity.Info
+        });
+    }
+
+    private static bool IsRule41SkippedOperator(PlanNode node) =>
+        node.PhysicalOp is "Constant Scan" or "Merge Interval";
 
     /// <summary>
     /// True for parallelism exchange operators (Gather/Distribute/Repartition Streams), whose
@@ -2932,7 +2991,9 @@ public static partial class PlanAnalyzer
         if (stmt.StatementSubTreeCost > 0 && node.EstimatedTotalSubtreeCost > 0)
         {
             costPct = node.EstimatedTotalSubtreeCost / stmt.StatementSubTreeCost * 100;
-            if (costPct >= 50)
+            if (node.CostCapped)
+                parts.Add("This scan's subtree cost is capped at the statement cost, so its real share of the plan is unknown and larger.");
+            else if (costPct >= 50)
                 parts.Add(string.Create(CultureInfo.InvariantCulture, $"This scan is {costPct:N0}% of the plan cost."));
         }
 
