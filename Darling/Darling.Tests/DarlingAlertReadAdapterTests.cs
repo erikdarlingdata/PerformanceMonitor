@@ -749,6 +749,62 @@ public sealed class DarlingAlertReadAdapterTests
     }
 
     /// <summary>
+    /// #10169: the backups switch drops a BACKUP or RESTORE statement whatever wait it is in at capture time, as well as the two
+    /// backup waits, and is off when the switch is off. A SELECT that only mentions a backup column, a statement with no text and a
+    /// statement in no wait stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningRead_BackupsSwitch_DropsBackupAndRestoreStatementsInAnyWait()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live alert-read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            await InsertLongRunningRowAsync(connection, collectionTime, 101, "ASYNC_IO_COMPLETION", queryText: "BACKUP DATABASE StackOverflow TO DISK = 'NUL'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 102, "ASYNC_IO_COMPLETION", queryText: "\r\n\t restore database StackOverflow from disk = 'x'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 103, "CXPACKET", queryText: "SELECT backup_finish_date FROM msdb.dbo.backupset");
+            await InsertLongRunningRowAsync(connection, collectionTime, 104, "BACKUPIO");
+            await InsertLongRunningRowAsync(connection, collectionTime, 105, "BACKUPTHREAD");
+            await InsertLongRunningRowAsync(connection, collectionTime, 106, waitType: null, queryText: "BACKUP LOG StackOverflow TO DISK = 'NUL'");
+            await InsertLongRunningRowAsync(connection, collectionTime, 107, "CXPACKET", queryText: null);
+
+            async Task<int[]> ReadAsync(bool backups)
+            {
+                var read = await adapter.GetLongRunningQueriesAsync(
+                    TestServerKey, thresholdMinutes: 5, maxResults: 10,
+                    excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                    excludeMiscWaits: false, excludeCdc: true,
+                    excludedDatabases: new List<string>(), LongRunningQueryExclusions.None, cancellationToken: ct);
+                return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+            }
+
+            Assert.Equal(new[] { 103, 107 }, await ReadAsync(backups: true));
+            Assert.Equal(new[] { 101, 102, 103, 104, 105, 106, 107 }, await ReadAsync(backups: false));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
     /// The program-prefix, login and database exclusions, the CDC opt-out, the monitor-session filter and the statement-text
     /// half of the sp_server_diagnostics opt-out each keep a row whose column is NULL: a session with no program name, login,
     /// database or statement text is on no excluded list. The three named rows show each exclusion is on and counted.

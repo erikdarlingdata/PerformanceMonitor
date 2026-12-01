@@ -230,7 +230,7 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
         }
 
         /* Returned in its native server-local basis — NEVER coerced to UTC (the
-           IAlertStateStore contract; it compares against FailedJobInfo.RunDateTime). */
+           IAlertStateStore contract; it compares against FailedJobInfo.FailureInstant, the failure end). */
         return Convert.ToDateTime(result, CultureInfo.InvariantCulture);
     }
 

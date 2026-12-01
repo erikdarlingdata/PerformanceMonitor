@@ -822,7 +822,7 @@ public sealed class AlertSettingsRow
     /// <summary>Exclude WAITFOR / BROKER_RECEIVE_WAITFOR sessions (V20 DDL default true).</summary>
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (V20 DDL default true).</summary>
+    /// <summary>Exclude backups (V20 DDL default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 
     /// <summary>Exclude XE_LIVE_TARGET_TVF sessions (V20 DDL default true).</summary>
