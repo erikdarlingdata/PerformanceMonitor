@@ -71,7 +71,7 @@ public sealed class Lab10112StoreHealthLab
                 var readMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 var health = await PerformanceMonitor.Darling.Viewer.ViewerDataService.ReadLastSizesHealthAsync(store, StoreRelationSizesStore.ReadLastSizesAsync, DateTime.UtcNow, ct);
-                report.Add($"run {i}: stored pass read {readMs} ms, whole last-sizes health read {clock.ElapsedMilliseconds} ms ({health?.Tables.Rows.Count} table rows, {health?.Indexes?.Rows.Count} index rows)");
+                report.Add($"run {i}: stored pass read {readMs} ms, whole last-sizes health read {clock.ElapsedMilliseconds} ms ({health?.Tables.Rows.Count} table rows, {health?.Indexes?.Indexes.Count} index rows)");
                 clock.Restart();
                 var readiness = await DarlingStoreMaintenanceReadinessReader.GetAsync(store, cancellationToken: ct);
                 report.Add($"run {i}: maintenance readiness read {clock.ElapsedMilliseconds} ms");
