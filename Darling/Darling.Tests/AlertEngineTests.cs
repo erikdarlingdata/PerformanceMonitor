@@ -63,6 +63,8 @@ public sealed class AlertEngineTests
         public bool ForcePlanFailureEnabled { get; set; } = true;
         public bool InstanceRestartedEnabled { get; set; } = true;
         public bool MemoryDumpsEnabled { get; set; } = true;
+        /* #8890: off, the shipped default; the severe error tests switch it on. */
+        public bool SevereErrorEnabled { get; set; }
         public int CpuThresholdPercent { get; set; } = 80;
         public int BlockingCountThreshold { get; set; } = 1;
         /* #1839: 0 = off, the shipped default — a test must opt in for the wait gate to run at all. */
@@ -330,6 +332,24 @@ public sealed class AlertEngineTests
 
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(InstanceEvents);
+
+        /// <summary>#8890: the severe errors the fake store holds; the engine's read passes the lower bound it asked for into <see cref="LastSevereErrorSince"/>.</summary>
+        public List<SevereErrorEventInfo> SevereErrors { get; set; } = new();
+        public DateTime? LastSevereErrorSince { get; private set; }
+        public int SevereErrorReads { get; private set; }
+        public bool ThrowOnSevereErrors { get; set; }
+
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+        {
+            SevereErrorReads++;
+            LastSevereErrorSince = collectedSinceUtc;
+            if (ThrowOnSevereErrors)
+            {
+                throw new InvalidOperationException("store down");
+            }
+
+            return Task.FromResult(SevereErrors.Where(e => e.CollectedAtUtc >= collectedSinceUtc).ToList());
+        }
 
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)
         {
@@ -5637,6 +5657,8 @@ public sealed class AlertEngineTests
             Task.FromResult(new List<TempDbFileInfo>());
         public Task<InstanceEventInfo> GetInstanceEventsAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new InstanceEventInfo(null, null));
+        public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
@@ -5682,6 +5704,233 @@ public sealed class AlertEngineTests
 
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(new[] { "101", "202" }, h.Deliverer.Outcomes.Select(o => o.ServerKey).ToArray());
+    }
+
+    /* ---------------- severe errors (#8890) ---------------- */
+
+    private static SevereErrorEventInfo SevereError(Harness h, int number = 824, int severity = 24, int eventAgeMinutes = 6, int collectedAgeMinutes = 4,
+        string database = "Sales", string message = "SQL Server detected a logical consistency-based I/O error") =>
+        new(h.Now.AddMinutes(-eventAgeMinutes), number, severity, 2, message, database, h.Now.AddMinutes(-collectedAgeMinutes));
+
+    [Fact]
+    public async Task SevereError_SwitchedOff_DoesNotRead()
+    {
+        var h = new Harness();
+        h.Adapter.SevereErrors.Add(SevereError(h));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(0, h.Adapter.SevereErrorReads);
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_Error824_FiresCritical_OnceForTheSameEvent()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        Assert.Equal(AlertSeverityLevel.Critical, fired.Severity);
+        Assert.Contains("824", fired.CurrentValue, StringComparison.Ordinal);
+        Assert.Contains("Sales", fired.DetailText, StringComparison.Ordinal);
+        Assert.Contains("logical consistency", fired.DetailText, StringComparison.Ordinal);
+        Assert.Equal(h.Now.AddMinutes(-AlertEngine.SevereErrorLookbackMinutes), h.Adapter.LastSevereErrorSince);
+    }
+
+    [Fact]
+    public async Task SevereError_Severity20_FiresWarning()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 17066, severity: 20, database: ""));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        Assert.Equal(AlertSeverityLevel.Warning, fired.Severity);
+    }
+
+    [Fact]
+    public async Task SevereError_ABurstOfOneNumber_IsOneMessageWithTheCount()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 8));
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 7));
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 6));
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 823, eventAgeMinutes: 6));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        var burst = Assert.Single(fired, o => o.CurrentValue.Contains("824", StringComparison.Ordinal));
+        Assert.Equal(3d, burst.NumericCurrentValue);
+    }
+
+    [Fact]
+    public async Task SevereError_ANewErrorOfTheSameNumber_InsideTheCooldown_IsNotSentAgain_ButAfterItIs()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Now = h.Now.AddMinutes(15);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+
+        /* The second message carries the error held inside the cooldown too, and both databases. */
+        Assert.Equal(2d, fired[1].NumericCurrentValue);
+        Assert.Contains("Sales, Billing", fired[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorHeldInTheCooldown_GoesOutWhenItEnds_WithNoNewerError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Settings.CooldownMinutes = 15;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* An 824 in another database inside the cooldown: held, not sent. */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(SevereError(h, eventAgeMinutes: 2, collectedAgeMinutes: 1, database: "Billing"));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        /* The cooldown ends and nothing new arrived: the held error goes out on its own, once. */
+        h.Now = h.Now.AddMinutes(15);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Equal(1d, fired[1].NumericCurrentValue);
+        Assert.Contains("Billing", fired[1].DetailText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AnErrorOfTheSameSecond_StoredByALaterCollectorRun_StillFires()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        var second = h.Now.AddMinutes(-6);
+        h.Adapter.SevereErrors.Add(new SevereErrorEventInfo(second.AddMilliseconds(200), 824, 24, 2, "first", "Sales", h.Now.AddMinutes(-4)));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* The next collector run stores another error of the same second (its cutoff is the exact time of the first). */
+        h.Now = h.Now.AddMinutes(5);
+        h.Adapter.SevereErrors.Add(new SevereErrorEventInfo(second.AddMilliseconds(700), 9001, 21, 1, "second", "Sales", h.Now.AddMinutes(-1)));
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Contains("9001", fired[1].CurrentValue, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AfterAHostRestart_DoesNotFireTheSameErrorAgain()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        /* A new engine, the same state store: what a host restart leaves. */
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_Suppressed_OrAzureSqlDatabase_DoesNotRead()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot(suppressed: true));
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: true));
+
+        Assert.Equal(0, h.Adapter.SevereErrorReads);
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public async Task SevereError_AFailedRead_FiresNothing_AndTheNextPassJudgesTheSameError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h));
+        h.Adapter.ThrowOnSevereErrors = true;
+        var engine = h.Build();
+
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.DoesNotContain(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+
+        h.Adapter.ThrowOnSevereErrors = false;
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    [Fact]
+    public void SevereErrorRule_PagesOnSeverity20OrHigher_AndOn823And824()
+    {
+        static SevereErrorRecord Record(int number, int severity) =>
+            new() { EventTime = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc), ErrorNumber = number, Severity = severity };
+
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(824, 24)));
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(823, 24)));
+        Assert.True(SevereErrorAlertRule.Qualifies(Record(17066, 20)));
+        Assert.False(SevereErrorAlertRule.Qualifies(Record(1205, 19)));
+        Assert.False(SevereErrorAlertRule.Qualifies(Record(208, 16)));
+        Assert.True(SevereErrorAlertRule.IsCritical(824, 24));
+        Assert.True(SevereErrorAlertRule.IsCritical(9001, 22));
+        Assert.False(SevereErrorAlertRule.IsCritical(17066, 20));
+    }
+
+    [Fact]
+    public void SevereErrorRule_KeepsEachStoredEventOnce()
+    {
+        const string Xml = """
+<event name="error_reported" package="sqlserver" timestamp="2026-07-01T11:54:00.000Z">
+  <data name="error_number"><value>824</value></data>
+  <data name="severity"><value>24</value></data>
+  <data name="state"><value>2</value></data>
+  <data name="message"><value>SQL Server detected a logical consistency-based I/O error</value></data>
+  <action name="database_id" package="sqlserver"><value>7</value></action>
+</event>
+""";
+        var first = new DateTime(2026, 7, 1, 11, 55, 0);
+        var stored = new[] { (Xml, first.AddMinutes(5)), (Xml, first) };
+
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored, (id, _) => id == 7 ? "Sales" : "");
+
+        var error = Assert.Single(errors);
+        Assert.Equal(824, error.ErrorNumber);
+        Assert.Equal(24, error.Severity);
+        Assert.Equal("Sales", error.DatabaseName);
+        Assert.Equal(first, error.CollectedAtUtc);
+        Assert.Equal(DateTimeKind.Utc, error.EventTimeUtc.Kind);
     }
 
     /* ---------------- database state (baseline deviation) ---------------- */

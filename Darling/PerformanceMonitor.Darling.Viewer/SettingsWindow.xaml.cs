@@ -962,6 +962,7 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsChecked = r.TempDbGrowthFitEnabled;
         AlertInstanceRestartedCheckBox.IsChecked = r.InstanceRestartedEnabled;
         AlertMemoryDumpsCheckBox.IsChecked = r.MemoryDumpsEnabled;
+        AlertSevereErrorCheckBox.IsChecked = r.SevereErrorEnabled;
         AlertLowDiskCheckBox.IsChecked = r.LowDiskEnabled;
         AlertLowDiskThresholdPercentBox.Text = r.LowDiskThresholdPercent.ToString(CultureInfo.InvariantCulture);
         AlertLowDiskThresholdGbBox.Text = r.LowDiskThresholdGb.ToString(CultureInfo.InvariantCulture);
@@ -1123,6 +1124,7 @@ public partial class SettingsWindow : Window
             TempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true,
             InstanceRestartedEnabled = AlertInstanceRestartedCheckBox.IsChecked == true,
             MemoryDumpsEnabled = AlertMemoryDumpsCheckBox.IsChecked == true,
+            SevereErrorEnabled = AlertSevereErrorCheckBox.IsChecked == true,
             LowDiskEnabled = AlertLowDiskCheckBox.IsChecked == true,
             PvsEnabled = AlertPvsCheckBox.IsChecked == true,
             FileGrowthEnabled = AlertFileGrowthCheckBox.IsChecked == true,
@@ -1667,6 +1669,8 @@ public partial class SettingsWindow : Window
             parts.Add("instance restarted");
         if (AlertMemoryDumpsCheckBox.IsChecked == true)
             parts.Add("memory dumps");
+        if (AlertSevereErrorCheckBox.IsChecked == true)
+            parts.Add("severe errors");
         if (AlertAgentAlertGapsCheckBox.IsChecked == true)
             parts.Add("Agent alert setup gaps");
         if (AlertBackupOverdueCheckBox.IsChecked == true)
@@ -1772,6 +1776,7 @@ public partial class SettingsWindow : Window
         AlertTempDbGrowthFitCheckBox.IsEnabled = enabled;
         AlertInstanceRestartedCheckBox.IsEnabled = enabled;
         AlertMemoryDumpsCheckBox.IsEnabled = enabled;
+        AlertSevereErrorCheckBox.IsEnabled = enabled;
         AlertLowDiskCheckBox.IsEnabled = enabled;
         AlertLowDiskThresholdPercentBox.IsEnabled = enabled;
         AlertPvsCheckBox.IsEnabled = enabled;

@@ -87,6 +87,8 @@ public static class InvestigationFamily
         /* #8884: an instance that restarted, or wrote a dump, is an availability question first. */
         ["Instance Restarted"] = Availability,
         ["Memory Dumps"] = Availability,
+        /* #8890: a corruption or fatal error is an availability question first. */
+        ["Severe Error"] = Availability,
         /* Not in the draft: a missing backup or CHECKDB is a restorability gap, which sits beside Database State. */
         ["Backup Overdue"] = Availability,
         ["Log Backup Overdue"] = Availability,

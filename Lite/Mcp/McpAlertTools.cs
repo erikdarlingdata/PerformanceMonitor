@@ -420,6 +420,10 @@ public sealed partial class McpAlertTools
                 {
                     enabled = App.AlertMemoryDumpsEnabled
                 },
+                severe_error = new
+                {
+                    enabled = App.AlertSevereErrorEnabled
+                },
                 tempdb_space = new
                 {
                     enabled = App.AlertTempDbSpaceEnabled,
