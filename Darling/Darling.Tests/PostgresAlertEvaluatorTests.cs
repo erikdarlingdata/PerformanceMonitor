@@ -29,6 +29,13 @@ public class PostgresAlertEvaluatorTests
     /// whole reason grading one against the other's setting was wrong.</summary>
     private const long StockMultixactFreezeMaxAge = 400_000_000;
 
+    private static readonly DateTime Newest = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The row under test. Both counters are in a run over the line that has lasted long past the sustained time,
+    /// so the tests that are about the other arms (the boundaries, the settings, the ceilings, the counters) judge
+    /// the same Warning they always did. <c>PostgresWraparoundSustainedTests</c> owns the sustained-time rule.
+    /// </summary>
     private static PostgresWraparoundAlertInfo Wrap(
         long xid,
         long multi = 0,
@@ -36,7 +43,11 @@ public class PostgresAlertEvaluatorTests
         long multixactFreezeMax = StockMultixactFreezeMaxAge,
         long windowPeakXid = 0,
         long windowPeakMulti = 0)
-        => new("appdb", xid, multi, freezeMax, multixactFreezeMax, windowPeakXid, windowPeakMulti);
+        => new(
+            "appdb", xid, multi, freezeMax, multixactFreezeMax, windowPeakXid, windowPeakMulti,
+            NewestSampleUtc: Newest,
+            XidOverLineSinceUtc: Newest.AddMinutes(-4 * PostgresAlertEvaluator.WraparoundWarningSustainedMinutes),
+            MultiXactOverLineSinceUtc: Newest.AddMinutes(-4 * PostgresAlertEvaluator.WraparoundWarningSustainedMinutes));
 
     /// <summary>
     /// Thresholds scale to the SERVER's own autovacuum_freeze_max_age, not to a constant. A cluster tuned to

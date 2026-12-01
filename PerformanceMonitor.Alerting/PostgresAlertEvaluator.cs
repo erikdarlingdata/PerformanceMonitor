@@ -45,6 +45,9 @@ public static class PostgresAlertEvaluator
     /// <summary>Alias of <see cref="PostgresOutagePredictorThresholds.WraparoundWarningFractionOfFreezeMaxAge"/>.</summary>
     public const double WraparoundWarningFractionOfFreezeMaxAge = PostgresOutagePredictorThresholds.WraparoundWarningFractionOfFreezeMaxAge;
 
+    /// <summary>Alias of <see cref="PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes"/>.</summary>
+    public const int WraparoundWarningSustainedMinutes = PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes;
+
     /// <summary>Alias of <see cref="PostgresOutagePredictorThresholds.WraparoundCriticalMultipleOfFreezeMaxAge"/>.</summary>
     public const double WraparoundCriticalMultipleOfFreezeMaxAge = PostgresOutagePredictorThresholds.WraparoundCriticalMultipleOfFreezeMaxAge;
 
@@ -269,9 +272,13 @@ public static class PostgresAlertEvaluator
            MultiXact age against the XID setting warned 2.2x premature. Each also carries its OWN
            FreezingIsKeepingUp (#2689) - a database can have a healthy XID sawtooth and a stuck MultiXact, or
            the reverse, and gating one counter's Warning off the other's recovery would be exactly backwards. */
-        var xid = xidJudgeable ? Grade(db.XidAge, db.AutovacuumFreezeMaxAge, db.XidFreezingIsKeepingUp) : null;
+        var xid = xidJudgeable
+            ? Grade(db.XidAge, db.AutovacuumFreezeMaxAge, db.XidFreezingIsKeepingUp, db.XidOverLineIsSustained)
+            : null;
         var multi = multiJudgeable
-            ? Grade(db.MultiXactAge, db.AutovacuumMultixactFreezeMaxAge, db.MultiXactFreezingIsKeepingUp)
+            ? Grade(
+                db.MultiXactAge, db.AutovacuumMultixactFreezeMaxAge,
+                db.MultiXactFreezingIsKeepingUp, db.MultiXactOverLineIsSustained)
             : null;
 
         /* The worse breach wins, and "worse" is the relative position, not the raw age — the only comparison
@@ -302,11 +309,27 @@ public static class PostgresAlertEvaluator
            quoting the Critical fraction on a Warning message would contradict the severity right next to it. */
         var ceilingFraction = critical ? WraparoundCriticalFractionOfCeiling : WraparoundWarningFractionOfCeiling;
 
+        /* #10136: the relative Warning only fires on a sustained run over the line, so its text says how long
+           the counter has been there and how far the database still is from the wall (percent of the way and
+           the IDs left against the same ceiling the absolute arms use, named for the counter that won: XIDs
+           for the XID counter, MultiXact IDs for the MultiXact counter). That is what lets a reader tell a
+           counter that stayed over its setting from a routine crossing. The absolute arms and Critical keep
+           their text. */
+        var unitLabel = multiWins ? "MultiXact IDs" : "XIDs";
+        var relativeWarning = !critical && !viaCeiling;
+        var overLineFor = multiWins ? db.MultiXactOverLineFor : db.XidOverLineFor;
+        var runText = overLineFor is { } run ? FormatRun(run) : "the sustained time";
+        var untilWall = Math.Max(0, WraparoundCeiling - age);
+
         var thresholdValue = viaCeiling
             ? $"{breached:N0} ({ceilingFraction * 100:0.#}% of the 2^31 wraparound space)"
             : critical
                 ? $"{breached:N0} (2x {settingName} {setting:N0})"
-                : $"{breached:N0} (at {settingName} {setting:N0}, not recovering)";
+                : $"{breached:N0} (at {settingName} {setting:N0}, over it for {runText} and not recovering)";
+
+        var currentValue = relativeWarning
+            ? $"{counter} age {age:N0} in [{db.DatabaseName}], {pctOfCeiling:0.#}% of the way to wraparound, {untilWall:N0} {unitLabel} left"
+            : $"{counter} age {age:N0} in [{db.DatabaseName}]";
 
         string shortMessage;
         if (critical)
@@ -328,16 +351,17 @@ public static class PostgresAlertEvaluator
         }
         else
         {
-            shortMessage = $"[{db.DatabaseName}] {counter} age {age:N0} has reached {settingName} ({setting:N0}), "
-                + "the point where autovacuum forces a wraparound-prevention vacuum, and has not come back down "
-                + "since. Confirm autovacuum is actually keeping up rather than merely running.";
+            shortMessage = $"[{db.DatabaseName}] {counter} age {age:N0} has stayed at or over {settingName} ({setting:N0}), "
+                + $"the point where autovacuum forces a wraparound-prevention vacuum, for {runText} and has not come back down "
+                + $"since. It is {pctOfCeiling:0.#}% of the way to the wraparound wall with {untilWall:N0} {unitLabel} left. "
+                + "Confirm autovacuum is actually keeping up rather than merely running.";
         }
 
         return new Finding(
             WraparoundMetric,
             severity,
             db.DatabaseName,
-            $"{counter} age {age:N0} in [{db.DatabaseName}]",
+            currentValue,
             thresholdValue,
             shortMessage,
             age,
@@ -351,8 +375,11 @@ public static class PostgresAlertEvaluator
     /// <param name="freezingIsKeepingUp">#2689: whether this counter has come down from its own recent peak.
     /// Gates the RELATIVE Warning arm only - a database sitting above its own setting but resetting every
     /// cycle is the routine sawtooth, not a risk; the absolute arms stay unconditional, same as Critical's.</param>
+    /// <param name="overLineSustained">#10136: whether this counter has stayed at or over its setting for the
+    /// shared sustained time. Also gates the RELATIVE Warning arm only: the first sample over the line is the
+    /// routine forced vacuum starting, and the Warning waits for autovacuum to have had time to win.</param>
     private static (AlertSeverityLevel Severity, long Breached, bool ViaCeiling)? Grade(
-        long age, long setting, bool freezingIsKeepingUp)
+        long age, long setting, bool freezingIsKeepingUp, bool overLineSustained)
     {
         var warnAt = (long)(setting * WraparoundWarningFractionOfFreezeMaxAge);
         var criticalAt = (long)(setting * WraparoundCriticalMultipleOfFreezeMaxAge);
@@ -377,9 +404,16 @@ public static class PostgresAlertEvaluator
             return (AlertSeverityLevel.Warning, ceilingWarnAt, true);
         }
 
-        return age >= warnAt && !freezingIsKeepingUp
+        return age >= warnAt && overLineSustained && !freezingIsKeepingUp
             ? (AlertSeverityLevel.Warning, warnAt, false)
             : null;
+    }
+
+    /// <summary>How long a run over the line has lasted, as "1h 5m" or "45m", for the Warning's text.</summary>
+    private static string FormatRun(TimeSpan run)
+    {
+        var minutes = (long)Math.Floor(run.TotalMinutes);
+        return minutes >= 60 ? $"{minutes / 60}h {minutes % 60}m" : $"{minutes}m";
     }
 
     public static Finding? EvaluateXmin(PostgresXminHorizonAlertInfo? xmin)

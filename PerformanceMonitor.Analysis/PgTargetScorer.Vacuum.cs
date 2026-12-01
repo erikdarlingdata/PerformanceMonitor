@@ -161,6 +161,11 @@ public static partial class PgTargetScorer
     /// its latest reading IS the peak — the #2689 gate on the relative Warning arm.</summary>
     public const string WraparoundXidKeepingUpKey = "xid_keeping_up";
     public const string WraparoundMultiXactKeepingUpKey = "multixact_keeping_up";
+    /// <summary>Metadata key (#10136): minutes the counter's current run at or over its setting has lasted, from
+    /// the first sample over the line after the last sample under it to the latest sample. 0 when the counter is
+    /// not in a run. The relative Warning arm needs <see cref="PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes"/>.</summary>
+    public const string WraparoundXidOverLineMinutesKey = "xid_over_line_minutes";
+    public const string WraparoundMultiXactOverLineMinutesKey = "multixact_over_line_minutes";
     /// <summary>Metadata key: 1 when the MultiXact counter is the relatively-worse one and the fact's Value is its age.</summary>
     public const string WraparoundCounterIsMultiXactKey = "counter_is_multixact";
     public const string WraparoundXidsRemainingKey = "xids_remaining";
@@ -333,7 +338,12 @@ public static partial class PgTargetScorer
     /// </summary>
     /// <returns>Severity on the shared 0–1 base scale (0 = not graded) and the arm that produced it (the
     /// <see cref="WraparoundArmKey"/> encoding).</returns>
-    public static (double Severity, int Arm) GradeWraparoundCounter(long age, long setting, bool freezingIsKeepingUp)
+    /// <param name="overLineMinutes">#10136: how long the counter's current run at or over its setting has lasted.
+    /// The relative Warning also needs this to reach <see cref="PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes"/>:
+    /// the first sample over the line is the routine forced vacuum starting, and autovacuum has had no time yet.
+    /// The absolute arms and the relative Critical ignore it.</param>
+    public static (double Severity, int Arm) GradeWraparoundCounter(
+        long age, long setting, bool freezingIsKeepingUp, double overLineMinutes)
     {
         if (setting <= 0 || age <= 0)
             return (0.0, 0);
@@ -359,7 +369,8 @@ public static partial class PgTargetScorer
             return (0.5 + 0.5 * Math.Clamp(ramp, 0.0, 1.0), 2);
         }
 
-        if (age >= warnAt && !freezingIsKeepingUp)
+        if (age >= warnAt && !freezingIsKeepingUp
+            && overLineMinutes >= PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes)
         {
             var ramp = (double)(age - warnAt) / Math.Max(1, criticalAt - warnAt);
             return (0.5 + 0.5 * Math.Clamp(ramp, 0.0, 1.0), 1);
@@ -383,11 +394,13 @@ public static partial class PgTargetScorer
         var xid = GradeWraparoundCounter(
             (long)fact.Metadata.GetValueOrDefault(WraparoundXidAgeKey),
             (long)fact.Metadata.GetValueOrDefault(WraparoundFreezeMaxAgeKey),
-            fact.Metadata.GetValueOrDefault(WraparoundXidKeepingUpKey) >= 1);
+            fact.Metadata.GetValueOrDefault(WraparoundXidKeepingUpKey) >= 1,
+            fact.Metadata.GetValueOrDefault(WraparoundXidOverLineMinutesKey));
         var multi = GradeWraparoundCounter(
             (long)fact.Metadata.GetValueOrDefault(WraparoundMultiXactAgeKey),
             (long)fact.Metadata.GetValueOrDefault(WraparoundMultiXactFreezeMaxAgeKey),
-            fact.Metadata.GetValueOrDefault(WraparoundMultiXactKeepingUpKey) >= 1);
+            fact.Metadata.GetValueOrDefault(WraparoundMultiXactKeepingUpKey) >= 1,
+            fact.Metadata.GetValueOrDefault(WraparoundMultiXactOverLineMinutesKey));
 
         return Math.Max(xid.Severity, multi.Severity);
     }
