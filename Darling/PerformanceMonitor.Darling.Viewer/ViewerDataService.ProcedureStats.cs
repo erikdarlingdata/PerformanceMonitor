@@ -391,7 +391,7 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    /// <summary>One row of <see cref="TopProceduresSql"/>'s columns (and of <see cref="BuildRankedWinnersDetailSql"/>'s, which selects the same list).</summary>
+    /// <summary>One row of <see cref="TopProceduresSql"/>'s columns (and of <see cref="BuildRankedWinnersDetail"/>'s, which selects the same list).</summary>
     internal static ViewerProcedureStatsRow RawProcedureRow(Npgsql.NpgsqlDataReader reader)
     {
         return new ViewerProcedureStatsRow
@@ -487,32 +487,57 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #10177: the detail pass: <see cref="TopProceduresSql"/>'s own select list, read for the keys of the ranking pass only, in one
-    /// statement. The winners' rows over the whole window are one multi-key range of <see cref="ProcedureStatsNameIndex"/> (the database
-    /// and the full-name expression it keys), so the read touches those procedures' rows and not every row the server stored, and a
-    /// bitmap heap scan fetches them in page order, not one index probe per winner. The database and full name arrays match every
-    /// pair of the two, so the join to the keys after the grouping keeps the exact winners (two keys can share a full name across
-    /// databases, or a schema that is NULL against one that is empty). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema
-    /// and object names.
+    /// statement. The winners' rows over the whole window are a multi-key range of <see cref="ProcedureStatsNameIndex"/> (the database
+    /// and the full-name expression it keys), so the read touches those procedures' rows and not every row the server stored. The
+    /// winners are grouped by database and the WHERE holds one OR arm per distinct database, <c>database_name = $n AND full name =
+    /// ANY($n+1::text[])</c>, because one database array and one name array would match every database against every name, and
+    /// tenant databases that share procedure names would then read each shared name in every database, not only in the database that won
+    /// (about twice the winners' rows and 2.5 times their pages on a production-sized store, and a plain index scan that was slower cold
+    /// than the raw read it replaces). The arms are an OR, so the planner reads each from the name index and ORs the bitmaps. The
+    /// join to the keys after the grouping keeps the exact winners (two keys can share a full name in one database, a schema that is NULL
+    /// against one that is empty). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema and object names (the join), then
+    /// two parameters per distinct database from $7: its name and its keys' full names, which
+    /// <see cref="BuildRankedWinnersDetail"/> returns with the SQL.
     /// </summary>
-    internal static readonly string RankedWinnersDetailSql = BuildRankedWinnersDetailSql();
-
-    internal static string BuildRankedWinnersDetailSql()
+    internal static (string Sql, List<Npgsql.NpgsqlParameter> Parameters) BuildRankedWinnersDetail(
+        IReadOnlyList<string?> databaseKeys, IReadOnlyList<string?> schemaKeys, IReadOnlyList<string?> objectKeys)
     {
         /* The select list is the grid's own, cut from TopProceduresSql ahead of its FROM, so the two reads can never name different columns. */
         var selectList = TopProceduresSql[..TopProceduresSql.IndexOf("FROM procedure_stats", StringComparison.Ordinal)];
-        return $"""
+        var parameters = new List<Npgsql.NpgsqlParameter>
+        {
+            TextArray(databaseKeys), TextArray(schemaKeys), TextArray(objectKeys),
+        };
+
+        /* Each arm's full names are worked out here, as ProcedureFullNameSql works them out: a NULL or empty schema gives the bare object. */
+        var arms = new List<string>();
+        var databases = databaseKeys.Distinct().ToList();
+        foreach (var database in databases)
+        {
+            var fullNames = Enumerable.Range(0, databaseKeys.Count)
+                .Where(i => databaseKeys[i] == database)
+                .Select(i => (string.IsNullOrEmpty(schemaKeys[i]) ? "" : schemaKeys[i] + ".") + objectKeys[i])
+                .Distinct()
+                .ToArray();
+            var databaseParameter = parameters.Count + 4; // the list starts at $4, after the server and window
+            parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = database });
+            parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = fullNames });
+            arms.Add($"(database_name = ${databaseParameter} AND {DurationTrendRouting.ProcedureFullNameSql} = ANY(${databaseParameter + 1}::text[]))");
+        }
+
+        var armsSql = string.Join("\n                       OR ", arms);
+        var sql = $"""
             SELECT s.*
             FROM
             (
                 {selectList}
                 FROM procedure_stats
                 WHERE server_id = $1
-                AND   database_name = ANY($4::text[])
-                AND   {DurationTrendRouting.ProcedureFullNameSql} = ANY(ARRAY(
-                          SELECT COALESCE(NULLIF(k.win_schema_name, '') || '.', '') || k.win_object_name
-                          FROM unnest($5::text[], $6::text[]) AS k(win_schema_name, win_object_name)))
                 AND   collection_time > $2
                 AND   collection_time <= $3
+                AND   (
+                          {armsSql}
+                      )
                 GROUP BY database_name, schema_name, object_name, object_type
                 HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
             ) AS s
@@ -522,13 +547,17 @@ public sealed partial class ViewerDataService
               AND s.object_name = w.win_object_name
             ORDER BY s.total_elapsed_us DESC
             """;
+        return (sql, parameters);
+
+        static Npgsql.NpgsqlParameter TextArray(IReadOnlyList<string?> values) =>
+            new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = values.ToArray() };
     }
 
     /// <summary>
     /// #10177: the Top Procedures grid's read for a window the raw tier answers, ranked from the hourly rollup. A one-day window read
     /// every raw row of the server in it (bitmap heap scans over most pages of each recent chunk), and only the two partial hours at its
     /// edges need that. The whole hours come from <c>procedure_stats_io_hourly</c> (<see cref="BuildRankedWinnersSql"/>), the 50 winners'
-    /// rows are then read from raw by name (<see cref="BuildRankedWinnersDetailSql"/>), and the rows are the raw read's own: the same
+    /// rows are then read from raw by name (<see cref="BuildRankedWinnersDetail"/>), and the rows are the raw read's own: the same
     /// procedures, order and every column, because only the ranking comes from the rollup and every shown value is summed from raw rows.
     /// Null, so the caller reads raw as before, when the io rollup does not reach the window's start, the window has fewer than
     /// <see cref="RankedFromRollupMinWholeHours"/> whole hours before the rollup's ceiling, the store lacks the name index or the per-server restart-row index (<see cref="PgTableTuning.ProcedureStatsServerRestartRowIndexName"/>, which keeps the zero-interval part of the ranking pass to this server's rows), a winner has no
@@ -577,12 +606,15 @@ public sealed partial class ViewerDataService
         }
 
         var rows = new List<ViewerProcedureStatsRow>();
-        await using var detail = scope.CreateCommand(RankedWinnersDetailSql);
+        var (detailSql, detailParameters) = BuildRankedWinnersDetail(databaseKeys, schemaKeys, objectKeys);
+        await using var detail = scope.CreateCommand(detailSql);
         detail.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddServerWindowParameters(detail, serverId, startUtc, endUtc);
-        detail.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = databaseKeys.ToArray() });
-        detail.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = schemaKeys.ToArray() });
-        detail.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = objectKeys.ToArray() });
+        foreach (var parameter in detailParameters)
+        {
+            detail.Parameters.Add(parameter);
+        }
+
         await using var detailReader = await detail.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await detailReader.ReadAsync(cancellationToken))
         {

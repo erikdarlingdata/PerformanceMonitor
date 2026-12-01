@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// statement itself over the same window (<see cref="ViewerDataService.TopProceduresSql"/>, <see cref="ViewerDataService.ProcStatsSlicerSql"/>):
 /// the grid's rows must equal it column for column and in order, and every slicer bucket must equal it, for a window of whole hours and
 /// one of part hours. The seed has what the rollup alone would get wrong: a zero-interval row the rollup leaves out, a row stamped on
-/// the window's end, a procedure with no schema, bursts in each partial hour, and (second test) one procedure with two object types.
+/// the window's end, a procedure with no schema and one with an empty schema (each beside a non-winner of the same name and the other schema), bursts in each partial hour, and (second test) one procedure with two object types.
 ///
 /// <para><b>#1776 own-store</b>: the test mints a scratch database, so the class is deliberately NOT in the <c>live-postgres</c> collection.</para>
 /// </summary>
@@ -57,6 +57,7 @@ public sealed class ProcedureStatsGridRankedFromRollupLiveTests
                 Assert.Equal(50, expected.Count);
                 Assert.Contains(expected, row => row.Contains("usp_restart", StringComparison.Ordinal));
                 Assert.Contains(expected, row => row.Contains("|usp_nullschema|", StringComparison.Ordinal));
+                Assert.Contains(expected, row => row.Contains("|usp_emptyschema|", StringComparison.Ordinal));
 
                 await using var viewer = new ViewerDataService(scratch.ConnectionString);
                 var read = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, window.Start, window.End, cancellationToken: ct);
@@ -222,27 +223,36 @@ FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, g
             await seed.ExecuteNonQueryAsync(ct);
         }
 
-        var extras = new (string Name, DateTime At, long Elapsed, int Interval)[]
+        /* The schema and database edges of the detail read: a winner with an empty schema (Db1, usp_emptyschema) and a winner with a NULL schema
+           (Db1, usp_nullschema, in the grid above), each beside a row of the same database and name whose schema is the other one and which is no
+           winner. Both pairs share a full name, so the detail read's name filter matches both and only its join to the winners' keys keeps them apart. */
+        var extras = new (string Name, string Database, string? Schema, DateTime At, long Elapsed, int Interval)[]
         {
-            ("usp_restart", Hour.AddHours(-10).AddMinutes(20), 500_000_000, 0),
-            ("usp_edge_start", WholeHours.Start.AddMinutes(30), 400_000_000, 300),
-            ("usp_on_end", WholeHours.End, 300_000_000, 300),
-            ("usp_edge_end", WholeHours.End.AddMinutes(10), 200_000_000, 300),
+            ("usp_restart", "Db0", "dbo", Hour.AddHours(-10).AddMinutes(20), 500_000_000, 0),
+            ("usp_edge_start", "Db0", "dbo", WholeHours.Start.AddMinutes(30), 400_000_000, 300),
+            ("usp_on_end", "Db0", "dbo", WholeHours.End, 300_000_000, 300),
+            ("usp_edge_end", "Db0", "dbo", WholeHours.End.AddMinutes(10), 200_000_000, 300),
+            ("usp_emptyschema", "Db1", "", Hour.AddHours(-12), 100_000_000, 300),
+            ("usp_emptyschema", "Db1", null, Hour.AddHours(-12), 10, 300),
+            ("usp_nullschema", "Db1", "", Hour.AddHours(-12), 10, 300),
         };
-        foreach (var (name, at, elapsed, interval) in extras)
+        for (var i = 0; i < extras.Length; i++)
         {
+            var (name, database, schema, at, elapsed, interval) = extras[i];
             await using var plant = new NpgsqlCommand(@"
 INSERT INTO collect.procedure_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle,
      delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
-VALUES ($1, $2, $3, $4, 'Db0', 'dbo', $5, 'P ', '0xEXTRA', 3, 10, $6, $7)", connection);
-            plant.Parameters.AddWithValue(ServerId * 1_000_000L + 800_000 + Array.FindIndex(extras, e => e.Name == name));
+VALUES ($1, $2, $3, $4, $8, $9, $5, 'P ', '0xEXTRA', 3, 10, $6, $7)", connection);
+            plant.Parameters.AddWithValue(ServerId * 1_000_000L + 800_000 + i);
             plant.Parameters.AddWithValue(NpgsqlDbType.Timestamp, at);
             plant.Parameters.AddWithValue(ServerId);
             plant.Parameters.AddWithValue(ServerName);
             plant.Parameters.AddWithValue(name);
             plant.Parameters.AddWithValue(elapsed);
             plant.Parameters.AddWithValue(interval);
+            plant.Parameters.AddWithValue(database);
+            plant.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)schema ?? DBNull.Value);
             await plant.ExecuteNonQueryAsync(ct);
         }
     }
