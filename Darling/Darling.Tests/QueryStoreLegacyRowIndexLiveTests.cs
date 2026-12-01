@@ -147,10 +147,10 @@ public sealed class QueryStoreLegacyRowIndexLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the legacy-row index live test.");
 
         var ct = TestContext.Current.CancellationToken;
-        PgTableTuning.ResetHourlyMissingWarnings();
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var body = new NpgsqlConnection(scratch.ConnectionString);
         await body.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(body.Database);
         await PgMigrations.MigrateAsync(body, ct);
         await TuningStartPasses.ConvergeAsync(body, ct);
 
@@ -179,6 +179,90 @@ public sealed class QueryStoreLegacyRowIndexLiveTests
         await using var exists = new NpgsqlCommand("SELECT 1 FROM pg_indexes WHERE schemaname = 'collect' AND indexname = $1", body);
         exists.Parameters.AddWithValue(PgTableTuning.LegacyRowIndexName);
         Assert.Null(await exists.ExecuteScalarAsync(ct));
+    }
+
+    /// <summary>
+    /// #10190: the hourly pass warns once per store, not once per process. Another test's hourly pass over its own store used up the
+    /// process-wide warning, and this class's warning assertion then saw only the Information line. Two stores missing the index:
+    /// the first one's hourly pass does not use up the second one's warning, and the first still warns only once.
+    /// </summary>
+    [Fact]
+    public async Task TheHourlyWarning_IsOncePerStore_SoAnotherStoresPassDoesNotUseItUp()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the legacy-row index live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var first = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var second = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var firstBody = new NpgsqlConnection(first.ConnectionString);
+        await using var secondBody = new NpgsqlConnection(second.ConnectionString);
+        await firstBody.OpenAsync(ct);
+        await secondBody.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(firstBody.Database);
+        PgTableTuning.ResetHourlyMissingWarnings(secondBody.Database);
+        await PgMigrations.MigrateAsync(firstBody, ct);
+        await PgMigrations.MigrateAsync(secondBody, ct);
+        await Exec(firstBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+        await Exec(secondBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+
+        var firstLog = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(firstBody, firstLog, hourly: true, ct);
+        await PgTableTuning.ApplyAsync(firstBody, firstLog, hourly: true, ct);
+        var secondLog = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(secondBody, secondLog, hourly: true, ct);
+
+        static int Warnings(CapturingTestLogger log) => log.Lines.Count(l => l.StartsWith("Warning:", StringComparison.Ordinal)
+            && l.Contains(PgTableTuning.LegacyRowIndexName, StringComparison.Ordinal));
+        Assert.True(Warnings(firstLog) == 1, "the first store warns once across two hourly passes: " + firstLog.Joined);
+        Assert.True(Warnings(secondLog) == 1, "the second store warns for itself: " + secondLog.Joined);
+    }
+
+    /// <summary>
+    /// #10190: the test-only reset clears one store's warnings, not the process-wide set. Test classes run beside each other, and a
+    /// whole-set clear from one landed between another test's reset and its hourly pass. Two stores missing the index, each warned once:
+    /// resetting the first makes its next pass warn again, and the second's next pass stays silent because its entry survived.
+    /// </summary>
+    [Fact]
+    public async Task TheReset_ClearsOnlyTheNamedStoresWarning_SoAnotherStoresWarningSurvives()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the legacy-row index live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var a = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var b = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var aBody = new NpgsqlConnection(a.ConnectionString);
+        await using var bBody = new NpgsqlConnection(b.ConnectionString);
+        await aBody.OpenAsync(ct);
+        await bBody.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(aBody.Database);
+        PgTableTuning.ResetHourlyMissingWarnings(bBody.Database);
+        await PgMigrations.MigrateAsync(aBody, ct);
+        await PgMigrations.MigrateAsync(bBody, ct);
+        await Exec(aBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+        await Exec(bBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+
+        static int Warnings(CapturingTestLogger log) => log.Lines.Count(l => l.StartsWith("Warning:", StringComparison.Ordinal)
+            && l.Contains(PgTableTuning.LegacyRowIndexName, StringComparison.Ordinal));
+
+        var aFirst = new CapturingTestLogger();
+        var bFirst = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(aBody, aFirst, hourly: true, ct);
+        await PgTableTuning.ApplyAsync(bBody, bFirst, hourly: true, ct);
+        Assert.True(Warnings(aFirst) == 1, "store A warns on its first pass: " + aFirst.Joined);
+        Assert.True(Warnings(bFirst) == 1, "store B warns on its first pass: " + bFirst.Joined);
+
+        PgTableTuning.ResetHourlyMissingWarnings(aBody.Database);
+
+        var aNext = new CapturingTestLogger();
+        var bNext = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(aBody, aNext, hourly: true, ct);
+        await PgTableTuning.ApplyAsync(bBody, bNext, hourly: true, ct);
+        Assert.True(Warnings(aNext) == 1, "store A was reset, so it warns again: " + aNext.Joined);
+        Assert.True(Warnings(bNext) == 0, "store B was not reset, so its warning stays used up: " + bNext.Joined);
     }
 
     private static void AssertPlanUsesThePartialIndex(string plan, bool timescaleEnabled, int compressedChunks)

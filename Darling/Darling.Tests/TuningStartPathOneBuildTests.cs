@@ -134,7 +134,7 @@ public sealed class TuningStartPathOneBuildTests
 
         Assert.Equal(6, AnyBuildLines(start).Count);
 
-        PgTableTuning.ResetHourlyMissingWarnings();
+        PgTableTuning.ResetHourlyMissingWarnings(body.Database);
         var hourly = new CapturingTestLogger();
         await PgTableTuning.ApplyAsync(body, hourly, hourly: true, ct);
         Assert.DoesNotContain(hourly.Lines, l => l.Contains("is missing", StringComparison.Ordinal));
@@ -377,10 +377,10 @@ public sealed class TuningStartPathOneBuildTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the first-start live test.");
 
         var ct = TestContext.Current.CancellationToken;
-        PgTableTuning.ResetHourlyMissingWarnings();
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var body = new NpgsqlConnection(scratch.ConnectionString);
         await body.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(body.Database);
         await PgMigrations.MigrateAsync(body, ct);
         foreach (var name in Deferred)
         {
@@ -423,10 +423,10 @@ public sealed class TuningStartPathOneBuildTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the locked-table emptiness-check live test.");
 
         var ct = TestContext.Current.CancellationToken;
-        PgTableTuning.ResetHourlyMissingWarnings();
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var body = new NpgsqlConnection(scratch.ConnectionString);
         await body.OpenAsync(ct);
+        PgTableTuning.ResetHourlyMissingWarnings(body.Database);
         await PgMigrations.MigrateAsync(body, ct);
         await TuningStartPasses.ConvergeAsync(body, ct);
         await SeedStatsRowsAsync(body, ct);
@@ -557,9 +557,9 @@ public sealed class TuningStartPathOneBuildTests
             var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
                 "Set DARLING_TEST_PG to a Postgres connection string to run the shared build time live tests.");
-            PgTableTuning.ResetHourlyMissingWarnings();
             var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
             var body = new NpgsqlConnection(scratch.ConnectionString);
+            PgTableTuning.ResetHourlyMissingWarnings(body.Database);
             try
             {
                 await body.OpenAsync(ct);
