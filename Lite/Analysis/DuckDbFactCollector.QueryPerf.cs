@@ -418,7 +418,17 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
         /// <summary>#9957: on a read that ran the statement, how many reads the keep answered since the previous statement was stored (the hit rate, since a keep answer is too fast to log).</summary>
         public int KeepHitsSincePreviousStatement;
+
+        /// <summary>#9994: on a compare's two-window read, how the first hold priced its batch and how long it took. Null when the read priced no batch.</summary>
+        public FirstBatchPricing? FirstBatch;
     }
+
+    /// <summary>
+    /// #9994: the first batch of a compare's two-window read as priced and as it ran: the database list's time, the statement / list
+    /// ratio used and whether it was the store's own measurement or the lab constants, the estimated hold (the time held before the
+    /// statement plus the statement's estimate) and the first hold's actual time.
+    /// </summary>
+    internal readonly record struct FirstBatchPricing(TimeSpan List, double Ratio, bool Measured, TimeSpan EstimatedHold, TimeSpan ActualHold);
 
     /// <summary>
     /// A test seam: runs after the failures read has let go of the store's read lock and before the cost read asks for it, so a
