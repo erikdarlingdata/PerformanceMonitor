@@ -23,7 +23,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// none newer than the cadence (<see cref="DarlingConfig.StoreHealthSizesIntervalMinutes"/>): once soon after the store is ready, then once each cadence.
 /// A pass any other read takes through the same cache is written too. Never throws.
 /// <para>#10112: the Viewer's first open sizes nothing live when this measurement is under two hours old, so the cadence (60 minutes by default)
-/// keeps it so. A check that finds a store retention pass running (<see cref="StoreMaintenanceBusy"/>) takes no pass and looks again a minute later.</para>
+/// keeps it so. A check that finds a store retention pass or a store policy job (retention, compression, continuous aggregate refresh) running
+/// (<see cref="StoreMaintenanceBusy"/>) takes no pass and looks again a minute later, for at most <see cref="MaxDeferral"/>.</para>
 /// </summary>
 internal static class StoreRelationSizesWriter
 {
