@@ -1009,8 +1009,22 @@ public static class PgTableTuning
     /// </summary>
     private static readonly ConcurrentDictionary<string, byte> s_hourlyMissingWarned = new(StringComparer.Ordinal);
 
-    /// <summary>Clears the once-per-process warned set so a test can observe the first warning again.</summary>
-    internal static void ResetHourlyMissingWarnings() => s_hourlyMissingWarned.Clear();
+    /// <summary>
+    /// Clears one store's entries in the warned set so a test can observe that store's first warning again. Per store, not the whole
+    /// set (#10190): the set is process-wide and the test classes run beside each other, so a whole-set clear from one test landed
+    /// between another test's reset and its hourly pass and gave that test the wrong warning count.
+    /// </summary>
+    internal static void ResetHourlyMissingWarnings(string database)
+    {
+        var prefix = database + "/";
+        foreach (var key in s_hourlyMissingWarned.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                s_hourlyMissingWarned.TryRemove(key, out _);
+            }
+        }
+    }
 
     /// <summary>
     /// <see cref="ApplyAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with a choice of pass. With
