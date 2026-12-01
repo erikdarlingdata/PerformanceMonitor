@@ -20,7 +20,7 @@ namespace Darling.Tests;
 /* #1776 own-store: every test mints its own scratch database through ScratchPostgres and touches nothing on the shared one. */
 
 /// <summary>
-/// V328 (#10163) on a real store: a store at V327 that holds database protection rows takes the new <c>group_database_id</c> column with every
+/// V329 (#10163) on a real store: a store at V328 that holds database protection rows takes the new <c>group_database_id</c> column with every
 /// existing row reading NULL, the rung runs again without changing a value written after it, and the Viewer's probe reads the column as the
 /// newest rung. The writer's own round trip of the value is in <c>DatabaseProtectionStoreLiveTests</c>.
 /// </summary>
@@ -29,9 +29,9 @@ public sealed class DatabaseProtectionGroupDatabaseIdLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     [Fact]
-    public async Task AStoreAtV327_WithProtectionRows_GainsTheColumnAtV328_AndTheExistingRowsReadNull()
+    public async Task AStoreAtV328_WithProtectionRows_GainsTheColumnAtV329_AndTheExistingRowsReadNull()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V328 live tests (they mint their own scratch database).");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V329 live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
@@ -43,7 +43,7 @@ public sealed class DatabaseProtectionGroupDatabaseIdLiveTests
         {
             await PgMigrations.MigrateAsync(connection, ct);
 
-            /* A store one rung behind: the column is gone, the version rows stop at V327, and the table holds rows. */
+            /* A store one rung behind: the column is gone, the version rows stop at V328, and the table holds rows. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, DatabaseProtectionGroupDatabaseId.Version - 1, ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + DatabaseProtectionGroupDatabaseId.Version, ct);
             await ExecAsync(connection,

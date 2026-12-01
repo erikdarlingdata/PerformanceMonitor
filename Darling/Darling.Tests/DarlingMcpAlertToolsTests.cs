@@ -1443,7 +1443,9 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         TempDbGrowthFitEnabled: false,
         /* #8884 (V271): the Instance Restarted and Memory Dumps switches, shipped on. */
         InstanceRestartedEnabled: true, MemoryDumpsEnabled: true,
-        SelfStoreGrowthEnabled: true, SelfStoreGrowthFloorGb: 5, SelfStoreGrowthObjectFloorGb: 2);
+        SelfStoreGrowthEnabled: true, SelfStoreGrowthFloorGb: 5, SelfStoreGrowthObjectFloorGb: 2,
+        /* #8890 (V328): deliberately NOT the shipped false. */
+        SevereErrorEnabled: true);
 
     [Fact]
     public void AlertSettingsSql_ReadsSingleGlobalRow()

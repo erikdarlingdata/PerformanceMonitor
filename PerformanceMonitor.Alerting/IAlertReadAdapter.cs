@@ -326,4 +326,15 @@ public interface IAlertReadAdapter
     /// </summary>
     Task<InstanceEventInfo> GetInstanceEventsAsync(
         string serverKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The severe engine errors the store holds for the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector stored at or
+    /// after <paramref name="collectedSinceUtc"/>, shredded and filtered by the shared <see cref="SevereErrorAlertRule"/>, each event once, oldest first. The read
+    /// is bounded by when the collector STORED an event, not by the event's own time, so an event the collector reached late is still judged. The adapter does
+    /// not judge repeats: the engine does, so the two hosts cannot disagree on them.
+    ///
+    /// <para>Never throws for an absent row: a server with no stored event returns an empty list.</para>
+    /// </summary>
+    Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
 }

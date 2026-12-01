@@ -1083,8 +1083,8 @@ public sealed class DatabaseProtectionCollectorTests
 
         /* #8865: the table is V223's CREATE TABLE with the new rung's ADD COLUMNs folded in, in order, so a fresh store (the generator)
            and an upgraded one (V223 then the rung) have one physical column order, which the positional binary COPY needs. */
-        /* #10163: V328 adds group_database_id after them, the collector's last payload column. */
-        var groupRung = PgMigrations.Scripts.Single(m => m.Version == 328);
+        /* #10163: V329 adds group_database_id after them, the collector's last payload column. */
+        var groupRung = PgMigrations.Scripts.Single(m => m.Version == DatabaseProtectionGroupDatabaseId.Version);
         Assert.Equal("database-protection-group-database-id", groupRung.Name);
         var columns = System.Text.RegularExpressions.Regex.Matches(
                 rung.Sql + "\n" + groupRung.Sql, @"ADD COLUMN IF NOT EXISTS (\w+ [a-z]+)", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(5))

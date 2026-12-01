@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V328 (#10163): <c>collect.database_protection</c> gains <c>group_database_id</c>, the Availability Group database identity
+/// V329 (#10163): <c>collect.database_protection</c> gains <c>group_database_id</c>, the Availability Group database identity
 /// (<c>sys.databases.group_database_id</c>), the same value on every replica of one group's database. A backup is recorded only in the msdb
 /// of the instance that took it, so judging an AG database's backups across its replicas needs a key that matches the same database on
 /// each of them. The column is a nullable <c>uuid</c> with no default: a database outside a group, a platform-managed target, and a row
@@ -25,7 +25,7 @@ public static class DatabaseProtectionGroupDatabaseId
     /// The store schema version that adds the column. The one place the number is written: the migration, the schema version
     /// constant and the viewer's version map read it, so renumbering the rung is a change to this line.
     /// </summary>
-    public const int Version = 328;
+    public const int Version = 329;
 
     /// <summary>The DDL of the rung. The table is plain (one row per database per hour), so <c>ADD COLUMN</c> holds its lock for an instant. Idempotent.</summary>
     public const string AddColumnSql = """

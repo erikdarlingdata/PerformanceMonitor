@@ -1147,6 +1147,10 @@ public sealed class AlertsConfig
     [JsonPropertyName("memoryDumpsEnabled")]
     public bool MemoryDumpsEnabled { get; set; } = true;
 
+    /// <summary>The Severe Error alert (#8890): off by default. Stored in <c>config_alert_settings.severe_error_enabled</c> (V328).</summary>
+    [JsonPropertyName("severeErrorEnabled")]
+    public bool SevereErrorEnabled { get; set; }
+
     [JsonPropertyName("lowDiskEnabled")]
     public bool LowDiskEnabled { get; set; } = true;
 
@@ -1443,7 +1447,7 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningQueryExcludeWaitFor")]
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     [JsonPropertyName("longRunningQueryExcludeBackups")]
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 
