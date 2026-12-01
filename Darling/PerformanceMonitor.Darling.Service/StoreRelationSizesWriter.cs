@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -48,6 +49,10 @@ internal static class StoreRelationSizesWriter
         };
     }
 
+    /// <summary>#10112: the longest the loop defers a pass for a busy store, counted from the first check that found it busy. After this a pass that is
+    /// due is taken anyway, so a long or constant job cannot starve the measurement.</summary>
+    internal static readonly TimeSpan MaxDeferral = TimeSpan.FromMinutes(30);
+
     /// <summary>The cadence loop. Ends at shutdown.</summary>
     internal static async Task RunAsync(
         NpgsqlDataSource postgres, DarlingStoreTableHealthCache cache, Func<TimeSpan> cadence, ILogger logger, CancellationToken stoppingToken)
@@ -58,27 +63,72 @@ internal static class StoreRelationSizesWriter
         ArgumentNullException.ThrowIfNull(logger);
         Attach(cache, logger);
         await RunLoopAsync(
-            (token) => cache.RunDueSizePassAsync(postgres, cadence(), token), static () => StoreMaintenanceBusy.IsBusy,
-            FirstPassDelay, CheckInterval, logger, stoppingToken).ConfigureAwait(false);
+            (token) => cache.RunDueSizePassAsync(postgres, cadence(), token),
+            async (token) => StoreMaintenanceBusy.IsBusy || await StoreMaintenanceBusy.PolicyJobRunningAsync(postgres, token).ConfigureAwait(false),
+            MaxDeferral, FirstPassDelay, CheckInterval, logger, stoppingToken).ConfigureAwait(false);
     }
 
     /// <summary>The loop over <paramref name="runDuePass"/> (a test hands in a pass it counts and the delays it needs). One pass at a time: each
-    /// is awaited before the next check. #10112: a check that finds <paramref name="busy"/> (a store retention pass is running) takes no pass
-    /// and looks again a check later, so the measurement never sizes every relation beside a retention pass.</summary>
+    /// is awaited before the next check. #10112: a check that finds <paramref name="busy"/> (a store retention pass or a store policy job is running)
+    /// takes no pass and looks again a check later, so the measurement never sizes every relation beside one. A busy streak that has lasted
+    /// <paramref name="maxDeferral"/> lets the pass through, and the loop logs that once. A busy check that throws is logged once until it answers
+    /// again and counts as not busy, so a store that cannot answer it still gets its measurement.</summary>
     internal static async Task RunLoopAsync(
-        Func<CancellationToken, Task<bool>> runDuePass, Func<bool> busy, TimeSpan firstPassDelay, TimeSpan checkInterval,
-        ILogger logger, CancellationToken stoppingToken)
+        Func<CancellationToken, Task<bool>> runDuePass, Func<CancellationToken, Task<bool>> busy, TimeSpan maxDeferral,
+        TimeSpan firstPassDelay, TimeSpan checkInterval, ILogger logger, CancellationToken stoppingToken)
     {
         try
         {
             await Task.Delay(firstPassDelay, stoppingToken).ConfigureAwait(false);
+            long? deferredSince = null;
+            var busyCheckFailed = false;
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
-                    if (!busy())
+                    var isBusy = false;
+                    try
                     {
-                        await runDuePass(stoppingToken).ConfigureAwait(false);
+                        isBusy = await busy(stoppingToken).ConfigureAwait(false);
+                        busyCheckFailed = false;
+                    }
+#pragma warning disable CA1031 // A busy check that cannot answer must not stop the measurement: the pass goes ahead.
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+#pragma warning restore CA1031
+                    {
+                        if (!busyCheckFailed)
+                        {
+                            logger.LogWarning(
+                                ex, "Store relation sizes: the check for a running store job failed ({Reason}); the pass goes ahead without it", ex.GetType().Name);
+                        }
+
+                        busyCheckFailed = true;
+                    }
+
+                    var runPass = !isBusy;
+                    if (isBusy)
+                    {
+                        deferredSince ??= Stopwatch.GetTimestamp();
+                        runPass = Stopwatch.GetElapsedTime(deferredSince.Value) >= maxDeferral;
+                    }
+                    else
+                    {
+                        deferredSince = null;
+                    }
+
+                    var ran = runPass && await runDuePass(stoppingToken).ConfigureAwait(false);
+                    if (isBusy && runPass)
+                    {
+                        /* The streak reached the cap. A pass that was due ran beside the job, once. When none was due the count starts again, so
+                           a pass that falls due later still waits up to the cap for the job to end. */
+                        if (ran)
+                        {
+                            logger.LogWarning(
+                                "Store relation sizes: the store stayed busy with retention or a policy job for {Minutes:N0} minute(s), so the pass ran beside it",
+                                Stopwatch.GetElapsedTime(deferredSince!.Value).TotalMinutes);
+                        }
+
+                        deferredSince = ran ? null : Stopwatch.GetTimestamp();
                     }
                 }
 #pragma warning disable CA1031 // A failed pass is logged and tried again a check later: the loop never stops the worker.

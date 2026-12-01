@@ -461,7 +461,8 @@ public partial class StoreHealthTab : UserControl
 
         if (last.Indexes is { } indexes && !_indexesLoaded && !(_indexesFromSnapshot && _snapshotIndexesAtUtc > last.MeasuredAtUtc))
         {
-            ShowIndexes(indexes);
+            /* #10112: the reader's note says the estimate is read after the first open. With a fresh measurement no live read follows, so say how to get it. */
+            ShowIndexes(MeasurementIsOld(last.MeasuredAtUtc) ? indexes : StoreHealthRows.PressRefreshToEstimate(indexes));
             _indexesFromLastSizes = true;
             _indexesFromSnapshot = false;
             shown = true;

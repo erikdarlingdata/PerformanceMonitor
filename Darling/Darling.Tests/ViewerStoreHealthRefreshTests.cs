@@ -1013,6 +1013,30 @@ public sealed class ViewerStoreHealthRefreshTests
         });
     }
 
+    /// <summary>#10112: the saved index rows carry the reader's "read after the first open" note. On an open that reads nothing live that is
+    /// not true, so the cell says how to get the estimate. The live read's own note stays as it is.</summary>
+    [Fact]
+    public void AFirstOpen_OnAFreshMeasurement_SaysPressRefreshToEstimate_AndALiveReadKeepsItsOwnNote()
+    {
+        RunTab(async (tab, reads) =>
+        {
+            var pending = IndexRow("ix_things") with { EstimateSkippedReason = EstimatePendingReason };
+            tab.LastSizesRead = () => Task.FromResult<StoreLastSizesHealth?>(
+                LastSizes(reads) with { Indexes = new StoreIndexHealth([pending], [], ReadAtUtc: reads.ReadAt) });
+            tab.UtcNow = () => SizesMeasured.AddMinutes(90);
+
+            await tab.RefreshAsync();
+
+            Assert.Equal((0, 0), (reads.Tables, reads.Indexes));
+            Assert.Equal("Press Refresh to estimate", Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items)).Reclaimable);
+
+            await tab.RefreshAsync(force: true);
+
+            Assert.Equal((1, 1), (reads.Tables, reads.Indexes));
+            Assert.Equal("below_size_floor", Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items)).Reclaimable);
+        });
+    }
+
     [Fact]
     public void ATimerRefresh_AfterAnOpenThatReadNothingLive_FollowsTheSameRule_UntilTheMeasurementIsTwoHoursOld()
     {
