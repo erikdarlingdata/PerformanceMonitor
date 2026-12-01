@@ -4601,30 +4601,48 @@ public sealed class AlertEngine
                 return false;
             }
 
-            var failedJobs = await _failedJobsFetcher(key, failedJobLookbackMinutes, ct); /* :657 */
-            conditionPresent = failedJobs.Count > 0;                                /* :663 — feeds the sweep result */
+            /* #10162: a run is selected by when it FAILED (its outcome row is written at the end), not by when it started, so a
+               run longer than the lookback is still read the moment it fails. The read also covers the cooldown, plus a minute for the
+               sweep that lands just after it: a failure that ends while the cooldown is holding the alert must still be in the window
+               when the cooldown ends, or a cooldown close to the lookback ages it out unreported. */
+            int failedJobReadMinutes = Math.Max(failedJobLookbackMinutes, (int)Math.Ceiling(alertCooldown.TotalMinutes)) + 1;
+            var fetchedJobs = await _failedJobsFetcher(key, failedJobReadMinutes, ct); /* :657 */
+            var inLookback = fetchedJobs.Where(j => j.FailedWithin(now, failedJobLookbackMinutes)).ToList();
+            conditionPresent = inLookback.Count > 0;                                /* :663 — feeds the sweep result */
 
             /* #2362: observe every sweep, OUTSIDE the fire branch — the #2216 reasoning, which applies
                identically here: counting only at delivery lets an event that ages out during a cooldown mask
                an arrival. The list is UNCAPPED while the render below is capped, so a fingerprint outside the
                displayed top N keeps its total instead of restarting. */
             var failedJobOccurrences = await ObserveOccurrencesAsync(
-                key, FailedJobWatermarkMetric, AlertContextBuilders.FailedJobIncidents(fingerprintServer, failedJobs), now);
+                key, FailedJobWatermarkMetric, AlertContextBuilders.FailedJobIncidents(fingerprintServer, fetchedJobs), now);
 
             /* No ClearOccurrencesAsync counterpart, and that is not an omission: a failed job is an EVENT,
                not a condition that resolves, so this check has no else-branch to clear from. The accumulator's
                staleness horizon is the cleanup path here -- a fingerprint whose gauge stops moving for longer
                than the horizon expires itself, which is exactly the shape an event stream needs. */
+            bool hasWatermark = _lastAlertedFailedJobTime.TryGetValue(key, out var lastFailure); /* :666 */
+
+            /* #10162: the watermark is the instant the newest reported failure ENDED (the start where no duration came back), so the
+               list is the failures that ended after it, newest first, and a run that started before an already-reported failure and
+               failed after it is new. With no watermark (first run) the list is the whole lookback, as before. */
+            var failedJobs = (hasWatermark ? fetchedJobs.Where(j => j.FailureInstant > lastFailure) : inLookback)
+                .OrderByDescending(j => j.FailureInstant)
+                .ToList();
+            /* The window the alert states: the lookback, widened to the cooldown only when a watermark makes the list reach back that far. */
+            int failedJobWindowMinutes = hasWatermark
+                ? Math.Max(failedJobLookbackMinutes, (int)Math.Ceiling(alertCooldown.TotalMinutes))
+                : failedJobLookbackMinutes;
+
             if (failedJobs.Count > 0)
             {
-                var newestFailure = failedJobs.Max(j => j.RunDateTime);             /* :665 */
-                bool hasWatermark = _lastAlertedFailedJobTime.TryGetValue(key, out var lastFailure); /* :666 */
-                bool hasNewFailure = !hasWatermark || newestFailure > lastFailure;  /* :667 */
+                var newestFailure = failedJobs[0].FailureInstant;                   /* :665 */
 
-                if (hasNewFailure && !suppressed &&
+                /* The list holds only failures past the watermark, so a non-empty list is the new-failure test (:667). */
+                if (!suppressed &&
                     CooldownElapsed(_lastFailedJobAlert, key, now, alertCooldown))  /* :669-670 */
                 {
-                    var mostRecent = failedJobs[0]; /* ORDER BY run_datetime DESC — :672 */
+                    var mostRecent = failedJobs[0]; /* newest failure first — :672 */
                     var jobNames = string.Join(", ", failedJobs.Select(j => j.JobName).Distinct().Take(3)); /* :673 */
 
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Failed Agent Job", JobName = mostRecent.JobName }; /* :675 */
@@ -4635,14 +4653,14 @@ public sealed class AlertEngine
 
                     var failedJobContext = AlertContextBuilders.BuildFailedJobContext(
                         fingerprintServer, failedJobs, failedJobOccurrences.Decorate,
-                        windowEndUtc: now, lookbackMinutes: failedJobLookbackMinutes); /* :695 */
+                        windowEndUtc: now, lookbackMinutes: failedJobWindowMinutes); /* :695 */
                     var detailText = AlertContextBuilders.ContextToDetailText(failedJobContext);               /* :696 */
 
                     /* :698-708. ShortMessage = the toast body of :690. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Failed Agent Job",
-                        $"{failedJobs.Count} job {(failedJobs.Count == 1 ? "failure" : "failures")} in last {failedJobLookbackMinutes}m: {jobNames}",
-                        $"last {failedJobLookbackMinutes}m",
+                        $"{failedJobs.Count} job {(failedJobs.Count == 1 ? "failure" : "failures")} in last {failedJobWindowMinutes}m: {jobNames}",
+                        $"last {failedJobWindowMinutes}m",
                         failedJobContext, detailText,
                         NumericCurrentValue: failedJobs.Count,
                         NumericThresholdValue: 0,

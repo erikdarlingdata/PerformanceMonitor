@@ -1002,7 +1002,7 @@ AND   watermark_time IS NOT NULL";
     }
 
     /// <summary>
-    /// Upserts one failed-job watermark — the newest already-alerted failure's server-local run time.
+    /// Upserts one failed-job watermark — the server-local instant the newest already-alerted failure ENDED (#10162; a value saved before that fix is that failure's run start).
     /// Called on-change only (when a failed-job toast fires), so it is a low-frequency write that
     /// piggybacks on the existing alert-store write lock, mirroring <see cref="SaveEdgeTriggerWatermarkAsync"/>.
     /// </summary>

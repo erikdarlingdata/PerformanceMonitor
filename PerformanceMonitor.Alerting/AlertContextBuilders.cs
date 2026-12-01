@@ -1679,16 +1679,14 @@ public static class AlertContextBuilders
     /// <param name="windowEndUtc">
     /// The instant the window was read, in UTC, and <paramref name="lookbackMinutes"/> its length — together
     /// the <see cref="FailureWindowHeading"/> item.
-    /// <para><b>Why the body states its own window.</b> The window is longer than the interval between
-    /// firings, so consecutive alerts overlap and a failure appears in every body whose window contains it.
-    /// That is what a window report does, and it is NOT narrowed to "new since the last alert": the only
-    /// discriminator available is the engine's failed-job watermark, which holds the newest RUN START it has
-    /// reported — and a job whose run started before that instant and failed after it is new, not repeated,
-    /// so filtering on it would drop a failure nobody has been told about. Losing a repeat costs a reader a
-    /// second look; losing a first report costs them the page. So the repeat stays and the window is
-    /// declared, which is what lets a reader tell "this failed again" from "this is the same failure in a
-    /// later window". <c>sysjobhistory.instance_id</c> is the append cursor that would make a cursored body
-    /// exact; the watermark is not it.</para>
+    /// <para><b>Why the body states its own window.</b> The list is whatever the caller passes, and the body
+    /// declares the window it covers so a reader can tell "this failed again" from "this is the same failure in
+    /// a later window". The engine narrows the list to the failures that ENDED after its failed-job watermark
+    /// (#10162), which holds the instant the newest reported failure ended (the run start when no duration
+    /// came back). A run that started before that instant and failed after it is therefore new and listed.
+    /// With no watermark the list is the whole lookback. <c>sysjobhistory.instance_id</c> is the append cursor
+    /// that would make a cursored body exact; the watermark is not it, and two failures that end in the same
+    /// second as the watermark are not told apart.</para>
     /// <para>Null omits the item, for a caller with no clock — the window is a fact about the read, not
     /// about the rows, so it is stated only when the reader actually supplied it.</para>
     /// </param>
