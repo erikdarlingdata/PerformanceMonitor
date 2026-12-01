@@ -747,18 +747,18 @@ internal sealed class StaHost
                 }
 
                 e.Handled = true;
-    };
+            };
             /* #6216: the hang guard's message says what the dispatcher was doing, so every operation it starts is counted here. */
             dispatcher.Hooks.OperationStarted += (_, e) =>
             {
                 Interlocked.Increment(ref _opsStarted);
                 Interlocked.Exchange(ref _lastStartedTick, Environment.TickCount64);
                 _lastStarted = e.Operation;
-    };
+            };
             dispatcher.Hooks.OperationCompleted += (_, _) =>
             {
                 Interlocked.Increment(ref _opsCompleted);
-    };
+            };
             _nativeThreadId = (int)GetCurrentThreadId();
             _thread = Thread.CurrentThread;
             dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
@@ -847,7 +847,7 @@ internal static class StaWatcherGuard
     /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
     internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
-        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "product leak, not the test: its six first-open facts (a saved measurement, then the live read swapping the grids' rows) leave 94 "
+        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "product leak, not the test (#10148): its six first-open facts (a saved measurement, then the live read swapping the grids' rows) leave 94 "
             + "watchers on elements that are no longer in the tab's tree, so no Unloaded reaches them (the window closed and the tab unloaded, "
             + "and none of the cells, rows or headers still in the tab's tree carried a watcher). AccessibleNames.ActivateCell (PerformanceMonitor.Ui/AccessibleNames.cs:144) "
             + "attaches on SizeChanged and detaches only on Unloaded",
