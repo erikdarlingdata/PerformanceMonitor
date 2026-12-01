@@ -178,6 +178,27 @@ WHERE (hashtext(t::text || ':' || p) & 1023) < (1024 * 1.0 / (1 + p / {div}.0))"
             await using (var c = Cmd(Candidate, true)) { await using var r = await c.ExecuteReaderAsync(ct); var n = 0; while (await r.ReadAsync(ct)) { n++; } Say($"candidate sql #{i + 1}: {sw.ElapsedMilliseconds} ms rows {n}"); }
         }
 
+        foreach (var setting in new[] { "SET LOCAL work_mem = '64MB'", "SET LOCAL work_mem = '64MB'; SET LOCAL parallel_tuple_cost = 0.01", "SET LOCAL work_mem = '256MB'" })
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                await using var tx = await connection.BeginTransactionAsync(ct);
+                await ExecAsync(connection, setting, ct);
+                sw.Restart();
+                await using (var c = Cmd(devSql, false)) { c.Transaction = tx; await using var r = await c.ExecuteReaderAsync(ct); var n = 0; while (await r.ReadAsync(ct)) { n++; } Say($"dev sql under [{setting}] #{i + 1}: {sw.ElapsedMilliseconds} ms rows {n}"); }
+                if (i == 2)
+                {
+                    await using var ec = Cmd("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + devSql, false); ec.Transaction = tx;
+                    await using var er = await ec.ExecuteReaderAsync(ct);
+                    var lines = new System.Collections.Generic.List<string>();
+                    while (await er.ReadAsync(ct)) { lines.Add(er.GetString(0)); }
+                    Say("EXPLAIN [" + setting + "]: " + string.Join(" | ", lines.Where(l => l.Contains("Execution Time") || l.Contains("temp") || l.Contains("Workers Launched") || l.Contains("Batches") || l.Contains("Sort Method")).Take(12).Select(l => l.Trim())));
+                }
+
+                await tx.RollbackAsync(ct);
+            }
+        }
+
         /* the rows, ranked identically? */
         string Keys(NpgsqlCommand c, int ki)
         {
