@@ -1308,9 +1308,62 @@ public sealed partial class ViewerDataService
     internal static string BuildQueryStatsSlicerHourlySql(string fromClause) => $"""
         WITH parts AS
         (
+            {QueryStatsSlicerHourlyParts(fromClause, narrow: false)}
+        ),
+        /* #10111: the query count reads a narrow copy of the same three parts. COUNT(DISTINCT query_hash) beside the sums forced
+           one sort of every part row on (bucket, query_hash) at full width (about 800 thousand rows on a 30 day window, spilled to
+           disk). The sums now group by the bucket alone, and the hashes are de-duplicated per bucket over two columns, then counted.
+           It must stay COUNT(query_hash): the grouping gives a NULL hash a row of its own, and COUNT(DISTINCT) never counted it. */
+        hashes AS
+        (
+            {QueryStatsSlicerHourlyParts(fromClause, narrow: true)}
+        ),
+        sums AS
+        (
             SELECT
-                collection_time AS t, query_hash, delta_worker_time AS cpu, delta_elapsed_time AS elapsed,
-                delta_logical_reads AS reads, delta_logical_writes AS writes, delta_physical_reads AS physical
+                date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket,
+                COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
+                COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
+                COALESCE(SUM(reads), 0) AS total_reads,
+                COALESCE(SUM(writes), 0) AS total_writes,
+                COALESCE(SUM(physical), 0) AS total_physical_reads
+            FROM parts
+            GROUP BY 1
+        ),
+        counts AS
+        (
+            SELECT bucket, COUNT(query_hash) AS query_count
+            FROM
+            (
+                SELECT date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket, query_hash
+                FROM hashes
+                GROUP BY 1, 2
+            ) AS per_hash
+            GROUP BY bucket
+        )
+        SELECT
+            s.bucket,
+            COALESCE(c.query_count, 0) AS query_count,
+            s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
+        FROM sums AS s
+        LEFT JOIN counts AS c ON c.bucket = s.bucket
+        ORDER BY s.bucket
+        """;
+
+    /// <summary>
+    /// The three parts of <see cref="BuildQueryStatsSlicerHourlySql"/>, as one UNION ALL. <paramref name="narrow"/> keeps only the
+    /// time and the hash, for the count, so the count's grouping carries no measure columns.
+    /// </summary>
+    private static string QueryStatsSlicerHourlyParts(string fromClause, bool narrow)
+    {
+        var raw = narrow ? "collection_time AS t, query_hash"
+            : "collection_time AS t, query_hash, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_logical_reads AS reads, delta_logical_writes AS writes, delta_physical_reads AS physical";
+        var rollup = narrow ? "bucket, query_hash"
+            : "bucket, query_hash, worker_time_sum, elapsed_time_sum, logical_reads_sum, logical_writes_sum, physical_reads_sum";
+        var rawEnd = narrow ? "collection_time, query_hash"
+            : "collection_time, query_hash, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads";
+        return $"""
+            SELECT {raw}
             FROM query_stats
             WHERE server_id = $1
             AND   collection_time > $2
@@ -1318,37 +1371,22 @@ public sealed partial class ViewerDataService
             AND   sample_interval_seconds IS DISTINCT FROM 0
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
-            SELECT
-                bucket, query_hash, worker_time_sum, elapsed_time_sum,
-                logical_reads_sum, logical_writes_sum, physical_reads_sum
+            SELECT {rollup}
             FROM {fromClause}
             WHERE server_id = $1
             AND   bucket >= $6
             AND   bucket < $7
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             UNION ALL
-            SELECT
-                collection_time, query_hash, delta_worker_time, delta_elapsed_time,
-                delta_logical_reads, delta_logical_writes, delta_physical_reads
+            SELECT {rawEnd}
             FROM query_stats
             WHERE server_id = $1
             AND   collection_time >= $7
             AND   collection_time <= $3
             AND   sample_interval_seconds IS DISTINCT FROM 0
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        )
-        SELECT
-            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket,
-            COUNT(DISTINCT query_hash) AS query_count,
-            COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
-            COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
-            COALESCE(SUM(reads), 0) AS total_reads,
-            COALESCE(SUM(writes), 0) AS total_writes,
-            COALESCE(SUM(physical), 0) AS total_physical_reads
-        FROM parts
-        GROUP BY 1
-        ORDER BY bucket
-        """;
+            """;
+    }
 
     /// <summary>#8549: <see cref="BuildQueryStatsSlicerHourlySql"/> read with the whole hours <paramref name="whole"/> and an hourly bucket.</summary>
     internal async Task<List<TimeSliceBucket>> ReadQueryStatsSlicerHourlyAsync(
