@@ -108,6 +108,7 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             await Phase("UNCOMPRESSED", viewer, connection, start, end, Say, ct);
         }
 
+        try { await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct); Say("EnsureAggregateCompression ok, state " + connection.State); } catch (Exception ex) { Say("EnsureAggregateCompression FAILED: " + ex.Message.Replace((char)10, (char)32)); }
         foreach (var view in views)
         {
             try
@@ -174,12 +175,12 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
 
         var cases = new (string Label, string Sql, bool Raw, bool Proc)[]
         {
-            ("Q hourly OLD", OldHourly(fromClause), false, false),
-            ("Q hourly NEW", ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), false, false),
-            ("Q raw(6d) OLD", OldRaw, true, false),
-            ("Q raw(6d) NEW", ViewerDataService.QueryStatsSlicerSql, true, false),
-            ("P hourly OLD", ViewerDataService.BuildProcStatsSlicerHourlySql(procFrom), false, true),
-            ("P hourly 2-level", ProcTwoLevel(ViewerDataService.BuildProcStatsSlicerHourlySql(procFrom)), false, true),
+            ("Q hourly OLD", ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), false, false),
+            ("Q hourly A narrow-distinct", VariantA(fromClause, false), false, false),
+            ("Q hourly B narrow-group", VariantB(fromClause), false, false),
+            ("Q hourly C narrow-distinct-C", VariantA(fromClause, true), false, false),
+            ("Q raw(6d) OLD", ViewerDataService.QueryStatsSlicerSql, true, false),
+            ("Q raw(6d) A", RawA, true, false),
         };
 
         foreach (var (label, sql, raw, proc) in cases)
@@ -223,17 +224,17 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
             say($"{label}: warm {string.Join(",", times.Skip(1))} median {times.Skip(1).OrderBy(x => x).ElementAt(2)} ms, same rows as OLD: {same}, rows {rowsText.Split('\n').Length - 1}");
         }
 
-        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + OldHourly(fromClause), connection))
+        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), connection))
         {
             AddHourlyParams(cmd, whole);
             say("--- Q hourly OLD plan ---");
             await PlanTop(cmd, say, ct);
         }
 
-        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause), connection))
+        await using (var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + VariantA(fromClause, false), connection))
         {
             AddHourlyParams(cmd, whole);
-            say("--- Q hourly NEW plan ---");
+            say("--- Q hourly A plan ---");
             await PlanTop(cmd, say, ct);
         }
 
@@ -250,62 +251,65 @@ WHERE (hashtext(q || h::text) & 255) < 230", ct);
         }
     }
 
-    private const string OldRaw = @"
-        SELECT
-            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
-            COUNT(DISTINCT query_hash) AS query_count,
-            COALESCE(SUM(delta_worker_time), 0) / 1000.0 AS total_cpu_ms,
-            COALESCE(SUM(delta_elapsed_time), 0) / 1000.0 AS total_elapsed_ms,
-            COALESCE(SUM(delta_logical_reads), 0) AS total_reads,
-            COALESCE(SUM(delta_logical_writes), 0) AS total_writes,
-            COALESCE(SUM(delta_physical_reads), 0) AS total_physical_reads
-        FROM query_stats
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   sample_interval_seconds IS DISTINCT FROM 0
-        AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        GROUP BY 1
-        ORDER BY bucket";
-
-    /// <summary>The hourly statement as it was before the fix: the product's text with the old tail put back.</summary>
-    private static string OldHourly(string fromClause)
-    {
-        var current = ViewerDataService.BuildQueryStatsSlicerHourlySql(fromClause);
-        var cut = current.IndexOf("/* #10111: the raw route's two-level", StringComparison.Ordinal);
-        return current[..cut] + @"SELECT
-            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
-            COUNT(DISTINCT query_hash) AS query_count,
-            COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
-            COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
-            COALESCE(SUM(reads), 0) AS total_reads,
-            COALESCE(SUM(writes), 0) AS total_writes,
-            COALESCE(SUM(physical), 0) AS total_physical_reads
-        FROM parts
-        GROUP BY 1
-        ORDER BY bucket";
-    }
-
-    private static string ProcTwoLevel(string current)
-    {
-        var tail = current.LastIndexOf("SELECT", current.LastIndexOf("date_bin(CAST($5", StringComparison.Ordinal), StringComparison.Ordinal);
-        return current[..tail] + @"SELECT bucket,
-            COUNT(object_name) FILTER (WHERE worked) AS proc_count,
-            COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
-            COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
-            COALESCE(SUM(reads), 0) AS total_reads,
-            COALESCE(SUM(writes), 0) AS total_writes,
-            COALESCE(SUM(physical), 0) AS total_physical_reads
-        FROM
+    private const string RawA = @"
+        WITH sums AS
         (
-            SELECT date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, TIMESTAMP '2000-01-01 00:00:00') AS bucket, object_name, bool_or(worked) AS worked,
-                   SUM(cpu) AS cpu, SUM(elapsed) AS elapsed, SUM(reads) AS reads, SUM(writes) AS writes, SUM(physical) AS physical
-            FROM parts
-            GROUP BY 1, 2
-        ) AS g
-        GROUP BY bucket
-        ORDER BY bucket";
+            SELECT date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
+                COALESCE(SUM(delta_worker_time), 0) / 1000.0 AS total_cpu_ms,
+                COALESCE(SUM(delta_elapsed_time), 0) / 1000.0 AS total_elapsed_ms,
+                COALESCE(SUM(delta_logical_reads), 0) AS total_reads,
+                COALESCE(SUM(delta_logical_writes), 0) AS total_writes,
+                COALESCE(SUM(delta_physical_reads), 0) AS total_physical_reads
+            FROM query_stats
+            WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND sample_interval_seconds IS DISTINCT FROM 0
+            AND ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY 1
+        ), counts AS
+        (
+            SELECT date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, TIMESTAMP '2000-01-01 00:00:00') AS bucket,
+                COUNT(DISTINCT query_hash) AS query_count
+            FROM query_stats
+            WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND sample_interval_seconds IS DISTINCT FROM 0
+            AND ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY 1
+        )
+        SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
+        FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket
+        ORDER BY s.bucket";
+
+    private static string PartsFor(string name, string fromClause, bool narrow)
+    {
+        var raw1 = narrow ? "collection_time AS t, query_hash" : "collection_time AS t, query_hash, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_logical_reads AS reads, delta_logical_writes AS writes, delta_physical_reads AS physical";
+        var raw2 = narrow ? "collection_time, query_hash" : "collection_time, query_hash, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads";
+        var roll = narrow ? "bucket, query_hash" : "bucket, query_hash, worker_time_sum, elapsed_time_sum, logical_reads_sum, logical_writes_sum, physical_reads_sum";
+        return $@"{name} AS
+        (
+            SELECT {raw1} FROM query_stats
+            WHERE server_id = $1 AND collection_time > $2 AND collection_time < $6 AND sample_interval_seconds IS DISTINCT FROM 0 AND ($4::text[] IS NULL OR database_name = ANY($4))
+            UNION ALL
+            SELECT {roll} FROM {fromClause}
+            WHERE server_id = $1 AND bucket >= $6 AND bucket < $7 AND ($4::text[] IS NULL OR database_name = ANY($4))
+            UNION ALL
+            SELECT {raw2} FROM query_stats
+            WHERE server_id = $1 AND collection_time >= $7 AND collection_time <= $3 AND sample_interval_seconds IS DISTINCT FROM 0 AND ($4::text[] IS NULL OR database_name = ANY($4))
+        )";
     }
+
+    private const string Bucket = "date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, TIMESTAMP '2000-01-01 00:00:00')";
+
+    private static string VariantA(string fromClause, bool collateC) => "WITH " + PartsFor("parts", fromClause, false) + ", " + PartsFor("hashes", fromClause, true) + $@",
+        sums AS (SELECT {Bucket} AS bucket, COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms, COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
+                 COALESCE(SUM(reads), 0) AS total_reads, COALESCE(SUM(writes), 0) AS total_writes, COALESCE(SUM(physical), 0) AS total_physical_reads FROM parts GROUP BY 1),
+        counts AS (SELECT {Bucket} AS bucket, COUNT(DISTINCT query_hash{(collateC ? " COLLATE "C"" : "")}) AS query_count FROM hashes GROUP BY 1)
+        SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
+        FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket ORDER BY s.bucket";
+
+    private static string VariantB(string fromClause) => "WITH " + PartsFor("parts", fromClause, false) + ", " + PartsFor("hashes", fromClause, true) + $@",
+        sums AS (SELECT {Bucket} AS bucket, COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms, COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
+                 COALESCE(SUM(reads), 0) AS total_reads, COALESCE(SUM(writes), 0) AS total_writes, COALESCE(SUM(physical), 0) AS total_physical_reads FROM parts GROUP BY 1),
+        counts AS (SELECT bucket, COUNT(query_hash) AS query_count FROM (SELECT {Bucket} AS bucket, query_hash FROM hashes GROUP BY 1, 2) g GROUP BY bucket)
+        SELECT s.bucket, COALESCE(c.query_count, 0) AS query_count, s.total_cpu_ms, s.total_elapsed_ms, s.total_reads, s.total_writes, s.total_physical_reads
+        FROM sums s LEFT JOIN counts c ON c.bucket = s.bucket ORDER BY s.bucket";
 
     private static async Task PlanTop(NpgsqlCommand cmd, Action<string> say, CancellationToken ct)
     {

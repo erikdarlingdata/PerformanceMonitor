@@ -1221,33 +1221,21 @@ public sealed partial class ViewerDataService
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string QueryStatsSlicerSql = $"""
-        /* #10111: summed per (bucket, query_hash) first, then counted per bucket. COUNT(DISTINCT query_hash) over the rows made
-           PostgreSQL sort every row on (bucket, query_hash), at full width, and spill it. COUNT(query_hash) skips a NULL hash, as
-           COUNT(DISTINCT) did, and it must stay COUNT(query_hash): the inner grouping gives a NULL hash a row of its own. */
         SELECT
-            bucket,
-            COUNT(query_hash) AS query_count,
-            COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
-            COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
-            COALESCE(SUM(reads), 0) AS total_reads,
-            COALESCE(SUM(writes), 0) AS total_writes,
-            COALESCE(SUM(physical), 0) AS total_physical_reads
-        FROM
-        (
-            SELECT
-                date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
-                query_hash,
-                SUM(delta_worker_time) AS cpu, SUM(delta_elapsed_time) AS elapsed, SUM(delta_logical_reads) AS reads,
-                SUM(delta_logical_writes) AS writes, SUM(delta_physical_reads) AS physical
-            FROM query_stats
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   sample_interval_seconds IS DISTINCT FROM 0
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            GROUP BY 1, 2
-        ) AS per_hash
-        GROUP BY bucket
+            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
+            COUNT(DISTINCT query_hash) AS query_count,
+            COALESCE(SUM(delta_worker_time), 0) / 1000.0 AS total_cpu_ms,
+            COALESCE(SUM(delta_elapsed_time), 0) / 1000.0 AS total_elapsed_ms,
+            COALESCE(SUM(delta_logical_reads), 0) AS total_reads,
+            COALESCE(SUM(delta_logical_writes), 0) AS total_writes,
+            COALESCE(SUM(delta_physical_reads), 0) AS total_physical_reads
+        FROM query_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   sample_interval_seconds IS DISTINCT FROM 0
+        AND   ($4::text[] IS NULL OR database_name = ANY($4))
+        GROUP BY 1
         ORDER BY bucket
         """;
 
@@ -1349,26 +1337,16 @@ public sealed partial class ViewerDataService
             AND   sample_interval_seconds IS DISTINCT FROM 0
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         )
-        /* #10111: the raw route's two-level count (see QueryStatsSlicerSql). On a 30 day window the old COUNT(DISTINCT query_hash)
-           sorted every part row on (bucket, query_hash), about 800 thousand rows at full width, and spilled it to disk. */
         SELECT
-            bucket,
-            COUNT(query_hash) AS query_count,
+            date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket,
+            COUNT(DISTINCT query_hash) AS query_count,
             COALESCE(SUM(cpu), 0) / 1000.0 AS total_cpu_ms,
             COALESCE(SUM(elapsed), 0) / 1000.0 AS total_elapsed_ms,
             COALESCE(SUM(reads), 0) AS total_reads,
             COALESCE(SUM(writes), 0) AS total_writes,
             COALESCE(SUM(physical), 0) AS total_physical_reads
-        FROM
-        (
-            SELECT
-                date_bin(CAST($5 AS integer) * INTERVAL '1 minute', t, {TrendBucketSql.OriginSql}) AS bucket,
-                query_hash,
-                SUM(cpu) AS cpu, SUM(elapsed) AS elapsed, SUM(reads) AS reads, SUM(writes) AS writes, SUM(physical) AS physical
-            FROM parts
-            GROUP BY 1, 2
-        ) AS per_hash
-        GROUP BY bucket
+        FROM parts
+        GROUP BY 1
         ORDER BY bucket
         """;
 
