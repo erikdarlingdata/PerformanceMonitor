@@ -181,6 +181,43 @@ public sealed class QueryStoreLegacyRowIndexLiveTests
         Assert.Null(await exists.ExecuteScalarAsync(ct));
     }
 
+    /// <summary>
+    /// #10190: the hourly pass warns once per store, not once per process. Another test's hourly pass over its own store used up the
+    /// process-wide warning, and this class's warning assertion then saw only the Information line. Two stores missing the index:
+    /// the first one's hourly pass does not use up the second one's warning, and the first still warns only once.
+    /// </summary>
+    [Fact]
+    public async Task TheHourlyWarning_IsOncePerStore_SoAnotherStoresPassDoesNotUseItUp()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the legacy-row index live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        PgTableTuning.ResetHourlyMissingWarnings();
+        await using var first = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var second = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var firstBody = new NpgsqlConnection(first.ConnectionString);
+        await using var secondBody = new NpgsqlConnection(second.ConnectionString);
+        await firstBody.OpenAsync(ct);
+        await secondBody.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(firstBody, ct);
+        await PgMigrations.MigrateAsync(secondBody, ct);
+        await Exec(firstBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+        await Exec(secondBody, "DROP INDEX IF EXISTS collect." + PgTableTuning.LegacyRowIndexName, ct);
+
+        var firstLog = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(firstBody, firstLog, hourly: true, ct);
+        await PgTableTuning.ApplyAsync(firstBody, firstLog, hourly: true, ct);
+        var secondLog = new CapturingTestLogger();
+        await PgTableTuning.ApplyAsync(secondBody, secondLog, hourly: true, ct);
+
+        static int Warnings(CapturingTestLogger log) => log.Lines.Count(l => l.StartsWith("Warning:", StringComparison.Ordinal)
+            && l.Contains(PgTableTuning.LegacyRowIndexName, StringComparison.Ordinal));
+        Assert.True(Warnings(firstLog) == 1, "the first store warns once across two hourly passes: " + firstLog.Joined);
+        Assert.True(Warnings(secondLog) == 1, "the second store warns for itself: " + secondLog.Joined);
+    }
+
     private static void AssertPlanUsesThePartialIndex(string plan, bool timescaleEnabled, int compressedChunks)
     {
         var lines = plan.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
