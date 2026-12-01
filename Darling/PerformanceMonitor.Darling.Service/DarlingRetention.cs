@@ -458,6 +458,8 @@ public static class DarlingRetention
         string? runLabel = null, ICollectionPressure? collectionPressure = null, TimeSpan? wallBudget = null,
         QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null)
     {
+        /* #10112: the hourly relation-size measurement waits while a purge runs. */
+        using var maintenanceBusy = StoreMaintenanceBusy.Enter();
         /* One pacer per run, its rate read once from the store's own checkpoint settings before the first
            table is touched. */
         var walPacer = paceWal ? await RetentionWalPacer.CreateAsync(postgres, logger, cancellationToken) : null;

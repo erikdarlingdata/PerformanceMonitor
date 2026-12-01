@@ -55,14 +55,29 @@ internal static class StoreRelationSizesWriter
         ArgumentNullException.ThrowIfNull(cadence);
         ArgumentNullException.ThrowIfNull(logger);
         Attach(cache, logger);
+        await RunLoopAsync(
+            (token) => cache.RunDueSizePassAsync(postgres, cadence(), token), static () => StoreMaintenanceBusy.IsBusy,
+            FirstPassDelay, CheckInterval, logger, stoppingToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The loop over <paramref name="runDuePass"/> (a test hands in a pass it counts and the delays it needs). One pass at a time: each
+    /// is awaited before the next check. #10112: a check that finds <paramref name="busy"/> (a store retention pass is running) takes no pass
+    /// and looks again a check later, so the measurement never sizes every relation beside a retention pass.</summary>
+    internal static async Task RunLoopAsync(
+        Func<CancellationToken, Task<bool>> runDuePass, Func<bool> busy, TimeSpan firstPassDelay, TimeSpan checkInterval,
+        ILogger logger, CancellationToken stoppingToken)
+    {
         try
         {
-            await Task.Delay(FirstPassDelay, stoppingToken).ConfigureAwait(false);
+            await Task.Delay(firstPassDelay, stoppingToken).ConfigureAwait(false);
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
-                    await cache.RunDueSizePassAsync(postgres, cadence(), stoppingToken).ConfigureAwait(false);
+                    if (!busy())
+                    {
+                        await runDuePass(stoppingToken).ConfigureAwait(false);
+                    }
                 }
 #pragma warning disable CA1031 // A failed pass is logged and tried again a check later: the loop never stops the worker.
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -72,7 +87,7 @@ internal static class StoreRelationSizesWriter
                         ex, "Store relation sizes: the size pass failed ({Reason}); the next check tries again", ex.GetType().Name);
                 }
 
-                await Task.Delay(CheckInterval, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(checkInterval, stoppingToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
