@@ -1,0 +1,283 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10193: a custom alert rule on a source whose rows exist only while something is happening (<c>running_jobs</c>) must CLEAR
+/// when the rows stop, and must not be flagged as producing no data, while a rule on an always-collected source keeps freezing
+/// on an empty window. The replay halves run without a store. The sweep halves (DARLING_TEST_PG) drive the real
+/// <see cref="CustomAlertEvaluator.EvaluateServerAsync"/> and its state store.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class CustomAlertNoRowsClearTests
+{
+    private const string RunningJobsRule =
+        "{\"metric\":{\"source\":\"running_jobs\",\"measure\":\"runningjob_current_duration_s\",\"aggregate\":\"max\",\"hours\":0.25}," +
+        "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":100}," +
+        "\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":3}," +
+        "\"scope\":{\"mode\":\"all\"}}";
+
+    private const string CpuRule =
+        "{\"metric\":{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"hours\":0.25}," +
+        "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":25}," +
+        "\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":3}," +
+        "\"scope\":{\"mode\":\"all\"}}";
+
+    private static readonly DateTime Start = new(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private static CustomAlertRuleDefinition Parse(string json)
+    {
+        var (definition, error) = CustomAlertRuleDefinition.TryParse(json);
+        Assert.True(definition is not null, error);
+        return definition!;
+    }
+
+    private static CustomAlertBacktest.ServerReplay Replay(string json, int steps)
+    {
+        var times = Enumerable.Range(0, steps).Select(i => Start.AddMinutes(i)).ToArray();
+        return new CustomAlertBacktest.ServerReplay(
+            Parse(json), new CustomAlertBacktest.Target(7, "alpha-01", "alpha-01"), TimeSpan.FromMinutes(1), times);
+    }
+
+    // ---- The replay half: no store ----------------------------------------------------------------------------
+
+    [Fact]
+    public void TheReplay_OnRunningJobs_ClearsAfterClearSamplesEmptySteps()
+    {
+        var replay = Replay(RunningJobsRule, steps: 5);
+        replay.Observe(replay.Steps[0], 500);
+        Assert.True(replay.FiringAtEnd);
+
+        replay.Observe(replay.Steps[1], null);
+        replay.Observe(replay.Steps[2], null);
+        Assert.True(replay.FiringAtEnd);
+        Assert.Empty(replay.Clears);
+
+        replay.Observe(replay.Steps[3], null);
+        Assert.False(replay.FiringAtEnd);
+        Assert.Equal(replay.Steps[3], Assert.Single(replay.Clears).AtUtc);
+        Assert.Equal(0, replay.NoDataSteps);
+    }
+
+    [Fact]
+    public void TheReplay_OnAnAlwaysCollectedSource_FreezesOnEmptySteps()
+    {
+        var replay = Replay(CpuRule, steps: 7);
+        replay.Observe(replay.Steps[0], 50);
+        Assert.True(replay.FiringAtEnd);
+
+        for (var i = 1; i < 7; i++)
+        {
+            replay.Observe(replay.Steps[i], null);
+        }
+
+        Assert.True(replay.FiringAtEnd);
+        Assert.Empty(replay.Clears);
+        Assert.Equal(6, replay.NoDataSteps);
+    }
+
+    [Fact]
+    public void ARuleOnARowsOnlyWhileActiveSource_IsNotBreachedByAnEmptyWindow_WhateverTheOperator()
+    {
+        // "below 100" would breach a literal 0, so an empty window must not be tested against the predicate.
+        var json = RunningJobsRule.Replace("\"ge\"", "\"lt\"", StringComparison.Ordinal);
+        var replay = Replay(json, steps: 3);
+        for (var i = 0; i < 3; i++)
+        {
+            replay.Observe(replay.Steps[i], null);
+        }
+
+        Assert.False(replay.FiringAtEnd);
+        Assert.Empty(replay.Fires);
+    }
+
+    // ---- The sweep half: the real evaluator and state store ---------------------------------------------------
+
+    private sealed class CapturingDeliverer : IAlertDeliverer
+    {
+        public List<AlertOutcome> Delivered { get; } = new();
+
+        public Task DeliverAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            lock (Delivered)
+            {
+                Delivered.Add(outcome);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
+        {
+            await DeliverAsync(outcome, cancellationToken);
+            return null;
+        }
+    }
+
+    private static string RequireLivePostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (owner/superuser) to run the no-rows clear live test.");
+        return connectionString!;
+    }
+
+    private static async Task<NpgsqlDataSource> MigrateAndOpenAsync(string connectionString, CancellationToken ct)
+    {
+        await using (var migrate = new NpgsqlConnection(connectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        var dataSourceConnectionString = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            SearchPath = "collect,config,public",
+        }.ConnectionString;
+
+        return NpgsqlDataSource.Create(dataSourceConnectionString);
+    }
+
+    private static async Task ExecAsync(NpgsqlDataSource dataSource, string sql, CancellationToken ct, params object[] values)
+    {
+        await using var command = dataSource.CreateCommand(sql);
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>One sweep: clears the per-rule cadence gate (the evaluator clamps it to 30 s) so the pass runs now.</summary>
+    private static async Task<CustomAlertRuleState> SweepAsync(
+        CustomAlertEvaluator evaluator, CustomAlertStateStore state, long ruleId, int version, int serverId, string storage, CancellationToken ct)
+    {
+        var current = await state.LoadAsync(ruleId, serverId, version, ct);
+        await state.SaveAsync(ruleId, serverId, current with { NextDueAt = null }, ct);
+        await evaluator.EvaluateServerAsync(serverId, storage, storage, ct);
+        return await state.LoadAsync(ruleId, serverId, version, ct);
+    }
+
+    private static async Task RunAsync(
+        string ruleJson, string table, string seedSql, bool expectClear, int serverId, CancellationToken ct)
+    {
+        var connectionString = RequireLivePostgres();
+        await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
+
+        var storage = "car_norows_srv_" + Guid.NewGuid().ToString("N");
+        var ruleName = "car_norows_" + Guid.NewGuid().ToString("N");
+        var json = ruleJson.Replace("\"mode\":\"all\"", "\"mode\":\"servers\",\"servers\":[\"" + storage + "\"]", StringComparison.Ordinal);
+        var deliverer = new CapturingDeliverer();
+        var rules = new CustomAlertRuleStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var state = new CustomAlertStateStore(dataSource, StorageCommandDeadlines.McpReadSeconds);
+        var bodySucceeded = false;
+        try
+        {
+            await ExecAsync(dataSource, "INSERT INTO servers (server_id, server_name, display_name) VALUES ($1, $2, $3)", ct, serverId, storage, storage);
+            var created = Assert.IsType<CustomAlertRuleResult.Ok>(await rules.CreateAsync(ruleName, null, json, true, "test", ct));
+            var ruleId = created.Rule!.Id;
+            var version = created.Rule!.Version;
+            var evaluator = new CustomAlertEvaluator(
+                rules, state, dataSource, deliverer, isAlertMuted: null, alertsEnabled: static () => true,
+                new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds), defaultIntervalSeconds: 0,
+                cacheTtl: TimeSpan.Zero, NullLogger.Instance);
+
+            // The condition holds: the rule fires on the first sweep.
+            await ExecAsync(dataSource, seedSql, ct, serverId, storage);
+            var fired = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+            Assert.True(fired.Persistence.Firing);
+            Assert.Single(deliverer.Delivered);
+
+            // The rows stop. clearSamples is 3, so two empty sweeps leave the incident open on either source.
+            await ExecAsync(dataSource, "DELETE FROM " + table + " WHERE server_id = $1", ct, serverId);
+            await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+            var afterTwo = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+            Assert.True(afterTwo.Persistence.Firing);
+
+            // The third empty sweep: a rows-only-while-active source clears. An always-collected one stays frozen, however many follow.
+            var afterThree = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+            if (expectClear)
+            {
+                Assert.False(afterThree.Persistence.Firing);
+                Assert.Null(afterThree.FiredSeverity);
+                Assert.Null(evaluator.NoDataSince(ruleId));
+            }
+            else
+            {
+                await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+                var afterFive = await SweepAsync(evaluator, state, ruleId, version, serverId, storage, ct);
+                Assert.True(afterThree.Persistence.Firing);
+                Assert.True(afterFive.Persistence.Firing);
+                Assert.Equal("Warning", afterFive.FiredSeverity);
+                Assert.NotNull(evaluator.NoDataSince(ruleId));
+            }
+
+            Assert.Single(deliverer.Delivered); // the one fire: no gap sweep sends another
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                using (var setPath = new NpgsqlCommand("SET search_path TO collect, config, public", cleanup))
+                {
+                    await setPath.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                foreach (var sql in new[]
+                {
+                    "DELETE FROM custom_alert_rules WHERE name = $1",
+                })
+                {
+                    using var rule = new NpgsqlCommand(sql, cleanup);
+                    rule.Parameters.AddWithValue(ruleName);
+                    await rule.ExecuteNonQueryAsync(cleanupCt);
+                }
+
+                foreach (var table in new[] { "running_jobs", "cpu_utilization_stats", "servers" })
+                {
+                    using var delete = new NpgsqlCommand("DELETE FROM " + table + " WHERE server_id = $1", cleanup);
+                    delete.Parameters.AddWithValue(serverId);
+                    await delete.ExecuteNonQueryAsync(cleanupCt);
+                }
+            });
+        }
+    }
+
+    [Fact]
+    public async Task ARunningJobsRule_ClearsAfterClearSamplesEmptySweeps_AndIsNeverFlaggedAsNoData() =>
+        await RunAsync(
+            RunningJobsRule, "running_jobs",
+            @"INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds)
+              VALUES ((now() AT TIME ZONE 'UTC'), $1, $2, 'Nightly ETL', 'job-guid-1', (now() AT TIME ZONE 'UTC') - interval '2 hours', 500)",
+            expectClear: true, serverId: 991931, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task AnAlwaysCollectedRule_StillFreezesOnEmptySweeps_AndStartsTheNoDataRun() =>
+        await RunAsync(
+            CpuRule, "cpu_utilization_stats",
+            @"INSERT INTO cpu_utilization_stats
+                  (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+              VALUES (1, (now() AT TIME ZONE 'UTC'), $1, $2, (now() AT TIME ZONE 'UTC'), 50, 0)",
+            expectClear: false, serverId: 991932, TestContext.Current.CancellationToken);
+}

@@ -176,14 +176,17 @@ public static class CustomAlertBacktest
         public PersistenceOutcome Observe(DateTime atUtc, double? value)
         {
             StepsRun++;
-            if (value is not double v)
+            /* #10193: on a source whose rows exist only while something is happening, a step with no rows is a clear sample, as in the
+               live engine (recorded at 0: nothing is running). On any other source it is a gap and freezes the streak. */
+            if (value is null && !_definition.NoRowsIsClear)
             {
                 NoDataSteps++;
                 return PersistenceOutcome.None;
             }
 
+            var v = value ?? 0;
             SamplesEvaluated++;
-            var breaching = _definition.IsBreaching(v);
+            var breaching = value is not null && _definition.IsBreaching(v);
             if (breaching)
             {
                 BreachingSamples++;

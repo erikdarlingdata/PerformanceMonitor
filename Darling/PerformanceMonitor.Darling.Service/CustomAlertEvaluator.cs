@@ -40,7 +40,9 @@ namespace PerformanceMonitor.Darling.Service;
 ///
 /// <para>No-data (an empty window, or an always-NULL measure such as ACU headroom on a provisioned instance)
 /// FREEZES the streak — it is never a breach and never a clear — so a data gap neither fires nor resolves.
-/// A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
+/// The exception is a rule on a source whose rows exist only while something is happening (<c>running_jobs</c>,
+/// <see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, #10193): there an empty window is a CLEAR sample, because
+/// no rows is how that source says nothing is running. A rule that no longer parses (a measure drifted out of the catalog) is logged and skipped rather than
 /// silently treated as healthy.</para>
 /// </summary>
 public sealed class CustomAlertEvaluator
@@ -332,6 +334,19 @@ public sealed class CustomAlertEvaluator
 
         var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
 
+        if (value is null && def.NoRowsIsClear)
+        {
+            // #10193: a source that stores rows only while something is happening (running_jobs) has no rows when nothing is, so
+            // this window is a clear sample, not a gap. It also never raises the no-data flag: no rows is that source's normal state.
+            // A collector that stalled reads the same and clears early (the collector-ran check is not built: it is a store read
+            // per evaluation).
+            _noDataSinceUtc.TryRemove(row.Id, out _);
+            var clearedState = await ApplyValueAsync(
+                row, def, serverId, displayName, now, nextDue, null, state, cancellationToken);
+            await _stateStore.SaveAsync(row.Id, serverId, clearedState, cancellationToken);
+            return;
+        }
+
         if (value is null)
         {
             // No-data: freeze the streak, just reschedule. Never a breach, never a clear.
@@ -360,9 +375,12 @@ public sealed class CustomAlertEvaluator
     /// </summary>
     internal async Task<CustomAlertRuleState> ApplyValueAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string displayName,
-        DateTime now, DateTime nextDue, double value, CustomAlertRuleState state, CancellationToken cancellationToken)
+        DateTime now, DateTime nextDue, double? value, CustomAlertRuleState state, CancellationToken cancellationToken)
     {
-        var breaching = def.IsBreaching(value);
+        /* #10193: a null value is a window with no rows on a source whose rows exist only while something happens: never a breach,
+           so it runs the gate as a clear sample. Every value below is read only when breaching, which needs a value. */
+        var breaching = value is double observed && def.IsBreaching(observed);
+        var current = value.GetValueOrDefault();
         var evaluation = AlertPersistenceGate.Evaluate(state.Persistence, breaching, def.BreachSamples, def.ClearSamples);
         var newState = state with { Persistence = evaluation.State, LastEvaluatedAt = now, NextDueAt = nextDue };
 
@@ -373,8 +391,8 @@ public sealed class CustomAlertEvaluator
                 // the incident is open but FiredSeverity stays null (opened, not delivered): the None arm sends the
                 // fire again while the condition holds, after 1, 2, 4 ... minutes, and a resolve never goes out for
                 // it. A muted or throttled fire, a partial failure and a null report all read as delivered.
-                var severity = def.SeverityFor(value);
-                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, severity, cancellationToken);
+                var severity = def.SeverityFor(current);
+                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, severity, cancellationToken);
                 newState = newState with
                 {
                     FiredSeverity = RecordSendResult(row, serverId, displayName, now, fireDelivery) ? severity.ToString() : null,
@@ -407,8 +425,8 @@ public sealed class CustomAlertEvaluator
                     // below needs a delivered band to change.
                     if (RetryIsDue(row.Id, serverId, now))
                     {
-                        var retrySeverity = def.SeverityFor(value);
-                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, retrySeverity, cancellationToken);
+                        var retrySeverity = def.SeverityFor(current);
+                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, retrySeverity, cancellationToken);
                         if (RecordSendResult(row, serverId, displayName, now, retryDelivery))
                         {
                             newState = newState with { FiredSeverity = retrySeverity.ToString() };
@@ -425,11 +443,11 @@ public sealed class CustomAlertEvaluator
                 // #4795: when every channel failed the change, FiredSeverity keeps the band the operator was last
                 // told about, so the next pass still sees the change, and it is sent again only once the wait is over.
                 else if (ClassifySeverityChange(
-                        newState.Persistence.Firing, breaching, def.SeverityFor(value), state.FiredSeverity)
+                        newState.Persistence.Firing, breaching, def.SeverityFor(current), state.FiredSeverity)
                     is { } changedSeverity
                     && RetryIsDue(row.Id, serverId, now))
                 {
-                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, value, changedSeverity, cancellationToken);
+                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, changedSeverity, cancellationToken);
                     if (RecordSendResult(row, serverId, displayName, now, changeDelivery))
                     {
                         newState = newState with { FiredSeverity = changedSeverity.ToString() };
@@ -646,7 +664,7 @@ public sealed class CustomAlertEvaluator
     /// <see cref="CustomAlertTeardown.JudgedRuleName"/>.</summary>
     internal static string JudgedRuleName(string safeName) => CustomAlertTeardown.JudgedRuleName(safeName);
 
-    private async Task DeliverResolveAsync(CustomAlertRule row, int serverId, string displayName, double value)
+    private async Task DeliverResolveAsync(CustomAlertRule row, int serverId, string displayName, double? value)
     {
         var metricName = MetricNameFor(row.Id);
         var serverKey = serverId.ToString(CultureInfo.InvariantCulture);
@@ -655,8 +673,9 @@ public sealed class CustomAlertEvaluator
            too or it re-opens the mute-pre-fill spoof on the recovery row. */
         var safeName = SanitizeDisplayText(row.Name, CustomAlertRuleStore.MaxNameLength);
         var title = JudgedRuleName(safeName) + " Resolved";
+        /* #10193: a clear on a window with no rows has no value to show. */
         var message = string.Create(CultureInfo.InvariantCulture,
-            $"{displayName}: {safeName} back within threshold (now {value:0.###})");
+            $"{displayName}: {safeName} back within threshold ({(value is double now ? $"now {now:0.###}" : "no rows in the window")})");
 
         /* The local log line keeps the name as typed (L4, #5360): it never leaves the machine. */
         _logger.LogInformation("{Line}", AlertFiringLog.Resolved(displayName, safeName + " Resolved", message));
@@ -871,6 +890,10 @@ public sealed class CustomAlertEvaluator
 
         return null;
     }
+
+    /// <summary>When this rule's current no-data run began, or null when it has none (#3304). The tests read it to see whether a
+    /// sweep started the run that <see cref="NoDataFlagWindow"/> turns into a "produces no data" flag.</summary>
+    internal DateTime? NoDataSince(long ruleId) => _noDataSinceUtc.TryGetValue(ruleId, out var since) ? since : null;
 
     /// <summary>
     /// Builds the fleet-global custom-alert-rule health report (#3304): the broken rules found at the last
