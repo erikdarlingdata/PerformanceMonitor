@@ -72,6 +72,7 @@ public static class DuckDbSchemaGenerator
                 }
                 return $"DECIMAL({column.Precision},{column.Scale})";
             case CollectorColumnType.Boolean: return "BOOLEAN";
+            case CollectorColumnType.Guid: return "UUID";
             default:
                 throw new ArgumentOutOfRangeException(nameof(column), column.Type, "Unmapped collector column type");
         }
