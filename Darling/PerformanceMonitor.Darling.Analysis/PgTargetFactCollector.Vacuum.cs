@@ -184,9 +184,17 @@ JOIN run_start AS rs
     ///
     /// <para><b>Run over the line (#10136).</b> <c>xid_over_line_since</c> and <c>multixact_over_line_since</c> are, per
     /// counter, the earliest sample after the latest sample under that counter's own setting times <c>$4</c>
-    /// (<c>WraparoundWarningFractionOfFreezeMaxAge</c>), or the window's first sample when none is under it. NULL means the
+    /// (<c>WraparoundWarningFractionOfFreezeMaxAge</c>), or the first sample read when none is under it. NULL means the
     /// counter is not in a run at the window's latest sample. The relative Warning needs the run to have lasted the
     /// shared sustained time, the same rule the alert read applies.</para>
+    ///
+    /// <para>The run is found over the window PLUS a lookback of <c>$5</c> minutes before <c>$2</c>
+    /// (<c>WraparoundWarningSustainedMinutes</c>), so a short window still sees a run that began before it: a run
+    /// started inside a window can never be older than the window, and a one-hour window would never reach the sustained
+    /// time. Both run starts and the last-under times are computed in the <c>runs</c> CTE over that whole range, and the
+    /// outer select then keeps only the window's rows (<c>$2</c> to <c>$3</c>). The graded sample, the peaks, the first
+    /// readings, the sample count and <c>database_gone</c> stay window-only, and the run columns ride along unchanged
+    /// because they are constant per database.</para>
     /// </summary>
     public const string PgTargetWraparoundSql = @"
 WITH span AS (
@@ -204,14 +212,31 @@ marked AS (
            s.min_multixid_age >= s.autovacuum_multixact_freeze_max_age * $4 AS multixact_over
     FROM pg_wraparound_stats AS s
     WHERE s.server_id = $1
-    AND   s.collection_time >= $2
+    AND   s.collection_time >= $2 - make_interval(mins => $5)
     AND   s.collection_time <= $3
 ),
-runs AS (
+unders AS (
     SELECT m.*,
            MAX(m.collection_time) FILTER (WHERE NOT m.xid_over)       OVER (PARTITION BY m.database_name) AS last_xid_under_at,
            MAX(m.collection_time) FILTER (WHERE NOT m.multixact_over) OVER (PARTITION BY m.database_name) AS last_multixact_under_at
     FROM marked AS m
+),
+runs AS (
+    SELECT u.*,
+           MIN(u.collection_time) FILTER (
+               WHERE u.xid_over
+               AND   (u.last_xid_under_at IS NULL OR u.collection_time > u.last_xid_under_at)
+           ) OVER (PARTITION BY u.database_name) AS xid_run_started_at,
+           MIN(u.collection_time) FILTER (
+               WHERE u.multixact_over
+               AND   (u.last_multixact_under_at IS NULL OR u.collection_time > u.last_multixact_under_at)
+           ) OVER (PARTITION BY u.database_name) AS multixact_run_started_at
+    FROM unders AS u
+),
+in_window AS (
+    SELECT r.*
+    FROM runs AS r
+    WHERE r.collection_time >= $2
 )
 SELECT DISTINCT ON (database_name)
     database_name,
@@ -232,15 +257,9 @@ SELECT DISTINCT ON (database_name)
          THEN $3 - collection_time > GREATEST(2 * ((sp.last_at - sp.first_at) / (sp.collections_in_window - 1)), INTERVAL '2 minutes')
          ELSE FALSE
     END AS database_gone,
-    MIN(collection_time) FILTER (
-        WHERE xid_over
-        AND   (last_xid_under_at IS NULL OR collection_time > last_xid_under_at)
-    ) OVER per_db AS xid_over_line_since,
-    MIN(collection_time) FILTER (
-        WHERE multixact_over
-        AND   (last_multixact_under_at IS NULL OR collection_time > last_multixact_under_at)
-    ) OVER per_db AS multixact_over_line_since
-FROM runs
+    xid_run_started_at       AS xid_over_line_since,
+    multixact_run_started_at AS multixact_over_line_since
+FROM in_window
 CROSS JOIN span AS sp
 WINDOW per_db AS (PARTITION BY database_name),
        ordered AS (PARTITION BY database_name ORDER BY collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
@@ -797,6 +816,9 @@ LEFT JOIN modal_source AS ms ON true";
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
             /* The shared Warning line, so the run the SQL finds and the grade below use one definition. */
             cmd.Parameters.AddWithValue(PostgresOutagePredictorThresholds.WraparoundWarningFractionOfFreezeMaxAge);
+            /* The lookback before the window start that run detection reads, so a short window still sees a run
+               that began before it. */
+            cmd.Parameters.AddWithValue(PostgresOutagePredictorThresholds.WraparoundWarningSustainedMinutes);
 
             Fact? worst = null;
             var worstSeverity = -1.0;

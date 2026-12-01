@@ -33,7 +33,8 @@ namespace Darling.Tests;
 /// window is over the line, one with a single sample over the line, one still over the line but falling, and one
 /// that is back under it. The run start each counter reports is asserted to the instant, and the alert is run over
 /// the rows. The scorer path runs the fact collector over a stuck run and a just-crossed run and asserts the arm,
-/// the run length in the fact and the scored severity.</para>
+/// the run length in the fact and the scored severity. A one-hour analysis window is run over four more shapes to show
+/// the scorer reads the run back before the window start.</para>
 ///
 /// <para>Each test runs for two pairs of settings: both at the defaults, and both tuned, so each counter's Warning
 /// is judged against its own setting.</para>
@@ -225,6 +226,128 @@ public sealed class PostgresWraparoundSustainedLiveTests
             new FactScorer().ScoreAll(facts);
             if (stuck)
                 Assert.True(wraparound.BaseSeverity >= 0.5, $"the stuck run is graded at the Warning: {wraparound.BaseSeverity}");
+            else
+                Assert.Equal(0.0, wraparound.BaseSeverity, precision: 6);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAnalysisRowsAsync(cleanup, serverId, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// One planted series for the one-hour-window test: how many five-minute samples back it runs, the two ages a step back,
+    /// and what the analysis must read from it.
+    /// </summary>
+    private sealed record OneHourCase(
+        int Samples, Func<int, long, long> XidAt, Func<int, long, long> MultiAt,
+        double XidMinutes, double MultiMinutes, bool Warns);
+
+    private static OneHourCase OneHourScenario(string scenario) => scenario switch
+    {
+        /* Over the line in every sample for four hours and climbing. The window holds the last hour, the run is read
+           back the sustained time before it, so it reaches the oldest sample in that lookback: 115 minutes back, the
+           last sample at or after the lookback start. The window alone holds only 55 minutes of it. */
+        "stuck_for_hours" => new OneHourCase(49,
+            (k, setting) => setting + OneMillion + (48 - k) * 100_000L, (_, _) => 1_000L,
+            XidMinutes: 115, MultiMinutes: 0, Warns: true),
+
+        /* The same run on the MultiXact counter, with the XID counter nowhere near its setting. */
+        "stuck_for_hours_multixact" => new OneHourCase(49,
+            (_, _) => 1_000L, (k, setting) => setting + OneMillion + (48 - k) * 100_000L,
+            XidMinutes: 0, MultiMinutes: 115, Warns: true),
+
+        /* Climbing for two hours with the newest sample the first one over the line. */
+        "just_crossed" => new OneHourCase(25,
+            (k, setting) => setting + 100_000L - k * 500_000L, (k, setting) => setting + 100_000L - k * 500_000L,
+            XidMinutes: 0, MultiMinutes: 0, Warns: false),
+
+        /* Over the line for the oldest samples, under it from 35 to 90 minutes back (the dip starts inside the window
+           and runs back before it), then over it again and climbing for the newest 30 minutes. */
+        "dipped_before_window" => new OneHourCase(25,
+            (k, setting) => k <= 6 ? setting + OneMillion + (6 - k) * 100_000L
+                : k <= 18 ? setting - OneMillion
+                : setting + 5 * OneMillion,
+            (_, _) => 1_000L,
+            XidMinutes: 30, MultiMinutes: 0, Warns: false),
+
+        _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
+    };
+
+    public static IEnumerable<object[]> OneHourWindowCases() =>
+        from scenario in new[] { "stuck_for_hours", "stuck_for_hours_multixact", "just_crossed", "dipped_before_window" }
+        from pair in SettingPairs()
+        select new object[] { scenario, pair[0], pair[1] };
+
+    /// <summary>
+    /// The scorer reads the run back the sustained time before the window start, so a one-hour analysis window grades a
+    /// counter that has been over its setting for hours the same way the alert does, while a counter that only just
+    /// crossed, or whose run began after a dip, stays at 0. Runs the real fact collector SQL.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(OneHourWindowCases))]
+    public async Task TheServerAnalysis_InAOneHourWindow_ReadsTheRunBackBeforeTheWindow(string scenario, long xidSetting, long multiSetting)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the wraparound analysis test.");
+
+        var serverName = $"darling-pg-wraparound-sustained-1h-{scenario}-{xidSetting}";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        var planted = OneHourScenario(scenario);
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAnalysisRowsAsync(connection, serverId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, serverName, MonitoredEngineKind.Postgres, 18, ct);
+
+            /* The window ends two minutes after the newest sample, as a window rarely ends on a collection, so no sample
+               lands on its start and the run inside the window alone is shorter than the sustained time. */
+            var newest = PostgresWraparoundFirstCrossingTests.NewestSample();
+            var windowEnd = newest.AddMinutes(2);
+            var windowStart = windowEnd.AddHours(-1);
+
+            /* The gate and the coverage witness the plumbing pass reads: 25 h of span, one row a minute across the window. */
+            await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowEnd.AddHours(-25), ct);
+            for (var minute = 0; minute <= 60 + 1; minute++)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowStart.AddMinutes(minute - 1), ct);
+
+            for (var k = planted.Samples - 1; k >= 0; k--)
+            {
+                await PostgresWraparoundFirstCrossingTests.PlantAsync(
+                    connection, serverId, serverName, newest.AddMinutes(-5 * k), "appdb",
+                    planted.XidAt(k, xidSetting), planted.MultiAt(k, multiSetting), xidSetting, multiSetting, ct);
+            }
+
+            var context = new AnalysisContext
+            {
+                ServerId = serverId,
+                ServerName = serverName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+            var wraparound = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WraparoundTrend);
+            Assert.Equal("appdb", wraparound.DatabaseName);
+            Assert.Equal(planted.XidMinutes, wraparound.Metadata[PgTargetScorer.WraparoundXidOverLineMinutesKey], precision: 6);
+            Assert.Equal(planted.MultiMinutes, wraparound.Metadata[PgTargetScorer.WraparoundMultiXactOverLineMinutesKey], precision: 6);
+            Assert.Equal(planted.Warns ? 1 : 0, wraparound.Metadata[PgTargetScorer.WraparoundArmKey]);
+
+            new FactScorer().ScoreAll(facts);
+            if (planted.Warns)
+                Assert.True(wraparound.BaseSeverity >= 0.5, $"a counter over its setting for hours grades the Warning in a one-hour window: {wraparound.BaseSeverity}");
             else
                 Assert.Equal(0.0, wraparound.BaseSeverity, precision: 6);
 

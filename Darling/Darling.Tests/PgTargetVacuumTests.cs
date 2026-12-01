@@ -78,7 +78,7 @@ public sealed class PgTargetVacuumTests
         var evaluatorCode = CSharpSourceWalker.StripCommentsAndStrings(evaluator);
         foreach (var name in new[]
         {
-            "WraparoundWarningFractionOfFreezeMaxAge", "WraparoundWarningSustainedMinutes", "WraparoundCriticalMultipleOfFreezeMaxAge", "WraparoundCeiling",
+            "WraparoundWarningFractionOfFreezeMaxAge", "WraparoundCriticalMultipleOfFreezeMaxAge", "WraparoundCeiling",
             "WraparoundCriticalFractionOfCeiling", "WraparoundWarningFractionOfCeiling",
             "XminAgeWarningThreshold", "XminPersistenceFraction", "XminMinimumObservations", "SlotRetainedWalWarningBytes",
         })
