@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -67,7 +66,7 @@ internal static class StoreRelationSizesWriter
             () => cache.IsSizePassDue(cadence()),
             (token) => cache.RunDueSizePassAsync(postgres, cadence(), token),
             async (token) => StoreMaintenanceBusy.IsBusy || await StoreMaintenanceBusy.PolicyJobRunningAsync(postgres, token).ConfigureAwait(false),
-            MaxDeferral, FirstPassDelay, CheckInterval, logger, stoppingToken).ConfigureAwait(false);
+            MaxDeferral, FirstPassDelay, CheckInterval, logger, stoppingToken, TimeProvider.System).ConfigureAwait(false);
     }
 
     /// <summary>The loop over <paramref name="runDuePass"/> (a test hands in a pass it counts and the delays it needs). One pass at a time: each
@@ -76,11 +75,13 @@ internal static class StoreRelationSizesWriter
     /// <paramref name="maxDeferral"/> lets the pass through, and the loop logs that once. A busy check that throws is logged once until it answers
     /// again and counts as not busy, so a store that cannot answer it still gets its measurement. <paramref name="isDue"/> is the in-memory
     /// held-read against cadence comparison: <paramref name="busy"/> (a store round-trip) is asked only on a check where a pass is due, and a
-    /// check where none is due ends the busy streak, so the 30-minute cap counts from the first busy check of a due pass.</summary>
+    /// check where none is due ends the busy streak, so the 30-minute cap counts from the first busy check of a due pass. The cap is measured on
+    /// <paramref name="time"/> (a test hands in a clock it moves; <see langword="null"/> is the real one), never on a delay of the test's own.</summary>
     internal static async Task RunLoopAsync(
         Func<bool> isDue, Func<CancellationToken, Task<bool>> runDuePass, Func<CancellationToken, Task<bool>> busy, TimeSpan maxDeferral,
-        TimeSpan firstPassDelay, TimeSpan checkInterval, ILogger logger, CancellationToken stoppingToken)
+        TimeSpan firstPassDelay, TimeSpan checkInterval, ILogger logger, CancellationToken stoppingToken, TimeProvider? time = null)
     {
+        time ??= TimeProvider.System;
         try
         {
             await Task.Delay(firstPassDelay, stoppingToken).ConfigureAwait(false);
@@ -119,8 +120,8 @@ internal static class StoreRelationSizesWriter
                     var runPass = !isBusy;
                     if (isBusy)
                     {
-                        deferredSince ??= Stopwatch.GetTimestamp();
-                        runPass = Stopwatch.GetElapsedTime(deferredSince.Value) >= maxDeferral;
+                        deferredSince ??= time.GetTimestamp();
+                        runPass = time.GetElapsedTime(deferredSince.Value) >= maxDeferral;
                     }
                     else
                     {
@@ -136,10 +137,10 @@ internal static class StoreRelationSizesWriter
                         {
                             logger.LogWarning(
                                 "Store relation sizes: the store stayed busy with retention or a policy job for {Minutes:N0} minute(s), so the pass ran beside it",
-                                Stopwatch.GetElapsedTime(deferredSince!.Value).TotalMinutes);
+                                time.GetElapsedTime(deferredSince!.Value).TotalMinutes);
                         }
 
-                        deferredSince = ran ? null : Stopwatch.GetTimestamp();
+                        deferredSince = ran ? null : time.GetTimestamp();
                     }
                 }
 #pragma warning disable CA1031 // A failed pass is logged and tried again a check later: the loop never stops the worker.

@@ -215,6 +215,33 @@ public sealed class ViewerStoreHealthSnapshotTests : IDisposable
         });
     }
 
+    /// <summary>#10112: the saved file is newer than a store measurement under two hours old, so the file's rows stay and no live read runs. The strip
+    /// and the status line name the file, not the measurement.</summary>
+    [Fact]
+    public void TheFirstOpen_WithAFileNewerThanAFreshStoreMeasurement_ShowsTheFile_ReadsNothingLive_AndNamesTheFile()
+    {
+        RunTab(async (tab, reads, store) =>
+        {
+            reads.Gate = null;
+            var status = new List<string>();
+            tab.StatusChanged += status.Add;
+            Save(store, DateTime.UtcNow.AddMinutes(-5).AddSeconds(-10));
+            var storeMeasured = DateTime.UtcNow.AddMinutes(-20);
+            reads.LastSizesAnswer = LastSizesOf(storeMeasured, "store_a", "store_b", "store_c")
+                with { Indexes = new StoreIndexHealth([IndexRow("ix_store")], [], ReadAtUtc: storeMeasured) };
+
+            await tab.RefreshAsync();
+
+            Assert.Equal((0, 0, 1), (reads.Tables, reads.Indexes, reads.LastSizes));
+            Assert.Equal(["saved_more", "saved_things"], TableNames(tab));
+            Assert.Equal("ix_saved", Assert.IsType<StoreIndexRow>(Assert.Single(tab.IndexesDataGrid.Items)).Index);
+            Assert.Equal(
+                "Tables and indexes are from the Viewer's last saved read, 5 min ago, newer than the store's last measurement. The Refresh button reads them live.",
+                tab.LastRefreshedIndicator.Text);
+            Assert.Contains(status, m => m.EndsWith("sizes from the Viewer's last saved read", StringComparison.Ordinal));
+        });
+    }
+
     [Fact]
     public void TheFirstOpen_WithAFileMeasuredAtTheSameTimeAsTheStoresLastSizes_ShowsTheStoresTables()
     {

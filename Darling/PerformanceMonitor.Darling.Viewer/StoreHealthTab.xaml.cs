@@ -265,7 +265,14 @@ public partial class StoreHealthTab : UserControl
         _lastStamp = ViewerTimeHelper.RefreshedStamp();
         _lastLoadedAt = Stopwatch.GetTimestamp();
         ShowStamp();
-        StatusChanged?.Invoke($"store health: refreshed {_lastStamp}, sizes from the store's last measurement");
+        /* A saved read newer than the fresh measurement stays on screen, so the line names the source on screen, not the measurement. */
+        var source = (OnLastSizes(), _tablesFromSnapshot || _indexesFromSnapshot) switch
+        {
+            (true, true) => "the Viewer's last saved read and the store's last measurement",
+            (false, true) => "the Viewer's last saved read",
+            _ => "the store's last measurement",
+        };
+        StatusChanged?.Invoke($"store health: refreshed {_lastStamp}, sizes from {source}");
     }
 
     /// <summary>#10112: the autovacuum settings line, read when no live tables read follows to fill it.</summary>
@@ -342,7 +349,11 @@ public partial class StoreHealthTab : UserControl
                 (true, false) => "Tables are",
                 _ => "Indexes are",
             };
-            parts.Add($"{which} from the last measurement, {StoreHealthRows.SnapshotAge(oldest, UtcNow())} ago.");
+            var age = StoreHealthRows.SnapshotAge(oldest, UtcNow());
+            /* #10112: with the live read skipped, these rows are on screen because they are newer than the store's fresh measurement. */
+            parts.Add(_liveSkipped
+                ? $"{which} from the Viewer's last saved read, {age} ago, newer than the store's last measurement."
+                : $"{which} from the last measurement, {age} ago.");
         }
 
         /* #10091: rows kept from the last good live read after a later read failed. */
