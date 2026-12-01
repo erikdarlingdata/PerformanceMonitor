@@ -78,6 +78,43 @@ public sealed class AccessibleNamesWatcherLifetimeTests
         Assert.Equal(0, left);
     }
 
+    /* StaTestThread.UnloadTree raises Unloaded on every element under a root, loaded or not. An Unloaded on a cell, row or header that never took a watcher
+       must not take one off an element that did, or a real leak elsewhere on the thread would be hidden from the guard behind a count that fell below its start. */
+    [Fact]
+    public void UnloadedOnAGridThatNeverLoaded_DoesNotLowerTheCountBelowWhatALoadedGridHolds()
+    {
+        var (held, afterUnload) = StaTestThread.Run(() =>
+        {
+            AccessibleNames.Register();
+            Drain();
+            var open = new Window { Width = 500, Height = 300, Content = NewGrid(3, "open") };
+
+            try
+            {
+                StaTestThread.Settle(open);
+                var holding = AccessibleNames.WatcherCount;
+
+                var grid = NewGrid(5, "never");
+                var host = new Border { Width = 500, Height = 300, Child = grid };
+                host.Measure(new Size(500, 300));
+                host.Arrange(new Rect(0, 0, 500, 300));
+                host.UpdateLayout();
+                Drain();
+                StaTestThread.UnloadTree(host);
+                StaTestThread.UnloadTree(host);
+                return (holding, AccessibleNames.WatcherCount);
+            }
+            finally
+            {
+                open.Close();
+                Drain();
+            }
+        });
+
+        Assert.True(held > 0, "the open grid holds no watchers, so the test shows nothing");
+        Assert.Equal(held, afterUnload);
+    }
+
     [Fact]
     public void AGridInAWindow_WatchesWhileLoaded_AndAGridWhoseTextChanges_IsRenamed()
     {

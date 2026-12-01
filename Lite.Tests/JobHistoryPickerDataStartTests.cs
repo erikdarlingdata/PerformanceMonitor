@@ -131,9 +131,10 @@ public sealed class JobHistoryPickerDataStartTests : IDisposable
         };
         tab.Initialize(service);
 
-        var host = new Border { Width = 1000, Height = 680, Child = tab };
-        host.Measure(new Size(1000, 680));
-        host.Arrange(new Rect(0, 0, 1000, 680));
+        /* #10145: in a window, so the grid's cells load, and unload when the host's drain closes it after the body. Laid out with Measure and
+           Arrange alone they never unloaded, and their text watchers stayed on the shared thread. */
+        var window = new Window { Width = 1000, Height = 680, Content = tab };
+        StaTestThread.Settle(window);
         return tab;
     }
 
