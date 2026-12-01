@@ -741,6 +741,8 @@ public sealed partial class DarlingWorker
     /// </summary>
     private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)
     {
+        /* #10112: the hourly relation-size measurement waits while this pass runs. */
+        using var maintenanceBusy = StoreMaintenanceBusy.Enter();
         var passClock = Stopwatch.StartNew();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(s_retentionReevaluationBudget);
