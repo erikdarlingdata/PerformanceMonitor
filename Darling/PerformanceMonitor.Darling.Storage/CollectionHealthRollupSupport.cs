@@ -77,9 +77,19 @@ public static class CollectionHealthRollupSupport
     public const string FleetReadWorkMemSql =
         "SELECT set_config('work_mem', '64MB', true) WHERE pg_size_bytes(current_setting('work_mem')) < pg_size_bytes('64MB')";
 
-    /// <summary>One short transaction that has run <see cref="FleetReadWorkMemSql"/>, on a connection of its own. Disposing it
-    /// rolls the transaction back, which drops the transaction-local value, before the connection goes back to the pool, so a pooled
-    /// connection never keeps the larger value.</summary>
+    /// <summary>#10111: the parallel setting the Top Queries hourly reads (the Viewer grid's and the MCP <c>get_top_queries_by_cpu</c>'s)
+    /// run with, lowered to 0.01 with a transaction-local <c>set_config</c> inside a <see cref="WorkMemReadScope"/> only. On a 30 day
+    /// window the planner estimates about 2.7 times the rows the Gather really carries, so it charges the Gather that much too much
+    /// per-tuple cost and keeps a serial plan over the per-chunk partial aggregates. At 0.01 it picks the parallel plan with the same rows.
+    /// Lower-only, the mirror of <see cref="FleetReadWorkMemSql"/>'s raise-only rule: a store already tuned at or under 0.01 keeps its
+    /// own value. Not applied to the fleet collection-health reads or the slicer, which were not measured with it.</summary>
+    public const string TopQueriesParallelTupleCostSql =
+        "SELECT set_config('parallel_tuple_cost', '0.01', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.01";
+
+    /// <summary>One short transaction that has run <see cref="FleetReadWorkMemSql"/> (or only <see cref="TopQueriesParallelTupleCostSql"/>,
+    /// from <see cref="OpenParallelTupleCostReadAsync"/>), on a connection of its own. Disposing it
+    /// rolls the transaction back, which drops the transaction-local values, before the connection goes back to the pool, so a pooled
+    /// connection never keeps a changed value.</summary>
     public sealed class WorkMemReadScope : IAsyncDisposable
     {
         private readonly NpgsqlConnection _connection;
@@ -94,6 +104,14 @@ public static class CollectionHealthRollupSupport
         /// <summary>A command on the scope's connection and transaction.</summary>
         public NpgsqlCommand CreateCommand(string sql) => new(sql, _connection, _transaction);
 
+        /// <summary>Runs <see cref="TopQueriesParallelTupleCostSql"/> on the scope's own connection and transaction (#10111).</summary>
+        public async Task LowerTopQueriesParallelTupleCostAsync(int commandTimeoutSeconds, CancellationToken cancellationToken)
+        {
+            await using var command = CreateCommand(TopQueriesParallelTupleCostSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
@@ -105,8 +123,31 @@ public static class CollectionHealthRollupSupport
     /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the fleet
     /// collection-health read the caller runs next gets its own work memory (#8570, as #5812 does for the plan regression
     /// read). The caller disposes the scope after the reader has closed.</summary>
-    public static async Task<WorkMemReadScope> OpenWorkMemReadAsync(
+    public static Task<WorkMemReadScope> OpenWorkMemReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>#10111: the same short transaction on a connection of its own, with <see cref="TopQueriesParallelTupleCostSql"/> run
+    /// and work memory left alone, for the MCP Top Queries hourly read (a larger work memory changed its plan with no gain in the lab).
+    /// The caller disposes the scope after the reader has closed.</summary>
+    public static async Task<WorkMemReadScope> OpenParallelTupleCostReadAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var scope = await OpenScopeAsync(postgres, null, commandTimeoutSeconds, cancellationToken);
+        try
+        {
+            await scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken);
+            return scope;
+        }
+        catch
+        {
+            await scope.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<WorkMemReadScope> OpenScopeAsync(
+        NpgsqlDataSource postgres, string? firstStatementSql, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var connection = await postgres.OpenConnectionAsync(cancellationToken);
         try
@@ -114,8 +155,12 @@ public static class CollectionHealthRollupSupport
             var transaction = await connection.BeginTransactionAsync(cancellationToken);
             try
             {
-                await using var workMem = new NpgsqlCommand(FleetReadWorkMemSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
-                await workMem.ExecuteNonQueryAsync(cancellationToken);
+                if (firstStatementSql is not null)
+                {
+                    await using var statement = new NpgsqlCommand(firstStatementSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+                    await statement.ExecuteNonQueryAsync(cancellationToken);
+                }
+
                 return new WorkMemReadScope(connection, transaction);
             }
             catch

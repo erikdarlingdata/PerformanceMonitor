@@ -753,7 +753,8 @@ public sealed partial class ViewerDataService
             await using (var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
                 _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)))
             {
-                await LowerTopQueriesGridParallelTupleCostAsync(workMemScope, ViewerReadScope.Effective(cancellationToken));
+                /* The parallel setting, lower-only (CollectionHealthRollupSupport.TopQueriesParallelTupleCostSql): the planner over-counts the rows through the Gather. */
+                await workMemScope.LowerTopQueriesParallelTupleCostAsync(ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                 await using (var command = workMemScope.CreateCommand(sql))
                 {
                     command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -881,24 +882,6 @@ public sealed partial class ViewerDataService
             CAST(SUM(CAST(physical_reads_sum AS double precision)) AS bigint) AS total_physical_reads,
             CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes
         """;
-
-    /// <summary>#10111: the Top Queries grid's hourly arm, run in <see cref="CollectionHealthRollupSupport.OpenWorkMemReadAsync"/>'s
-    /// transaction before the grid statement. On a 30 day window the planner estimates about 2.7 times the rows the grid's Gather
-    /// really carries (1,556,284 against 574,376 in the lab), so it charges the Gather that much too much per-tuple cost and keeps a
-    /// serial plan over the 31 chunks. At <c>parallel_tuple_cost</c> 0.01 it picks the parallel plan (two workers, the same rows), and a
-    /// one day window is no slower. Lower-only, the mirror of <see cref="CollectionHealthRollupSupport.FleetReadWorkMemSql"/>'s raise-only
-    /// rule: a store already tuned at or under 0.01 keeps its own value. Transaction-local, so the pooled connection is back to its own
-    /// value after the scope. Not applied to the fleet collection-health reads or the slicer, which were not measured with it.</summary>
-    internal const string TopQueriesGridParallelTupleCostSql =
-        "SELECT set_config('parallel_tuple_cost', '0.01', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.01";
-
-    /// <summary>Runs <see cref="TopQueriesGridParallelTupleCostSql"/> on <paramref name="scope"/>'s own connection and transaction.</summary>
-    internal static async Task LowerTopQueriesGridParallelTupleCostAsync(CollectionHealthRollupSupport.WorkMemReadScope scope, CancellationToken cancellationToken)
-    {
-        await using var command = scope.CreateCommand(TopQueriesGridParallelTupleCostSql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
 
     /// <summary>The hourly-rollup arm's SQL over <paramref name="fromClause"/>. A rollup bucket is stamped at
     /// its START, so the window end is EXCLUSIVE (<c>bucket &lt; $3</c>), and (#5329) a known materialization

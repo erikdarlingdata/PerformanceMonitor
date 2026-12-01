@@ -402,11 +402,49 @@ FROM n CROSS JOIN LATERAL generate_series(n.u - INTERVAL '{days - 1} days', n.u,
 
             await using (var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(pooled, 120, ct))
             {
-                await ViewerDataService.LowerTopQueriesGridParallelTupleCostAsync(scope, ct);
+                await scope.LowerTopQueriesParallelTupleCostAsync(120, ct);
                 await using var inside = scope.CreateCommand("SHOW parallel_tuple_cost");
                 Assert.Equal(insideValue, (string)(await inside.ExecuteScalarAsync(ct))!);
             }
 
             Assert.Equal(sessionValue, await ShowCostAsync());
+        });
+
+    /// <summary>The MCP Top Queries hourly read's scope (#10111) lowers the parallel setting the same way and leaves work memory
+    /// alone: a session at 0.1 reads 0.01 inside it, a session at 0.005 keeps 0.005, work memory inside is the session's own value,
+    /// and the pooled connection reports both of its own values again once the scope is disposed.</summary>
+    [Theory]
+    [InlineData("0.1", "0.01")]
+    [InlineData("0.005", "0.005")]
+    public Task McpTopQueriesParallelTupleCost_OnlyLowersTheSessionValue_LeavesWorkMemAlone_AndRestoresAfterTheScope_AgainstDevPostgres(string sessionValue, string insideValue) =>
+        RunLiveAsync(async (connection, _, _, ct) =>
+        {
+            var builder = new NpgsqlConnectionStringBuilder(connection.ConnectionString)
+            {
+                MaxPoolSize = 1,
+                Pooling = true,
+                Options = "-c parallel_tuple_cost=" + sessionValue + " -c work_mem=4MB",
+            };
+            await using var pooled = NpgsqlDataSource.Create(builder.ConnectionString);
+
+            async Task<string> ShowAsync(string setting)
+            {
+                await using var show = pooled.CreateCommand("SHOW " + setting);
+                return (string)(await show.ExecuteScalarAsync(ct))!;
+            }
+
+            Assert.Equal(sessionValue, await ShowAsync("parallel_tuple_cost"));
+            Assert.Equal("4MB", await ShowAsync("work_mem"));
+
+            await using (var scope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(pooled, 120, ct))
+            {
+                await using var cost = scope.CreateCommand("SELECT current_setting('parallel_tuple_cost')");
+                Assert.Equal(insideValue, (string)(await cost.ExecuteScalarAsync(ct))!);
+                await using var workMem = scope.CreateCommand("SELECT current_setting('work_mem')");
+                Assert.Equal("4MB", (string)(await workMem.ExecuteScalarAsync(ct))!);
+            }
+
+            Assert.Equal(sessionValue, await ShowAsync("parallel_tuple_cost"));
+            Assert.Equal("4MB", await ShowAsync("work_mem"));
         });
 }
