@@ -181,6 +181,12 @@ JOIN run_start AS rs
     /// (collections - 1) floored at two minutes, measured back from the WINDOW's end (<c>$3</c>). A dropped database keeps
     /// its last row for the rest of the window; the caller ranks it behind the databases still reporting and the scorer
     /// grades it nothing.</para>
+    ///
+    /// <para><b>Run over the line (#10136).</b> <c>xid_over_line_since</c> and <c>multixact_over_line_since</c> are, per
+    /// counter, the earliest sample after the latest sample under that counter's own setting times <c>$4</c>
+    /// (<c>WraparoundWarningFractionOfFreezeMaxAge</c>), or the window's first sample when none is under it. NULL means the
+    /// counter is not in a run at the window's latest sample. The relative Warning needs the run to have lasted the
+    /// shared sustained time, the same rule the alert read applies.</para>
     /// </summary>
     public const string PgTargetWraparoundSql = @"
 WITH span AS (
@@ -191,6 +197,21 @@ WITH span AS (
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <= $3
+),
+marked AS (
+    SELECT s.*,
+           s.frozen_xid_age   >= s.autovacuum_freeze_max_age * $4           AS xid_over,
+           s.min_multixid_age >= s.autovacuum_multixact_freeze_max_age * $4 AS multixact_over
+    FROM pg_wraparound_stats AS s
+    WHERE s.server_id = $1
+    AND   s.collection_time >= $2
+    AND   s.collection_time <= $3
+),
+runs AS (
+    SELECT m.*,
+           MAX(m.collection_time) FILTER (WHERE NOT m.xid_over)       OVER (PARTITION BY m.database_name) AS last_xid_under_at,
+           MAX(m.collection_time) FILTER (WHERE NOT m.multixact_over) OVER (PARTITION BY m.database_name) AS last_multixact_under_at
+    FROM marked AS m
 )
 SELECT DISTINCT ON (database_name)
     database_name,
@@ -210,12 +231,17 @@ SELECT DISTINCT ON (database_name)
     CASE WHEN sp.collections_in_window > 1
          THEN $3 - collection_time > GREATEST(2 * ((sp.last_at - sp.first_at) / (sp.collections_in_window - 1)), INTERVAL '2 minutes')
          ELSE FALSE
-    END AS database_gone
-FROM pg_wraparound_stats
+    END AS database_gone,
+    MIN(collection_time) FILTER (
+        WHERE xid_over
+        AND   (last_xid_under_at IS NULL OR collection_time > last_xid_under_at)
+    ) OVER per_db AS xid_over_line_since,
+    MIN(collection_time) FILTER (
+        WHERE multixact_over
+        AND   (last_multixact_under_at IS NULL OR collection_time > last_multixact_under_at)
+    ) OVER per_db AS multixact_over_line_since
+FROM runs
 CROSS JOIN span AS sp
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
 WINDOW per_db AS (PARTITION BY database_name),
        ordered AS (PARTITION BY database_name ORDER BY collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 ORDER BY database_name, collection_time DESC";
@@ -769,6 +795,8 @@ LEFT JOIN modal_source AS ms ON true";
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            /* The shared Warning line, so the run the SQL finds and the grade below use one definition. */
+            cmd.Parameters.AddWithValue(PostgresOutagePredictorThresholds.WraparoundWarningFractionOfFreezeMaxAge);
 
             Fact? worst = null;
             var worstSeverity = -1.0;
@@ -804,8 +832,13 @@ LEFT JOIN modal_source AS ms ON true";
                 var xidKeepingUp = xidAge < xidPeak;
                 var multiKeepingUp = multiAge < multiPeak;
 
-                var xid = PgTargetScorer.GradeWraparoundCounter(xidAge, freezeMaxAge, xidKeepingUp);
-                var multi = PgTargetScorer.GradeWraparoundCounter(multiAge, multiFreezeMaxAge, multiKeepingUp);
+                /* #10136: how long each counter has been in its current run at or over its setting, measured from
+                   the run's first sample to the latest one. 0 when the counter is not in a run. */
+                var xidOverLineMinutes = reader.IsDBNull(15) ? 0.0 : Math.Max(0.0, (latestAt - reader.GetDateTime(15)).TotalMinutes);
+                var multiOverLineMinutes = reader.IsDBNull(16) ? 0.0 : Math.Max(0.0, (latestAt - reader.GetDateTime(16)).TotalMinutes);
+
+                var xid = PgTargetScorer.GradeWraparoundCounter(xidAge, freezeMaxAge, xidKeepingUp, xidOverLineMinutes);
+                var multi = PgTargetScorer.GradeWraparoundCounter(multiAge, multiFreezeMaxAge, multiKeepingUp, multiOverLineMinutes);
                 var xidFraction = freezeMaxAge > 0 ? (double)xidAge / freezeMaxAge : 0.0;
                 var multiFraction = multiFreezeMaxAge > 0 ? (double)multiAge / multiFreezeMaxAge : 0.0;
 
@@ -844,6 +877,8 @@ LEFT JOIN modal_source AS ms ON true";
                         [PgTargetScorer.WraparoundMultiXactPeakKey] = multiPeak,
                         [PgTargetScorer.WraparoundXidKeepingUpKey] = xidKeepingUp ? 1 : 0,
                         [PgTargetScorer.WraparoundMultiXactKeepingUpKey] = multiKeepingUp ? 1 : 0,
+                        [PgTargetScorer.WraparoundXidOverLineMinutesKey] = xidOverLineMinutes,
+                        [PgTargetScorer.WraparoundMultiXactOverLineMinutesKey] = multiOverLineMinutes,
                         [PgTargetScorer.WraparoundCounterIsMultiXactKey] = multiWins ? 1 : 0,
                         [PgTargetScorer.WraparoundXidsRemainingKey] = xidsRemaining,
                         [PgTargetScorer.WraparoundMultiXidsRemainingKey] = multiRemaining,
