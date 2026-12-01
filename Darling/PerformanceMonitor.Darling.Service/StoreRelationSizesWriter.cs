@@ -93,7 +93,7 @@ internal static class StoreRelationSizesWriter
                         busyCheckFailed = false;
                     }
 #pragma warning disable CA1031 // A busy check that cannot answer must not stop the measurement: the pass goes ahead.
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is OperationCanceledException)
 #pragma warning restore CA1031
                     {
                         if (!busyCheckFailed)
@@ -109,7 +109,7 @@ internal static class StoreRelationSizesWriter
                     if (isBusy)
                     {
                         deferredSince ??= Stopwatch.GetTimestamp();
-                        runPass = Stopwatch.GetElapsedTime(deferredSince.Value) >= maxDeferral;
+                        runPass = false;
                     }
                     else
                     {
