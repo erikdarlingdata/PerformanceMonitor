@@ -122,7 +122,7 @@ public sealed class ScheduleState
         try
         {
             File.WriteAllText(tmp, Root.ToJsonString(WriteOptions), new UTF8Encoding(false));
-            File.Move(tmp, path, overwrite: true);
+            AtomicFile.MoveOver(tmp, path);
         }
         catch
         {
