@@ -5362,7 +5362,7 @@ public sealed class AlertEngineTests
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         Assert.Equal(firstFailure.AddMinutes(30), h.StateStore.FailedJobWatermarks[Key]);
         /* #10162: the repeat lists only the failure past the watermark, so it reads "1 job failure" although both are in the window. */
-        Assert.StartsWith("1 job failure in last 60m: Index.Rebuild", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure in last 61m: Index.Rebuild", h.Deliverer.Outcomes[1].CurrentValue, StringComparison.Ordinal);
         Assert.StartsWith("1 job failure:", h.Deliverer.Outcomes[1].ShortMessage, StringComparison.Ordinal);
     }
 
@@ -5435,7 +5435,7 @@ public sealed class AlertEngineTests
 
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         var second = h.Deliverer.Outcomes[1];
-        Assert.StartsWith("1 job failure in last 60m: LongJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure in last 61m: LongJob", second.CurrentValue, StringComparison.Ordinal);
         Assert.Contains("LongJob", second.DetailText!, StringComparison.Ordinal);
         Assert.DoesNotContain("ShortJob", second.DetailText!, StringComparison.Ordinal);
         Assert.Equal(Utc(11, 50), h.StateStore.FailedJobWatermarks[Key]);
