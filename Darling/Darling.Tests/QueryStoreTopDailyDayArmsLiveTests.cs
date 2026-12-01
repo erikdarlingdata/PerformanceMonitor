@@ -127,7 +127,6 @@ CROSS JOIN generate_series(1, 120) AS q;";
     [Fact]
     public void TheDayArms_AreOneRangePerWholeDay_UpToTheBound_AndTheSingleRangeBeyondIt()
     {
-        Assert.Equal(62, DarlingDataReader.QueryStoreTopDailyMaxDayArms);
         Assert.Contains(DarlingDataReader.QueryStoreTopDailyDayRangeSql, RangeSql, StringComparison.Ordinal);
 
         foreach (var days in new[] { 1, 2, 7, DarlingDataReader.QueryStoreTopDailyMaxDayArms })

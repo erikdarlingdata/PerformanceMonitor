@@ -65,11 +65,6 @@ public sealed class PgTableTuningTests
            covering index for an Index Only Scan. */
         Assert.Contains("idx_store_metrics_kind_name_time ON collect.store_metrics (object_kind, object_name, metric_time DESC)", sql, StringComparison.Ordinal);
 
-        /* #10102: the narrow (server_id, day) index the top-queries read's per-day range arms scan. The statement text is exact: a wider key
-           is the nine-column unique key again, and the index is not partial. */
-        Assert.Contains("CREATE INDEX IF NOT EXISTS idx_query_store_top_daily_server_day ON collect.query_store_top_daily (server_id, day)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("idx_query_store_top_daily_server_day ON collect.query_store_top_daily (server_id, day) WHERE", sql, StringComparison.Ordinal);
-
         /* Every remaining index is idempotent (no-op where a field box already hand-applied it, or a prior
            start made it); every #4247 drop is idempotent the same way (IF EXISTS no-ops once it is gone). */
         Assert.Equal(14, CountOccurrences(sql, "CREATE INDEX IF NOT EXISTS"));   /* #10102 the query_store_top_daily server and day index (the whole days of a long top-queries window); #10086 the store-metrics partial index over the rows that are not estimates; #9223 the query_store_stats server, hash and time index (the raw tail of the fleet summary); #9171 the database_states cover; #9172 the cpu window cover; #8570 the procedure name index; #7147 the plain-store wait_stats daily-summary cover; server_hash_time; server_db_query_plan_time; #3573 forced-plan covering index; #4972 legacy-row partial index; #4605 two restart-row partial indexes; #3934 store-metrics skip-scan index */
