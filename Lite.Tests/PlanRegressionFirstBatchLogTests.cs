@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
@@ -68,8 +67,9 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
         Assert.True(await collector.ReadPlanRegressionCostForBothAsync(Window(anchor.AddHours(-24)), Window(anchor)));
 
-        return Assert.Single(AppLogger.DrainBufferedLines()
-            .Where(l => l.Contains("Plan regression cost read for two windows", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal)));
+        return Assert.Single(
+            AppLogger.DrainBufferedLines(),
+            l => l.Contains("Plan regression cost read for two windows", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
     }
 
     private static void AssertFields(string line)
