@@ -14,13 +14,13 @@ namespace PerformanceMonitor.Darling.Service;
 /// #10164: the overrun log line of one kind of fleet alert pass (the self-alert step, the engine pass). A fleet that
 /// cannot finish a pass inside the 30 s cadence overruns on nearly every pass, and a Warning for each one buried the
 /// Warnings that need a person (about 30 an hour in the field report). This lets one Warning through per
-/// <see cref="Interval"/>, carrying how many passes overran since the previous line and the longest overrun seen.
+/// <see cref="MinGap"/>, carrying how many passes overran since the previous line and the longest overrun seen.
 /// The overruns in between are counted and still reach Debug. Used on the sweep loop's thread only.
 /// </summary>
 internal sealed class PassOverrunThrottle
 {
     /// <summary>The least time between two Warnings of the same pass kind.</summary>
-    internal static readonly TimeSpan Interval = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan MinGap = TimeSpan.FromHours(1);
 
     private DateTime? _lastWarningUtc;
     private int _passesSinceWarning;
@@ -34,7 +34,7 @@ internal sealed class PassOverrunThrottle
     /// A tick found the running pass past its cadence. Returns true when a Warning is due, with the number of passes
     /// that overran since the previous Warning (this one included) and the longest overrun among them.
     /// </summary>
-    internal bool Observe(TimeSpan runningFor, DateTime nowUtc, out int passes, out TimeSpan longest)
+    internal bool RecordOverrun(TimeSpan runningFor, DateTime nowUtc, out int passes, out TimeSpan longest)
     {
         if (!_countedThisPass)
         {
@@ -49,7 +49,7 @@ internal sealed class PassOverrunThrottle
 
         passes = _passesSinceWarning;
         longest = _longestSinceWarning;
-        if (_lastWarningUtc is { } last && nowUtc - last < Interval)
+        if (_lastWarningUtc is { } last && nowUtc - last < MinGap)
         {
             return false;
         }

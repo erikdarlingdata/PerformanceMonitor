@@ -772,7 +772,7 @@ public sealed partial class DarlingWorker
             var now = SelfAlertPassClock();
             var runningFor = now - _selfAlertPassStartedUtc;
             if (runningFor > s_alertSweepInterval
-                && _selfAlertOverruns.Observe(runningFor, now, out var passes, out var longest))
+                && _selfAlertOverruns.RecordOverrun(runningFor, now, out var passes, out var longest))
             {
                 _logger.LogWarning(
                     "the previous per-server self-alert pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the running pass is still judging the servers, and the next tick after it ends starts a new pass. {Passes} pass(es) overran since the last line of this kind, the longest for {Longest:F0}s; this line is logged at most once an hour (#10164)",
@@ -823,7 +823,7 @@ public sealed partial class DarlingWorker
             var now = SelfAlertPassClock();
             var runningFor = now - new DateTime(workStartedTicks, DateTimeKind.Utc);
             if (runningFor > s_alertSweepInterval
-                && _alertEngineOverruns.Observe(runningFor, now, out var passes, out var longest))
+                && _alertEngineOverruns.RecordOverrun(runningFor, now, out var passes, out var longest))
             {
                 _logger.LogWarning(
                     "the previous per-server alert engine pass has been running for {RunningFor:F0}s, longer than its {Cadence:F0}s cadence, so this tick starts no second one; the self-alerts (Collection Stopped and the rest) are not waiting on it, and the next tick after it ends starts a new engine pass. {Passes} pass(es) overran since the last line of this kind, the longest for {Longest:F0}s; this line is logged at most once an hour (#10164)",
