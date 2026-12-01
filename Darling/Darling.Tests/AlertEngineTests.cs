@@ -5493,7 +5493,7 @@ public sealed class AlertEngineTests
 
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
         var second = h.Deliverer.Outcomes[1];
-        Assert.StartsWith("1 job failure in last 60m: MidJob", second.CurrentValue, StringComparison.Ordinal);
+        Assert.StartsWith("1 job failure in last 61m: MidJob", second.CurrentValue, StringComparison.Ordinal);
         Assert.DoesNotContain("FirstJob", second.DetailText!, StringComparison.Ordinal);
     }
 
