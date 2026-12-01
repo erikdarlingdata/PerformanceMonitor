@@ -105,9 +105,30 @@ public sealed class TuningIndexReaderPairingTests
     {
         var created = CreatedIndexes().ToList();
 
-        /* Sanity: this must actually see the sixteen indexes the list ships today (#4247 dropped five others),
-           or the regex/list drifted and the pairing check below would be vacuously true. */
-        Assert.Equal(16, created.Count);
+        /* Derived from the start list, never pinned to a total (#10197): the list must yield something, no index
+           is created twice, and every pairing names an index the list still creates. */
+        Assert.NotEmpty(created);
+
+        /* CreatedIndexes() skips what its regex cannot read, so a UNIQUE index, another schema or odd spacing would
+           escape the pairing rule with no failure (#10197). Count the create statements loosely and compare. */
+        var loosePattern = new Regex(@"\bCREATE\s+(UNIQUE\s+)?INDEX\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var looseCreates = PgTableTuning.Statements.Where(s => loosePattern.IsMatch(s)).ToList();
+        var unread = looseCreates
+            .Where(s => !created.Any(c => s.Contains(" " + c.IndexName + " ", StringComparison.Ordinal)))
+            .Select(s => s.Length <= 120 ? s : s.Substring(0, 120))
+            .ToList();
+        Assert.True(looseCreates.Count == created.Count,
+            $"{looseCreates.Count} start-list statements create an index but CreatedIndexes() read {created.Count}. Not read: {string.Join(" | ", unread)}. Widen CreatedIndexes() or pair the index.");
+
+        var duplicates = created.GroupBy(c => c.IndexName).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        Assert.True(duplicates.Count == 0, $"the start list creates {string.Join(", ", duplicates)} more than once.");
+
+        var createdNames = created.Select(c => c.IndexName).ToHashSet();
+        foreach (var pairedName in ReaderByIndex.Keys)
+        {
+            Assert.True(createdNames.Contains(pairedName),
+                $"{pairedName} is paired in {nameof(ReaderByIndex)} but the start list no longer creates it. Remove the stale pairing.");
+        }
 
         foreach (var (indexName, leadingColumn) in created)
         {
