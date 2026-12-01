@@ -171,6 +171,12 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
             await AssertEqualsRawAsync(viewer2, connection, noWholeHour.Start, noWholeHour.End, null, 1, ct);
             /* The io rollup starts at the first hour that holds data, an hour after this window's start: it does not cover it, so the read is raw. */
             await AssertEqualsRawAsync(viewer2, connection, beforeFloor.Start, beforeFloor.End, null, 60, ct);
+            /* #10111: whole hours that hold only rows with no hash draw a bucket with a count of 0, as the raw statement does. */
+            var nullOnly = (Start: D.AddDays(3).AddHours(2), End: D.AddDays(3).AddHours(6));
+            var nullOnlyBuckets = await viewer2.GetQueryStatsSlicerDataAsync(ServerId, nullOnly.Start, nullOnly.End, cancellationToken: ct);
+            Assert.Equal(NullOnlyHours.Length, nullOnlyBuckets.Count);
+            Assert.All(nullOnlyBuckets, b => Assert.Equal(0L, b.SessionCount));
+            await AssertEqualsRawAsync(viewer2, connection, nullOnly.Start, nullOnly.End, null, 60, ct);
             /* The same window for the restart-only database, read from raw: no bucket. */
             Assert.Empty(await viewer2.GetQueryStatsSlicerDataAsync(ServerId, beforeFloor.Start, beforeFloor.End, [RestartOnlyDatabase], ct));
             await AssertRoutesAgreeAsync(viewer2, unaligned.Start, unaligned.End, null, ct);
@@ -297,10 +303,26 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
         }
 
         await PlantAsync(connection, D.AddHours(41).AddMinutes(23), 541, 0, ct, interval: 0);
+
+        /* #10111: rows with no query hash. The count of distinct hashes never counted them, and the grouped count must not either.
+           One sits in the unaligned window's start edge, two in whole hours, one past phase 1's ceiling, one in its end edge. */
+        foreach (var (hour, minute) in new[] { (26, 40), (30, 15), (31, 50), (62, 10), (68, 20) })
+        {
+            await PlantAsync(connection, D.AddHours(hour).AddMinutes(minute), hour + 600, 0, ct, nullHash: true);
+        }
+
+        /* Two hours that hold only rows with no hash: their buckets still draw, with a count of 0. */
+        foreach (var hour in NullOnlyHours)
+        {
+            await PlantAsync(connection, D.AddHours(hour).AddMinutes(25), hour + 700, 1, ct, nullHash: true);
+        }
     }
 
+    /// <summary>Hours past the three days of ordinary samples, so no other row shares their bucket.</summary>
+    private static readonly int[] NullOnlyHours = [75, 76];
+
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, int salt, int k, CancellationToken ct, int interval = 3600, string? database = null)
+        NpgsqlConnection connection, DateTime at, int salt, int k, CancellationToken ct, int interval = 3600, string? database = null, bool nullHash = false)
     {
         var cpu = (salt * 31L + k * 7 + 1) * 100;
         await using var insert = new NpgsqlCommand(@"
@@ -315,7 +337,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         insert.Parameters.AddWithValue(ServerId);
         insert.Parameters.AddWithValue(ServerName);
         insert.Parameters.AddWithValue(database ?? (k < 3 ? "DbA" : "DbB"));
-        insert.Parameters.AddWithValue("0xSLQ" + k);
+        insert.Parameters.Add(new NpgsqlParameter { Value = nullHash ? DBNull.Value : "0xSLQ" + k });
         insert.Parameters.AddWithValue("0xSLH" + k);
         insert.Parameters.AddWithValue(cpu);
         insert.Parameters.AddWithValue(cpu * 9 / 10);
