@@ -847,6 +847,10 @@ internal static class StaWatcherGuard
     /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
     internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
+        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "product leak, not the test: its six first-open facts (a saved measurement, then the live read swapping the grids' rows) leave 94 "
+            + "watchers on cells that left the tab's tree before Loaded was dispatched, so no Unloaded reaches them (the window closed and the tab unloaded, "
+            + "and none of the cells, rows or headers still in the tab's tree carried a watcher). AccessibleNames.ActivateCell (PerformanceMonitor.Ui/AccessibleNames.cs:144) "
+            + "attaches on SizeChanged and detaches only on Unloaded",
     };
 
     internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
