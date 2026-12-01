@@ -24,7 +24,7 @@ public sealed class FleetAgReplicaBandTests
 {
     private static readonly DateTime Now = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
-    private static DarlingAgReader.ReplicaRow Row(
+    private static DarlingAgStatesReader.ReplicaStateRow Row(
         string replica, string role, bool isLocal, string connected = "CONNECTED", string sync = "HEALTHY", DateTime? at = null, int serverId = 1, string ag = "AG1") =>
         new(serverId, "primary-1", at ?? Now.AddMinutes(-1), ag, replica, role, isLocal,
             isLocal ? "ONLINE" : null, connected, isLocal ? "ONLINE" : null, sync, "SYNCHRONOUS_COMMIT", "AUTOMATIC", null, null);
@@ -42,7 +42,7 @@ public sealed class FleetAgReplicaBandTests
     [Fact]
     public void ADisconnectedReplicaUnderThePrimaryRaisesTheOverallBandToWarning()
     {
-        var problems = FleetAgReplicaProblems.Of(
+        var problems = DarlingAgReplicaBands.Of(
             [Row("P", "PRIMARY", true), Row("DR", "SECONDARY", false, connected: "DISCONNECTED", sync: "NOT_HEALTHY")], Now);
 
         var problem = Assert.Single(problems).Value;
@@ -57,7 +57,7 @@ public sealed class FleetAgReplicaBandTests
     [Fact]
     public void AHealthyAvailabilityGroupLeavesTheBandHealthy()
     {
-        var problems = FleetAgReplicaProblems.Of([Row("P", "PRIMARY", true), Row("S", "SECONDARY", false)], Now);
+        var problems = DarlingAgReplicaBands.Of([Row("P", "PRIMARY", true), Row("S", "SECONDARY", false)], Now);
 
         Assert.Empty(problems);
         Assert.Equal(HealthSeverity.Healthy, ServerHealthClassifier.OverallMetricSeverity(HealthyMetrics(agUnhealthy: problems.Count > 0)));
@@ -67,7 +67,7 @@ public sealed class FleetAgReplicaBandTests
     public void AStaleSampleBandsNothing()
     {
         var stale = Now - ServerHealthThresholds.OfflineThreshold - TimeSpan.FromMinutes(1);
-        var problems = FleetAgReplicaProblems.Of(
+        var problems = DarlingAgReplicaBands.Of(
             [Row("P", "PRIMARY", true, at: stale), Row("DR", "SECONDARY", false, connected: "DISCONNECTED", at: stale)], Now);
 
         Assert.Empty(problems);
@@ -77,7 +77,7 @@ public sealed class FleetAgReplicaBandTests
     public void ASecondarysOwnViewOfTheGroupBandsNothing()
     {
         /* A secondary reports its own row only, and the remote primary row it lists is not local: only the primary's card reads the group. */
-        var problems = FleetAgReplicaProblems.Of(
+        var problems = DarlingAgReplicaBands.Of(
             [Row("P", "PRIMARY", false, connected: "DISCONNECTED"), Row("S", "SECONDARY", true)], Now);
 
         Assert.Empty(problems);
@@ -105,14 +105,33 @@ public sealed class FleetAgReplicaBandTests
             Row("C", "SECONDARY", false, sync: "PARTIALLY_HEALTHY"),
         };
 
-        var view = Assert.Single(DarlingAgReader.Build(rows, [], Now).AvailabilityGroups);
-        var fleet = FleetAgReplicaProblems.Of(rows, Now).Single().Value;
+        var view = Assert.Single(DarlingAgReader.Build(rows.Select(ToReaderRow).ToArray(), [], Now).AvailabilityGroups);
+        var fleet = DarlingAgReplicaBands.Of(rows, Now).Single().Value;
 
         var graded = view.Replicas.Where(r => r.Severity >= HealthSeverity.Warning).Select(r => r.ReplicaServerName).Order().ToArray();
         Assert.Equal(["B", "C"], graded);
         Assert.Equal(2, fleet.Count);
         AssertNames(fleet.Problems[0], "AG1", "B", "DISCONNECTED");
         AssertNames(fleet.Problems[1], "AG1", "C", "PARTIALLY_HEALTHY");
+    }
+
+    private static DarlingAgReader.ReplicaRow ToReaderRow(DarlingAgStatesReader.ReplicaStateRow r) =>
+        new(r.ServerId, r.ServerName, r.CollectionTime, r.AgName, r.ReplicaServerName, r.RoleDesc, r.IsLocal, r.OperationalStateDesc, r.ConnectedStateDesc,
+            r.RecoveryHealthDesc, r.SynchronizationHealthDesc, r.AvailabilityModeDesc, r.FailoverModeDesc, r.EndpointUrl, r.GroupId, r.PrimaryReplica);
+
+    [Fact]
+    public void AnUnhealthyReplicaMovesTheFleetScoreByExactlyOneWarning()
+    {
+        /* The weight of one Warning is read off a metric at its Warning bar, so the test never restates it. Same band on both sides: only the metrics differ. */
+        var healthy = HealthyMetrics();
+        var oneMetricWarning = HealthyMetrics() with { CpuPercentForAlert = ServerHealthThresholds.CpuWarningPercent };
+        Assert.Equal(HealthSeverity.Warning, ServerHealthClassifier.OverallMetricSeverity(oneMetricWarning));
+
+        long Score(ServerHealthMetrics m) => ServerHealthClassifier.FleetHealthScore(FleetHealthBand.Warning, m);
+        var oneWarning = Score(oneMetricWarning) - Score(healthy);
+
+        Assert.True(oneWarning > 0);
+        Assert.Equal(oneWarning, Score(HealthyMetrics(agUnhealthy: true)) - Score(healthy));
     }
 
     /// <summary>The reason names the group, the replica and its state (the words, not their layout).</summary>
@@ -178,7 +197,7 @@ public sealed class FleetAgReplicaBandLiveTests
 
     /// <summary>A collecting server (a recent success row, so it reads online and measured) that is the primary of AG1 with one DR replica in the given connected
     /// state, sampled at <paramref name="agSampleAt"/>, or with no AG at all when that is null.</summary>
-    private static async Task<int> SeedPrimaryAsync(
+    internal static async Task<int> SeedPrimaryAsync(
         NpgsqlConnection connection, string name, DateTime now, DateTime? agSampleAt, string drConnected, System.Threading.CancellationToken ct)
     {
         var serverId = ServerIdHelper.GetDeterministicHashCode(name);

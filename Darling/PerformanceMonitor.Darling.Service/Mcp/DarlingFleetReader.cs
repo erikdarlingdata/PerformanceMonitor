@@ -1116,10 +1116,10 @@ AND   c.column_name IS NOT NULL";
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
 
-    /// <summary>#10161: each server's unhealthy AG replicas, from the replica snapshots the AG page and get_ag_health read (<see cref="DarlingAgReader.ReadReplicasAsync"/>). One fleet read.</summary>
-    internal static async Task<Dictionary<int, FleetAgReplicaProblems>> ReadAgReplicaProblemsAsync(
+    /// <summary>#10161: each server's unhealthy AG replicas, by the one banding the AG health read and the Viewer share (<see cref="DarlingAgReplicaBands"/>). One fleet read of the fresh AG samples only.</summary>
+    internal static Task<Dictionary<int, FleetAgReplicaProblems>> ReadAgReplicaProblemsAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken) =>
-        FleetAgReplicaProblems.Of(await DarlingAgReader.ReadReplicasAsync(postgres, null, nowUtc, cancellationToken), nowUtc);
+        DarlingAgReplicaBands.ReadAsync(postgres, null, nowUtc, cancellationToken);
 
     /// <summary>The same read for a list of server ids (the sweep has no engine kind to hand). An id with no snapshot, a PostgreSQL target included, maps to "not collected".</summary>
     internal static async Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
@@ -3479,55 +3479,6 @@ public sealed record FleetDatabaseStates(
 
     /// <summary>The Needs attention clause (see <see cref="DarlingDatabaseStateDeviations.Reason"/>).</summary>
     [JsonIgnore] public string Reason => DarlingDatabaseStateDeviations.Reason(Deviations);
-}
-
-/// <summary>#10161: the unhealthy replicas under one availability group primary, as the fleet card carries them. Each problem reads "AG name replica name STATE".</summary>
-public sealed record FleetAgReplicaProblems(
-    [property: JsonPropertyName("count")] int Count,
-    [property: JsonPropertyName("problems")] IReadOnlyList<string> Problems,
-    [property: JsonPropertyName("collected_at")] string? CollectedAt = null)
-{
-    /// <summary>How many problems the reason names before "and N more".</summary>
-    private const int ReasonNamed = 2;
-
-    /// <summary>Per server: the replicas get_ag_health grades Warning or worse (<see cref="DarlingAgReader.UnhealthyState"/>) in the server's newest sample, for each AG
-    /// it is the primary of (its own PRIMARY row is local). A sample older than the offline mark bands nothing, the freshness rule get_ag_health labels "Stale" with.
-    /// A server with no unhealthy replica is absent.</summary>
-    internal static Dictionary<int, FleetAgReplicaProblems> Of(IReadOnlyList<DarlingAgReader.ReplicaRow> rows, DateTime nowUtc)
-    {
-        var map = new Dictionary<int, FleetAgReplicaProblems>();
-        foreach (var server in rows.Where(r => nowUtc - r.CollectionTime <= ServerHealthThresholds.OfflineThreshold).GroupBy(r => r.ServerId))
-        {
-            var problems = new List<string>();
-            foreach (var ag in server.GroupBy(r => r.AgName ?? "", StringComparer.OrdinalIgnoreCase))
-            {
-                if (!ag.Any(r => r.IsLocal == true && string.Equals(r.RoleDesc, "PRIMARY", StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-
-                foreach (var replica in ag.OrderBy(r => r.ReplicaServerName, StringComparer.OrdinalIgnoreCase))
-                {
-                    if (DarlingAgReader.UnhealthyState(replica) is { } state)
-                    {
-                        problems.Add($"AG {(string.IsNullOrEmpty(ag.Key) ? "(unnamed)" : ag.Key)} replica {replica.ReplicaServerName ?? "(unnamed)"} {state}");
-                    }
-                }
-            }
-
-            if (problems.Count > 0)
-            {
-                var collectedAt = server.Max(r => r.CollectionTime).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-                map[server.Key] = new FleetAgReplicaProblems(problems.Count, problems, collectedAt);
-            }
-        }
-
-        return map;
-    }
-
-    /// <summary>The Needs attention clause: the first problems by name, then a count of the rest.</summary>
-    [JsonIgnore] public string Reason =>
-        string.Join(", ", Problems.Take(ReasonNamed)) + (Count > ReasonNamed ? string.Create(CultureInfo.InvariantCulture, $" and {Count - ReasonNamed} more") : "");
 }
 
 /// <summary>The identity columns at a bar on one server, as the fleet card carries them (#6875).</summary>

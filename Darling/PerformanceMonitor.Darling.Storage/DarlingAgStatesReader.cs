@@ -282,10 +282,26 @@ public static class DarlingAgStatesReader
     /// <summary>Every replica row from each server's newest <c>ag_replica_states</c> snapshot — the two-step,
     /// floor-bounded read (#4228). <paramref name="nowUtc"/> anchors the staleness split; pass the same
     /// instant a caller would have stamped the unbounded read with.</summary>
-    public static async Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
+    public static Task<List<ReplicaStateRow>> GetReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default) =>
+        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, null, cancellationToken);
+
+    /// <summary>The same read, but only the servers whose newest snapshot is within <paramref name="maxAge"/> of <paramref name="nowUtc"/> (#10161). A server older than that
+    /// is not read at all, so the per-server point read <see cref="GetReplicaStatesAsync"/> makes for a stale snapshot never runs. For a caller that bands only fresh samples,
+    /// the rows it keeps are the same ones. <paramref name="maxAge"/> should be inside <see cref="StalenessHorizon"/>, or the servers between the two still take a point read.</summary>
+    public static Task<List<ReplicaStateRow>> GetCurrentReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, TimeSpan maxAge, CancellationToken cancellationToken = default) =>
+        ReadNewestReplicaStatesAsync(postgres, serverIdFilter, nowUtc, maxAge, cancellationToken);
+
+    private static async Task<List<ReplicaStateRow>> ReadNewestReplicaStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, TimeSpan? maxAge, CancellationToken cancellationToken)
     {
         var instants = await GetNewestInstantsAsync(postgres, ReplicaNewestInstantSql, serverIdFilter, cancellationToken);
+        if (maxAge is { } age)
+        {
+            instants.RemoveAll(i => nowUtc - i.Instant > age);
+        }
+
         var (floor, stale) = SplitCurrentAndStale(instants, nowUtc);
 
         var rows = new List<ReplicaStateRow>();

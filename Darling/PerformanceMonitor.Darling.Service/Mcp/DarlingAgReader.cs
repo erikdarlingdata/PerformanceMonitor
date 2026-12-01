@@ -479,43 +479,15 @@ internal static class DarlingAgReader
 
     private static HealthSeverity Worse(HealthSeverity a, HealthSeverity b) => a > b ? a : b;
 
-    /// <summary>#10161: the state that makes get_ag_health grade this replica Warning or worse (the column that tripped its band), or null when the replica is
-    /// Healthy or Unknown. The Fleet card reads this, so a replica the AG page calls unhealthy is the one the card names, by the same banding.</summary>
-    internal static string? UnhealthyState(ReplicaRow row)
-    {
-        var view = ToReplicaView(row);
-        if (view.Severity < HealthSeverity.Warning)
-        {
-            return null;
-        }
-
-        if (view.ConnectedStateSeverity >= HealthSeverity.Warning)
-        {
-            return row.ConnectedStateDesc;
-        }
-
-        if (view.SynchronizationHealthSeverity >= HealthSeverity.Warning)
-        {
-            return row.SynchronizationHealthDesc;
-        }
-
-        if (view.OperationalStateSeverity >= HealthSeverity.Warning)
-        {
-            return row.OperationalStateDesc;
-        }
-
-        return view.RecoveryHealthSeverity >= HealthSeverity.Warning ? "recovery " + row.RecoveryHealthDesc : row.RoleDesc;
-    }
-
     private static AgReplicaView ToReplicaView(ReplicaRow row)
     {
-        var syncHealth = SynchronizationHealthSeverity(row.SynchronizationHealthDesc);
-        var connected = ConnectedStateSeverity(row.ConnectedStateDesc);
-        var operational = OperationalStateSeverity(row.OperationalStateDesc);
-        var recovery = RecoveryHealthSeverity(row.RecoveryHealthDesc);
-        var role = RoleSeverity(row.RoleDesc);
+        var syncHealth = DarlingAgReplicaBands.SynchronizationHealthSeverity(row.SynchronizationHealthDesc);
+        var connected = DarlingAgReplicaBands.ConnectedStateSeverity(row.ConnectedStateDesc);
+        var operational = DarlingAgReplicaBands.OperationalStateSeverity(row.OperationalStateDesc);
+        var recovery = DarlingAgReplicaBands.RecoveryHealthSeverity(row.RecoveryHealthDesc);
+        var role = DarlingAgReplicaBands.RoleSeverity(row.RoleDesc);
 
-        var worst = Worse(Worse(Worse(Worse(syncHealth, connected), operational), recovery), role);
+        var worst = DarlingAgReplicaBands.ReplicaSeverity(syncHealth, connected, operational, recovery, role);
 
         return new AgReplicaView
         {
@@ -563,72 +535,6 @@ internal static class DarlingAgReader
 
     /* ─────────────────────────── banding (internal for unit tests) ─────────────────────────── */
 
-    /// <summary>Bands a replica's <c>synchronization_health_desc</c> — the one health column the DMV populates for
-    /// EVERY replica, not just the local one, which is why it anchors the group's badge.</summary>
-    internal static HealthSeverity SynchronizationHealthSeverity(string? healthDesc) =>
-        Normalize(healthDesc) switch
-        {
-            "HEALTHY" => HealthSeverity.Healthy,
-            "PARTIALLY_HEALTHY" => HealthSeverity.Warning,
-            "NOT_HEALTHY" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>Bands <c>connected_state_desc</c>. Only meaningful on the primary's row for its own replicas;
-    /// NULL elsewhere, which bands Unknown.</summary>
-    internal static HealthSeverity ConnectedStateSeverity(string? connectedDesc) =>
-        Normalize(connectedDesc) switch
-        {
-            "CONNECTED" => HealthSeverity.Healthy,
-            "DISCONNECTED" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>operational_state_desc</c>, whose documented values are exactly PENDING_FAILOVER / PENDING /
-    /// ONLINE / OFFLINE / FAILED / FAILED_NO_QUORUM / NULL. The DMV reports it for the LOCAL replica only
-    /// (<c>NULL</c> = "replica isn't local"), so a remote replica's NULL bands Unknown rather than reading as a
-    /// problem. A failover in progress is a warning (the AG is transitioning, not broken); a failed or
-    /// quorum-less replica is critical. <c>ONLINE_IN_PROGRESS</c> deliberately does NOT appear here — it belongs
-    /// to <see cref="RecoveryHealthSeverity"/>, not this column.
-    /// </summary>
-    internal static HealthSeverity OperationalStateSeverity(string? operationalDesc) =>
-        Normalize(operationalDesc) switch
-        {
-            "ONLINE" => HealthSeverity.Healthy,
-            "PENDING" or "PENDING_FAILOVER" => HealthSeverity.Warning,
-            "OFFLINE" or "FAILED" or "FAILED_NO_QUORUM" => HealthSeverity.Critical,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>recovery_health_desc</c> — documented as exactly ONLINE_IN_PROGRESS / ONLINE / NULL. It rolls up
-    /// the replica's databases' <c>database_state</c>: ONLINE means every joined database is online, and
-    /// ONLINE_IN_PROGRESS means at least one is still coming up, which is a transitional warning rather than a
-    /// failure. NULL when the replica is not local, like <see cref="OperationalStateSeverity"/>.
-    /// </summary>
-    internal static HealthSeverity RecoveryHealthSeverity(string? recoveryDesc) =>
-        Normalize(recoveryDesc) switch
-        {
-            "ONLINE" => HealthSeverity.Healthy,
-            "ONLINE_IN_PROGRESS" => HealthSeverity.Warning,
-            _ => HealthSeverity.Unknown,
-        };
-
-    /// <summary>
-    /// Bands <c>role_desc</c> — PRIMARY / SECONDARY / RESOLVING. RESOLVING is the one role that is itself a
-    /// finding: the replica holds neither role, which is what a replica looks like while the AG is failing over or
-    /// has lost quorum (it is also the only role under which operational_state can read PENDING_FAILOVER or
-    /// FAILED_NO_QUORUM). A healthy replica is in one of the two real roles.
-    /// </summary>
-    internal static HealthSeverity RoleSeverity(string? roleDesc) =>
-        Normalize(roleDesc) switch
-        {
-            "PRIMARY" or "SECONDARY" => HealthSeverity.Healthy,
-            "RESOLVING" => HealthSeverity.Warning,
-            _ => HealthSeverity.Unknown,
-        };
-
     /// <summary>
     /// Bands a database's <c>synchronization_state_desc</c> AGAINST ITS AVAILABILITY MODE — the distinction a flat
     /// state-to-color map gets wrong. SYNCHRONIZING is the steady, correct state for an ASYNCHRONOUS_COMMIT
@@ -648,10 +554,10 @@ internal static class DarlingAgReader
         /* The database grain reports states space-separated ("NOT SYNCHRONIZING") where the replica grain uses
            underscores ("NOT_HEALTHY"); both spellings are accepted so neither collector's verbatim text slips
            through as Unknown. */
-        return Normalize(stateDesc) switch
+        return DarlingAgReplicaBands.Normalize(stateDesc) switch
         {
             "SYNCHRONIZED" => HealthSeverity.Healthy,
-            "SYNCHRONIZING" => string.Equals(Normalize(availabilityModeDesc), "ASYNCHRONOUS_COMMIT", StringComparison.Ordinal)
+            "SYNCHRONIZING" => string.Equals(DarlingAgReplicaBands.Normalize(availabilityModeDesc), "ASYNCHRONOUS_COMMIT", StringComparison.Ordinal)
                 ? HealthSeverity.Healthy
                 : HealthSeverity.Warning,
             "NOT_SYNCHRONIZING" => HealthSeverity.Critical,
@@ -695,19 +601,12 @@ internal static class DarlingAgReader
         _ => "Unknown",
     };
 
-    /// <summary>Upper-cases and collapses the DMVs' two spellings (spaces vs underscores) to one form, so the
-    /// switch arms above match either grain's verbatim text.</summary>
-    private static string Normalize(string? value) =>
-        string.IsNullOrWhiteSpace(value)
-            ? ""
-            : value.Trim().Replace(' ', '_').ToUpperInvariant();
-
     /* ─────────────────────────── reads ─────────────────────────── */
 
     /// <summary>Maps <see cref="DarlingAgStatesReader"/>'s raw rows (#4228) into this file's own
     /// <see cref="ReplicaRow"/>, field for field, so <see cref="Build"/> and every banding rule below it needed
     /// no change when the read moved.</summary>
-    internal static async Task<List<ReplicaRow>> ReadReplicasAsync(
+    private static async Task<List<ReplicaRow>> ReadReplicasAsync(
         NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
