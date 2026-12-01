@@ -449,7 +449,7 @@ public sealed class SelfAlertFleetPassTests
     /// <summary>
     /// #10164: overruns in one hour give one Warning, which carries how many passes overran since the previous line and the
     /// longest overrun. The first pass warns at once. Two later passes that also overrun log nothing at Warning. An hour
-    /// after the first line, the next overrun warns with the passes counted since then. The first pass still ran when its line was written, so it counts once more in the next window (its second tick), which makes four, not three.
+    /// after the first line, the next overrun warns with all three counted since then.
     /// </summary>
     [Fact]
     public async Task OverrunsWithinAnHour_GiveOneWarning_WithTheCountAndTheLongest()
@@ -493,7 +493,7 @@ public sealed class SelfAlertFleetPassTests
         now += TimeSpan.FromHours(1);
         await OverrunningPassAsync(50);
         Assert.Equal(2, logger.CountAtLevel(LogLevel.Warning));
-        Assert.Contains("4 pass(es) overran since the last line of this kind, the longest for 101s", logger.Joined);
+        Assert.Contains("3 pass(es) overran since the last line of this kind, the longest for 101s", logger.Joined);
     }
 
     /// <summary>
