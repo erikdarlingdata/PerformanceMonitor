@@ -747,18 +747,18 @@ internal sealed class StaHost
                 }
 
                 e.Handled = true;
-            };
+    };
             /* #6216: the hang guard's message says what the dispatcher was doing, so every operation it starts is counted here. */
             dispatcher.Hooks.OperationStarted += (_, e) =>
             {
                 Interlocked.Increment(ref _opsStarted);
                 Interlocked.Exchange(ref _lastStartedTick, Environment.TickCount64);
                 _lastStarted = e.Operation;
-            };
+    };
             dispatcher.Hooks.OperationCompleted += (_, _) =>
             {
                 Interlocked.Increment(ref _opsCompleted);
-            };
+    };
             _nativeThreadId = (int)GetCurrentThreadId();
             _thread = Thread.CurrentThread;
             dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
@@ -847,10 +847,6 @@ internal static class StaWatcherGuard
     /// <summary>Test class names (as xunit reports them) that may leave watchers on the shared thread, each with why.</summary>
     internal static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
-        ["Darling.Tests.PlanViewerLoadAndLayoutTests"] = "pre-existing leak, #10145 follow-up: lays its viewer out with Measure and Arrange, no window",
-        ["Darling.Tests.PlanViewerReloadResetsPanelsTests"] = "pre-existing leak, #10145 follow-up: lays its viewer out with Measure and Arrange, no window",
-        ["Darling.Tests.JobHistorySupersededLoadCancelLiveTests"] = "pre-existing leak, #10145 follow-up: lays its tab out with Measure and Arrange, no window",
-        ["Darling.Tests.ViewerStoreHealthRefreshTests"] = "pre-existing leak, #10145 follow-up: its watchers outlive the window the body closes",
     };
 
     internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
