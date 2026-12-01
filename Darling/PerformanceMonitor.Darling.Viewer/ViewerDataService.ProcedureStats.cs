@@ -543,7 +543,8 @@ public sealed partial class ViewerDataService
         if (!IoHourlyCoversWindow(rollups, coverage, view, startUtc)
             || ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(view, startUtc)) is not { } whole
             || (whole.End - whole.Start).TotalHours < RankedFromRollupMinWholeHours
-            || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken))
+            || !await ProcedureStatsNameIndex.IsPresentAsync(_dataSource, cancellationToken)
+            || !await ProcedureStatsServerRestartRowIndex.IsPresentAsync(_dataSource, cancellationToken))
         {
             return null;
         }
