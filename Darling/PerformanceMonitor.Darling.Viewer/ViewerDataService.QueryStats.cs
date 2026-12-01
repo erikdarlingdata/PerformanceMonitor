@@ -744,18 +744,8 @@ public sealed partial class ViewerDataService
         List<ViewerQueryStatsRow> rows;
         try
         {
-            /* #10111: the statement runs in a transaction of its own with chunk-wise aggregation off (see TopQueriesHourlyChunkwiseOffSql). Disposing the
-               transaction below rolls it back, which drops the SET LOCAL, before the connection goes back to the pool. */
-            await using (var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken)))
-            await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+            await using (var command = _dataSource.CreateCommand(sql))
             {
-                await using (var setting = new NpgsqlCommand(TopQueriesHourlyChunkwiseOffSql, connection, transaction))
-                {
-                    setting.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-                    await setting.ExecuteNonQueryAsync(ViewerReadScope.Effective(cancellationToken));
-                }
-
-                await using var command = new NpgsqlCommand(sql, connection, transaction);
                 command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
                 AddServerWindowParameters(command, serverId, startUtc, endUtc);
                 command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
@@ -882,13 +872,6 @@ public sealed partial class ViewerDataService
             CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes
         """;
 
-    /// <summary>#10111: the setting the Top Queries hourly read runs under. TimescaleDB plans a GROUP BY over a hypertable (or a continuous aggregate's
-    /// chunks) as one partial aggregate per chunk under an Append, then a finalize over the partials. The grid groups (database, query hash), and
-    /// on a busy server a day's chunk holds almost as many groups as rows, so each partial step reduces almost nothing and the finalize
-    /// aggregates what is nearly the whole input a second time. Off, the planner reads the chunks into one hash aggregate. It is a
-    /// SET LOCAL in the read's own transaction, so it never reaches a pooled connection or any other statement.</summary>
-    internal const string TopQueriesHourlyChunkwiseOffSql = "SET LOCAL timescaledb.enable_chunkwise_aggregation = off";
-
     /// <summary>The hourly-rollup arm's SQL over <paramref name="fromClause"/>. A rollup bucket is stamped at
     /// its START, so the window end is EXCLUSIVE (<c>bucket &lt; $3</c>), and (#5329) a known materialization
     /// <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (see <see cref="HourlyCeilingSql"/>; $6 is the dropped-database exclusion, #7725): a range whose To is 14:00 sums the
@@ -916,7 +899,7 @@ public sealed partial class ViewerDataService
         /*TAG:hash:query_hash*/
         GROUP BY database_name, query_hash
         HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
-        ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC, database_name, query_hash
+        ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC
         LIMIT $4
         """;
 
