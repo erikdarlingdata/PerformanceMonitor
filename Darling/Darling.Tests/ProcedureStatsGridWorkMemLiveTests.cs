@@ -90,7 +90,7 @@ FROM generate_series(1, {Procedures}) AS p", connection))
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask, ct);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
     }
 
