@@ -84,7 +84,7 @@ public sealed class Lab10177Scratch
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "needs DARLING_TEST_PG");
         var ct = TestContext.Current.CancellationToken;
-        var procs = int.Parse(Environment.GetEnvironmentVariable("LAB_PROCS") ?? "600");
+        var div = int.Parse(Environment.GetEnvironmentVariable("LAB_DIV") ?? "40"); var procs = int.Parse(Environment.GetEnvironmentVariable("LAB_PROCS") ?? "600");
         void Say(string s) { sb.AppendLine(s); File.WriteAllText(OutPath, sb.ToString()); }
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
@@ -102,7 +102,7 @@ public sealed class Lab10177Scratch
 
         var now = DateTime.UtcNow;
         var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
-        var first = hour.AddDays(-3);
+        var first = hour.AddHours(-27);
         var last = hour.AddMinutes(-1);
         var sw = Stopwatch.StartNew();
         /* weight: proc p runs in a sweep with probability ~ 1/(1+p/40): a few hot procedures, a long tail. */
@@ -117,7 +117,7 @@ SELECT 7000000000::bigint + row_number() OVER (), t, {ServerId}, 'lab10177', 'db
        CASE WHEN p % 3 = 0 THEN decode(md5(p::text), 'hex') ELSE NULL END
 FROM generate_series('{first:yyyy-MM-dd HH:mm:ss}'::timestamp, '{last:yyyy-MM-dd HH:mm:ss}'::timestamp, interval '1 minute') t,
      generate_series(1, {procs}) p
-WHERE (hashtext(t::text || ':' || p) & 1023) < (1024 * 1.0 / (1 + p / 40.0))", ct);
+WHERE (hashtext(t::text || ':' || p) & 1023) < (1024 * 1.0 / (1 + p / {div}.0))", ct);
         Say($"seed: {sw.ElapsedMilliseconds} ms rows " + await ScalarAsync(connection, "SELECT count(*) FROM collect.procedure_stats", ct));
         sw.Restart();
         foreach (var view in new[] { TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
