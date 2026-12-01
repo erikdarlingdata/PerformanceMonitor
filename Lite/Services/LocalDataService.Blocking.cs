@@ -877,7 +877,7 @@ SELECT
     contentious_object,
     monitor_loop,
     blocking_open_transaction_count,
-    " + "FALSE" + @" AS self_wait
+    " + PerformanceMonitor.Common.BlockingWaits.SelfWaitSql + @" AS self_wait
 FROM " + xeRows + @" AS ev
 ORDER BY event_time DESC, collection_time DESC, blocked_report_id DESC
 LIMIT $4";
@@ -1009,7 +1009,7 @@ SELECT
     blocked_last_tran_started, blocking_last_tran_started, monitor_loop,
     blocking_login_name, blocking_host_name, blocking_client_app,
     blocking_login_time, blocking_last_request_end_time, blocking_open_transaction_count, blocking_tran_log_bytes_used,
-    " + "FALSE" + @" AS self_wait
+    " + PerformanceMonitor.Common.BlockingWaits.SelfWaitSql + @" AS self_wait
 FROM v_dmv_blocking_snapshots
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + (excludeMonitorOnlyPairs ? " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate : string.Empty) + dbClause + @"
 ORDER BY event_time DESC

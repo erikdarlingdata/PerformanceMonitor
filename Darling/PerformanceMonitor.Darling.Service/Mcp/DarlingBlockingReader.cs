@@ -297,7 +297,7 @@ internal static class DarlingBlockingReader
             collection_time,
             blocked_report_id,
             blocking_open_transaction_count,
-        """ + "\n    " + "FALSE" + " AS self_wait\n" + """
+        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait\n" + """
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
@@ -362,7 +362,7 @@ internal static class DarlingBlockingReader
             blocking_last_request_end_time,
             blocking_open_transaction_count,
             blocking_tran_log_bytes_used,
-            FALSE AS self_wait
+            {{BlockingWaits.SelfWaitSql}} AS self_wait
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
