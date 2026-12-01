@@ -304,6 +304,16 @@ LIMIT 1";
     }
 
     /// <summary>
+    /// #10161: the replicas this server, as an availability group primary, has in a state the AG health read grades Warning or worse, or null when there are none (or its AG
+    /// sample is older than the offline mark). The service's fleet card reads the same rows through the same <see cref="DarlingAgReplicaBands"/>, so one primary bands alike on both.
+    /// </summary>
+    public async Task<FleetAgReplicaProblems?> GetAgReplicaProblemsAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var problems = await DarlingAgReplicaBands.ReadAsync(_dataSource, serverId, nowUtc, ViewerReadScope.Effective(cancellationToken));
+        return problems.GetValueOrDefault(serverId);
+    }
+
+    /// <summary>
     /// One server's Overview-card summary — Lite's <c>GetServerSummaryAsync</c> ported to Postgres and
     /// enriched toward the Dashboard's <c>ServerHealthCard</c>. The caller sets
     /// <see cref="ServerSummaryItem.ServerName"/> and applies the freshness-derived status
@@ -598,6 +608,7 @@ LIMIT 1";
 
         var identityCapacity = await GetIdentityCapacityCardAsync(serverId, nowUtc, cancellationToken);
         var databaseStates = await GetDatabaseStatesAsync(serverId, nowUtc, cancellationToken);
+        var agReplicaProblems = await GetAgReplicaProblemsAsync(serverId, nowUtc, cancellationToken);
         /* #8645: the card reads on its own server's clock, never the active server tab's (every card took that one clock). */
         var cardClock = ViewerTimeHelper.ClockForServerOrMachine(await _alertClocks.GetAsync(cancellationToken), serverId, TimeZoneInfo.Local, nowUtc);
         return new ServerSummaryItem
@@ -605,6 +616,7 @@ LIMIT 1";
             Clock = cardClock,
             IdentityCapacity = identityCapacity,
             DatabaseStates = databaseStates,
+            AgReplicaProblems = agReplicaProblems,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -782,6 +794,13 @@ public sealed class ServerSummaryItem
     /// <summary>#7647: the databases whose state deviates, from the Database State alert's own read. Null before it is read. <see cref="DatabaseStateRead.Collected"/> false
     /// is not collected: no reading, and no claim either way. A Critical state (SUSPECT, RECOVERY_PENDING, EMERGENCY) bands the card Critical, as the service's fleet card does.</summary>
     public DatabaseStateRead? DatabaseStates { get; set; }
+
+    /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse. Null when there are none. It bands the card at least
+    /// Warning, never Critical, as the service's fleet card does.</summary>
+    public FleetAgReplicaProblems? AgReplicaProblems { get; set; }
+
+    /// <summary>The Needs attention clause for the unhealthy replicas, or empty when there are none.</summary>
+    public string AgReplicaReason => AgReplicaProblems is { Count: > 0 } problems ? problems.Reason : "";
 
     /// <summary>The deviating databases the alert grades Critical.</summary>
     public int DatabaseStateCriticalCount => DatabaseStates is { Collected: true } ? DarlingDatabaseStateDeviations.Critical(DatabaseStates.Deviations).Count : 0;
@@ -1622,6 +1641,8 @@ public sealed class ServerSummaryItem
         IdentityCapacityCritical = IdentityCapacity is { ColumnsAtBar: > 0 } && IdentityCapacity.WorstBand == IdentityCapacityMath.BandCritical,
         /* #7647: a database in a state the alert grades Critical bands the card, as the service's fleet card does. Not collected leaves it false. */
         DatabaseStateCritical = DatabaseStateCriticalCount > 0,
+        /* #10161: an unhealthy replica under this primary bands the card at least Warning, as the service's fleet card does. */
+        AgReplicaUnhealthy = AgReplicaProblems is { Count: > 0 },
     };
 
     // ── Per-metric dot / value brushes ───────────────────────────────────────────────────────────────

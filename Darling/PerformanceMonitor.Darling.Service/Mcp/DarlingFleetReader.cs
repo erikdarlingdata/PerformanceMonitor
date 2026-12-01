@@ -928,6 +928,7 @@ AND   s.server_id <> 0";
         var blockingTiers = await BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var identityCapacity = await ReadIdentityCapacityAsync(postgres, now, cancellationToken, logger);
         var databaseStates = await ReadDatabaseStatesAsync(postgres, servers, now, cancellationToken);
+        var agReplicaProblems = await ReadAgReplicaProblemsAsync(postgres, now, cancellationToken);
 
         var cards = new List<FleetServerCard>(servers.Count);
         foreach (var server in servers)
@@ -964,11 +965,12 @@ AND   s.server_id <> 0";
 
             databaseProtection.TryGetValue(server.ServerId, out var serverDatabaseProtection);
             databaseStates.TryGetValue(server.ServerId, out var serverDatabaseStates);
+            agReplicaProblems.TryGetValue(server.ServerId, out var serverAgReplicaProblems);
 
             cards.Add(BuildCard(
                 server, c, pg, m, mp, t, b, deadlock, pgDeadlock, collected.LastCollection, collectors, serverTags, now,
                 windowEndUtc - windowStartUtc, deadlockTiers, collected.RegisteredAt, collected.OlderCollection, serverAgentAlertGaps, serverDatabaseProtection, serverIdentityCapacity, blockingTiers, serverPgBlocking, serverDatabaseStates,
-                attempted: collected.Attempted));
+                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems));
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
@@ -1114,6 +1116,11 @@ AND   c.column_name IS NOT NULL";
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
 
+    /// <summary>#10161: each server's unhealthy AG replicas, by the one banding the AG health read and the Viewer share (<see cref="DarlingAgReplicaBands"/>). One fleet read of the fresh AG samples only.</summary>
+    internal static Task<Dictionary<int, FleetAgReplicaProblems>> ReadAgReplicaProblemsAsync(
+        NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken) =>
+        DarlingAgReplicaBands.ReadAsync(postgres, null, nowUtc, cancellationToken);
+
     /// <summary>The same read for a list of server ids (the sweep has no engine kind to hand). An id with no snapshot, a PostgreSQL target included, maps to "not collected".</summary>
     internal static async Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
         NpgsqlDataSource postgres, IEnumerable<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken)
@@ -1162,7 +1169,8 @@ AND   c.column_name IS NOT NULL";
         BlockingBandThresholds? blockingTiers = null,
         DarlingPgBlockingReader.PgBlockingCaptureCounts? pgBlocking = null,
         FleetDatabaseStates? databaseStates = null,
-        bool attempted = false)
+        bool attempted = false,
+        FleetAgReplicaProblems? agReplicaProblems = null)
     {
 
         /* #7028: the band and the card read ONE count, the blocking waits (#5644) of the source the alerts would
@@ -1279,6 +1287,8 @@ AND   c.column_name IS NOT NULL";
             IdentityCapacityCritical = FleetServerCard.IsIdentityCritical(identityCapacity),
             /* #7647: a database in a state the alert grades Critical bands the server Critical. Not collected leaves it false: no reading, and the card says so. */
             DatabaseStateCritical = databaseStates is { CriticalCount: > 0 },
+            /* #10161: an unhealthy replica under this primary bands the server at least Warning, never Critical. */
+            AgReplicaUnhealthy = agReplicaProblems is { Count: > 0 },
         };
 
         /* Freshness -> the card's collection state, through the SAME mapping the WPF card and the sidebar
@@ -1388,6 +1398,7 @@ AND   c.column_name IS NOT NULL";
                 identityCapacity?.ColumnsAtBar ?? 0, FleetServerCard.IsIdentityCritical(identityCapacity),
                 databaseStates?.DeviationCount ?? 0, databaseStates is { CriticalCount: > 0 }),
             DatabaseStates = databaseStates,
+            AgReplicaProblems = agReplicaProblems,
             DeadlockSeverity = ServerHealthClassifier.DeadlockSeverity(
                 deadlocksForBand, deadlockWindow, deadlockTiers),
             DeadlockCollectorBand = deadlockCollectorBand,
@@ -1672,6 +1683,11 @@ AND   c.column_name IS NOT NULL";
         if (c.DatabaseStates is { DeviationCount: > 0 } databaseStates)
         {
             parts.Add(databaseStates.Reason);
+        }
+
+        if (c.AgReplicaProblems is { Count: > 0 } agProblems)
+        {
+            parts.Add(agProblems.Reason);
         }
 
         if (c.AgentAlertGaps is { Count: > 0 } gaps)
@@ -3001,6 +3017,10 @@ public sealed class FleetServerCard
     /// PostgreSQL target, which has no such snapshot.</summary>
     [JsonPropertyName("database_states")] public FleetDatabaseStates? DatabaseStates { get; init; }
 
+    /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse in its newest fresh sample.
+    /// Null when there are none, when the server has no AGs or when its AG sample is stale. When set, the Band is at least Warning (never Critical for this alone).</summary>
+    [JsonPropertyName("ag_replica_problems")] public FleetAgReplicaProblems? AgReplicaProblems { get; init; }
+
     [JsonPropertyName("server_id")] public int ServerId { get; init; }
     [JsonPropertyName("display_name")] public string DisplayName { get; init; } = "";
     [JsonPropertyName("server_name")] public string ServerName { get; init; } = "";
@@ -3426,6 +3446,7 @@ public sealed class FleetServerCard
         CollectorCount = CollectorCount,
         IdentityCapacityCritical = IsIdentityCritical(IdentityCapacity),
         DatabaseStateCritical = DatabaseStates is { CriticalCount: > 0 },
+        AgReplicaUnhealthy = AgReplicaProblems is { Count: > 0 },
     };
 
     internal static bool IsIdentityCritical(FleetIdentityCapacity? identityCapacity) =>
