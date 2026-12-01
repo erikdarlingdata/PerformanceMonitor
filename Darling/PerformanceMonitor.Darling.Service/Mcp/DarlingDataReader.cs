@@ -2297,7 +2297,7 @@ internal static partial class DarlingDataReader
             var candidateCount = 0;
             /* #10111: a 30 day window groups hundreds of thousands of (database, query hash) pairs, and at the default 4MB of work
                memory the Finalize HashAggregate over them spills (65 batches, 175MB of disk in the lab). The same 64MB the viewer's
-               grid read and the fleet reads use (SET LOCAL, in this read's own transaction) holds it in one batch. Not higher: at
+               grid read and the fleet reads use (raised to 64MB for this read's own transaction only, never lowered) holds it in one batch. Not higher: at
                128MB the lab planner left the parallel plan. The raw reads, host-hourly route included, span at most the raw retention (4 days)
                and keep the default. */
             await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);

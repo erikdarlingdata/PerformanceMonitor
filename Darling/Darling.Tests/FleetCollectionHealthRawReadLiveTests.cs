@@ -340,4 +340,38 @@ FROM n CROSS JOIN LATERAL generate_series(n.u - INTERVAL '{days - 1} days', n.u,
 
             Assert.Equal(serverValue, await ShowWorkMemAsync());
         });
+
+    /// <summary>The scope only raises (#10111): a session at 4MB reads 64MB inside it, a session already above 64MB keeps its own
+    /// value (a lower one could change the plan), and the pooled connection reports its own value again once the scope is
+    /// disposed. The session value comes from the connection's <c>Options</c>, so the pool's one connection starts with it.</summary>
+    [Theory]
+    [InlineData("4MB", "64MB")]
+    [InlineData("128MB", "128MB")]
+    public Task WorkMemRead_OnlyRaisesTheSessionValue_AndRestoresItAfterTheScope_AgainstDevPostgres(string sessionValue, string insideValue) =>
+        RunLiveAsync(async (connection, _, _, ct) =>
+        {
+            var builder = new NpgsqlConnectionStringBuilder(connection.ConnectionString)
+            {
+                MaxPoolSize = 1,
+                Pooling = true,
+                Options = "-c work_mem=" + sessionValue,
+            };
+            await using var pooled = NpgsqlDataSource.Create(builder.ConnectionString);
+
+            async Task<string> ShowWorkMemAsync()
+            {
+                await using var show = pooled.CreateCommand("SHOW work_mem");
+                return (string)(await show.ExecuteScalarAsync(ct))!;
+            }
+
+            Assert.Equal(sessionValue, await ShowWorkMemAsync());
+
+            await using (var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(pooled, 120, ct))
+            {
+                await using var inside = scope.CreateCommand("SELECT current_setting('work_mem')");
+                Assert.Equal(insideValue, (string)(await inside.ExecuteScalarAsync(ct))!);
+            }
+
+            Assert.Equal(sessionValue, await ShowWorkMemAsync());
+        });
 }

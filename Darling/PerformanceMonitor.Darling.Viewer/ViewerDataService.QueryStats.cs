@@ -746,7 +746,7 @@ public sealed partial class ViewerDataService
         {
             /* #10111: a 30 day window groups hundreds of thousands of (database, query hash) pairs, and at the default 4MB of work
                memory the Finalize HashAggregate over them spills (65 batches, 175MB of disk in the lab). The same 64MB the fleet
-               collection-health reads use (SET LOCAL, in this read's own transaction) holds it in one batch: 1.64 s to 1.27 s,
+               collection-health reads use (raised to 64MB for this read's own transaction only, never lowered) holds it in one batch: 1.64 s to 1.27 s,
                the same rows. Not higher: at 128MB the lab planner left the parallel plan and the read took 2.5 s. */
             await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(
                 _dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));

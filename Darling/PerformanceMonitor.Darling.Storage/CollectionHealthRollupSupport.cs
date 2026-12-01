@@ -67,16 +67,18 @@ public static class CollectionHealthRollupSupport
     public const string PartialFailureNoteMatchSql =
         "error_message LIKE '%" + PartialDatabaseFailureNote.Marker + "%'";
 
-    /// <summary>The work memory the fleet collection-health reads run with (#8570), set with <c>SET LOCAL</c> inside
+    /// <summary>The work memory the fleet collection-health reads run with (#8570), raised to 64 MB with a transaction-local <c>set_config</c> inside
     /// <see cref="OpenWorkMemReadAsync"/>'s transaction only. The two-level raw read groups the whole window, and at the
     /// PostgreSQL default of 4 MB the planner over-counts the groups and picks a sort instead of a hash aggregate, which
     /// runs two to three times longer than the one-level read it replaced. At 64 MB it picks the hash aggregate. The same
     /// reasoning and the same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an assembly
-    /// the service and the viewer both reach only through this one.</summary>
-    public const string FleetReadWorkMemSql = "SET LOCAL work_mem = '64MB'";
+    /// the service and the viewer both reach only through this one. Raise-only: a session already at 64 MB or more (a store
+    /// tuned above it) keeps its own value, because lowering it could change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
+    public const string FleetReadWorkMemSql =
+        "SELECT set_config('work_mem', '64MB', true) WHERE pg_size_bytes(current_setting('work_mem')) < pg_size_bytes('64MB')";
 
     /// <summary>One short transaction that has run <see cref="FleetReadWorkMemSql"/>, on a connection of its own. Disposing it
-    /// rolls the transaction back, which drops the <c>SET LOCAL</c>, before the connection goes back to the pool, so a pooled
+    /// rolls the transaction back, which drops the transaction-local value, before the connection goes back to the pool, so a pooled
     /// connection never keeps the larger value.</summary>
     public sealed class WorkMemReadScope : IAsyncDisposable
     {
