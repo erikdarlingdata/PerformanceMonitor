@@ -1194,20 +1194,20 @@ ORDER BY day_utc;";
         var closes = new List<TimeSpan>();
         /* The trust statement names the interval table and the health view without a schema, as the Viewer's connections resolve them. */
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var path = new NpgsqlCommand("SET LOCAL search_path TO collect, public", connection, transaction))
+        await using (var path = new NpgsqlCommand("SET LOCAL search_path TO collect, public", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             await path.ExecuteNonQueryAsync(cancellationToken);
         }
 
         foreach (var id in ids)
         {
-            await using var save = new NpgsqlCommand("SAVEPOINT close_after", connection, transaction);
+            await using var save = new NpgsqlCommand("SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             await save.ExecuteNonQueryAsync(cancellationToken);
             try
             {
                 var (_, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, id, nowUtc.AddDays(-3), nowUtc, CommandTimeoutSeconds, cancellationToken);
                 /* A good look frees its savepoint, so they do not stack up one per server. */
-                await using (var release = new NpgsqlCommand("RELEASE SAVEPOINT close_after", connection, transaction))
+                await using (var release = new NpgsqlCommand("RELEASE SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
                 {
                     await release.ExecuteNonQueryAsync(cancellationToken);
                 }
@@ -1222,7 +1222,7 @@ ORDER BY day_utc;";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 /* The look failed: this server keeps the day-long default, and the transaction goes on from before it. */
-                await using var back = new NpgsqlCommand("ROLLBACK TO SAVEPOINT close_after", connection, transaction);
+                await using var back = new NpgsqlCommand("ROLLBACK TO SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
                 await back.ExecuteNonQueryAsync(cancellationToken);
             }
         }
