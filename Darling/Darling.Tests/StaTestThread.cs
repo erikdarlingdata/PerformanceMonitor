@@ -849,9 +849,9 @@ internal static class StaWatcherGuard
     {
     };
 
-    internal static void Judge(int before, int after, string? testClass)
+    internal static void Judge(int before, int after, string? testClass, IReadOnlyDictionary<string, string>? allowed = null)
     {
-        if (after <= before || (testClass is not null && Allowed.ContainsKey(testClass)))
+        if (after <= before || (testClass is not null && (allowed ?? Allowed).ContainsKey(testClass)))
         {
             return;
         }
