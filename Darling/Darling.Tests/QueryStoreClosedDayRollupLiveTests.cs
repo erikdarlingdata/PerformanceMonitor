@@ -170,7 +170,7 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
 
     /// <summary>One grid row as text: every column the grid statement returns, each number in its shortest round-trip form, so a
     /// value that differs in any digit is a different line.</summary>
-    private static string GridLine(ViewerQueryStoreRow r) => JsonSerializer.Serialize(new object?[]
+    internal static string GridLine(ViewerQueryStoreRow r) => JsonSerializer.Serialize(new object?[]
         {
             r.DatabaseName, r.QueryId, r.PlanId, r.ReplicaRole, r.QueryHash, r.QueryText,
             r.ModuleName, r.TotalExecutions, r.AvgDurationMs, r.AvgCpuTimeMs, r.AvgLogicalReads, r.AvgLogicalWrites,
