@@ -44,7 +44,7 @@ CROSS JOIN generate_series(@from::timestamp, @to::timestamp, interval '6 hours')
         Assert.NotEmpty(grid.Rows);
         Assert.NotEmpty(slicer.Buckets);
         sources(grid.Plan!.Value.Source!.RollupDays.ToArray(), slicer.Plan!.Value.Source!.RollupDays.ToArray());
-        return grid.Rows.Select(r => JsonSerializer.Serialize(r))
+        return grid.Rows.Select(QueryStoreClosedDayRollupLiveTests.GridLine)
             .Concat(slicer.Buckets.Select(b => JsonSerializer.Serialize(new object?[] { b.BucketTime, b.SessionCount, b.TotalCpu, b.TotalElapsed, b.TotalReads, b.TotalWrites, b.TotalPhysicalReads })))
             .ToArray();
     }
