@@ -1002,8 +1002,10 @@ public static class PgTableTuning
         ApplyAsync(connection, logger, hourly: false, cancellationToken);
 
     /// <summary>
-    /// Indexes the hourly pass found absent and has already warned about, so the warning is logged once per
-    /// process rather than every hour.
+    /// Indexes the hourly pass found absent and has already warned about, keyed by store database and index name, so the
+    /// warning is logged once per store per process rather than every hour. #10190: the key names the database because a process
+    /// that runs the hourly pass over two stores (the test suite runs many beside each other) must warn for each, and a service
+    /// has one store, so there it is still once per index per process.
     /// </summary>
     private static readonly ConcurrentDictionary<string, byte> s_hourlyMissingWarned = new(StringComparer.Ordinal);
 
@@ -1101,7 +1103,7 @@ public static class PgTableTuning
 
                     if (hourly)
                     {
-                        if (s_hourlyMissingWarned.TryAdd(indexName, 0))
+                        if (s_hourlyMissingWarned.TryAdd(connection.Database + "/" + indexName, 0))
                         {
                             logger?.LogWarning(
                                 "Index collect.{Index} on {Table} is missing; the hourly pass does not build indexes beside live collection, so the next service start builds it",
