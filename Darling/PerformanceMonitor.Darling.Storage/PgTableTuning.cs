@@ -338,6 +338,7 @@ public static class PgTableTuning
         CpuWindowCoverIndexName,
         QueryStoreServerHashIndexName,
         CollectionLogHourlyCoverIndexName,
+        QueryStoreTopDailyServerDayIndexName,
     };
 
     /// <summary>True for an index whose build shares the start's build time budget.</summary>
@@ -498,6 +499,13 @@ public static class PgTableTuning
     /// <c>CurrentDatabaseScope.ReadDroppedAsync</c> for the top-queries reads): <c>(server_id, collection_time) INCLUDE (database_name)</c>.
     /// </summary>
     public const string DatabaseStatesNameCoverIndexName = "idx_database_states_server_time_cover";
+
+    /// <summary>
+    /// #10102: <c>(server_id, day)</c> on <c>collect.query_store_top_daily</c>, the index the top-queries read's per-day range arms
+    /// (<c>DarlingDataReader.WithDayArms</c>) seek the server's whole days through. The table's only other index is the unique key, which
+    /// is wide (nine columns), so a bitmap index scan over it reads many more index pages for the same rows.
+    /// </summary>
+    public const string QueryStoreTopDailyServerDayIndexName = "idx_query_store_top_daily_server_day";
 
     /// <summary>#9171: the narrow <c>database_states</c> index the cover replaces. It was created by migration rung 49.</summary>
     public const string DatabaseStatesNarrowIndexName = "idx_database_states_time";
@@ -1034,6 +1042,13 @@ public static class PgTableTuning
            changes either value is not HOT and writes a new entry in every index on the table. On a missing index the read gives the
            same rows through the primary key. */
         "CREATE INDEX IF NOT EXISTS " + CollectionLogHourlyCoverIndexName + " ON collect.collection_log_hourly (server_id, hour_start) INCLUDE (total_runs, error_count)",
+        /* #10102: the top-queries read takes the whole days of a long window from query_store_top_daily. Its per-day range arms are a bitmap
+           OR over the server's days, and the unique key is nine columns wide, so the bitmap index scans read most of it. The narrow
+           (server_id, day) key holds the same rows in a fraction of the pages. The table is a plain table that the daily builder
+           rewrites a day at a time, so the write cost of a second index is the day's rows, once or twice a day. The build shares the
+           start's build time budget (s_startBuildBudget), and it is last in the list so the other builds go first. The read does not
+           wait for the index: the per-day ranges run on the unique key until it exists. */
+        "CREATE INDEX IF NOT EXISTS " + QueryStoreTopDailyServerDayIndexName + " ON collect.query_store_top_daily (server_id, day)",
     };
 
     /// <summary>
