@@ -2298,8 +2298,8 @@ internal static partial class DarlingDataReader
             /* #10111: the planner over-counts the rows through the Gather on a wide window and keeps a serial plan, so the read runs in a
                short transaction at a lower parallel_tuple_cost (never lower than the store's own, and work_mem is left alone). One per
                round, on the connection the read uses, ended after the reader closes. */
-            await using var scope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            await using var command = scope.CreateCommand(sql);
+            await using var workMemScope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            await using var command = workMemScope.CreateCommand(sql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
