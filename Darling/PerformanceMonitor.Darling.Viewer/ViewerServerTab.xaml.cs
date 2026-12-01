@@ -574,9 +574,9 @@ public partial class ViewerServerTab : UserControl
     /// #1591, #7241: badges the Collection Health tab header with the number of collectors refused on their latest
     /// attempt after their last success (<c>denied_since_last_success</c> in <c>get_collection_health</c>). Mirrors Lite's <c>RefreshPermissionDeniedBadgeAsync</c>. Best-effort chrome like the freshness readout
     /// above — a read failure leaves the plain header rather than disturbing the tab load.
-    /// <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> reads the shared fleet-by-server
-    /// rollup read (#4226), not a raw <c>collection_log</c> scan of its own — this refresh (auto default 1 min,
-    /// plus tab activation) issues no such read per open tab any more.
+    /// <see cref="ViewerDataService.GetPermissionDeniedCollectorCountAsync"/> reads this one server's rows of the collection-health
+    /// rollup (#4226, #10111), uncached: each open tab runs that read on every refresh (auto default 1 min, plus tab activation).
+    /// When the rollup is unusable it is a raw 7-day scan of this server's <c>collection_log</c> rows instead.
     /// </summary>
     private async Task UpdatePermissionDeniedBadgeAsync()
     {
