@@ -237,7 +237,7 @@ public interface IAlertEngineSettings
     /// <summary>Exclude WAITFOR / BROKER_RECEIVE_WAITFOR sessions (default true).</summary>
     bool LongRunningQueryExcludeWaitFor { get; }
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     bool LongRunningQueryExcludeBackups { get; }
 
     /// <summary>Exclude XE_LIVE_TARGET_TVF sessions (default true).</summary>

@@ -1447,7 +1447,7 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningQueryExcludeWaitFor")]
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude BACKUPTHREAD / BACKUPIO sessions (default true).</summary>
+    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     [JsonPropertyName("longRunningQueryExcludeBackups")]
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 
