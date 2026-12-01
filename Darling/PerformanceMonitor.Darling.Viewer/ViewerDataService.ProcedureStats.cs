@@ -491,9 +491,8 @@ public sealed partial class ViewerDataService
     /// and the full-name expression it keys), so the read touches those procedures' rows and not every row the server stored. The
     /// winners are grouped by database and the WHERE holds one OR arm per distinct database, <c>database_name = $n AND full name =
     /// ANY($n+1::text[])</c>, because one database array and one name array would match every database against every name, and
-    /// tenant databases that share procedure names would then read each shared name in every database, not only in the database that won
-    /// (about twice the winners' rows and 2.5 times their pages on a production-sized store, and a plain index scan that was slower cold
-    /// than the raw read it replaces). The arms are an OR, so the planner reads each from the name index and ORs the bitmaps. The
+    /// tenant databases that share procedure names would read each shared name in every database, not only in the database that won.
+    /// The arms are an OR, so the planner reads each from the name index and ORs the bitmaps. The
     /// join to the keys after the grouping keeps the exact winners (two keys can share a full name in one database, a schema that is NULL
     /// against one that is empty). $1 server_id, $2/$3 window, $4/$5/$6 the keys' database, schema and object names (the join), then
     /// two parameters per distinct database from $7: its name and its keys' full names, which
