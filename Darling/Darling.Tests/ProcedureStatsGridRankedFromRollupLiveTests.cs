@@ -169,7 +169,7 @@ INSERT INTO collect.procedure_stats
      delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads,
      min_worker_time, max_worker_time, min_elapsed_time, max_elapsed_time, cached_time, last_execution_time, sample_interval_seconds)
 SELECT {ServerId}::bigint * 1000000 + row_number() OVER (), t, {ServerId}, '{ServerName}', 'Db' || (p % 3),
-       CASE WHEN p = 4 THEN NULL ELSE 'dbo' END, CASE WHEN p = 4 THEN 'usp_nullschema' ELSE 'usp_' || p END, 'P ',
+       CASE WHEN p = 40 THEN NULL ELSE 'dbo' END, CASE WHEN p = 40 THEN 'usp_nullschema' ELSE 'usp_' || p END, 'P ',
        '0x' || lpad(to_hex(p), 40, '0'), '0xPLAN' || p,
        1 + (p % 5), 400 + p, 1000 * p + extract(minute FROM t)::int, 50 + p, p % 4, p % 3,
        1, 90 + p, 2, 900 + p, t - interval '1 day', t - interval '10 seconds', 300
