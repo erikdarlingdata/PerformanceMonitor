@@ -475,8 +475,8 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     /// One hash with two inline rows in a 5-minute bin that tie on the execution count, share their first 120 characters and differ past them. The cell's array holds
     /// neither over the other (its elements are equal and neither row has a digest), so the lookup's last key picks the text: the larger one in <c>C</c> collation order,
     /// whichever row was written first and whatever order the database's own collation gives (in <c>C</c> order 'a' is above 'Z'). From the raw rows and from the built
-    /// hours alike. The statement this replaced had no key past the tie, so it answered whichever row its plan reached first and the test can pass by chance there: it
-    /// is not counted as a red proof.
+    /// hours alike. A lookup with no key past the tie answers whichever row its plan reaches first, so against such a lookup this test can pass by chance and pins the
+    /// answer, not the key.
     /// </summary>
     [Theory]
     [InlineData(false)]
