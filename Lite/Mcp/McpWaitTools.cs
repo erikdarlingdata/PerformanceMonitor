@@ -39,6 +39,8 @@ public sealed class McpWaitTools
                 var emptyStart = windowEnd.AddHours(-hours_back);
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", awsRdsKind: AwsRdsKind.None)
+                        /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats")
                         ?? McpHelpers.Status("unavailable", "No wait stats data available for the specified time range."),
                     dataService, QueryWindowRelation.WaitStats, resolved.ServerId, emptyStart, windowEnd, "wait_stats");
             }
@@ -120,6 +122,12 @@ public sealed class McpWaitTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats") is { } precondition)
+                {
+                    return precondition;
                 }
 
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
