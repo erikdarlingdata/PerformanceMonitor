@@ -184,9 +184,7 @@ internal static class QueryStoreIntervalFloorWarmUp
     ///
     /// <para><b>The group close.</b> A flush alone is not enough while other sessions are committing: the collectors commit
     /// asynchronously all day, and an asynchronous commit that takes an id in the drain's group AFTER the flush raises the group's LSN
-    /// again, so the hint is withheld again. Measured at about 20 asynchronous inserts a second from another session with
-    /// <c>fsync = on</c>: the head's first read still walked the dead entries in 10 of 30 runs (up to 130 ms, 654,669 buffers) with the
-    /// flush alone, and in 0 of 30 (at most 1.5 ms) when the group was closed first. So <see cref="CloseGroupSql"/> spends ids until the
+    /// again, so the hint is withheld again. So <see cref="CloseGroupSql"/> spends ids until the
     /// counter is past the current group, and the flush follows: no new id can land in the drain's group after that. It is one
     /// round trip for 1 to 32 ids (a DO block that takes an id and commits, in a loop). A transaction that only takes an id writes no
     /// WAL before its commit record, so PostgreSQL commits it asynchronously whatever <c>synchronous_commit</c> says: there is no
@@ -221,7 +219,9 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// each kind in a process is a warning and later ones of that kind are debug lines, because a failure that never goes away
     /// (the role may not run <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the
     /// process, while a transient first failure (a pool blip, the timeout) must not use up the warning a later permanent one
-    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name, and the
+    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner
+    /// exception's type name when it has one (a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/>,
+    /// so the type name alone would let an early pool blip use up the warning a lasting timeout needs), and the
     /// group close's kinds are prefixed <c>group:</c> so they never use up the flush's. A failed autocommit DO ends its implicit
     /// transaction, so the group close needs no <c>ROLLBACK</c>. Npgsql sends the statements of <see cref="FlushWalSql"/> as one
     /// batch with one Sync, not as a simple query: after a failed statement it skips the rest, including the <c>COMMIT</c>, and the
@@ -302,15 +302,23 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// </summary>
     private static readonly ConcurrentDictionary<string, byte> _flushFailureKindsWarned = new();
 
-    /// <summary>The <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name.</summary>
-    private static string FlushFailureKind(Exception ex) =>
-        ex is PostgresException postgresException ? postgresException.SqlState : ex.GetType().Name;
+    /// <summary>
+    /// The <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner exception's
+    /// type name when it has one: a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/>, and
+    /// differ only in the inner exception.
+    /// </summary>
+    internal static string FlushFailureKind(Exception ex) =>
+        ex is PostgresException postgresException
+            ? postgresException.SqlState
+            : ex.InnerException is null
+                ? ex.GetType().Name
+                : ex.GetType().Name + ":" + ex.InnerException.GetType().Name;
 
     /// <summary>
     /// The first failure of each kind in a process is a warning, later ones of that kind a debug line. A failed group close
     /// (<paramref name="group"/>) has its own kinds, prefixed <c>group:</c>, and its own message: the WAL flush still runs after it.
     /// </summary>
-    private static void LogFlushFailure(ILogger? logger, Exception ex, string failure, bool group = false)
+    internal static void LogFlushFailure(ILogger? logger, Exception ex, string failure, bool group = false)
     {
         var kind = (group ? "group:" : string.Empty) + FlushFailureKind(ex);
         var first = _flushFailureKindsWarned.TryAdd(kind, 0);

@@ -228,9 +228,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
                     $"synchronous_commit is '{setting}' on the drain's connections; with it off the warm-up cannot set the deleted rows' commit hint bits, so it marks no index entry dead (#7007)");
             }
 
-            /* #7007: wait, before the warm-up, until no transaction or snapshot older than the drain is open (see the
-               logger), so the warm-up can mark the entries. #10251: and until the drain's commits are flushed, which the
-               sweep's own asynchronous run-record would otherwise keep from setting the deleted rows' hint bits. */
             var horizonWait = new HorizonWaitLogger(log, scratch.ConnectionString);
             var summary = await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, horizonWait, ct);
 
@@ -485,6 +482,85 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     }
 
     /// <summary>
+    /// #10258: a command timeout, a refused connect and a reset are all <see cref="NpgsqlException"/>s, and differ only in the inner
+    /// exception. A pool blip first must not use up the warning a lasting timeout needs, so the two kinds each warn once and a
+    /// repeat of either is a debug line.
+    /// </summary>
+    [Fact]
+    public void FlushFailuresThatDifferOnlyInTheirInnerException_AreDifferentKinds()
+    {
+        QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+        var log = new CapturingTestLogger();
+        var refused = new NpgsqlException("x", new System.Net.Sockets.SocketException());
+        var timeout = new NpgsqlException("x", new TimeoutException());
+
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, refused, "refused");
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "timeout");
+
+        Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "timeout again");
+
+        Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(1, log.CountAtLevel(LogLevel.Debug));
+    }
+
+    /// <summary>
+    /// #10258: the group close and the flush each have their own kinds. Revoked plpgsql USAGE and revoked EXECUTE on
+    /// <c>pg_logical_emit_message</c> both raise 42501, so without the <c>group:</c> prefix the second failure would count as a
+    /// repeat of the first and the operator would see one warning for two problems. The scratch database has both revoked from
+    /// PUBLIC (the catalog is per database, so no other class sees it) and the warm-up runs as an ordinary role: two warnings on
+    /// the first call, none on the second, and a debug line for each failure.
+    /// </summary>
+    [Fact]
+    public async Task AFailedGroupClose_AndAFailedFlush_WithTheSameSqlState_EachWarnOnce()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = WideTable;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await ExecuteAsync(connection, EmitMessageRevokeSql, ct);
+            await ExecuteAsync(connection, "REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC", ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
+            var log = new CapturingTestLogger();
+            QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(roleSource, log, ct);
+
+            Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+            Assert.Equal(1, log.Lines.Count(line => line.StartsWith("Warning:", StringComparison.Ordinal)
+                && line.Contains("commit-log group", StringComparison.Ordinal)));
+            Assert.Equal(1, log.Lines.Count(line => line.StartsWith("Warning:", StringComparison.Ordinal)
+                && line.Contains("could not flush the WAL", StringComparison.Ordinal)));
+
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(roleSource, log, ct);
+
+            Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+            Assert.Equal(1, log.Lines.Count(line => line.StartsWith("Debug:", StringComparison.Ordinal)
+                && line.Contains("commit-log group", StringComparison.Ordinal)));
+            Assert.Equal(1, log.Lines.Count(line => line.StartsWith("Debug:", StringComparison.Ordinal)
+                && line.Contains("could not flush the WAL", StringComparison.Ordinal)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, "GRANT USAGE ON LANGUAGE plpgsql TO PUBLIC", cleanupCt);
+                await ExecuteAsync(cleanup, EmitMessageGrantSql, cleanupCt);
+                await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
     /// #10258: the warm-up closes the drain's commit-log group (32 consecutive transaction ids) before it flushes the WAL, so no
     /// other session's asynchronous commit can take an id in that group after the flush and raise the group's LSN again. The test
     /// spends ids in autocommit until the next id starts a group, so the "drain" (a DELETE in its own transaction) lands first in
@@ -514,7 +590,11 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             var spent = 0;
             while ((next = await NextTransactionIdAsync(connection, ct)) % 32 != 0)
             {
-                Assert.True(++spent <= 64, $"the transaction id counter never reached the start of a group (next id {next})");
+                /* Other classes spend ids on the same cluster at the same time, so the counter can keep moving past a group start
+                   between two reads. That is this test's premise failing, not the rule under test, so it skips. */
+                Assert.SkipWhen(
+                    ++spent > 64,
+                    $"the transaction id counter never reached the start of a group in 64 tries (next id {next}): other sessions on the cluster keep taking ids");
                 await using var take = new NpgsqlCommand("SELECT pg_catalog.pg_current_xact_id()::pg_catalog.text::pg_catalog.int8", connection);
                 await take.ExecuteScalarAsync(ct);
             }
