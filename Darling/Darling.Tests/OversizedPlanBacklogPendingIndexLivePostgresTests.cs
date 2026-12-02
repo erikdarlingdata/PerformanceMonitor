@@ -43,6 +43,12 @@ public sealed class OversizedPlanBacklogPendingIndexLivePostgresTests
 
     private static readonly DateTime SeenAt = new(2026, 11, 14, 12, 0, 0, DateTimeKind.Unspecified);
 
+    /// <summary>
+    /// A stamp behind <see cref="SeenAt"/> by more than <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/>: a re-sighting at
+    /// <see cref="SeenAt"/> of a row stamped here rewrites the row, where a re-sighting of a row stamped inside the width writes nothing.
+    /// </summary>
+    private static readonly DateTime StaleSeenAt = SeenAt.AddMinutes(-(OversizedPlanBacklog.SightingRefreshWidthMinutes + 30));
+
     /// <summary>$3 rows for server $1, keyed by the label $2, sighted at $4, with the given capture ($5), expiry ($6) and attempt ($7) stamps.</summary>
     private const string SeedSql = @"
 INSERT INTO collect.oversized_plan_backlog
@@ -164,7 +170,7 @@ FROM generate_series(1, $3) AS n;";
         var others = new[] { 5002, 5003, 5004, 5005 };
         await RegisterServersAsync(connection, others.Append(server).ToArray(), ct);
 
-        var olderAt = SeenAt.AddMinutes(-30);
+        var olderAt = StaleSeenAt;
         await SeedAsync(connection, server, "PENDING", 36000, olderAt, null, null, null, ct);
         await SeedAsync(connection, server, "RECENT", 300, SeenAt, null, null, null, ct);
         await SeedAsync(connection, server, "TRIED", 2400, olderAt, null, null, SeenAt, ct);
@@ -290,9 +296,10 @@ FROM generate_series(1, $3) AS n;";
     }
 
     /// <summary>
-    /// A re-sighting of a waiting row writes <c>last_seen_at</c> and nothing an index holds, so it must stay a heap-only update. The
-    /// statement runs inside a transaction, and the table's heap-only update count for that transaction goes up by one for each row
-    /// it re-sighted, the same as its update count. An index on <c>last_seen_at</c>, or with it as an INCLUDE column, ends that.
+    /// A re-sighting of a waiting row whose stamp is more than the refresh width behind writes <c>last_seen_at</c> and nothing an index
+    /// holds, so it must stay a heap-only update. The statement runs inside a transaction, and the table's heap-only update count for
+    /// that transaction goes up by one for each row it re-sighted, the same as its update count. An index on <c>last_seen_at</c>, or
+    /// with it as an INCLUDE column, ends that.
     /// </summary>
     [Fact]
     public async Task AReSightingOfAWaitingRow_StaysAHeapOnlyUpdate()
@@ -309,7 +316,7 @@ FROM generate_series(1, $3) AS n;";
         await RegisterServersAsync(connection, [server], ct);
 
         /* Twenty short rows leave room on their page for the new versions of five of them. */
-        await SeedAsync(connection, server, "PENDING", 20, SeenAt.AddMinutes(-30), null, null, null, ct);
+        await SeedAsync(connection, server, "PENDING", 20, StaleSeenAt, null, null, null, ct);
 
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var hotBefore = await XactCounterAsync(connection, transaction, "pg_stat_get_xact_tuples_hot_updated", ct);
