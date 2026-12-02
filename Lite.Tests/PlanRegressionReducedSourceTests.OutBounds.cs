@@ -79,12 +79,16 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// <summary>
     /// A file whose newest <c>last_execution_time</c> equals the window's start to the microsecond is read: the statement keeps those
     /// rows, and they are the baseline the costly plan regresses from, so the reduced read returns the full read's rows. The window's
-    /// bounds carry no sub-microsecond ticks, or one tick (the window's start is a tick past the file's time and cuts back to it).
+    /// bounds carry no sub-microsecond ticks, or one tick (the window's start is a tick past the file's time and cuts back to it). The
+    /// read is one statement or one statement per database: each statement carries a database list, and the file's bounds cover every
+    /// database, so the list does not change whether the file is read.
     /// </summary>
     [Theory]
-    [InlineData(0L)]
-    [InlineData(1L)]
-    public async Task AFileWhoseNewestLastExecutionIsTheWindowStart_IsRead_AndTheRowsAreTheFullReads(long endTicks)
+    [InlineData(0L, false)]
+    [InlineData(1L, false)]
+    [InlineData(0L, true)]
+    [InlineData(1L, true)]
+    public async Task AFileWhoseNewestLastExecutionIsTheWindowStart_IsRead_AndTheRowsAreTheFullReads(long endTicks, bool batched)
     {
         var store = await NewStoreAsync();
         var rows = new List<Row>();
@@ -99,7 +103,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         await ReconcileAsync(store);
 
         var tally = QueryStoreReducedSource.TallyForTests();
-        var (full, reduced) = await ReadSingleAsync(store, batched: false, plan: null, end: Now.AddTicks(endTicks));
+        var (full, reduced) = await ReadSingleAsync(store, batched, plan: null, end: Now.AddTicks(endTicks));
 
         /* Not vacuous: the full read holds the query whose baseline is the file's rows (five regressed queries). */
         AssertSame(full, reduced, 5);
@@ -109,10 +113,12 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// <summary>
     /// A file wholly outside one window and inside the other is read: every row of the second archive file is collected after the first
     /// window ends, so the first window's filter passes none of them and the second window's passes them all. The pair read returns the
-    /// full read's rows, which hold the second window's regressions.
+    /// full read's rows, which hold the second window's regressions, in one statement or in one statement per database.
     /// </summary>
-    [Fact]
-    public async Task AFileWhollyOutsideOneWindowAndInsideTheOther_IsRead_AndTheRowsAreTheFullReads()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileWhollyOutsideOneWindowAndInsideTheOther_IsRead_AndTheRowsAreTheFullReads(bool batched)
     {
         var store = await NewStoreAsync();
         var rows = new List<Row>();
@@ -123,7 +129,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         await ArchiveBeforeAsync(store, Now.AddDays(1), "20260102_000000_query_store_stats.parquet");
         await ReconcileAsync(store);
 
-        var pair = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
+        var pair = await ReadPairInTheListHoldAsync(store, batched ? TimeSpan.Zero : TimeSpan.FromHours(1));
 
         Assert.Equal(pair.Full, pair.Rows);
         Assert.Contains(pair.Rows, r => r.Window == 1);
