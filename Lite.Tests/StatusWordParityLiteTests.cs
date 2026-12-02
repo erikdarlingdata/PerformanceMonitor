@@ -72,11 +72,28 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
     private Task<string> CallAsync(ParityTool tool, string server)
     {
         tool.Args.TryGetValue("database_name", out var database);
+        tool.Args.TryGetValue("query_hash", out var queryHash);
         var d = _dataService;
         var m = _serverManager;
 
         return tool.Name switch
         {
+            "get_file_io_stats" => McpIoTools.GetFileIoStats(d, m, server),
+            "get_memory_clerks" => McpMemoryTools.GetMemoryClerks(d, m, server),
+            "get_memory_grants" => McpMemoryTools.GetMemoryGrants(d, m, server),
+            "get_memory_pressure_events" => McpMemoryTools.GetMemoryPressureEvents(d, m, server),
+            "get_memory_stats" => McpMemoryTools.GetMemoryStats(d, m, server),
+            "get_perfmon_stats" => McpPerfmonTools.GetPerfmonStats(d, m, server),
+            "get_plan_corrections" => McpPlanCorrectionTools.GetPlanCorrections(d, m, server),
+            "get_query_store_health" => McpConfigTools.GetQueryStoreHealth(d, m, server),
+            "get_query_trend" => McpQueryTools.GetQueryTrend(d, m, queryHash!, database!, server),
+            "get_resource_semaphore" => McpMemoryTools.GetResourceSemaphore(d, m, server),
+            "get_server_config" => McpConfigTools.GetServerConfig(d, m, server),
+            "get_server_config_changes" => McpConfigHistoryTools.GetServerConfigChanges(d, m, server),
+            "get_server_properties" => McpServerInfoTools.GetServerProperties(d, m, server),
+            "get_session_stats" => McpSessionTools.GetSessionStats(d, m, server),
+            "get_trace_flag_changes" => McpConfigHistoryTools.GetTraceFlagChanges(d, m, server),
+            "get_waiting_tasks" => McpWaitTools.GetWaitingTasks(d, m, server),
             "get_deadlocks" => McpBlockingTools.GetDeadlocks(d, m, server),
             "get_blocked_process_xml" => McpBlockingTools.GetBlockedProcessXml(d, m, server),
             "get_client_timeouts" => McpClientTimeoutTools.GetClientTimeouts(d, m, server),
