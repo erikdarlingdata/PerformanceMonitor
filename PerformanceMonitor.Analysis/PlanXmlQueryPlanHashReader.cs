@@ -7,20 +7,20 @@
  */
 
 using System.Collections.Generic;
-using PerformanceMonitor.Analysis;
 
-namespace PerformanceMonitor.Darling.Analysis;
+namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// Reads the <c>QueryPlanHash</c> attribute of every statement element of a stored plan's XML (#10260). It lives apart from the
-/// fact collector because it is a parse of a string: it makes no store call and holds no pass token, so no abandonment of the pass
-/// reaches it, and its one catch takes only the XML fault of an unreadable plan. The fact collector's catches all classify an
-/// abandonment and report what they swallow, which is the shape of a catch around a store read.
+/// fact collectors because it is a parse of a string: it makes no store call and holds no pass token, so no abandonment of the pass
+/// reaches it, and its one catch takes only the XML fault of an unreadable plan. The fact collectors' catches all classify an
+/// abandonment and report what they swallow, which is the shape of a catch around a store read. Both products' plan input checks
+/// read a fetched plan's own hash through it (<see cref="PlanInputComparison.IsComparedPlan"/>).
 /// </summary>
-internal static class PlanXmlQueryPlanHashReader
+public static class PlanXmlQueryPlanHashReader
 {
     /// <summary>The hashes in document order; none when the plan is missing, withheld or unreadable. Any exception other than the XML fault propagates.</summary>
-    internal static IReadOnlyList<string> Read(string? planXml)
+    public static IReadOnlyList<string> Read(string? planXml)
     {
         var found = new List<string>();
         if (string.IsNullOrWhiteSpace(planXml) || WithheldStatementMarker.IsMarker(planXml))

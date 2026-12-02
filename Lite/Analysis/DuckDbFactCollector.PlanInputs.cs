@@ -354,7 +354,13 @@ public partial class DuckDbFactCollector
 
         try
         {
-            var judged = PlanInputComparison.JudgePlans(latest.Xml, best.Xml);
+            /* #10260: a fetched plan whose own hash is not the hash the compare named is not that plan: the id was reused, or the plan moved on
+               under its id. The pair is kept unverified, never judged on a plan it did not compare, as Darling's check does (Lite has no plan
+               map, so the plan text's own hash alone decides). */
+            var judged = PlanInputComparison.IsComparedPlan(latest.Xml, null, pairKey.LatestHash)
+                && PlanInputComparison.IsComparedPlan(best.Xml, null, pairKey.BestHash)
+                ? PlanInputComparison.JudgePlans(latest.Xml, best.Xml)
+                : PlanInputOutcome.KeepUnverified;
             if (judged != PlanInputOutcome.KeepUnverified) return new PairJudgement(judged, PlanUnverifiedCause.None);
 
             if (CarriesWithheldText(latest.Xml) || CarriesWithheldText(best.Xml))

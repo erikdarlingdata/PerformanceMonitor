@@ -963,7 +963,7 @@ ranked AS
     -- this replica has run, never a cross-replica comparison of two different workloads.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC NULLS LAST) AS recency,
         ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
     FROM plan_dedup
 ),
@@ -1072,7 +1072,7 @@ latest_plan AS MATERIALIZED
     -- for the best group; ties break on plan_id so the pick is the same on every read. #8570: picked here, from the plan_agg rows
     -- of the 100 candidates at most, and not by an ordered array_agg inside plan_dedup, which would sort and run a per-group
     -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, replica), so one
-    -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec sorts first on a DESC order.
+    -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec is the oldest (NULLS LAST on the DESC order), as in Lite's reads.
     -- MATERIALIZED, here and in best_plan: each is referenced once, so it would otherwise run as a subquery on the inner side of
     -- the join to the candidates, which the planner estimates at one row, and so once per candidate, each run joining every candidate
     -- to its plans. Materialized, it runs once.
@@ -1084,7 +1084,7 @@ latest_plan AS MATERIALIZED
       AND a.query_id = c.query_id
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.latest_hash
-    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC, a.plan_id DESC
+    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC NULLS LAST, a.plan_id DESC
 ),
 best_plan AS MATERIALIZED
 (
@@ -1769,7 +1769,8 @@ AND   m.plan_id = ANY($3)";
 
         /* #10260: a side whose stored plan is known to carry another hash than the one the compare named is not that plan: the id was reused,
            or the map moved on. The pair is kept unverified, never dropped on a plan it did not compare. */
-        var outcome = IsComparedPlan(latestXml, latestMapHash, candidate.LatestHash) && IsComparedPlan(bestXml, bestMapHash, candidate.BestHash)
+        var outcome = PlanInputComparison.IsComparedPlan(latestXml, latestMapHash, candidate.LatestHash)
+            && PlanInputComparison.IsComparedPlan(bestXml, bestMapHash, candidate.BestHash)
             ? PlanInputComparison.JudgePlans(latestXml, bestXml)
             : PlanInputOutcome.KeepUnverified;
         planOutcomes[pairKey] = outcome;
@@ -1782,29 +1783,6 @@ AND   m.plan_id = ANY($3)";
                    withheld (the OPTION (RECOMPILE) check could not run). */
                 : new PlanInputJudgement(planOutcome, Unverified: planOutcome == PlanInputOutcome.KeepUnverified || textUnknown);
     }
-
-    /// <summary>
-    /// Whether the stored plan of one side is the plan the compare named (#10260). The plan text's own <c>QueryPlanHash</c> attribute
-    /// decides, in the same <c>0x</c> upper-case text the collectors store (<c>CONVERT(varchar(64), query_plan_hash, 1)</c>), because the
-    /// plan map moves its <c>plan_hash</c> and its digest separately and a matching map hash does not prove the text matches. The map's
-    /// hash decides when the text carries none. False only when a hash is known and none of the plan's hashes equals the compared one,
-    /// compared case-insensitively. An unnamed compared hash, an absent plan or a plan with no hash anywhere is not a mismatch, so
-    /// <see cref="PlanInputComparison"/> keeps its own verdict for it.
-    /// </summary>
-    internal static bool IsComparedPlan(string? planXml, string? mapHash, string? comparedHash)
-    {
-        if (string.IsNullOrEmpty(comparedHash))
-            return true;
-
-        var own = PlanXmlQueryPlanHashes(planXml);
-        if (own.Count == 0 && !string.IsNullOrEmpty(mapHash))
-            own = new[] { mapHash };
-
-        return own.Count == 0 || own.Any(h => string.Equals(h, comparedHash, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>The <c>QueryPlanHash</c> attribute of every statement element of a plan (#10260); none when the plan is missing, withheld or unreadable.</summary>
-    internal static IReadOnlyList<string> PlanXmlQueryPlanHashes(string? planXml) => PlanXmlQueryPlanHashReader.Read(planXml);
 
     public const string ProcedureStatsSql = @"
 SELECT

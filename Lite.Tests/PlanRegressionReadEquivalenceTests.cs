@@ -291,6 +291,30 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
     }
 
+    /// <summary>
+    /// #10260: the plan_id a hash group is read through is one no other hash holds, when it has one, as Darling's reads pick it: 0xH1 sits under plan 409 and plan 405, 405 ran
+    /// last and also holds 0xH2, so the latest plan is 409. The input check fetches the one plan stored under an id, and the plan behind 405 may be 0xH2's. The reference read
+    /// picks the same way by its own formulation (a count of the hashes of the plan_id).
+    /// </summary>
+    [Fact]
+    public async Task AHashUnderTwoIds_OneOfWhichAnotherHashHolds_IsReadThroughTheIdNoOtherHashHolds()
+    {
+        PlanGroup(40, 407, "0xH3", 20_000, Old, 1);
+        PlanGroup(40, 405, "0xH2", 100_000, Old.AddDays(1), 5);
+        PlanGroup(40, 405, "0xH1", 300_000, Recent, 11);
+        PlanGroup(40, 409, "0xH1", 300_000, Recent.AddMinutes(-90), 21);
+        await SeedAsync();
+
+        var reference = await ReadAsync(ReferenceSql);
+        var shipped = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql);
+
+        var compared = Assert.Single(shipped, c => c.QueryId == 40);
+        Assert.Equal(("0xH1", "0xH3"), (compared.LatestHash, compared.BestHash));
+        Assert.Equal(409L, compared.LatestPlanId);
+        Assert.Equal(407L, compared.BestPlanId);
+        Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
+    }
+
     /// <summary>#9681: a heavy query with one plan is left out of the dedup and gives nothing, and the regressed query beside it is found with the values it had.</summary>
     [Fact]
     public async Task AHeavySinglePlanQuery_GivesNothing_AndTheRegressedOneBesideItKeepsItsValues()
@@ -653,14 +677,24 @@ plan_dedup AS
         MAX(last_exec) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count,
-        arg_max(plan_id, (last_exec, plan_id)) AS newest_plan_id,
-        arg_max(plan_id, (execs, plan_id)) AS busiest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
         any_value(query_text) AS query_text,
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
-    FROM plan_agg
-    WHERE query_plan_hash IS NOT NULL
+    FROM
+    (
+        SELECT a.*,
+               (SELECT COUNT(*) FROM plan_agg AS o
+                WHERE o.query_plan_hash IS NOT NULL
+                AND   o.database_name = a.database_name
+                AND   o.query_id = a.query_id
+                AND   o.replica_role IS NOT DISTINCT FROM a.replica_role
+                AND   o.plan_id = a.plan_id) AS plan_hashes
+        FROM plan_agg AS a
+        WHERE a.query_plan_hash IS NOT NULL
+    ) AS hashed
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),

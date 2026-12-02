@@ -243,17 +243,26 @@ plan_dedup AS
         -- #5630: one representative plan_id per plan group, for the compiled-inputs check. The latest group's is
         -- the plan that ran last; the best group's is the one that ran most. Their XML is fetched live, for
         -- candidates only.
-        -- Ties break on plan_id (the struct orders by its second field), as Darling's read does, so the pick is the
-        -- same on every pass and in both products.
-        arg_max(plan_id, (last_exec, plan_id)) AS newest_plan_id,
-        arg_max(plan_id, (execs, plan_id)) AS busiest_plan_id,
+        -- #10260: a plan_id that no other hash group of the query holds comes first (plan_hashes = 1), as in Darling's reads: the
+        -- input check fetches the one plan stored under an id, which is the plan of one hash only. Then the newest (a NULL last_exec
+        -- is the oldest) or the most executed, and ties break on plan_id (the struct orders by its later fields), as Darling's read
+        -- does, so the pick is the same on every pass and in both products.
+        arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
         -- #5631: NULL when any plan_id of the group has none.
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
-    FROM plan_agg
-    -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
-    WHERE query_plan_hash IS NOT NULL
+    FROM
+    (
+        -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair, and it does not make
+        -- its plan_id shared. plan_hashes is the number of hash groups the plan_id appears in within its query and replica.
+        SELECT
+            *,
+            COUNT(*) OVER (PARTITION BY " + Pair("win, ") + @"database_name, query_id, replica_role, plan_id) AS plan_hashes
+        FROM plan_agg
+        WHERE query_plan_hash IS NOT NULL
+    ) AS hashed
     GROUP BY " + Pair("win, ") + @"database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),

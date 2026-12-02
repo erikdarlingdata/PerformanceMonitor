@@ -1056,7 +1056,7 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
             _ => null,
         };
 
-        Assert.Equal(expected, PgFactCollector.IsComparedPlan(xml, mapHash, comparedHash));
+        Assert.Equal(expected, PlanInputComparison.IsComparedPlan(xml, mapHash, comparedHash));
     }
 
     /// <summary>A plan of two statements is the compared plan when either statement carries the compared hash.</summary>
@@ -1066,9 +1066,9 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
         var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
             "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
 
-        Assert.True(PgFactCollector.IsComparedPlan(two, null, StoredPlanHash));
-        Assert.True(PgFactCollector.IsComparedPlan(two, null, OtherPlanHash));
-        Assert.False(PgFactCollector.IsComparedPlan(two, null, "0xBBBBBBBBBBBBBBBB"));
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, StoredPlanHash));
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, OtherPlanHash));
+        Assert.False(PlanInputComparison.IsComparedPlan(two, null, "0xBBBBBBBBBBBBBBBB"));
     }
 
     [Fact]
@@ -1077,16 +1077,16 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
         var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
             "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
 
-        Assert.Equal(new[] { StoredPlanHash, OtherPlanHash }, PgFactCollector.PlanXmlQueryPlanHashes(two));
-        Assert.Equal(new[] { StoredPlanHash }, PgFactCollector.PlanXmlQueryPlanHashes(PlanWithHash("1", StoredPlanHash)));
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes(PlanWithNoHash));
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes(null));
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes(string.Empty));
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes("   "));
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes("<ShowPlanXML><not closed"));
+        Assert.Equal(new[] { StoredPlanHash, OtherPlanHash }, PlanXmlQueryPlanHashReader.Read(two));
+        Assert.Equal(new[] { StoredPlanHash }, PlanXmlQueryPlanHashReader.Read(PlanWithHash("1", StoredPlanHash)));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(PlanWithNoHash));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(null));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(string.Empty));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("   "));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("<ShowPlanXML><not closed"));
 
         /* A document type declaration is refused, not resolved: the read returns no hash and fetches nothing. */
-        Assert.Empty(PgFactCollector.PlanXmlQueryPlanHashes(
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(
             "<!DOCTYPE ShowPlanXML [<!ENTITY x SYSTEM \"file:///etc/hostname\">]>" + PlanWithHash("1", StoredPlanHash)));
     }
 }
