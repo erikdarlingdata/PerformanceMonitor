@@ -82,21 +82,21 @@ public sealed class StitchedHalfAggregateTests
         Assert.Equal("max", functions["max_cpu_time_us_max"]);
         Assert.Equal(6, functions.Count);
 
-        var keys = halves.KeysFor(new[] { "query_hash", "database_name" })!;
-        Assert.Equal(new[] { "server_id", "server_name", "bucket", "query_hash", "database_name" }, keys);
+        var keys = halves.KeysFor(new[] { "module_name", "database_name" })!;
+        Assert.Equal(new[] { "server_id", "server_name", "bucket", "module_name", "database_name" }, keys);
 
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{halves.BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
         var below = halves.HalfAggregateSql(true, "f", keys, "f.bucket >= $1");
         var above = halves.HalfAggregateSql(false, "f", keys, string.Empty);
-        Assert.StartsWith("SELECT f.server_id, f.server_name, f.bucket, f.query_hash, f.database_name, ", below, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT f.server_id, f.server_name, f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
         Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < {literal} AND f.bucket >= $1 GROUP BY f.server_id", below, StringComparison.Ordinal);
         Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= {literal} GROUP BY f.server_id", above, StringComparison.Ordinal);
         Assert.Contains("sum(f.execution_count_sum) AS execution_count_sum", below, StringComparison.Ordinal);
         Assert.Contains("max(f.max_duration_us_max) AS max_duration_us_max", above, StringComparison.Ordinal);
     }
 
-    /// <summary>A column the pair does not carry as a key is refused, so that reader reads the one stitched relation, and a window
-    /// the stitch does not split answers no halves.</summary>
+    /// <summary>A column the pair does not carry as a key, or a row-level key whose group per bucket is the row itself, is refused, so
+    /// that reader reads the one stitched relation, and a window the stitch does not split answers no halves.</summary>
     [Fact]
     public void TheHalves_RefuseAColumnThatIsNotAKey_AndAnswerNothingWhenTheWindowIsNotSplit()
     {
@@ -105,6 +105,7 @@ public sealed class StitchedHalfAggregateTests
 
         Assert.Null(halves.KeysFor(new[] { "execution_count_sum" }));
         Assert.Null(halves.KeysFor(new[] { "sql_handle" }));
+        Assert.Null(halves.KeysFor(new[] { "query_hash" }));
         Assert.NotNull(halves.KeysFor(new[] { "module_name" }));
 
         var insideTheSuccessor = new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Unspecified);
@@ -131,7 +132,9 @@ CROSS JOIN generate_series(1, $5::int) AS h(h)
 CROSS JOIN generate_series(0, 1) AS s(s)
 CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6 + 12 * s.s, mins => 30) AS ts) AS t";
 
-    private sealed record Panel(string Name, string Json, string ReferenceSql, bool ScopeToServerA);
+    /// <summary><c>Halved</c> is whether the read groups inside the two halves; a read grouped by a row-level key reads the one stitched
+    /// relation instead and answers the same.</summary>
+    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved);
 
     /// <summary>The reference is plain SQL over <c>ref_daily</c>, one table holding the legacy daily's rows below the boundary and the
     /// corrected daily's rows from it, so no read of it goes through a stitch or a half. <c>{0}</c> is the server predicate.</summary>
@@ -148,14 +151,14 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             "SELECT date_trunc('day', bucket), (sum(execution_count_sum)::numeric / nullif(sum(sample_count), 0))::double precision FROM ref_daily WHERE {0} GROUP BY 1", true),
         new("ranked executions by query hash",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":3,\"groupBy\":[\"query_hash\"],\"viz\":\"bar\"}",
-            "SELECT query_hash, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3", true),
+            "SELECT query_hash, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3", false),
         new("ranked peak duration by module",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_max_duration_us\",\"aggregate\":\"max\",\"topN\":5,\"groupBy\":[\"module_name\"],\"viz\":\"bar\"}",
             "SELECT module_name, max(max_duration_us_max)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
         new("ranked series of total cpu by query hash",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\",\"topN\":4,\"groupBy\":[\"query_hash\"],\"timeBucket\":\"day\",\"viz\":\"line\"}",
             "SELECT date_trunc('day', bucket), query_hash, sum(cpu_us_weighted_sum)::double precision FROM ref_daily WHERE {0} AND query_hash IN "
-            + "(SELECT query_hash FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY sum(cpu_us_weighted_sum) DESC, 1 LIMIT 4) GROUP BY 1, 2", true),
+            + "(SELECT query_hash FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY sum(cpu_us_weighted_sum) DESC, 1 LIMIT 4) GROUP BY 1, 2", false),
         new("filtered series of executions",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"day\",\"viz\":\"line\","
             + "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"like\",\"value\":\"DbA%\"}]}",
@@ -168,7 +171,8 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
     /// <summary>
     /// Over a store whose legacy Query Store daily is deeper than the corrected daily, every compose reader of the stitched daily
     /// answers what one unstitched table holding the same rows answers, for one server and for the fleet, and each of those reads
-    /// spliced the grouped halves (a statement that grouped inside both halves, over the two relations).
+    /// grouped inside both halves, over the two relations, except a read grouped by a row-level key, which reads the one stitched
+    /// relation and answers the same.
     /// </summary>
     [Fact]
     public async Task EveryComposeReaderOfTheStitchedQueryStoreDaily_AnswersWhatOneUnstitchedTableAnswers()
@@ -259,9 +263,16 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
                 Assert.True(compileError is null, panel.Name + ": " + compileError);
                 var sql = compiled!.Sql;
-                Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
-                Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
-                Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                if (panel.Halved)
+                {
+                    Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
+                    Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
+                    Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                }
 
                 var actual = await ReadAsync(connection, sql, compiled.Parameters, ct);
                 var predicate = scopeToServerA ? $"server_id = {ServerA}" : "TRUE";
