@@ -413,7 +413,7 @@ public static class AccessibleNames
 
     /// <summary>
     /// The text the cell of <paramref name="column"/> in <paramref name="row"/> would show, built from the row's item: a text column's
-    /// own binding (its string format and converter included) on a probe text block, or a template column's cell template loaded on its own.
+    /// own binding (its string format and converter included) on a probe text block, or a template column's cell template built on a presenter of its own.
     /// Other column types show no text in a cell, so they give none here either.
     /// </summary>
     internal static string? UnrealizedCellText(DataGridColumn column, DataGridRow row)
@@ -432,11 +432,13 @@ public static class AccessibleNames
             return probe.Text?.Trim();
         }
 
-        if (column is DataGridTemplateColumn { CellTemplate: { } template } && template.LoadContent() is FrameworkElement root)
+        if (column is DataGridTemplateColumn { CellTemplate: { } template })
         {
-            root.DataContext = item;
+            /* The host a cell uses (DataGridTemplateColumn.GenerateElement), so the template sees the item as its DataContext. */
+            var host = new ContentPresenter { Content = item, ContentTemplate = template, Language = row.Language };
+            host.ApplyTemplate();
             var own = new List<TextBlock>();
-            IsBlank(root, own);
+            IsBlank(host, own);
             return own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
         }
 
