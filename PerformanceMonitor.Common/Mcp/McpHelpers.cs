@@ -1467,9 +1467,11 @@ internal static class McpHelpers
     /// for the server: nobody looked, so "nothing found" is not an all-clear. Any other answer (a data page, not_collected, precondition, an offline
     /// <c>unavailable</c>) comes back unchanged, and so does an <c>empty</c> one that is not an envelope. The <c>database_name</c> echo of the empty
     /// envelope rides along. The caller asks the never-ran probe only when <see cref="IsEmptyEnvelope"/> says it matters; Lite's twin of the probe is
-    /// <c>McpRuntimePrecondition.NeverRanAsync</c>, Darling's <c>DarlingRuntimePrecondition.NeverRanAsync</c>.
+    /// <c>McpRuntimePrecondition.NeverRanAsync</c>, Darling's <c>DarlingRuntimePrecondition.NeverRanAsync</c>. A read whose empty sentence already
+    /// says more than the generic one (get_pvs_stats: "its collector has not completed a cycle", #7699) passes it as <paramref name="message"/>,
+    /// and the unavailable answer carries that sentence instead.
     /// </summary>
-    public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName)
+    public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
             || node["status"]?.GetValue<string>() != "empty")
@@ -1477,7 +1479,7 @@ internal static class McpHelpers
             return emptyAnswer;
         }
 
-        var message = $"No {collectorName} collector run has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: "
+        message ??= $"No {collectorName} collector run has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: "
             + "there is nothing to read. Check that collection is running for this server before concluding it was quiet.";
         return node.ContainsKey("database_name")
             ? StatusForDatabase("unavailable", message, node["database_name"]?.GetValue<string>())

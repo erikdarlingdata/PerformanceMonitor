@@ -83,7 +83,8 @@ internal static class McpRuntimePrecondition
         int serverId,
         string serverName,
         string collectorName,
-        string answer)
+        string answer,
+        string? unavailableMessage = null)
     {
         if (!McpHelpers.IsEmptyEnvelope(answer))
         {
@@ -100,7 +101,7 @@ internal static class McpRuntimePrecondition
             return answer;
         }
 
-        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName);
+        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName, unavailableMessage);
     }
 
     /// <summary>

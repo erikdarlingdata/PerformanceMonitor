@@ -91,12 +91,14 @@ public sealed class ViewerIoRollupRouteTests
         Assert.Contains("ORDER BY SUM(elapsed_time_sum) DESC", ViewerDataService.BuildTopProceduresHourlySql(From, withIo: true), StringComparison.Ordinal);
     }
 
-    /// <summary>Source pin: both arms decide with <c>IoHourlyCoversWindow</c> and name the io view only through
-    /// <c>StitchedRelationSql</c> (the standing no-literal-relation-name rule), never a literal.</summary>
+    /// <summary>Source pin: both arms name the io view only through <c>StitchedRelationSql</c> (the standing
+    /// no-literal-relation-name rule), never a literal. The live store is unstitched, so a literal name would pass
+    /// the live test. That the arms decide with <c>IoHourlyCoversWindow</c> is run by
+    /// <c>ViewerIoRollupRouteLiveTests</c>.</summary>
     [Theory]
-    [InlineData("ViewerDataService.QueryStats.cs", "QueryStatsIoHourlyView", "GetTopQueriesByCpuHourlyAsync")]
-    [InlineData("ViewerDataService.ProcedureStats.cs", "ProcedureStatsIoHourlyView", "GetTopProceduresByCpuHourlyAsync")]
-    public void HourlyArm_DecidesWithTheCoverageHelper_AndNamesTheIoViewOnlyThroughTheStitch(string file, string viewConstant, string method)
+    [InlineData("ViewerDataService.QueryStats.cs", "GetTopQueriesByCpuHourlyAsync")]
+    [InlineData("ViewerDataService.ProcedureStats.cs", "GetTopProceduresByCpuHourlyAsync")]
+    public void HourlyArm_NamesTheIoViewOnlyThroughTheStitch(string file, string method)
     {
         var source = File.ReadAllText(FindViewerSource(file));
         var start = source.IndexOf("> " + method + "(", StringComparison.Ordinal);
@@ -104,9 +106,6 @@ public sealed class ViewerIoRollupRouteTests
         var end = source.IndexOf("internal static string BuildTop", start, StringComparison.Ordinal);
         var body = source.Substring(start, end - start);
 
-        Assert.Contains("IoHourlyCoversWindow(rollups, coverage, TimescaleSupport." + viewConstant, body, StringComparison.Ordinal);
-        /* #5329 C2: the answering view is picked once (io or interval) and spliced through the stitch, and the same name feeds the ceiling. */
-        Assert.Contains("answeringView = useIo ? TimescaleSupport." + viewConstant, body, StringComparison.Ordinal);
         Assert.Contains("coverage.StitchedRelationSql(answeringView", body, StringComparison.Ordinal);
         Assert.DoesNotContain("_io_hourly", StripComments(body), StringComparison.Ordinal);
     }

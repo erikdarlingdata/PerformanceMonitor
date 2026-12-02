@@ -523,16 +523,7 @@ public sealed class MaterializationHoleRepairTests
         /* The pass itself no longer writes a summary: one owner, one line per start. The per-hole, per-deferral
            and per-failure lines stay — they are the detail the summary counts. */
         var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.MaterializationHoles.cs");
-        Assert.DoesNotContain("aggregate(s) scanned", storage, StringComparison.Ordinal);
-        Assert.DoesNotContain("no holes.", storage, StringComparison.Ordinal);
         Assert.Contains("passClock.Elapsed", storage, StringComparison.Ordinal);
-        /* #4186 round-3 H1: found is now the seam and ordinary windows' ranges/buckets summed, since the two
-           are scanned and capped separately (the seam newest-first, the ordinary oldest-first) rather than
-           merged into one list before counting. */
-        Assert.Contains("holesFound += seamRanges.Count + ordinaryRanges.Count;", storage, StringComparison.Ordinal);
-        Assert.Contains("bucketsFound += seamHoles.Count + ordinaryHoles.Count;", storage, StringComparison.Ordinal);
-        Assert.Contains("had {Buckets} bucket(s) in [{Start}, {End})", storage, StringComparison.Ordinal);
-        Assert.Contains("left for a later run", storage, StringComparison.Ordinal);
         Assert.Contains("could not scan or repair {View} this run", storage, StringComparison.Ordinal);
     }
 

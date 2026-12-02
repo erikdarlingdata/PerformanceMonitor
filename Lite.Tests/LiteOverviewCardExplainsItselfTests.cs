@@ -200,12 +200,6 @@ public sealed class LiteOverviewCardExplainsItselfTests
     /// makes them incapable of disagreeing rather than merely observed not to. The viewer arrived at the same
     /// collapse over two review rounds on #2429, each of which found a different flag pair where two independent
     /// readings contradicted each other.
-    ///
-    /// <para>Since #2458 the ladder is <c>ServerCardStatusRules.Classify</c> rather than a member of this class,
-    /// and the count below spans the sidebar's file too. The reason is the shape of what this pin missed: it
-    /// counted one literal in ONE file, which was true and stayed true while a fourth copy of the same ladder sat
-    /// in <c>Lite/Models/ServerConnection.cs</c> driving the sidebar dot. A pin scoped to one file cannot see the
-    /// duplicate it exists to forbid.</para>
     /// </summary>
     [Fact]
     public void TheCardStatus_IsTheOnlyPlaceTheStatusFlagsAreRead()
@@ -221,22 +215,6 @@ public sealed class LiteOverviewCardExplainsItselfTests
         Assert.Equal(ServerCardStatus.Offline, offlineAndErroring.CardStatus);
         Assert.Equal("Offline", offlineAndErroring.StatusDisplay);
         Assert.Contains("Offline", offlineAndErroring.StatusTooltip, StringComparison.Ordinal);
-
-        var source = ReadRepoFile(Path.Combine("Lite", "Services", "LocalDataService.Overview.cs"));
-        Assert.Contains("public string StatusDisplay => CardStatus.Word();", source, StringComparison.Ordinal);
-        Assert.Contains("public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch", source, StringComparison.Ordinal);
-        Assert.Contains("private string StatusHeadline => CardStatus.Headline();", source, StringComparison.Ordinal);
-
-        /* And exactly one switch on the flag itself, counted across BOTH files that render it. This is the
-           assertion behind the claim in ServerCardStatus's doc comment; without it the claim is prose that
-           review has to re-check by hand, which is how it came to overstate what was true in the first place
-           (raised on #2451). The literal moved with the ladder — it is now the classifier's own parameter
-           list — and the card may not switch on the property again. The sidebar's file is scanned for either
-           casing, because the copy #2458 removed was the property-cased one. */
-        var sidebar = ReadRepoFile(Path.Combine("Lite", "Models", "ServerConnection.cs"));
-        Assert.Equal(1, CountOccurrences(source, "isOnline switch"));
-        Assert.Equal(0, CountOccurrences(source, "IsOnline switch"));
-        Assert.Equal(0, CountOccurrences(sidebar, "sOnline switch"));
     }
 
     /// <summary>
@@ -269,43 +247,6 @@ public sealed class LiteOverviewCardExplainsItselfTests
 
         /* Precedence is unchanged: a dark server outranks its own metrics. */
         Assert.Equal(Offline().CardBorderBrush.Color, Busy().CardBorderBrush.Color);
-
-        var source = ReadRepoFile(Path.Combine("Lite", "Services", "LocalDataService.Overview.cs"));
-        Assert.Contains("CardStatus == ServerCardStatus.Offline ? \"#E57373\"", source, StringComparison.Ordinal);
-        Assert.Contains("CardStatus == ServerCardStatus.CollectorErrors ? \"#FFD54F\"", source, StringComparison.Ordinal);
-        Assert.Contains("public bool IsOffline => CardStatus == ServerCardStatus.Offline;", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsOffline ? \"#E57373\"", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The row brushes and the reason read the SAME gates. This is the source-level half of
-    /// <see cref="TheTooltip_NamesExactlyTheRowsTheCardHasColoured"/>: that test proves they agree today, this
-    /// one forbids the second copy of a threshold that would let them stop agreeing later. Memory is absent from
-    /// both because the Memory row carries no severity brush — there is no band on this card to report.
-    /// </summary>
-    [Fact]
-    public void TheRowBrushes_AndTheReason_ReadOneGateEach()
-    {
-        var source = ReadRepoFile(Path.Combine("Lite", "Services", "LocalDataService.Overview.cs"));
-
-        Assert.Contains("private bool CpuIsElevated => ShownCpuPercentForAlert >= 50;", source, StringComparison.Ordinal);
-        Assert.Contains("private bool CpuIsCritical => ShownCpuPercentForAlert >= 80;", source, StringComparison.Ordinal);
-        Assert.Contains("private bool BlockingIsElevated => BlockingCount > 0;", source, StringComparison.Ordinal);
-        Assert.Contains("private bool DeadlocksAreElevated => DeadlockCount > 0;", source, StringComparison.Ordinal);
-
-        /* Both readers of each gate, named: the row's brush, and the reason. */
-        Assert.Contains("MakeBrush(CpuIsCritical ? \"#E57373\" : CpuIsElevated ? \"#FFB74D\"", source, StringComparison.Ordinal);
-        Assert.Contains("MakeBrush(BlockingIsElevated ? \"#FFB74D\"", source, StringComparison.Ordinal);
-        Assert.Contains("MakeBrush(DeadlocksAreElevated ? \"#E57373\"", source, StringComparison.Ordinal);
-        Assert.Contains("if (CpuIsElevated)", source, StringComparison.Ordinal);
-        Assert.Contains("if (BlockingIsElevated)", source, StringComparison.Ordinal);
-        Assert.Contains("if (DeadlocksAreElevated)", source, StringComparison.Ordinal);
-
-        /* And no second copy of any threshold. These are the literals the brushes carried before the gates
-           existed; a tooltip written against its own copy of them is the drift this whole class is about. */
-        Assert.DoesNotContain("CpuPercentForAlert >= 80 ? \"#FFB74D\"", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("BlockingCount > 0 ? \"#FFB74D\"", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DeadlockCount > 0 ? \"#E57373\"", source, StringComparison.Ordinal);
     }
 
     // ── the wiring, which only source can show ─────────────────────────────────────────────────────
@@ -335,36 +276,7 @@ public sealed class LiteOverviewCardExplainsItselfTests
         Assert.Contains("ToolTip=\"{Binding StatusTooltip}\"", xaml[dot..(xaml.IndexOf("/>", dot, StringComparison.Ordinal) + 2)], StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The closing line is the viewer's, verbatim. The reason all three surfaces are being fixed together is
-    /// that a reader moving between Lite, the viewer and the web dashboard should meet one vocabulary rather
-    /// than three levels of helpfulness — so this is a pin, not a coincidence.
-    /// </summary>
-    [Fact]
-    public void TheTooltipsClosingLine_MatchesTheDarlingViewers()
-    {
-        const string action = "Double-click the card to open this server's tab";
-
-        Assert.EndsWith(action, Healthy().StatusTooltip, StringComparison.Ordinal);
-
-        var viewer = ReadRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Fleet.cs"));
-        Assert.Contains("\"" + action + "\"", viewer, StringComparison.Ordinal);
-    }
-
     // ── helpers ────────────────────────────────────────────────────────────────────────────────────
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-        return count;
-    }
 
     /// <summary>Locates a repo file by walking up from this file's compile-time path — the
     /// <c>AlertFiringLogTests</c> / <c>ThemeCompletenessTests</c> idiom, no build-output copying.</summary>

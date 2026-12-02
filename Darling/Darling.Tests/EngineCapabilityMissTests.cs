@@ -757,7 +757,7 @@ public sealed class EngineCapabilityMissLivePostgresTests
 
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpConfigTools.GetTraceFlags(postgres, BoxServerName)));
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, BoxServerName)));
-            Assert.Equal("no_config_data", DarlingMcpTestData.StatusOf(await DarlingMcpTools.AuditConfig(analysisService, postgres, BoxServerName)));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpTools.AuditConfig(analysisService, postgres, BoxServerName)));
 
             /* A read whose collector runs everywhere is untouched on BOTH servers — the helper must not have
                become a blanket "Azure gets not_collected" rule. */

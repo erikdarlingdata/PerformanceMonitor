@@ -1078,6 +1078,12 @@ public sealed class DarlingMcpBlockingTools
                     return gated;
                 }
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 var captures = await DarlingBlockingTrendReader.GetDeadlockCaptureCountsAsync(
                     postgres, resolved.ServerId, start, now, cancellationToken);
                 /* #7010: the window keys ride on the empty answer under hints. */
