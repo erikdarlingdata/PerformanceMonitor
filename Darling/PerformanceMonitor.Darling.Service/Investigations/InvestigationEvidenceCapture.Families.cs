@@ -633,15 +633,15 @@ LIMIT $6";
         {
             /* #7730: the key table's test in place of the marker-only text test once its backfill has run. */
             var targetsSql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(connection, null, CommandTimeoutSeconds, RegressionTargetsSql, cancellationToken).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand(targetsSql, connection);
-            command.CommandTimeout = CommandTimeoutSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, to - RegressionLookback);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
-            DarlingMcpReadParameters.AddTimestamp(command, to);
-            command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = RegressionFactor });
-            DarlingMcpReadParameters.AddInt(command, SectionRows);
-            targets = await ReadRowsAsync(command, cancellationToken).ConfigureAwait(false);
+            targets = await ReadRowsWithCollectorWorkMemAsync(connection, targetsSql, command =>
+            {
+                DarlingMcpReadParameters.AddInt(command, serverId);
+                DarlingMcpReadParameters.AddTimestamp(command, to - RegressionLookback);
+                DarlingMcpReadParameters.AddTimestamp(command, from);
+                DarlingMcpReadParameters.AddTimestamp(command, to);
+                command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = RegressionFactor });
+                DarlingMcpReadParameters.AddInt(command, SectionRows);
+            }, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var target in targets)
@@ -680,6 +680,28 @@ LIMIT $6";
         }
 
         return targets;
+    }
+
+    /// <summary>
+    /// <paramref name="sql"/>'s rows (<paramref name="bind"/> adds its parameters), read in a transaction that sets the collector's work_mem
+    /// first (<see cref="PgFactCollector.PlanRegressionWorkMemSql"/>): the regression read hashes and sorts every Query Store interval row of
+    /// its lookback, which outgrows the default work_mem and spills to disk. The setting is local, so it ends with the transaction and
+    /// never reaches the pooled connection.
+    /// </summary>
+    internal static async Task<List<JsonObject>> ReadRowsWithCollectorWorkMemAsync(
+        NpgsqlConnection connection, string sql, Action<NpgsqlCommand> bind, CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using (var workMem = new NpgsqlCommand(PgFactCollector.PlanRegressionWorkMemSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await workMem.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+        bind(command);
+        var rows = await ReadRowsAsync(command, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return rows;
     }
 
     /// <summary>The stored plan XML of two Query Store plans, through the detector's own plan read (aliased).</summary>
