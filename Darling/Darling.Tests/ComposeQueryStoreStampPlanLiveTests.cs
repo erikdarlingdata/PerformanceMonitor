@@ -84,11 +84,33 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
     private static bool IsStamp(PlanNode n) =>
         n.Relation is not null && Regex.IsMatch(n.Relation, "^query_store_compose_stamp(_legacy|_default|_p[0-9]{8})?$", RegexOptions.CultureInvariant);
 
+    /// <summary>A node that reads the stamp rollup through its index: an index scan of the table or one of its partitions, or the bitmap index scan
+    /// under a bitmap heap scan of one (a bitmap index scan names its index but not its table, so its table is its parent's).</summary>
+    private static bool ReadsStampThroughIndex(PlanNode n) =>
+        n.Index is not null
+        && (IsStamp(n) || (n.Relation is null && Regex.IsMatch(n.Path, @"/Bitmap Heap Scan\(query_store_compose_stamp(_legacy|_default|_p[0-9]{8})?\)/Bitmap Index Scan$", RegexOptions.CultureInvariant)));
+
     private static string Literal(DateTime value) => "'" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
 
     /// <summary>The wide-table scans of the TAIL arm: the ones that carry the lower bound at the stamp-through instant.</summary>
     private static List<PlanNode> TailScans(IReadOnlyList<PlanNode> nodes, DateTime through) =>
         nodes.Where(n => IsWide(n) && n.Conditions.Contains("collection_time >= " + Literal(through), StringComparison.Ordinal)).ToList();
+
+    [Fact]
+    public void TheRollupIndexRead_IsAnIndexScanOrTheBitmapIndexScanUnderTheRollupsHeapScan_AndNoOtherTables()
+    {
+        static PlanNode Node(string type, string? relation, string? index, string path) => new(type, relation, index, 1, 0, string.Empty, 0, path);
+
+        Assert.True(ReadsStampThroughIndex(Node("Index Scan", "query_store_compose_stamp_legacy", "ix_query_store_compose_stamp_time_server_legacy", "/Index Scan(query_store_compose_stamp_legacy)")));
+        Assert.True(ReadsStampThroughIndex(Node("Index Scan", "query_store_compose_stamp_p20261204", "query_store_compose_stamp_p2026_collection_time_server_id_idx10", "/Index Scan(query_store_compose_stamp_p20261204)")));
+        Assert.True(ReadsStampThroughIndex(Node("Bitmap Index Scan", null, "ix_query_store_compose_stamp_time_server_legacy", "/Sort/Nested Loop/Bitmap Heap Scan(query_store_compose_stamp_legacy)/Bitmap Index Scan")));
+        Assert.True(ReadsStampThroughIndex(Node("Bitmap Index Scan", null, "query_store_compose_stamp_default_collection_time_server_id_idx", "/Bitmap Heap Scan(query_store_compose_stamp_default)/Bitmap Index Scan")));
+
+        Assert.False(ReadsStampThroughIndex(Node("Bitmap Heap Scan", "query_store_compose_stamp_legacy", null, "/Bitmap Heap Scan(query_store_compose_stamp_legacy)")));
+        Assert.False(ReadsStampThroughIndex(Node("Index Scan", "query_store_compose_stamp_built", "pk_query_store_compose_stamp_built", "/Index Scan(query_store_compose_stamp_built)")));
+        Assert.False(ReadsStampThroughIndex(Node("Bitmap Index Scan", null, "pk_query_store_compose_stamp_built", "/Bitmap Heap Scan(query_store_compose_stamp_built)/Bitmap Index Scan")));
+        Assert.False(ReadsStampThroughIndex(Node("Bitmap Index Scan", null, "ux_query_store_interval_wide_legacy", "/Bitmap Heap Scan(query_store_interval_wide_legacy)/Bitmap Index Scan")));
+    }
 
     [Fact]
     public async Task TheCompiledRoute_ReadsTheRollupThroughItsIndex_TheTailIsBoundedBelowByStampThrough_AndTheStaleArmReadsNothingWhenNoPairIsStale()
@@ -137,8 +159,9 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
                 {
                     var (_, forced) = await ExplainAsync(connection, Panel, context, ct);
                     /* The table is day-partitioned, so its index is reached through the table's partitions (the legacy table's index carries a
-                       _legacy suffix, each day partition has its own copy), and the table has no other index. */
-                    var rollup = forced.Where(n => n.Index is not null && IsStamp(n)).ToList();
+                       _legacy suffix, each day partition has its own copy), and the table has no other index. The scan is an index scan or a
+                       bitmap index scan, whichever the planner's cost settings pick. */
+                    var rollup = forced.Where(ReadsStampThroughIndex).ToList();
                     Assert.True(rollup.Count > 0, $"{label}: the rollup arm does not read through the stamp table's (collection_time, server_id) index\n{Dump(forced)}");
                     Assert.True(rollup.Any(n => n.Conditions.Contains("collection_time >= " + Literal(start.AddSeconds(0)), StringComparison.Ordinal)
                         && n.Conditions.Contains("collection_time < " + Literal(through.Value), StringComparison.Ordinal)), $"{label}: the index condition lacks a bound\n{Dump(forced)}");
