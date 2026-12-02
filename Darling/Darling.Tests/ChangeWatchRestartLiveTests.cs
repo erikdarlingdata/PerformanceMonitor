@@ -1345,4 +1345,29 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal(1, requests);
         });
     }
+
+    /// <summary>
+    /// A watch that holds a restart in the windows it compares is evaluated at once, with no run and no snapshot after the window ended and the bound long past: its
+    /// result is that restart, and the unread start time must not replace it with a weaker reason.
+    /// </summary>
+    [Fact]
+    public async Task AWatchThatHoldsARestart_IsEvaluatedAtOnce_AndGivesTheRestartAsTheReason()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { RestartChange(change) }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
+            Assert.Equal(3, json.GetProperty("not_measured").GetArrayLength());
+            Assert.All(json.GetProperty("not_measured").EnumerateArray(),
+                n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(change) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
+        });
+    }
 }
