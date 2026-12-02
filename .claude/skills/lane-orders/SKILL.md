@@ -26,6 +26,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 - Finish, or stop at a committed and pushed checkpoint with a handoff, by `<DEADLINE>`.
 - **Never stop to ask.** Park an item that needs a decision with the question in your report and move on. If the fix needs a store migration nobody pre-approved, stop and report.
 - Before you call a failure pre-existing, re-run it alone on a fresh database after merging `origin/dev`. If it passes, the cause was your database or base. If it still fails and dev's latest CI run passes it, the failure is yours, even in a file you never opened.
+- A test that fails intermittently is fixed at its root cause. Never add a retry, a sleep, a longer timeout without a measured reason, or a skip to make it pass, and a rerun that passes is not a fix. If the cause isn't found in about an hour, delete the test and record in the PR body what it checked, how it failed (with run links) and what was tried (#10208).
 
 ## Worktree and branch
 

@@ -70,3 +70,5 @@ A defect that came back in this wave's PRs becomes a check (a test, a hook, a sc
 ## Census of failures
 
 When a PR's required check fails on a test it doesn't touch, don't just re-run it. Take a census of the last two days' failed first attempts: `gh run list --workflow Build`, each run's attempts through the REST `actions/runs/<id>/attempts/<n>/jobs` endpoint, and a `[FAIL]` grep of each failed job's log. Fix every flake it finds, in one PR. A flake that stalls every lane outranks the rest of the queue.
+
+A rerun that passes is not a fix. Never add a retry, a sleep, a longer timeout without a measured reason, or a skip to make an intermittent failure pass. If the root cause isn't found after about an hour, delete the test, and record in the PR body what it checked, how it failed (with run links) and what was tried. If the behaviour still needs coverage, file an issue for a deterministic test (#10208).
