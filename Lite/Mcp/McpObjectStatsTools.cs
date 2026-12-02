@@ -169,14 +169,6 @@ public sealed class McpObjectStatsTools
     private static async Task<string?> HealthyEmptyAsync(
         LocalDataService dataService, int serverId, string serverName, string what, string? databaseName)
     {
-        /* #10202: a newest run that recorded a named skip (the Azure grant the collector's databases lack) is a stronger answer than a
-           clean run, and it is asked first. Darling's twin. */
-        var precondition = await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "index_object_stats");
-        if (precondition is not null)
-        {
-            return McpHelpers.WithDatabase(precondition, databaseName);
-        }
-
         var message = await McpRuntimePrecondition.HealthyEmptyMessageAsync(
             dataService, serverId, serverName, "index_object_stats", what);
         return message is null ? null : McpHelpers.StatusForDatabase("empty", message, databaseName);
@@ -416,11 +408,6 @@ public sealed class McpObjectStatsTools
                         + (optimizedLockingNote is null ? "" : " " + optimizedLockingNote),
                         optimizedLockingNote is null ? null : new { optimized_locking_note = optimizedLockingNote });
                 }
-
-                /* #10202: the newest run recorded a named skip (a grant the collector's databases lack): that is the answer, not a clean run. */
-                var contentionPrecondition = await McpRuntimePrecondition.StatusAsync(
-                    dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats");
-                if (contentionPrecondition is not null) return contentionPrecondition;
 
                 /* #6453: no snapshot stored, but the index_object_stats collector's newest run completed clean: it looked and
                    the server had nothing to report, which collection health calls HEALTHY. Darling's twin. */
