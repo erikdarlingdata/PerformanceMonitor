@@ -193,4 +193,22 @@ public sealed class TopQueriesHourlyRoutingTests
         Assert.DoesNotContain("which only raw query_stats carries (the hourly rollup keeps CPU", tool, StringComparison.Ordinal);
         Assert.Contains("query_stats_io_hourly", tool, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// #10226 source pin: the Viewer's Top Queries hourly arm names the io hourly on the non-io route too, through the coverage helper the service's twin and the
+    /// procedures arm use, so one rule decides which relation answers a Top Queries read, and the ceiling follows the relation it names.
+    /// </summary>
+    [Fact]
+    public void TheViewerHourlyArm_NamesTheIoHourly_WhereTheIntervalHourlyAloneServesTheWindow()
+    {
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryStats.cs"));
+        var start = source.IndexOf("> GetTopQueriesByCpuHourlyAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("internal static string BuildTop", start, StringComparison.Ordinal);
+        var body = source[start..end];
+
+        Assert.Contains("var answeringView = useIo ? TimescaleSupport.QueryStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);", body, StringComparison.Ordinal);
+        Assert.Contains("coverage.StitchedRelationSql(answeringView", body, StringComparison.Ordinal);
+        Assert.Contains("coverage.HourlyEndCeiling(answeringView, startUtc)", body, StringComparison.Ordinal);
+    }
 }

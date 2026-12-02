@@ -90,7 +90,22 @@ public static class IntervalRollupCountGuard
     /// <summary><see cref="SqlFor(bool)"/> for the named source (<c>query_stats</c> or <c>procedure_stats</c>): that source's ledger, state table and hourly interval rollup, and the same statement otherwise.</summary>
     public static string SqlFor(string source, bool withUnregisteredServers) => SqlFor(source, withUnregisteredServers, withSampleCounts: false);
 
+    /// <summary>The interval hourly rollup (<c>query_stats_interval_hourly</c> or <c>procedure_stats_interval_hourly</c>) the source's guard proves when no relation is named, without its schema. Throws for a source the guard does not serve.</summary>
+    public static string IntervalViewFor(string source) => Tables(source).RollupView;
+
+    /// <summary>The io hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) of <see cref="IntervalViewFor"/>, which the guard also proves when the router names it. Throws for a source the guard does not serve.</summary>
+    public static string IoViewFor(string source) => TimescaleSupport.IoSuccessorOf(Tables(source).RollupView)!;
+
+    /// <summary><see cref="SqlFor(string, bool, bool, string)"/> over the source's interval hourly.</summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView);
+
     /// <summary>
+    /// The guard over <paramref name="rollupView"/>, the relation the panel's middle hours read: the source's interval hourly
+    /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). The io hourly holds the interval
+    /// hourly's rows and sample counts, but it is a separate materialization, so a count proven for one says nothing about the other: the
+    /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>. The sample-count child is a hierarchy over the interval
+    /// hourly, so the io hourly is proven in the plain form only and <paramref name="withSampleCounts"/> must be false for it.
     /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the source's hourly
     /// sample-count child (<see cref="IntervalHourlySampleCounts"/>, V323) for the hours it has materialized and the rollup itself for the rest.
     /// The caller passes true only on a store at V323 or later where the child exists.
@@ -112,9 +127,24 @@ public static class IntervalRollupCountGuard
     /// truncated) keeps the child's count until the child is rebuilt. Only the parent's retention drops its chunks, after
     /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's retention, which is shorter.</para>
     /// </summary>
-    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts)
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView)
     {
         var tables = Tables(source);
+        if (!string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            if (!string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+            }
+
+            if (withSampleCounts)
+            {
+                throw new ArgumentException($"The sample-count child is a hierarchy over {tables.RollupView}: its counts say nothing about {rollupView}, which is proven from its own rows.", nameof(withSampleCounts));
+            }
+
+            tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView };
+        }
+
         var scope = "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", withUnregisteredServers ? "$4" : null);
         if (withSampleCounts)
         {

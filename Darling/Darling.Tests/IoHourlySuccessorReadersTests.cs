@@ -502,15 +502,20 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
-    public void Compose_HourlyRawEdges_StaysOnTheIntervalHourly_WhateverTheIoHourlyHolds()
+    public void Compose_HourlyRawEdges_NamesTheIoHourly_OnlyWhereItHoldsTheMiddleAsTheIntervalHourlyDoes()
     {
-        /* The count guard proves the interval hourly's per-hour counts, so the whole-hour middle names that relation and no other. */
+        /* The count guard proves the relation the router names, so the whole-hour middle reads the io hourly where it reaches as far back and is as current as the interval hourly, and the interval hourly otherwise. */
         var window = TimeSpan.FromHours(24);
-        var coverage = QueryCoverage(null, 3, 3, intervalCeiling: Now.AddMinutes(-20), ioCeiling: Now.AddMinutes(-20));
-        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(Plan(), Now, Now - window, Now, RollupAvailability.All, coverage);
+        var both = QueryCoverage(null, 3, 3, intervalCeiling: Now.AddMinutes(-20), ioCeiling: Now.AddMinutes(-20));
+        var ioStartsLate = QueryCoverage(null, 3, 0.5, intervalCeiling: Now.AddMinutes(-20), ioCeiling: Now.AddMinutes(-20));
 
-        Assert.NotNull(candidate);
-        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, candidate!.SuccessorView);
+        var withBoth = ComposeSourceRouter.HourlyRawEdgesCandidate(Plan(), Now, Now - window, Now, RollupAvailability.All, both);
+        var withLateIo = ComposeSourceRouter.HourlyRawEdgesCandidate(Plan(), Now, Now - window, Now, RollupAvailability.All, ioStartsLate);
+
+        Assert.NotNull(withBoth);
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, withBoth!.SuccessorView);
+        Assert.NotNull(withLateIo);
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, withLateIo!.SuccessorView);
     }
 
     [Fact]
