@@ -12,8 +12,10 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
@@ -305,6 +307,127 @@ public sealed class QueryTagSightingsSeenCacheLiveTests
         await buffer.AppendAsync(Server, sightings, ct);
         await buffer.FlushAsync(ct);
         Assert.Equal(50, await CountAsync(store, "SELECT count(*) FROM collect.query_tag_sightings", ct));
+    }
+
+    /// <summary>
+    /// A point between a purge pass's two clears of the seen cache. The pass asks the delegate for each collector's retention, and the first
+    /// ask after the cache's generation moves is the sightings step's, made after the pass's first clear: it signals <see cref="Reached"/>
+    /// and waits for <see cref="Release"/>, so the test sights identities while the pass sits between the clears, and then runs
+    /// <c>atRelease</c> inside the pass (it cancels the pass's token or throws). Every other ask answers what the pass uses without a delegate.
+    /// </summary>
+    private sealed class HeldBetweenTheClears(QueryTagSightingSeenCache seen, Action atRelease, CancellationToken testToken)
+    {
+        private readonly long _generation = seen.Generation;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _held;
+
+        public Task Reached => _reached.Task;
+
+        public void Release() => _released.TrySetResult();
+
+        public int RetentionDaysFor(string collector)
+        {
+            if (seen.Generation != _generation && Interlocked.Exchange(ref _held, 1) == 0)
+            {
+                _reached.SetResult();
+                _released.Task.Wait(testToken);
+                atRelease();
+            }
+
+            return CollectorScheduleDefaults.All.TryGetValue(collector, out var schedule) ? schedule.RetentionDays : DarlingRetention.DataRetentionBaseDays;
+        }
+    }
+
+    private const int LearnedWhileHeld = 40;
+
+    /// <summary>
+    /// Runs one purge pass on its own thread, held between its two clears. While it is held the buffer flushes <see cref="LearnedWhileHeld"/>
+    /// identities, so the cache learns them after the pass's first clear (the generation it reads has already moved), and then the pass is
+    /// released: it runs <paramref name="atRelease"/> and goes on to move the sightings.
+    /// </summary>
+    private static async Task<Task<PurgeSummary>> RunPassHeldBetweenTheClearsAsync(
+        NpgsqlDataSource postgres, NpgsqlConnection store, QueryTagSightingBuffer buffer, ILogger logger, CancellationToken passToken, Action atRelease, CancellationToken testToken)
+    {
+        var hold = new HeldBetweenTheClears(buffer.Seen, atRelease, testToken);
+        var pass = Task.Run(
+            () => DarlingRetention.PurgeWithPacerAsync(postgres, timescaleAvailable: false, logger, passToken, hold.RetentionDaysFor, sightings: buffer),
+            CancellationToken.None);
+        try
+        {
+            await Task.WhenAny(hold.Reached, pass).WaitAsync(testToken);
+            if (!hold.Reached.IsCompleted)
+            {
+                await pass;
+                Assert.Fail("the pass ended without asking for a sightings retention horizon after its first clear");
+            }
+
+            var sightings = Enumerable.Range(1, LearnedWhileHeld)
+                .Select(i => new QueryTagSighting(QueryTagKeyKind.Hash, KeyOf(i), "Sales", null, "App", "svc", "H1", "select " + i))
+                .ToList();
+            await buffer.AppendAsync(Server, sightings, testToken);
+            Assert.Equal(LearnedWhileHeld, await buffer.FlushAsync(testToken));
+            Assert.Equal(LearnedWhileHeld, await CountAsync(store, "SELECT count(*) FROM collect.query_tag_sightings", testToken));
+            Assert.Equal(LearnedWhileHeld, buffer.Seen.Count);
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        return pass;
+    }
+
+    [Fact]
+    public async Task APurgePass_ThatCompletes_ClearsTheCacheOfWhatAFlushLearnedWhileTheMoveRan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var buffer = new QueryTagSightingBuffer(postgres);
+
+        var pass = await RunPassHeldBetweenTheClearsAsync(postgres, store, buffer, NullLogger.Instance, ct, () => { }, ct);
+
+        await pass;
+        Assert.Equal(0, buffer.Seen.Count);
+    }
+
+    [Fact]
+    public async Task APurgePass_CancelledAfterItsFirstClear_StillClearsTheCache_AndTheCancellationReachesTheCaller()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var buffer = new QueryTagSightingBuffer(postgres);
+        using var cancelPass = new CancellationTokenSource();
+
+        var pass = await RunPassHeldBetweenTheClearsAsync(postgres, store, buffer, NullLogger.Instance, cancelPass.Token, cancelPass.Cancel, ct);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pass);
+        Assert.Equal(0, buffer.Seen.Count);
+    }
+
+    [Fact]
+    public async Task APurgePass_ThatFaultsAfterItsFirstClear_StillClearsTheCache_AndKeepsReturningItsSummary()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var buffer = new QueryTagSightingBuffer(postgres);
+        var logger = new ListLogger();
+
+        var pass = await RunPassHeldBetweenTheClearsAsync(postgres, store, buffer, logger, ct, () => throw new InvalidOperationException("injected fault between the clears"), ct);
+
+        /* The pass isolates a fault it did not expect: it logs it, records an ERROR run and returns what it purged, so the caller still gets a summary. */
+        await pass;
+        Assert.Contains("Retention purge failed: injected fault between the clears", logger.Dump(), StringComparison.Ordinal);
+        Assert.Equal(0, buffer.Seen.Count);
     }
 
     [Fact]

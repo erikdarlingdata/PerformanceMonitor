@@ -452,9 +452,9 @@ public static class DarlingRetention
     /// stopped at. Null starts every table at its first key and keeps no cursor in the store.
     /// </param>
     /// <param name="sightings">
-    /// The service's query-tag sightings buffer (#10224). The pass clears its seen cache before and after it moves the expired
-    /// sightings, so an identity the pass moved out is probed, and inserted again, by its next sighting. Null (every test that does not
-    /// hold a buffer) leaves nothing to clear.
+    /// The service's query-tag sightings buffer (#10224). The pass clears its seen cache before it moves the expired sightings and again
+    /// when the move ends, whether it finishes, fails or is cancelled, so an identity the pass moved out is probed, and inserted again,
+    /// by its next sighting. Null (every test that does not hold a buffer) leaves nothing to clear.
     /// </param>
     public static async Task<PurgeSummary> PurgeAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
@@ -736,20 +736,32 @@ public static class DarlingRetention
                scan. #9956: a drain starts where the last slice moved through while that bound holds (ReadSightingsDrainStartAsync), caps
                its slices by rows over a backlog, and stops at its share of the pass's budget (SightingsDrainBudgetShare). */
             /* #10224: the writer's seen cache holds identities whose sighting row it knows is there, so it is cleared before the pass
-               moves any row and again once it has, and a flush that straddles either learns nothing (QueryTagSightingSeenCache.Clear).
-               An identity the pass moved out is then probed and inserted again by its next sighting. */
+               moves any row and again when the move ends, however it ends: a move that finishes, one that fails (PurgeOneAsync reports
+               it and returns null) and one that is cancelled or hits a fault the table's isolation does not catch all leave the cache
+               empty, so an identity learned while the move ran is never held across it. A flush that straddles either clear learns
+               nothing (QueryTagSightingSeenCache.Clear). An identity the pass moved out is then probed and inserted again by its next
+               sighting. The clear reads and writes no store, so it cannot throw over the exception that ended the move. */
             sightings?.InvalidateSeen();
-            var sightingsRetentionDays = QueryTagSightingsRetentionDays(widestFactRetentionDays, retentionDaysFor);
-            var sightingsDeleted = await PurgeOneAsync(
-                postgres, "collect.query_tag_sightings",
-                QueryTagSlimSightings.MoveSliceSql,
-                utcNow.AddDays(-sightingsRetentionDays), logger, cancellationToken,
-                pacer: walPacer,
-                sliceStatement: (sliceConnection, sliceCutoff, sliceLowerBound, sliceToken) =>
-                    ExecuteSightingsMoveSliceAsync(sliceConnection, sliceCutoff, sliceLowerBound, logger, sliceToken),
-                sliceDrainStart: ReadSightingsDrainStartAsync,
-                sliceDrainBudgetShare: SightingsDrainBudgetShare);
-            sightings?.InvalidateSeen();
+            int sightingsRetentionDays;
+            int? sightingsDeleted;
+            try
+            {
+                sightingsRetentionDays = QueryTagSightingsRetentionDays(widestFactRetentionDays, retentionDaysFor);
+                sightingsDeleted = await PurgeOneAsync(
+                    postgres, "collect.query_tag_sightings",
+                    QueryTagSlimSightings.MoveSliceSql,
+                    utcNow.AddDays(-sightingsRetentionDays), logger, cancellationToken,
+                    pacer: walPacer,
+                    sliceStatement: (sliceConnection, sliceCutoff, sliceLowerBound, sliceToken) =>
+                        ExecuteSightingsMoveSliceAsync(sliceConnection, sliceCutoff, sliceLowerBound, logger, sliceToken),
+                    sliceDrainStart: ReadSightingsDrainStartAsync,
+                    sliceDrainBudgetShare: SightingsDrainBudgetShare);
+            }
+            finally
+            {
+                sightings?.InvalidateSeen();
+            }
+
             if (sightingsDeleted is not null)
             {
                 tablesPurged++;
