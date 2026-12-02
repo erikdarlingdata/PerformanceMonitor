@@ -17,9 +17,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10202 for object_dependencies. <c>sys.sql_expression_dependencies</c> needs VIEW DEFINITION in the database AND SELECT on the view, which only
-/// db_owner has by default. Without SELECT the read's gate shipped nothing, and without VIEW DEFINITION the catalog joins return no rows and no error,
-/// so both read as "this database has no dependencies". On Azure SQL Database each is now a failed database whose sentence names the grant. No
-/// database: the batch's two result sets (the probe first, then the rows) are faked.
+/// db_owner has by default. Without VIEW DEFINITION the catalog joins return no rows and no error, so it reads as "this database has no
+/// dependencies": on Azure SQL Database that is a failed database whose sentence names the grant. The SELECT grant is optional (docs/permissions.md:
+/// without it the read stores no rows for the database instead of failing), so missing alone is no failure. No database: the batch's two result
+/// sets (the probe first, then the rows) are faked.
 /// </summary>
 public sealed class ObjectDependenciesGrantPreconditionTests
 {
@@ -77,19 +78,17 @@ public sealed class ObjectDependenciesGrantPreconditionTests
     }
 
     [Fact]
-    public async Task WithViewDefinitionButNoSelect_TheGateShippedNothing_AndTheDatabaseFailsNamingTheGrant()
+    public async Task WithViewDefinitionButNoSelect_TheOptionalGrantIsMissing_AndTheDatabaseStaysASuccessWithNoRows()
     {
         using var reader = AzureBatch(oneRow: false, hasViewDefinition: 1, hasSelect: 0);
 
-        var ex = await Assert.ThrowsAsync<AzureDatabaseGrantMissingException>(
-            async () => await ObjectDependenciesCollector.Instance.ReadAsync(reader, Context(azure: true), CancellationToken.None));
+        var rows = await ObjectDependenciesCollector.Instance.ReadAsync(reader, Context(azure: true), CancellationToken.None);
 
-        Assert.Contains("GRANT SELECT ON sys.sql_expression_dependencies TO [monitor_user];", ex.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("GRANT VIEW DEFINITION", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(rows);
     }
 
     [Fact]
-    public async Task WithNeither_TheSentenceNamesBothGrants()
+    public async Task WithNeither_TheSentenceNamesTheRequiredGrantAndMentionsTheOptionalOne()
     {
         using var reader = AzureBatch(oneRow: false, hasViewDefinition: 0, hasSelect: 0);
 
