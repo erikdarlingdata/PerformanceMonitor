@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -184,6 +185,157 @@ public sealed class HourlyRollupRetentionLiveTests
             Assert.Equal(
                 0,
                 await CountAsync(connection, $"SELECT count(*) FROM {writer.Ledger} AS l WHERE NOT EXISTS (SELECT 1 FROM {tables[0].Parent} AS t WHERE t.{tables[0].TimeColumn} >= l.{writer.LedgerTime} AND t.{tables[0].TimeColumn} < l.{writer.LedgerTime} + interval '1 hour')", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public Task TheClutterPlanRows_AReaderGetsAfterThePrune_EqualThePlainTablesRows() => ReadsEqualAsync(Clutter, "query_store_clutter_plan_hourly");
+
+    [Fact]
+    public Task TheClutterCollectionsRows_AReaderGetsAfterThePrune_EqualThePlainTablesRows() => ReadsEqualAsync(Clutter, "query_store_clutter_collections_hourly");
+
+    [Fact]
+    public Task TheHeatmapRows_AReaderGetsAfterThePrune_EqualThePlainTablesRows() => ReadsEqualAsync(Heatmap, "query_heatmap_hourly");
+
+    [Fact]
+    public Task TheHostRows_AReaderGetsAfterThePrune_EqualThePlainTablesRows() => ReadsEqualAsync(Host, "query_stats_host_hourly");
+
+    /// <summary>
+    /// A reader takes an hour's rows from the table only when the writer's ledger names the hour, so the rows it gets are the table's rows joined to the
+    /// ledger. The same rows go into a partitioned store and into a plain store (the store one rung behind, as dev has it). The partitioned store is
+    /// pruned twice by the writer's own prune, the plain store by the row delete dev's retention ran (every row and ledger row below the floor), and the
+    /// read over a window that spans the dropped days is the same on both. The day that holds the floor keeps its one row below the floor on the
+    /// partitioned side, and the ledger keeps the read from returning it.
+    /// </summary>
+    private static async Task ReadsEqualAsync(Writer writer, string tableName)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = QueryStoreRollupPartitions.All.Single(t => t.Name == tableName);
+        var (partitionedRows, partitionedBelow) = await RowsAfterThePrunesAsync(writer, table, plain: false, ct);
+        var (plainRows, plainBelow) = await RowsAfterThePrunesAsync(writer, table, plain: true, ct);
+        Assert.Equal(4, plainRows.Count);
+        Assert.Equal(plainRows, partitionedRows);
+        Assert.Equal(0L, plainBelow);
+        Assert.Equal(1L, partitionedBelow);
+    }
+
+    private static async Task<(List<string> Rows, long BelowTheFloor)> RowsAfterThePrunesAsync(Writer writer, QueryStoreRollupPartitions.RollupTable table, bool plain, CancellationToken ct)
+    {
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            if (plain)
+            {
+                await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreRollupPartitions.Version - 1, ct);
+                await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + QueryStoreRollupPartitions.Version, ct);
+            }
+
+            var log = NullLogger.Instance;
+            async Task AddHourAsync(DateTime hour)
+            {
+                await ExecAsync(connection, writer.LedgerInsertSql(hour), ct);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, hour), ct);
+            }
+
+            foreach (var hour in new[] { new DateTime(2026, 11, 1, 10, 0, 0), new DateTime(2026, 12, 5, 10, 0, 0), new DateTime(2026, 12, 9, 10, 0, 0) })
+            {
+                await AddHourAsync(DateTime.SpecifyKind(hour, DateTimeKind.Unspecified));
+            }
+
+            var tA = T0.AddDays(3);
+            var tB = T0.AddDays(8);
+            if (!plain)
+            {
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, log, ct)).Outcome);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.CreateAheadAsync(connection, table, tA, RetentionDays, log, ct)).Outcome);
+            }
+
+            /* Four days of built hours at 05:00, plus three more hours of the third day and the fourth, so the rows at or above the second floor are four. */
+            var s0 = QueryStoreRollupPartitions.ArmBound(T0);
+            foreach (var hour in Enumerable.Range(0, 4).Select(day => s0.AddDays(day).AddHours(5)).Concat(new[] { s0.AddDays(2).AddHours(12), s0.AddDays(2).AddHours(22), s0.AddDays(3).AddHours(17) }))
+            {
+                await AddHourAsync(hour);
+            }
+
+            var floorOne = QueryStoreRollupPartitions.HorizonFloor(tA, 7);
+            var floorTwo = QueryStoreRollupPartitions.HorizonFloor(tB, 3);
+            if (plain)
+            {
+                foreach (var floor in new[] { floorOne, floorTwo })
+                {
+                    await ExecAsync(connection, $"DELETE FROM {table.Parent} WHERE {table.TimeColumn} < TIMESTAMP '{At(floor)}'", ct);
+                    await ExecAsync(connection, $"DELETE FROM {writer.Ledger} WHERE {writer.LedgerTime} < TIMESTAMP '{At(floor)}'", ct);
+                }
+            }
+            else
+            {
+                await writer.Prune(connection, tA, 7, ct);
+                await writer.Prune(connection, tB, 3, ct);
+            }
+
+            var rows = new List<string>();
+            await using (var command = new NpgsqlCommand(
+                $"SELECT t::text FROM {table.Parent} AS t WHERE t.{table.TimeColumn} >= TIMESTAMP '2026-11-01' AND t.{table.TimeColumn} < TIMESTAMP '2027-01-01' "
+                + $"AND EXISTS (SELECT 1 FROM {writer.Ledger} AS l WHERE l.server_id = t.server_id AND l.{writer.LedgerTime} = date_trunc('hour', t.{table.TimeColumn})) ORDER BY t::text", connection))
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    rows.Add(reader.GetString(0));
+                }
+            }
+
+            var below = await CountAsync(connection, $"SELECT count(*) FROM {table.Parent} WHERE {table.TimeColumn} < TIMESTAMP '{At(floorTwo)}'", ct);
+            bodySucceeded = true;
+            return (rows, below);
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// <c>HostHourlyHashIndexDrop</c> against a partitioned parent that has day partitions: the hash index created on the parent exists on the parent and on
+    /// every partition, the re-assert drops it from all of them, and the unique index stays.
+    /// </summary>
+    [Fact]
+    public async Task TheHostHashIndexDrop_RemovesTheIndexFromTheParentAndEveryPartition()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = NullLogger.Instance;
+            var table = QueryStoreRollupPartitions.All.Single(t => t.Name == "query_stats_host_hourly");
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, log, ct)).Outcome);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.CreateAheadAsync(connection, table, T0.AddDays(3), RetentionDays, log, ct)).Outcome);
+            await ExecAsync(connection, "CREATE INDEX idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket)", ct);
+
+            var children = await CountAsync(connection, "SELECT count(*) FROM pg_inherits WHERE inhparent = 'collect.query_stats_host_hourly'::regclass", ct);
+            Assert.True(children >= 4, "the legacy table, the default partition and the day partitions are children of the parent");
+            const string HashIndexes = "SELECT count(*) FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indrelid WHERE c.relname ~ '^query_stats_host_hourly(_p[0-9]{8}|_legacy|_default)?$' AND pg_get_indexdef(i.indexrelid) LIKE '%(server_id, query_hash, bucket)%'";
+            Assert.Equal(1L + children, await CountAsync(connection, HashIndexes, ct));
+
+            Assert.True(await HostHourlyHashIndexDrop.ReassertAsync(connection, log, ct));
+            Assert.Equal(0L, await CountAsync(connection, HashIndexes, ct));
+            Assert.Equal(1L, await CountAsync(connection, "SELECT count(*) FROM pg_class WHERE oid = to_regclass('collect.ux_query_stats_host_hourly')", ct));
+            Assert.False(await HostHourlyHashIndexDrop.ReassertAsync(connection, log, ct));
             bodySucceeded = true;
         }
         finally
