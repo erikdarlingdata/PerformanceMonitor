@@ -1289,18 +1289,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>The most rows the cost statement returns, and so the most a pass that reads its databases in turn keeps of all of them.</summary>
     internal const int PlanRegressionCandidateLimit = 100;
 
-    /// <summary>
-    /// The databases that hold Regular runs inside the cost statement's window, for the pass that reads them in turn (#9353). It is
-    /// read under its own short hold of the store's read lock.
-    /// </summary>
-    internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
-        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
-        QueryStoreReducedSource? source = null)
-    {
-        var scan = window ?? PlanRegressionCostWindow.Exact(context);
-        var databases = new List<PlanRegressionDatabase>();
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+    /// <summary>The databases of the cost statement's window and the rows each holds there, counted over the whole source.</summary>
+    private const string PlanRegressionDatabasesSql = @"
 SELECT database_name, count(*)
 FROM /*QSS*/v_query_store_stats
 WHERE server_id = $1
@@ -1310,10 +1300,52 @@ AND   collection_time <= $3
 AND   database_name IS NOT NULL
 GROUP BY database_name
 ORDER BY database_name";
+
+    /// <summary>
+    /// <see cref="PlanRegressionDatabasesSql"/> for a source that reads some derived files from their partials (#9994): the rows of a database
+    /// are the rows of the raw path the cost statement reads (the same filter, over the source as <see cref="QueryStoreReducedSource.ApplyCost"/>
+    /// builds it) and the plan aggregate rows of the partials, so a read the partials make cheap is priced at the rows it reads, not at every
+    /// row of the files it takes from their partials.
+    /// </summary>
+    private const string PlanRegressionDatabasesPartialsSql = @"
+SELECT database_name, sum(read_rows)::BIGINT
+FROM
+(
+    SELECT database_name, count(*) AS read_rows
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   execution_type_desc = 'Regular'
+    AND   last_execution_time >= $2
+    AND   collection_time <= $3
+    AND   database_name IS NOT NULL
+    GROUP BY database_name
+    UNION ALL
+    SELECT database_name, count(*) AS read_rows
+    FROM /*QSP*/partials AS p
+    WHERE database_name IS NOT NULL
+    GROUP BY database_name
+)
+GROUP BY database_name
+ORDER BY database_name";
+
+    /// <summary>
+    /// The databases that hold Regular runs inside the cost statement's window, for the pass that reads them in turn (#9353). It is
+    /// read under its own short hold of the store's read lock. With a <paramref name="source"/> that reads some derived files from their
+    /// partials (#9994) the rows of a database are the rows the cost statement reads (<see cref="PlanRegressionDatabasesPartialsSql"/>).
+    /// </summary>
+    internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
+        DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
+        QueryStoreReducedSource? source = null)
+    {
+        var scan = window ?? PlanRegressionCostWindow.Exact(context);
+        var databases = new List<PlanRegressionDatabase>();
+        var usePartials = source is { UsesPartials: true };
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = usePartials ? PlanRegressionDatabasesPartialsSql : PlanRegressionDatabasesSql;
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanEnd });
-        if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+        if (source is not null) cmd.CommandText = usePartials ? source.ApplyCost(cmd, cmd.CommandText) : source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-databases", context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
