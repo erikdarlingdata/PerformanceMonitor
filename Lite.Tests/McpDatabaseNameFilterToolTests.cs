@@ -83,7 +83,7 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
 
         /* #10250: a server whose database_config collector has no run logged answers unavailable; the filter's own empty answer is for one
            that has run. */
-        await SeedCollectionLogRunAsync("database_config", newer);
+        await SeedCollectionLogRunAsync("database_config", DateTime.UtcNow.AddMinutes(-1));
 
         var one = await McpConfigHistoryTools.GetDatabaseConfigChanges(
             _dataService, _serverManager, ServerName, database_name: "DbB");

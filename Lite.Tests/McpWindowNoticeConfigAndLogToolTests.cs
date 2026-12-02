@@ -561,6 +561,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         if (tool is Tool.ServerConfig or Tool.DatabaseConfig or Tool.TraceFlags)
         {
             await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-30), WindowStart.AddDays(-30), everyMinutes: 60);
+            /* #7167: and the server is being collected now, so the empty window is this collector's alone and not an offline server's. */
+            await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
         }
 
         var root = Root(await CallAsync(tool));
