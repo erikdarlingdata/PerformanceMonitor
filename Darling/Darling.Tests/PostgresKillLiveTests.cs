@@ -343,6 +343,17 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
     private static JsonObject Parse(string answer) => JsonNode.Parse(answer)!.AsObject();
 
+    /// <summary>Asserts the answer's status and puts the answer's own status, reason and message in the failure text, so a connect that timed out, a
+    /// server reply that was lost and a real defect read differently in the log.</summary>
+    private static void AssertStatus(string expected, JsonObject answer) =>
+        Assert.True(string.Equals(expected, (string?)answer["status"], StringComparison.Ordinal),
+            $"Expected status \"{expected}\" but the answer was status \"{(string?)answer["status"]}\", reason \"{(string?)answer["reason"]}\", message: {(string?)answer["message"]}");
+
+    /// <summary>Asserts the answer's reason the same way: the failure text holds the answer's status, reason and message.</summary>
+    private static void AssertReason(string expected, JsonObject answer) =>
+        Assert.True(string.Equals(expected, (string?)answer["reason"], StringComparison.Ordinal),
+            $"Expected reason \"{expected}\" but the answer was status \"{(string?)answer["status"]}\", reason \"{(string?)answer["reason"]}\", message: {(string?)answer["message"]}");
+
     [Fact]
     public async Task ADryRunKill_ShowsTheSession_KillsNothing_JournalsNothing_AndTheKillIsDryByDefault()
     {
@@ -351,7 +362,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)json["status"]);
+            AssertStatus("dry_run", json);
             Assert.Equal(id, (string?)json["session"]!["backend_id"]);
             Assert.Equal(c.Roles.Victim, (string?)json["session"]!["login_name"]);
             Assert.Equal("client backend", (string?)json["session"]!["backend_type"]);
@@ -477,7 +488,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await open.ExecuteNonQueryAsync(c.Ct);
 
             var first = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)first["status"]);
+            AssertStatus("proposed", first);
             Assert.Equal("kill_session", (string?)first["kind"]);
             Assert.Equal("pg-7", (string?)first["server"]);
             Assert.False((bool)first["dry_run"]!);
@@ -519,7 +530,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             Assert.True((await PersonDirectory.AddGrantAsync(c.Source, ann, 7, null, "approve", [ServerActionNames.KillSession], actor, ServerActionSurfaces.Viewer, c.Ct)).Succeeded);
 
             var retry = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)retry["status"]);
+            AssertStatus("proposed", retry);
             Assert.Equal(proposalId.ToString(), (string?)retry["proposal_id"]);
             Assert.False((bool)retry["nobody_can_approve"]!);
             Assert.DoesNotContain("Nobody can approve", (string?)retry["message"], StringComparison.Ordinal);
@@ -576,10 +587,10 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var first = await AskAsync();
-            Assert.Equal("proposed", (string?)first["status"]);
+            AssertStatus("proposed", first);
             Assert.True(Guid.TryParse((string?)first["proposal_id"], out var proposalId));
             var second = await AskAsync();
-            Assert.Equal("proposed", (string?)second["status"]);
+            AssertStatus("proposed", second);
             Assert.Equal(proposalId.ToString(), (string?)second["proposal_id"]);
 
             Assert.Equal(1L, await new NpgsqlCommand("SELECT count(*) FROM config.agent_action_proposals", c.Store).ExecuteScalarAsync(c.Ct));
@@ -605,7 +616,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)json["status"]);
+            AssertStatus("dry_run", json);
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0L, await new NpgsqlCommand("SELECT count(*) FROM config.agent_action_proposals", c.Store).ExecuteScalarAsync(c.Ct));
         }, approval: "required");
@@ -621,7 +632,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("proposed", (string?)json["status"]);
+            AssertStatus("proposed", json);
             Assert.False((bool)json["nobody_can_approve"]!);
             Assert.DoesNotContain("Nobody can approve", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
@@ -648,7 +659,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             Assert.Contains("rolls that transaction back", (string?)Assert.Single(dry["warnings"]!.AsArray()), StringComparison.Ordinal);
 
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("done", (string?)json["status"]);
+            AssertStatus("done", json);
             Assert.Null(json["notice"]);
             Assert.Contains("There is no undo", (string?)json["message"], StringComparison.Ordinal);
             /* The read after the signal: an idle session in a transaction ends at once, so it is gone when read. */
@@ -670,8 +681,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("server_action_off", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("server_action_off", json);
             Assert.True(await c.StillAliveAsync(pid));
         });
     }
@@ -689,8 +700,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             {
                 var answer = await c.Kill(wrong, dryRun);
                 var json = Parse(answer);
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal("session_reused", (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason("session_reused", json);
                 /* Nothing about the session that has the pid now: not its id, not its facts. */
                 Assert.Null(json["actual_backend_id"]);
                 Assert.Null(json["session"]);
@@ -711,8 +722,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             await connection.DisposeAsync();
             Assert.False(await c.AliveAsync(pid));
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("session_gone", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("session_gone", json);
         });
     }
 
@@ -726,8 +737,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             foreach (var dryRun in new[] { true, false })
             {
                 var json = Parse(await c.Kill(id, dryRun));
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal("not_permitted", (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason("not_permitted", json);
                 Assert.Contains("pg_signal_backend", (string?)json["message"], StringComparison.Ordinal);
             }
 
@@ -744,8 +755,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("not_permitted", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("not_permitted", json);
             Assert.Contains("pg_read_all_stats", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
         });
@@ -759,8 +770,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync(ScramTlsCluster.Superuser, c.Target.SuperuserPassword);
             await using var victimConnection = connection;
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal("not_permitted", (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason("not_permitted", json);
             Assert.Contains("superuser", (string?)json["message"], StringComparison.Ordinal);
             Assert.True(await c.StillAliveAsync(pid));
         });
@@ -788,8 +799,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 foreach (var dry in new[] { true, false })
                 {
                     var json = Parse(await c.Kill(id, dryRun: dry));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.ToolLoginSession, (string?)json["reason"]);
+                    AssertStatus("refused", json);
+                    AssertReason(RemediationResult.Reasons.ToolLoginSession, json);
                     Assert.Null(json["session"]);
                     Assert.True(await c.StillAliveAsync(pid));
                 }
@@ -809,10 +820,10 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync(application: "PerformanceMonitorDarling-Collector");
             await using var victimConnection = connection;
             var dry = Parse(await c.Kill(id, dryRun: true));
-            Assert.Equal("dry_run", (string?)dry["status"]);
+            AssertStatus("dry_run", dry);
             Assert.True(await c.StillAliveAsync(pid));
             var json = Parse(await c.Kill(id, dryRun: false));
-            Assert.Equal("done", (string?)json["status"]);
+            AssertStatus("done", json);
             Assert.False(await c.AliveAsync(pid));
         });
     }
@@ -847,8 +858,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var json = Parse(answer);
-            Assert.Equal("refused", (string?)json["status"]);
-            Assert.Equal(RemediationResult.Reasons.ToolLoginSession, (string?)json["reason"]);
+            AssertStatus("refused", json);
+            AssertReason(RemediationResult.Reasons.ToolLoginSession, json);
             Assert.Null(json["session"]);
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_done"));
@@ -863,14 +874,14 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
             foreach (var bad in new[] { null, "", "abc", "-5", "12345", "1.5e9" })
-                Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(bad, dryRun: false))["reason"]);
-            Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(id, dryRun: false, session: pid + 1))["reason"]);
+                AssertReason("bad_backend_id", Parse(await c.Kill(bad, dryRun: false)));
+            AssertReason("bad_backend_id", Parse(await c.Kill(id, dryRun: false, session: pid + 1)));
             /* The pid is required alongside backend_id, so an id changed on the way is caught rather than naming a neighbour. */
             foreach (var dryRun in new[] { true, false })
-                Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(id, dryRun, omitPid: true))["reason"]);
+                AssertReason("bad_backend_id", Parse(await c.Kill(id, dryRun, omitPid: true)));
             /* backend_id one off (what a conversion through a double can do): the pid passed with it no longer agrees. */
             var nudged = (long.Parse(id, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture);
-            Assert.Equal("bad_backend_id", (string?)Parse(await c.Kill(nudged, dryRun: false, session: pid))["reason"]);
+            AssertReason("bad_backend_id", Parse(await c.Kill(nudged, dryRun: false, session: pid)));
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_called"));
         });
@@ -900,7 +911,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             }
 
             var json = Parse(answer);
-            Assert.Equal("outcome_unknown", (string?)json["status"]);
+            AssertStatus("outcome_unknown", json);
             Assert.Contains("may have ended", (string?)json["message"], StringComparison.Ordinal);
             Assert.NotNull(json["journal_id"]);
             Assert.False(await c.AliveAsync(pid));
@@ -946,7 +957,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 PostgresRemediationExecutor.KillStatementSeam.Value = null;
             }
 
-            Assert.Equal("outcome_unknown", (string?)Parse(answer)["status"]);
+            AssertStatus("outcome_unknown", Parse(answer));
             Assert.False(await c.AliveAsync(pid));
             Assert.Equal(1, await c.JournalAsync("action_called"));
             Assert.Equal(0, await c.JournalAsync("action_failed"));
@@ -1009,7 +1020,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 PostgresRemediationExecutor.KillStatementSeam.Value = null;
             }
 
-            Assert.Equal("failed", (string?)Parse(answer)["status"]);
+            AssertStatus("failed", Parse(answer));
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(1, await c.JournalAsync("action_failed"));
         });
@@ -1042,8 +1053,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 foreach (var dryRun in new[] { true, false })
                 {
                     var json = Parse(await c.Kill(collected, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal("backend_id_has_no_session_start", (string?)json["reason"]);
+                    AssertStatus("refused", json);
+                    AssertReason("backend_id_has_no_session_start", json);
                     Assert.Contains("pg_read_all_stats", (string?)json["message"], StringComparison.Ordinal);
                     Assert.DoesNotContain("reused", (string?)json["message"], StringComparison.Ordinal);
                 }
@@ -1156,11 +1167,11 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await using var bystander = bystanderConnection;
 
                 var dry = Parse(await c.Kill(id, dryRun: true));
-                Assert.Equal("dry_run", (string?)dry["status"]);
+                AssertStatus("dry_run", dry);
                 Assert.Equal(0, await CallsAsync(c));
 
                 var json = Parse(await c.Kill(id, dryRun: false));
-                Assert.Equal("done", (string?)json["status"]);
+                AssertStatus("done", json);
                 Assert.False(await c.AliveAsync(pid));
                 Assert.True(await c.StillAliveAsync(bystanderPid));
                 Assert.Equal(0, await CallsAsync(c));
@@ -1288,8 +1299,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                     foreach (var dryRun in new[] { true, false })
                     {
                         var json = Parse(await c.Kill(id, dryRun));
-                        Assert.Equal("refused", (string?)json["status"]);
-                        Assert.Equal(RemediationResult.Reasons.SearchPathNotPinned, (string?)json["reason"]);
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SearchPathNotPinned, json);
                         Assert.Contains("search_path", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("planted", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("Nothing was run", (string?)json["message"], StringComparison.Ordinal);
@@ -1305,7 +1316,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 Assert.Equal(0, await c.JournalAsync("action_called"));
 
                 /* Without the seam the sign-in option applies, and the same call goes through. */
-                Assert.Equal("dry_run", (string?)Parse(await c.Kill(id, dryRun: true))["status"]);
+                AssertStatus("dry_run", Parse(await c.Kill(id, dryRun: true)));
             });
         });
     }
@@ -1333,8 +1344,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                     foreach (var dryRun in new[] { true, false })
                     {
                         var json = Parse(await c.Kill(id, dryRun));
-                        Assert.Equal("refused", (string?)json["status"]);
-                        Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SignInNotStrongEnough, json);
                         Assert.Contains("\"MD5\" authentication method is not allowed", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("password_encryption = 'scram-sha-256'", (string?)json["message"], StringComparison.Ordinal);
                     }
@@ -1358,8 +1369,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                     foreach (var dryRun in new[] { true, false })
                     {
                         var json = Parse(await c.Kill(id, dryRun));
-                        Assert.Equal("refused", (string?)json["status"]);
-                        Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                        AssertStatus("refused", json);
+                        AssertReason(RemediationResult.Reasons.SignInNotStrongEnough, json);
                         Assert.Contains("No SSL enabled connection", (string?)json["message"], StringComparison.Ordinal);
                         Assert.Contains("ssl = on", (string?)json["message"], StringComparison.Ordinal);
                     }
@@ -1375,7 +1386,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             Assert.Equal(0, await c.JournalAsync("action_called"));
 
             /* With TLS back, the same call goes through. */
-            Assert.Equal("dry_run", (string?)Parse(await c.Kill(id, dryRun: true))["status"]);
+            AssertStatus("dry_run", Parse(await c.Kill(id, dryRun: true)));
         });
     }
 
@@ -1391,8 +1402,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 var json = Parse(await c.Kill(id, dryRun: false));
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
                 Assert.Contains("GRANT CONNECT ON DATABASE postgres", (string?)json["message"], StringComparison.Ordinal);
                 refused = true;
             }
@@ -1426,8 +1437,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             foreach (var dryRun in new[] { true, false })
             {
                 var json = Parse(await c.Kill(id, dryRun));
-                Assert.Equal("failed", (string?)json["status"]);
-                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                AssertStatus("failed", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
                 Assert.Contains("password authentication failed", (string?)json["message"], StringComparison.Ordinal);
                 Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
             }
@@ -1587,7 +1598,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             {
                 var resetsBefore = proxy.Resets;
                 var json = Parse(await c.Kill(id, dryRun));
-                Assert.Equal("failed", (string?)json["status"]);
+                AssertStatus("failed", json);
                 Assert.NotEqual(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
                 Assert.NotEqual(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
                 Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
@@ -1639,8 +1650,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             try
             {
                 var json = Parse(await c.Kill(id, dryRun: false));
-                Assert.Equal("refused", (string?)json["status"]);
-                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                AssertStatus("refused", json);
+                AssertReason(RemediationResult.Reasons.SignInFailed, json);
                 Assert.Contains("GRANT CONNECT ON DATABASE postgres", (string?)json["message"], StringComparison.Ordinal);
                 Assert.Equal(perOpen, proxy.Resets);
                 Assert.True(proxy.Passed > 0, "the second open never reached the cluster");
