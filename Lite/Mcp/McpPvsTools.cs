@@ -97,10 +97,18 @@ public sealed class McpPvsTools
                     McpDatabaseSelection.Describe(names));
                 if (notCollected != null) return notCollected;
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                var precondition = McpHelpers.WithDatabase(
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "pvs_stats"),
+                    McpDatabaseSelection.Describe(names));
+                if (precondition != null) return precondition;
+
+                /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
                 return McpHelpers.WithSecondaryReplicaNote(
-                    McpHelpers.StatusForDatabase("empty",
-                        McpEngineCapability.PvsNoRowsMessage(serverManager, resolved.ServerId),
-                        McpDatabaseSelection.Describe(names)),
+                    await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                        McpHelpers.StatusForDatabase("empty",
+                            McpEngineCapability.PvsNoRowsMessage(serverManager, resolved.ServerId),
+                            McpDatabaseSelection.Describe(names))),
                     secondaryNote)!;
             }
 
