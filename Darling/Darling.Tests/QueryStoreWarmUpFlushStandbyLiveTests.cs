@@ -64,7 +64,10 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
         var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(role, password)) { Pooling = true };
         await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
 
-        /* The premise: the same transaction with `on` waits for the absent standby, so it ends only at its command timeout. */
+        /* The premise: the same transaction with `on` waits for the absent standby, so it ends only when the command timeout cancels
+           it. PostgreSQL answers that cancel by finishing the commit locally with a warning ("canceling wait for synchronous
+           replication due to user request"), so the statement may return normally or Npgsql may report the timeout: either way
+           it took the whole timeout. */
         await using (var connection = await source.OpenConnectionAsync(ct))
         {
             await using var command = new NpgsqlCommand(FlushWithSynchronousCommitOn, connection)
@@ -72,9 +75,16 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
                 CommandTimeout = QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds,
             };
             var waited = Stopwatch.StartNew();
-            var timedOut = await Assert.ThrowsAnyAsync<NpgsqlException>(() => command.ExecuteNonQueryAsync(ct));
+            try
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            catch (NpgsqlException)
+            {
+                /* The timeout reported as an error: the same wait. */
+            }
+
             waited.Stop();
-            Assert.IsType<TimeoutException>(timedOut.InnerException);
             Assert.True(
                 waited.Elapsed >= TimeSpan.FromSeconds(QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds - 0.5),
                 $"the synchronous_commit = on flush returned after {waited.Elapsed.TotalSeconds:0.0} s: the absent standby did not hold it");
