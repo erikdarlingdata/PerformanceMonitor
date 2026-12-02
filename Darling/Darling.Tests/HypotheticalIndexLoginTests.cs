@@ -142,6 +142,7 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
 
     /// <summary>
     /// #10242: every pair of the monitoring server's encryption settings. Whatever a server is monitored with, the check's own sign-in never allows a plain-text fallback.
+    /// The setting is a string that the monitoring string reads with a null-conditional, so an unset one (null) is read as "not Optional" and is a pair too.
     /// </summary>
     [Theory]
     [InlineData("Optional", true)]
@@ -150,7 +151,9 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     [InlineData("Mandatory", false)]
     [InlineData("Strict", true)]
     [InlineData("Strict", false)]
-    public void TheCheckNeverFallsBackToPlainText_WhateverTheMonitoredServersEncryptionSettings(string encryptMode, bool trustServerCertificate)
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public void TheCheckNeverFallsBackToPlainText_WhateverTheMonitoredServersEncryptionSettings(string? encryptMode, bool trustServerCertificate)
     {
         const string variable = "PM10242_CHECK_PASSWORD";
         Environment.SetEnvironmentVariable(variable, "check-secret");
@@ -163,7 +166,7 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
                 Host = "db.example",
                 Auth = "sql",
                 Username = "monitoring",
-                EncryptMode = encryptMode,
+                EncryptMode = encryptMode!,
                 TrustServerCertificate = trustServerCertificate,
                 HypotheticalIndexUsername = "check_login",
                 HypotheticalIndexEncryptedPassword = "env:" + variable,

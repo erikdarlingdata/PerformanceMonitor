@@ -29,14 +29,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// connection (its physical-connection initializer), which runs again on the second open, is read-only, and is bounded by the open's own token
 /// (<see cref="CurrentOpenToken"/>).</para>
 /// <para>The connect budget is the connection's <c>Timeout</c>, counted from the start of the first open. The first open runs under the caller's
-/// token and Npgsql's own connect timeout, as an unwrapped open does. The second open gets what is left of the budget: it runs under a token that
-/// ends at the budget, which ends the connect, the TLS handshake, the sign-in reads and the initializer. Npgsql reads the server's answer to the
-/// request for TLS (and to the request for GSS encryption) under its connect timeout only, which no token ends. A connection built from its own
-/// connection string (<c>retimeSecondOpen</c>) runs the second open with that timeout set to the seconds left, rounded up and at least one, so
-/// those two reads end by the budget too and no step of the second open outlasts it. A connection made by a data source cannot take another
-/// connection string without losing the data source's physical-connection initializer, so there the second open keeps the data source's own
-/// timeout for those two reads: a server that accepts the second open and never answers the request for TLS ends it one connect timeout after it
-/// starts. Whichever ends the second open, the call reports the first error.</para>
+/// token and Npgsql's own connect timeout, as an unwrapped open does, and the check's initializer statement inside it is bounded by that token
+/// and by its command timeout. The second open gets what is left of the budget: it runs under a token that ends at the budget, which ends the
+/// connect, the TLS handshake, the sign-in reads and the initializer statement. Npgsql reads the server's answer to the request for TLS (and to
+/// the request for GSS encryption) under its connect timeout only, which no token ends. A connection built from its own connection string
+/// (<c>retimeSecondOpen</c>) runs the second open with that timeout set to the seconds left, rounded up, so those two reads end by the budget,
+/// or up to a second past it when under a second is left. A connection made by a data source cannot take another connection string without
+/// losing the data source's physical-connection initializer, so there the second open keeps the data source's own timeout for those two reads:
+/// a server that accepts the second open and never answers the request for TLS ends it one full connect timeout after it starts, which is up to
+/// the budget plus that timeout after the first open started. Whichever ends the second open, the call reports the first error.</para>
 /// </summary>
 public static class PostgresConnectionOpen
 {
@@ -70,9 +71,10 @@ public static class PostgresConnectionOpen
     /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock; a test passes its own so it never waits.</param>
     /// <param name="retimeSecondOpen">
     /// True for a connection created from its own connection string (the string constructor of <see cref="NpgsqlConnection"/>) that has not been opened before: the second
-    /// open runs with its connect <c>Timeout</c> set to the seconds left of the budget, rounded up and at least one, so Npgsql's reads of the answers
-    /// to the requests for encryption, which no token ends, end by the budget. False for a connection a data source made: its connection string
-    /// cannot be replaced without dropping the data source's physical-connection initializer, so the second open keeps its own timeout.
+    /// open runs with its connect <c>Timeout</c> set to the seconds left of the budget, rounded up, so Npgsql's reads of the answers to the
+    /// requests for encryption, which no token ends, end by the budget (or up to a second past it when under a second is left). False for a
+    /// connection a data source made: its connection string cannot be replaced without dropping the data source's physical-connection
+    /// initializer, so the second open keeps its own timeout.
     /// </param>
     /// <param name="ct">The caller's cancellation.</param>
     public static async Task OpenAsync(NpgsqlConnection connection, ILogger? logger, TimeProvider? clock, bool retimeSecondOpen, CancellationToken ct)
@@ -114,7 +116,11 @@ public static class PostgresConnectionOpen
                 catch (Exception second) when (!ct.IsCancellationRequested && budgetLength > TimeSpan.Zero && IsBudgetEnd(second))
                 {
                     /* The budget ended during the second open, by its token or by Npgsql's connect timeout, so the failure that led to it is the
-                       one to report. A server's answer or a refusal that arrives after the budget is not the budget's end and reaches the caller. */
+                       one to report. A server's answer or a refusal that arrives after the budget is not the budget's end and reaches the caller.
+                       The second open's own exception is not thrown, so its type and message are logged: they say which step the budget ended. */
+                    logger?.LogDebug(
+                        "The second open of the PostgreSQL connection to {Server} ended with the connect budget ({ErrorType}: {Error}). The first error is reported.",
+                        $"{connection.Host}:{connection.Port}", second.GetType().Name, second.Message);
                     ExceptionDispatchInfo.Capture(first).Throw();
                 }
 
@@ -134,9 +140,13 @@ public static class PostgresConnectionOpen
         }
     }
 
-    /// <summary><paramref name="connectionString"/> with its connect <c>Timeout</c> set to <paramref name="remaining"/> in whole seconds, rounded up, at least one.</summary>
-    private static string WithTimeout(string connectionString, TimeSpan remaining) =>
-        new NpgsqlConnectionStringBuilder(connectionString) { Timeout = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds)) }.ConnectionString;
+    /// <summary>
+    /// <paramref name="connectionString"/> with its connect <c>Timeout</c> set to <paramref name="remaining"/> in whole seconds, rounded up, and every
+    /// other key as it was. <paramref name="remaining"/> is above zero (the one caller has already ended the call when it is not), and the ceiling of
+    /// a positive number of seconds is at least one, so the result is never the zero that means no timeout.
+    /// </summary>
+    internal static string WithTimeout(string connectionString, TimeSpan remaining) =>
+        new NpgsqlConnectionStringBuilder(connectionString) { Timeout = (int)Math.Ceiling(remaining.TotalSeconds) }.ConnectionString;
 
     /// <summary>
     /// True when the second open ended because the budget did: a cancellation (the budget's token, bare or wrapped by Npgsql) or Npgsql's own
