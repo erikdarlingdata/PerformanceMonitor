@@ -278,7 +278,7 @@ public sealed class IoHourlyRollupLiveTests
         {
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
 
-            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE", connection))
             {
                 await drop.ExecuteNonQueryAsync(ct);
             }

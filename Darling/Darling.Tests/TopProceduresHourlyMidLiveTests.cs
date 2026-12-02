@@ -130,7 +130,7 @@ public sealed class TopProceduresHourlyMidLiveTests
                 Assert.True(io[ranking].ServedByHourlyMid, $"{ranking}: the page was not served by the hourly mid statement");
             }
 
-            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE");
             foreach (var ranking in rankings)
             {
                 await using (var source = NpgsqlDataSource.Create(scratch.ConnectionString))

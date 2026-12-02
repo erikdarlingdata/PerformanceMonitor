@@ -323,7 +323,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, ioSql, StringComparison.Ordinal);
         Assert.Equal(raw.ToJsonString(), hybridRows(io));
 
-        await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView}", store.Connection))
+        await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView} CASCADE", store.Connection))
         {
             await drop.ExecuteNonQueryAsync(store.Ct);
         }

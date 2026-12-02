@@ -138,8 +138,13 @@ public sealed class JobCountWithinWorkerSizingTests
             + $"workers for {hypertables} hypertables and {aggregates} aggregates. After any downtime every job is overdue at the next "
             + "start, so the shortfall shows as 'out of background workers' launch failures (#5633 item 14). Raise "
             + "DarlingManagedPostgres.PolicyJobsPerContinuousAggregate, NonObjectPolicyJobs or WorkerSlotHeadroom.");
-        Assert.True(ceiling - (jobs + 1) <= 40,
-            $"The worker ceiling {ceiling} is more than 40 slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
+        /* The model grants the most jobs an aggregate carries (three). The hourly sample-count children (#9960, #10226) are leaves with a refresh and a
+           retention policy, two jobs, so each leaves one granted slot unused on top of the 38 the rest of the model leaves (the bound was 40 with two
+           children). A bound that follows the child count stays exact: a constant that inflates the ceiling by one slot still fails here. */
+        var sampleCountChildren = IntervalHourlySampleCounts.Pairs.Length + IoHourlySampleCounts.Pairs.Length;
+        var allowedSlack = 38 + sampleCountChildren;
+        Assert.True(ceiling - (jobs + 1) <= allowedSlack,
+            $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");
 
         /* A host big enough for the ceiling gets every job its own worker. */

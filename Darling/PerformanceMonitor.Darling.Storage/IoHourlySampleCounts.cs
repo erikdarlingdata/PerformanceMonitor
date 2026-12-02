@@ -27,9 +27,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// and the ensure sweep that runs after the ladder creates the children after their parents (<see cref="TimescaleSupport.OffGridAggregates"/>).
 /// The child's refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's own refresh window.</para>
 ///
-/// <para><b>Refresh slot.</b> Each child refreshes at a fixed minute of the hour after its parent's slot on the phase grid, past the light
-/// band's last minute and before the heaviest refresh, on minutes no grid refresh, no compression policy and no other sample-count child
-/// takes.</para>
+/// <para><b>Refresh slot.</b> Both children refresh at :15, the last minute between the light band and the heaviest refresh, after their
+/// parents' slots on the phase grid, on a minute no grid refresh, no compression policy and no interval sample-count child takes. The interval
+/// children hold the other two minutes there (:13 and :14), so the two io children share :15. The grid keeps apart the policies that contend for
+/// one relation, and the two io children read and write different relations. A minute past :15 would cost the hour its own minute plus a
+/// compression guard out of the heaviest refresh's window, where :15 costs it nothing.</para>
 ///
 /// <para><b>Retention.</b> <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf: nothing is built from it
 /// and its one reader is the guard, whose window starts inside raw's retention.</para>
@@ -48,8 +50,8 @@ public static class IoHourlySampleCounts
     /// <summary>The minute of the hour the query_stats child's refresh starts on.</summary>
     public const int QueryStatsRefreshMinute = 15;
 
-    /// <summary>The minute of the hour the procedure_stats child's refresh starts on.</summary>
-    public const int ProcedureStatsRefreshMinute = 16;
+    /// <summary>The minute of the hour the procedure_stats child's refresh starts on: the query_stats child's, since the two read different relations.</summary>
+    public const int ProcedureStatsRefreshMinute = 15;
 
     /// <summary>The query_stats child's CREATE.</summary>
     public const string CreateQueryStatsSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_hour_counts

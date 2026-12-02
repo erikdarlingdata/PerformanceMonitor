@@ -157,7 +157,7 @@ public sealed class ViewerIoRollupRouteLiveTests
             /* ── a store without io: drop the two views; the covering window reads exactly like the interval route. ── */
             foreach (var view in new[] { TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView })
             {
-                await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view}", connection);
+                await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
                 await drop.ExecuteNonQueryAsync(ct);
             }
 

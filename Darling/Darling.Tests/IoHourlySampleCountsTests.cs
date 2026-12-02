@@ -27,17 +27,15 @@ public sealed class IoHourlySampleCountsTests
         { TimescaleSupport.ProcedureStatsIoHourlyView, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.ProcedureStatsRefreshMinute },
     };
 
-    private static readonly int[] ChildMinutes =
+    private static readonly int[] IntervalChildMinutes =
     {
         IntervalHourlySampleCounts.QueryStatsRefreshMinute,
         IntervalHourlySampleCounts.ProcedureStatsRefreshMinute,
-        IoHourlySampleCounts.QueryStatsRefreshMinute,
-        IoHourlySampleCounts.ProcedureStatsRefreshMinute,
     };
 
     [Theory]
     [MemberData(nameof(Children))]
-    public void EachChildStartsAfterItsParentsRun_OnAMinuteNoRefreshCompressionOrOtherChildTakes(string parent, string child, int minute)
+    public void EachChildStartsAfterItsParentsRun_OnAMinuteNoRefreshCompressionOrIntervalChildTakes(string parent, string child, int minute)
     {
         Assert.Equal(child, IoHourlySampleCounts.ChildOf(parent));
 
@@ -49,16 +47,30 @@ public sealed class IoHourlySampleCountsTests
         var gridMinutes = TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)).ToArray();
         Assert.DoesNotContain(minute, gridMinutes);
         Assert.DoesNotContain(minute, TimescaleSupport.CompressionPhaseMinutes);
-        Assert.Equal(1, ChildMinutes.Count(m => m == minute));
+        Assert.DoesNotContain(minute, IntervalChildMinutes);
 
         /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. */
         for (var earlier = parentRunEnd; earlier < minute; earlier++)
         {
             var taken = gridMinutes.Contains(earlier)
                 || TimescaleSupport.CompressionPhaseMinutes.Contains(earlier)
-                || ChildMinutes.Contains(earlier);
+                || IntervalChildMinutes.Contains(earlier);
             Assert.True(taken, $":{earlier} is free and earlier than {child}'s :{minute}");
         }
+    }
+
+    [Fact]
+    public void TheTwoIoChildrenShareTheLastMinuteBeforeTheHeaviestRefresh_BecauseTheyReadDifferentRelations()
+    {
+        /* The grid keeps apart the policies that contend for one relation. The two io children read and write different relations, so they share the one
+           minute the interval children and the grid leave before the heaviest refresh, which costs the hour nothing (a later minute would cost its own
+           minute plus a compression guard out of the heaviest refresh's window). */
+        Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, IoHourlySampleCounts.ProcedureStatsRefreshMinute);
+        Assert.Equal(TimescaleSupport.HeaviestRefreshStartMinute - 1, IoHourlySampleCounts.QueryStatsRefreshMinute);
+        Assert.NotEqual(IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.ProcedureStatsView);
+        Assert.NotEqual(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView);
+        Assert.Equal(2, IoHourlySampleCounts.Pairs.Select(p => p.Parent).Distinct().Count());
+        Assert.Equal(2, IoHourlySampleCounts.Pairs.Select(p => p.Child).Distinct().Count());
     }
 
     [Theory]

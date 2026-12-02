@@ -345,7 +345,7 @@ public sealed class IoHourlySuccessorReadersLiveTests
 
     private static async Task DropViewAsync(NpgsqlConnection connection, string view, CancellationToken ct)
     {
-        await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view}", connection);
+        await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
         await drop.ExecuteNonQueryAsync(ct);
     }
 
