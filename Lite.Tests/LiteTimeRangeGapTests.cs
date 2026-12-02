@@ -77,6 +77,20 @@ public sealed class LiteTimeRangeGapTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.True(RollingUnitRule.Admits(TimeRangeSpec.Relative(TimeSpan.FromDays(30)), RollingUnitRule.Day));
     }
 
+    [Fact]
+    public void FinOps_EveryPickerIsConfiguredRollingOnly_HeatmapInWholeDays()
+    {
+        var code = LiteFile(Path.Combine("Controls", "FinOpsTab.xaml.cs"));
+        var xaml = LiteFile(Path.Combine("Controls", "FinOpsTab.xaml"));
+        var helper = LiteFile(Path.Combine("Helpers", "LiteTimeRange.cs"));
+
+        Assert.Equal(5, Regex.Matches(xaml, @"<ui:TimeRangePicker [^>]*Compact=""True""").Count);
+        Assert.Equal(4, Regex.Matches(code, @"LiteTimeRange\.ConfigureFinOpsPicker\(\w+TimeRangePicker, RollingUnitRule\.Hour\)").Count);
+        Assert.Contains("LiteTimeRange.ConfigureFinOpsPicker(ObjectHeatmapWindowPicker, RollingUnitRule.Day)", code, StringComparison.Ordinal);
+        Assert.Contains("picker.RollingUnit = unit;", helper, StringComparison.Ordinal);
+        Assert.Contains("picker.Compact = true;", helper, StringComparison.Ordinal);
+    }
+
     // ---- R6: Job History end bound ahead of the cap ----
 
     private async Task InsertRunAsync(int serverId, string jobId, DateTime wall)
