@@ -211,6 +211,14 @@ public sealed class PlanRegressionInputsLiveTests
 
         var ct = TestContext.Current.CancellationToken;
         var bodySucceeded = false;
+
+        /* The class's tests run in no fixed order, so any of them can be the first to meet a store no migration has reached: each one migrates before it deletes or reads. */
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
         await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
         {
             await DeleteTestRowsAsync(connection, ct);
