@@ -114,6 +114,13 @@ internal static class QueryStoreDerivedFiles
     /// <summary>The generation before <see cref="PartialVersion"/>: a reader still takes such a partial, and opens its derived file for the unclaimed rows, until a pass builds the current one.</summary>
     internal const string PreviousPartialVersion = "pa2";
 
+    /// <summary>
+    /// The seconds added to the longest span one key of a database was collected over in a derived file, for the margin from each edge of
+    /// that database's rows inside which a slot is not claimed (<see cref="BuildPartialCopySql"/>): three cycles of the five-minute collection
+    /// cadence, the time a closing collection of an interval can trail the cut it straddles.
+    /// </summary>
+    internal const int ClaimMarginSeconds = 900;
+
     /// <summary>A row of a partial that names a slot of the derived file and says whether the partial claims it.</summary>
     internal const int SlotKind = 0;
 
@@ -457,9 +464,15 @@ internal static class QueryStoreDerivedFiles
     /// The COPY that writes one derived file's partial to <paramref name="outputPath"/>, three kinds of row in one file.
     /// <para>
     /// <see cref="SlotKind"/>: every slot of the derived file, a slot being (server_id, database_name, runtime_stats_interval_id), with
-    /// <c>claimed</c>. A slot is claimed when its interval id is not NULL and no key of the slot has a row at the first or last collection
-    /// time of its own server and database in the file: an interval open at either edge of a database's rows may continue in the
-    /// neighbouring file, so it stays unclaimed. The edges are per (server, database) because the archive's cut is one instant for every
+    /// <c>claimed</c>. A slot is claimed when its interval id is not NULL and no key of the slot was first collected within the margin of the
+    /// first collection time, or last collected within the margin of the last collection time, of its own server and database in the file: an
+    /// interval open at either edge of a database's rows may continue in the neighbouring file, and its closing collection trails the cut by
+    /// the margin at most, so both copies of such a key stay unclaimed and are read raw, where the statement keeps the later one. The margin
+    /// is the longest span one key of the database was collected over in the file (the derived rows carry no interval length) plus
+    /// <see cref="ClaimMarginSeconds"/>, and 0 for a database none of whose keys was collected twice, which has no re-collection to bridge:
+    /// there the edges are the instants themselves. A closing collection later than the margin (a catch-up after the service was down)
+    /// leaves a claimed slot another file holds, which the reader's check finds and answers by reading that database whole, so the margin
+    /// decides how often a database stands and never what the answer is. The edges are per (server, database) because the archive's cut is one instant for every
     /// database, so every database has an interval open at it, and a file's own first and last collection times belong to one batch: a
     /// file-wide edge would leave the open intervals of every other database claimed on one side of the cut and held on the other. The
     /// choice is a heuristic, because the reader proves it again for every read, per (file, database) (<c>QueryStoreReducedSource</c>). A
@@ -495,11 +508,14 @@ internal static class QueryStoreDerivedFiles
         return $@"COPY (
 SELECT * FROM (
 WITH d AS (SELECT * FROM read_parquet('{derived}')),
-edges AS (SELECT server_id, database_name, min(first_ct) AS lowest, max(collection_time) AS highest FROM d GROUP BY server_id, database_name),
+edges AS (SELECT server_id, database_name, min(first_ct) AS lowest, max(collection_time) AS highest,
+          CASE WHEN max(date_diff('second', first_ct, collection_time)) > 0
+               THEN max(date_diff('second', first_ct, collection_time)) + {ClaimMarginSeconds} ELSE 0 END AS margin
+          FROM d GROUP BY server_id, database_name),
 slots AS (
     SELECT d.server_id, d.database_name, d.runtime_stats_interval_id,
            (d.runtime_stats_interval_id IS NOT NULL
-            AND NOT coalesce(bool_or(d.first_ct = e.lowest OR d.collection_time = e.highest), false)) AS claimed
+            AND NOT coalesce(bool_or(epoch(d.first_ct) <= epoch(e.lowest) + e.margin OR epoch(d.collection_time) >= epoch(e.highest) - e.margin), false)) AS claimed
     FROM d JOIN edges AS e
       ON e.server_id IS NOT DISTINCT FROM d.server_id AND e.database_name IS NOT DISTINCT FROM d.database_name
     GROUP BY d.server_id, d.database_name, d.runtime_stats_interval_id
