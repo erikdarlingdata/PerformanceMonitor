@@ -268,6 +268,30 @@ public sealed class QuerySnapshotsLiveSqlTests
         }
     }
 
+    /// <summary>
+    /// Reads until every row is a pileup session's. The server's own telemetry session is a user session whose requests the collector reads like any
+    /// other, so one read can land on a request of it for a moment. The read is repeated up to ten times, half a second apart, and the last read is returned.
+    /// </summary>
+    private static async Task<T> ReadUntilQuietAsync<T>(Func<Task<T>> read, Func<T, IEnumerable<string?>> programs, string pileupProgram, CancellationToken ct)
+    {
+        var result = await read();
+        for (var attempt = 0; attempt < 10 && programs(result).Any(program => program != pileupProgram); attempt++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+            result = await read();
+        }
+
+        return result;
+    }
+
+    /// <summary>The skip message of a server that is still not quiet after the repeated reads, naming the programs whose requests the last read held.</summary>
+    private static string NotQuiet(IEnumerable<string?> programs, string pileupProgram)
+        => NotQuietMessage + " Programs seen besides the pileup: "
+           + string.Join(
+               ", ",
+               programs.Where(program => program != pileupProgram).Select(program => program ?? "(no program name)").Distinct(StringComparer.Ordinal).OrderBy(program => program, StringComparer.Ordinal))
+           + ".";
+
     private static CollectorContext MakeContext(QuerySnapshotPlanCache? cache = null, IReadOnlyList<string>? excludedDatabases = null) => new()
     {
         ServerId = 1,
@@ -351,8 +375,9 @@ public sealed class QuerySnapshotsLiveSqlTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, new[] { 1, 2 }, ct);
-        var (rows, context) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct);
-        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var (rows, context) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(rows.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(2, rows.Count);
         foreach (var row in rows)
@@ -382,8 +407,9 @@ public sealed class QuerySnapshotsLiveSqlTests
         var cap = QuerySnapshotsCollector.MaxPlansPerRun;
         var statements = Enumerable.Range(0, cap + 2).ToArray();
         await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, statements, ct);
-        var (rows, context) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct);
-        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var (rows, context) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(rows.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(cap + 2, rows.Count);
 
@@ -412,8 +438,8 @@ public sealed class QuerySnapshotsLiveSqlTests
         /* Five sessions run statement 1, one runs statement 2: two plan keys. */
         await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, new[] { 1, 1, 1, 1, 1, 2 }, ct);
 
-        var raw = await RunRawCollectorAsync(connectionString!, ct);
-        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var raw = await ReadUntilQuietAsync(() => RunRawCollectorAsync(connectionString!, ct), read => read.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(raw.Select(r => r.ProgramName), pileup.ProgramName));
         Assert.Equal(6, raw.Count);
         Assert.Equal(2, raw.Count(r => r.QueryPlan is not null));
         Assert.Equal(2, raw.Count(r => r.PlanState == 0));
@@ -443,8 +469,9 @@ public sealed class QuerySnapshotsLiveSqlTests
         var (excluded, _) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "master" });
         Assert.DoesNotContain(excluded, r => r.ProgramName == pileup.ProgramName);
 
-        var (kept, _) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "msdb" });
-        Assert.SkipWhen(kept.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var (kept, _) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "msdb" }), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(kept.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(kept.Select(r => r.ProgramName), pileup.ProgramName));
         Assert.Equal(2, kept.Count);
         Assert.All(kept, row => Assert.Equal(OwnMarker(row), MarkerIn(row.QueryPlan)));
         Assert.All(kept, row => Assert.Equal(OwnMarker(row), MarkerIn(row.LiveQueryPlan)));
@@ -461,8 +488,10 @@ public sealed class QuerySnapshotsLiveSqlTests
         var statements = Enumerable.Range(0, QuerySnapshotsCollector.MaxPlansPerRun + 2).Concat(new[] { 0, 0 }).ToArray();
         await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, statements, ct);
 
-        var raw = await RunRawAsync(connectionString!, QuerySnapshotsCollector.BuildSnapshotQuery(supportsLiveQueryPlan: true, isAzureSqlDatabase: false), ct);
-        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var raw = await ReadUntilQuietAsync(
+            () => RunRawAsync(connectionString!, QuerySnapshotsCollector.BuildSnapshotQuery(supportsLiveQueryPlan: true, isAzureSqlDatabase: false), ct),
+            read => read.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(raw.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(statements.Length, raw.Count);
         Assert.All(raw, r => Assert.NotNull(r.QueryPlan));
