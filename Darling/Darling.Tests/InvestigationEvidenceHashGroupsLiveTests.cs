@@ -18,6 +18,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Investigations;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.TestsShared;
 using Xunit;
 
 namespace Darling.Tests;
@@ -110,6 +111,36 @@ public sealed class InvestigationEvidenceHashGroupsLiveTests
             "705|2|0xPA|3|0xPB",
         };
         Assert.Equal(expected, targets.OrderBy(t => t, StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>
+    /// #10260: the rows both products' evidence reads are run over (<see cref="EvidenceTargetsFixture"/>: the shapes of the equivalence queries 12, 13 and 20, a group with no
+    /// hash, one hash under two plan_ids, groups of one execution, and a hash under an id another hash holds). Lite's test reads the same rows and asserts the same targets, so the
+    /// two reads give one candidate set.
+    /// </summary>
+    [Fact]
+    public async Task TheRegressionTargets_OnTheFixtureLitesReadAlsoRuns_AreTheSameCandidates()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        var day = End.AddDays(-1);
+        await WriteAsync(runner,
+            EvidenceTargetsFixture.Rows.Select(r => Row(r.Query, r.Plan, 70000 + r.Interval, day.AddHours(7 + r.Rank), r.Executions, r.CpuUs, r.Hash)).ToList(),
+            End, ct);
+
+        var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(connection, null, 60, InvestigationEvidenceCapture.RegressionTargetsSql, ct);
+        var targets = await TargetsAsync(connection, sql, ct);
+
+        Assert.Equal(EvidenceTargetsFixture.Expected, targets.OrderBy(t => t, StringComparer.Ordinal).ToList());
     }
 
     private static QueryStoreCollector.Row Row(long queryId, long planId, long intervalId, DateTime first, long executions, long cpuUs, string? hash) => new()

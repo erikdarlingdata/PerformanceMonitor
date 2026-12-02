@@ -263,50 +263,79 @@ WITH deduped AS (
       AND collection_time >= $2
       AND first_execution_time <= $4
     GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
-), plans AS (
-    -- One group per plan_id and plan hash (#10260): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids, and each hash is its own plan, costed on its own rows.
+), plan_hashes AS (
+    -- One row per (plan_id, hash) (#10260, Darling's read): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two
+    -- plans, each with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
     SELECT database_name, query_id, plan_id, query_plan_hash,
            SUM(execution_count) AS executions,
            CAST(SUM(avg_cpu_time_us * execution_count) AS DOUBLE) / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
-           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions
+           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
+           COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
     GROUP BY database_name, query_id, plan_id, query_plan_hash
+    HAVING SUM(execution_count) > 0
+), hash_groups AS (
+    -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
+    -- fact's floor, so a one-execution group, and a group of rows with no hash, never take the newest or the cheapest rank: the target is the pair the PLAN_REGRESSION detector
+    -- compares, and a plan that ran once is not a plan to force or to measure a regression against. An ineligible group still feeds the query's last run and window executions,
+    -- which say whether the query ran at all.
+    -- plan_id is the group's pick: an id that carries one hash in the query comes first, so an id another hash group also holds is picked only when the group has no other, then the
+    -- newest row (a NULL time is the oldest), then the larger id.
+    SELECT database_name, query_id, query_plan_hash,
+           SUM(executions) AS executions,
+           SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
+           MAX(last_execution_time) AS last_execution_time,
+           SUM(window_executions) AS window_executions,
+           arg_max(plan_id, (hashes_of_plan_id <= 1, COALESCE(last_execution_time, '-infinity'), plan_id)) AS plan_id,
+           (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
+    FROM plan_hashes
+    GROUP BY database_name, query_id, query_plan_hash
 ), ranked AS (
-    SELECT p.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC, query_plan_hash DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec_us ASC NULLS LAST, plan_id, query_plan_hash) AS cheapest,
-           MAX(last_execution_time) OVER (PARTITION BY database_name, query_id) AS query_last_execution,
-           SUM(window_executions) OVER (PARTITION BY database_name, query_id) AS query_window_executions
-    FROM plans AS p
-    WHERE p.executions > 0
+    SELECT h.*,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
+    FROM hash_groups AS h
+), pairs AS (
+    -- One row per query that holds its newest and its cheapest eligible hash group side by side. The query's last run and its window executions are over every hash group of the
+    -- query, an ineligible group included.
+    SELECT database_name, query_id,
+           MAX(last_execution_time) AS query_last_execution,
+           SUM(window_executions) AS query_window_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND cheapest = 1) AS good_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND cheapest = 1) AS good_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND newest = 1) AS bad_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND newest = 1) AS bad_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND newest = 1) AS bad_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND newest = 1) AS bad_executions
+    FROM ranked
+    GROUP BY database_name, query_id
 )
-SELECT b.database_name, b.query_id,
-       b.cpu_per_exec_us / g.cpu_per_exec_us AS regression_factor,
-       b.query_last_execution AS last_execution_time,
-       CAST(b.query_window_executions AS BIGINT) AS window_executions,
-       g.plan_id AS good_plan_id, g.query_plan_hash AS good_plan_hash, g.cpu_per_exec_us AS good_cpu_per_exec_us,
-       CAST(g.executions AS BIGINT) AS good_executions,
-       b.plan_id AS bad_plan_id, b.query_plan_hash AS bad_plan_hash, b.cpu_per_exec_us AS bad_cpu_per_exec_us,
-       CAST(b.executions AS BIGINT) AS bad_executions
-FROM ranked AS b
-JOIN ranked AS g
-  ON g.database_name = b.database_name
- AND g.query_id = b.query_id
- AND g.cheapest = 1
-WHERE b.newest = 1
-  AND (g.plan_id <> b.plan_id OR g.query_plan_hash IS DISTINCT FROM b.query_plan_hash)
-  AND g.cpu_per_exec_us > 0
-  AND b.cpu_per_exec_us >= $5 * g.cpu_per_exec_us
+SELECT p.database_name, p.query_id,
+       p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us AS regression_factor,
+       p.query_last_execution AS last_execution_time,
+       CAST(p.query_window_executions AS BIGINT) AS window_executions,
+       p.good_plan_id, p.good_plan_hash, p.good_cpu_per_exec_us,
+       CAST(p.good_executions AS BIGINT) AS good_executions,
+       p.bad_plan_id, p.bad_plan_hash, p.bad_cpu_per_exec_us,
+       CAST(p.bad_executions AS BIGINT) AS bad_executions
+FROM pairs AS p
+WHERE p.good_plan_hash IS NOT NULL
+  AND p.bad_plan_hash IS NOT NULL
+  AND p.good_plan_hash <> p.bad_plan_hash
+  AND p.good_cpu_per_exec_us > 0
+  AND p.bad_cpu_per_exec_us >= $5 * p.good_cpu_per_exec_us
   -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code. Left
   -- out BEFORE the row cap, so they cannot use up its rows. Any row of the query carrying the text is enough.
   AND NOT EXISTS (SELECT 1 FROM v_query_store_stats AS x
                   WHERE x.server_id = $1
-                    AND x.database_name = b.database_name
-                    AND x.query_id = b.query_id
+                    AND x.database_name = p.database_name
+                    AND x.query_id = p.query_id
                     AND x.last_execution_time >= $2
                     AND regexp_matches(lower(x.query_text), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"'))
-ORDER BY b.cpu_per_exec_us / g.cpu_per_exec_us DESC, b.database_name, b.query_id
+ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id
 LIMIT $6";
 
     internal const string PlanTextSql = @"

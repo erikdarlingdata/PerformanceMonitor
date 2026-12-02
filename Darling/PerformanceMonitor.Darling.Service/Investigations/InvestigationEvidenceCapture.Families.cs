@@ -159,7 +159,7 @@ WITH deduped AS (
     GROUP BY database_name, query_id, query_plan_hash
 ), ranked AS (
     SELECT h.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
            ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
     FROM hash_groups AS h
 ), pairs AS (
