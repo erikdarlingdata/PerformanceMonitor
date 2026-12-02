@@ -84,4 +84,20 @@ public sealed class QueryStoreRollupPartitionsTests
         Assert.Equal(new[] { "collection_time", "collection_time", "hour", "hour" }, QueryStoreRollupPartitions.All.Select(t => t.TimeColumn).ToArray());
         Assert.Equal(4, QueryStoreRollupPartitions.All.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count());
     }
+
+    /* The rollup upkeep reports the interval upkeep's ANALYZE steps in its own outcome type. Every member of one enum has a member of the other with the
+       same name, and the mapping keeps the detail and the count. */
+    [Fact]
+    public void EveryIntervalOutcome_MapsToTheRollupOutcomeOfTheSameName()
+    {
+        var intervalOutcomes = Enum.GetValues<QueryStoreIntervalPartitions.StepOutcome>();
+        Assert.Equal(Enum.GetValues<QueryStoreRollupPartitions.StepOutcome>().Length, intervalOutcomes.Length);
+        foreach (var outcome in intervalOutcomes)
+        {
+            var mapped = QueryStoreRollupPartitions.FromInterval(new QueryStoreIntervalPartitions.StepResult(outcome, "detail", 7));
+            Assert.Equal(outcome.ToString(), mapped.Outcome.ToString());
+            Assert.Equal("detail", mapped.Detail);
+            Assert.Equal(7, mapped.Count);
+        }
+    }
 }

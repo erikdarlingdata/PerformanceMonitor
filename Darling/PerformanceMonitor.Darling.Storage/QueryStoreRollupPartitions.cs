@@ -53,6 +53,17 @@ namespace PerformanceMonitor.Darling.Storage;
 /// partition is dropped when the whole day is below it, so the day that contains the floor keeps its rows below the floor until the day ends, up to
 /// 23 hours longer than a row delete kept them. No reader reaches those rows: a read trusts an hour only through its ledger rows
 /// (<c>query_store_compose_stamp_hours</c> and <c>_built</c>), which the cleanup still removes at the floor.</para>
+///
+/// <para><b>No legacy-maximum guard.</b> The interval tables read the legacy table's newest <c>first_execution_time</c> before they arm
+/// (<see cref="QueryStoreIntervalPartitions.ArmBoundFor"/>, #5589) because that column is a monitored target's clock, which can run ahead of
+/// the store's. No column of these tables is a target's time: every partition key is the hour a build covers, and a build covers only an hour
+/// that is closed on the builder's own clock. The compose planner builds an hour only once the store's clock is
+/// <see cref="QueryStoreComposeStamp.BuildLag"/> past it (<c>query_store_compose_stamp</c> and <c>query_store_compose_fleet</c> hold the exact stamp
+/// times inside that hour, <c>query_store_top_hourly</c> and <c>query_store_hash_hourly</c> the hour itself). The clutter, heatmap and host hourly
+/// builders plan the hours up to the service's clock minus their grace and one hour (<c>query_store_clutter_plan_hourly</c> and
+/// <c>query_store_clutter_collections_hourly</c> by <c>hour_utc</c>, <c>query_heatmap_hourly</c> and <c>query_stats_host_hourly</c> by <c>bucket</c>).
+/// A row reaches S only if the builder's clock passes S, and S is at least <see cref="ReArmWithin"/> past the service's clock after every pass,
+/// so the CHECK needs no wider bound than <see cref="ArmBound"/>.</para>
 /// </summary>
 public static class QueryStoreRollupPartitions
 {
@@ -847,9 +858,21 @@ SELECT
         return results;
     }
 
-    /* The interval upkeep's result in this class's own terms: the outcomes carry the same names. */
-    private static StepResult FromInterval(QueryStoreIntervalPartitions.StepResult result) =>
-        new(Enum.Parse<StepOutcome>(result.Outcome.ToString()), result.Detail, result.Count);
+    /* The interval upkeep's result in this class's own terms. The switch names every member of the interval enum, so a member added there
+       without a case here is a compiler warning (CS8509, an error in this build) and never a run-time failure inside a step. */
+    internal static StepResult FromInterval(QueryStoreIntervalPartitions.StepResult result) =>
+        new(
+            result.Outcome switch
+            {
+                QueryStoreIntervalPartitions.StepOutcome.Done => StepOutcome.Done,
+                QueryStoreIntervalPartitions.StepOutcome.NothingToDo => StepOutcome.NothingToDo,
+                QueryStoreIntervalPartitions.StepOutcome.RetryLater => StepOutcome.RetryLater,
+                QueryStoreIntervalPartitions.StepOutcome.Refused => StepOutcome.Refused,
+                QueryStoreIntervalPartitions.StepOutcome.NotReady => StepOutcome.NotReady,
+                QueryStoreIntervalPartitions.StepOutcome.ReArmFirst => StepOutcome.ReArmFirst,
+            },
+            result.Detail,
+            result.Count);
 
     private static async Task<StepResult> TryStepAsync(RollupTable table, string step, Func<Task<StepResult>> run, ILogger logger)
     {
