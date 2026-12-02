@@ -328,4 +328,32 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, secondCapture, h.Now, ct));
         });
     }
+
+    /// <summary>
+    /// The marks of the sources are independent. A restart the properties mark has passed is not found again, and a server setting captured after the server
+    /// config mark still finds the restart it straddles, so Change Watch dates it there.
+    /// </summary>
+    [Fact]
+    public async Task ARestartThePropertiesMarkHasPassed_IsNotFoundAgain_YetASettingAcrossItIsStillDatedAtIt()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var restart = h.Now.AddHours(-3);
+            var secondCapture = restart.AddMinutes(5);
+            await ServerConfigAsync(h.Connection, firstCapture, MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, secondCapture, MemorySetting, 8192, ct);
+            await PropertiesAsync(h.Connection, firstCapture, firstCapture.AddDays(-3), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, secondCapture, restart, 65_536, 8, 0, ct);
+            var marks = ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => secondCapture.AddMinutes(1), StringComparer.Ordinal);
+            marks["server_config"] = firstCapture.AddMinutes(1);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, marks, h.Now, ct);
+
+            Assert.DoesNotContain(found, c => c.Kind == "restart");
+            var setting = Assert.Single(found, c => c.Kind == "server_config");
+            Assert.Equal(restart, setting.ChangeTimeUtc);
+            Assert.Contains("found across a restart", setting.Description, StringComparison.Ordinal);
+        });
+    }
 }
