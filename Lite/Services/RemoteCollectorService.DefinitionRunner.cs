@@ -355,10 +355,6 @@ public partial class RemoteCollectorService
                that matters is in the collected set or the skipped one. Mirrors Darling. */
             var failedDatabases = new List<string>();
 
-            /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
-               when every user database lacks it. Mirrors Darling. */
-            var grantFanout = new AzureGrantFanout();
-
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
@@ -376,7 +372,6 @@ public partial class RemoteCollectorService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 attempted++;
-                grantFanout.Attempted(databaseName);
 
                 /* #2150: THE path the field report is on — Azure SQL DB collects query_store per database
                    here, not through the enumerated driver, so the wall-clock ceiling has to be applied on
@@ -704,20 +699,12 @@ public partial class RemoteCollectorService
                        rethrow it as an ERROR run. The same arm the shared driver has. */
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 }
-                catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databaseName, ex))
-                {
-                    /* #10202: master holds no user objects there, so its missing grant hides nothing and is no failure: not counted
-                       as a failed database, not as an attempt, and not in the note. Mirrors Darling. */
-                    attempted--;
-                    FoldFailedSlice(sqlSlice, sliceFolded, ref sqlMs);
-                }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {
                     /* OOM is filtered OUT of this per-database skip and propagates: it is fatal, not a
                        routine one-database miss. */
                     failed++;
                     failedDatabases.Add(databaseName);
-                    grantFanout.Failed(databaseName, ex);
                     /* #6312: a connection failure outranks the others, so an outage (a firewall rule, a paused database)
                        is not reported as the missing XE session some other database answered first. */
                     firstFailure = AzureSweepScope.PreferConnectionFailure(firstFailure, ex, SqlErrorNumbersOf);
@@ -764,9 +751,7 @@ public partial class RemoteCollectorService
                cycle recorded SUCCESS with zero rows, the silent-empty shape this codebase keeps paying
                for (#1506's empty-list finding, #1535's invisible sessions). Rethrow the first failure so
                RunCollectorAsync classifies it (PERMISSIONS / transient / ERROR) instead. */
-            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
-            if (allFailed is not null)
+            if (attempted > 0 && failed == attempted && firstFailure is not null)
             {
                 _logger?.LogWarning("{Collector} failed in all {Count} database(s) on '{Server}'; surfacing the first failure",
                     definition.Name, attempted, server.DisplayName);
@@ -775,7 +760,7 @@ public partial class RemoteCollectorService
                    one-database server whose Query Store read timed out names that database in slowest_item. Darling
                    carries it on the exception (CollectorFaultFanout); Lite's row already reads this slot. */
                 telemetry.Fanout = fanout.Result;
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(allFailed).Throw();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
             }
         }
         else

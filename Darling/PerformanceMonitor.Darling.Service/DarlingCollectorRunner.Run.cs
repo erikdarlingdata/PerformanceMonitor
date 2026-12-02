@@ -800,10 +800,6 @@ public sealed partial class DarlingCollectorRunner
                that matters is in the collected set or the skipped one. */
             var failedDatabases = new List<string>();
 
-            /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
-               when every user database lacks it. Mirrors Lite. */
-            var grantFanout = new AzureGrantFanout();
-
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
@@ -838,7 +834,6 @@ public sealed partial class DarlingCollectorRunner
 
                 azureLastStarted = databaseName;
                 attempted++;
-                grantFanout.Attempted(databaseName);
 
                 /* #2150: THE path the field report is on — Azure SQL DB collects query_store per database
                    here, not through the enumerated driver, so the wall-clock ceiling has to be applied on
@@ -1469,20 +1464,12 @@ public sealed partial class DarlingCollectorRunner
                        last database, rethrow it as an ERROR run. The same arm the shared driver has. */
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 }
-                catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databaseName, ex))
-                {
-                    /* #10202: master holds no user objects there, so its missing grant hides nothing and is no failure: not counted
-                       as a failed database, not as an attempt, and not in the note. Mirrors Lite. */
-                    attempted--;
-                    FoldFailedSlice(sqlSlice, sliceFolded, ref sqlMs);
-                }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {
                     /* OOM is filtered OUT of this per-database skip and propagates: it is fatal, not a
                        routine one-database miss. */
                     failed++;
                     failedDatabases.Add(databaseName);
-                    grantFanout.Failed(databaseName, ex);
                     /* #2997: which database this was, carried ON the exception. When every database fails
                        the loop rethrows firstFailure bare, and the fault handlers upstream have only
                        ServerRuntime.ConnectedDatabase to fall back on - an init-only field stamped once at
@@ -1582,16 +1569,14 @@ public sealed partial class DarlingCollectorRunner
                classification (RunXeTolerantAsync → the Capture Down self-alert) unreachable on Azure.
                Rethrow the first failure so RunOneAsync classifies it (SESSION_MISSING / PERMISSIONS /
                ERROR) instead. Mirrors Lite's definition runner. */
-            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
-            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
-            if (allFailed is not null)
+            if (attempted > 0 && failed == attempted && firstFailure is not null)
             {
-                LogFailedInAllDatabases(server, definition.Name, attempted, allFailed);
+                LogFailedInAllDatabases(server, definition.Name, attempted, firstFailure);
 
                 /* #5813: the fan-out rides on the rethrown failure, so the worker's ERROR row names a database whose
                    Query Store read timed out. On a one-database server that is the only row the timeout ever writes. */
-                CollectorFaultFanout.Stamp(allFailed, fanout.Result);
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(allFailed).Throw();
+                CollectorFaultFanout.Stamp(firstFailure, fanout.Result);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
             }
         }
         else
