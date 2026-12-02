@@ -1722,8 +1722,9 @@ jobs:
       # The login is `sa`. The password has the character classes SQL Server asks for, is masked before the first use, and reaches the
       # container through a file (a command line is visible to every process on the runner) and the later steps through the job environment.
       # darling_live_sql_seed is the user database QueryStatsInlinePlanRankLiveSqlTests runs its statements in: it skips on a server with none.
-      # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter: XeShredGateLiveSqlTests
-      # skips and XeTargetByAddressLiveSqlTests has no gate verdict to read, so the threshold is set.
+      # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter, so
+      # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5. The one XeShredGateLiveSqlTests test that runs only
+      # at 0 skips (allowed_skips in the run script).
       - name: Start SQL Server 2022 (a container, with a password generated for this run)
         timeout-minutes: 6
         shell: bash

@@ -25,6 +25,7 @@ declare -A allowed_skips=(
   [AttentionCollectorLiveSqlTests]="1:the read-only-mode test, which reads the per-install attention session of a server that holds real monitoring data"
   [ColumnStatsEndToEndLiveTests]="1:the memory-optimized tempdb metadata test, which needs a server restarted with that option on"
   [DarlingCollectorRunnerTests]="1:the Query Store plan capture test, which needs a database with Query Store activity the container does not have"
+  [XeShredGateLiveSqlTests]="1:the threshold-zero test, which runs only where 'blocked process threshold (s)' is 0 while the leg sets it above 0 for XeTargetByAddressLiveSqlTests"
 )
 
 mkdir -p "${results}"
