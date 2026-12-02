@@ -24,9 +24,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The day partitions of the eight Query Store rollups (#10222). The compose group is <c>query_store_compose_stamp</c>,
 /// <c>query_store_compose_fleet</c>, <c>query_store_top_hourly</c> and <c>query_store_hash_hourly</c>. The hourly clutter group is
 /// <c>query_store_clutter_plan_hourly</c> and <c>query_store_clutter_collections_hourly</c>, the heatmap group is <c>query_heatmap_hourly</c> and the
-/// host group is <c>query_stats_host_hourly</c>. Each table is written in time order and used to be kept by a retention DELETE of every row below
-/// the floor, so the delete volume equalled the insert volume: a delete record, a page image and a dead index entry per row, and a vacuum pass over
-/// the same pages. A day partition is dropped whole instead.
+/// host group is <c>query_stats_host_hourly</c>. Each table is written in time order, and removing every row below the retention floor by a DELETE would cost as much as the inserts did
+/// (a delete record, a page image and a dead index entry per row, and a vacuum pass over
+/// the same pages), so a day partition is dropped whole instead.
 ///
 /// <para><b>Migration (V330).</b> Catalog-only and in the shape of V171: each table is renamed to <c>X_legacy</c>, an empty partitioned parent
 /// <c>X</c> takes its name, and the legacy table is attached as <c>MINVALUE..MAXVALUE</c> with its indexes. An empty DEFAULT partition is created
@@ -175,7 +175,7 @@ public static class QueryStoreRollupPartitions
     /// <param name="TimeColumn">The partition key: the column every write, read and cleanup of the table is bounded by.</param>
     /// <param name="Indexes">The table's indexes, each of which the legacy table keeps under its own name plus <c>_legacy</c>.</param>
     /// <param name="Group">The group that writes the table and sets its retention floor.</param>
-    /// <param name="DayStorageOptions">The storage parameters each day partition, a day made by the DEFAULT drain, and the DEFAULT partition are created with, or null for none: the tuning the table carried before it was partitioned (a partitioned parent refuses storage parameters).</param>
+    /// <param name="DayStorageOptions">The storage parameters each day partition, a day made by the DEFAULT drain, and the DEFAULT partition are created with, or null for none: the table's own tuning, set on each partition because a partitioned parent refuses storage parameters.</param>
     public sealed record RollupTable(
         string Name, string TimeColumn, IReadOnlyList<RollupIndex> Indexes, RollupGroup Group = RollupGroup.Compose, string? DayStorageOptions = null)
     {
@@ -667,8 +667,17 @@ SELECT
         return new StepResult(StepOutcome.Done, $"{(reArm ? "re-armed" : "armed")} at {QueryStoreIntervalPartitions.Literal(s)}", 1);
     }
 
-    private static async Task<StepResult> ValidateAsync(
-        NpgsqlConnection connection, RollupTable table, ILogger logger, CancellationToken cancellationToken)
+    /// <summary>How long the client waits for the VALIDATE beyond the server's <c>statement_timeout</c>, in seconds: the server's cancel (57014) arrives first, so a timeout is always reported as one.</summary>
+    internal const int ValidateClientMarginSeconds = 30;
+
+    private static Task<StepResult> ValidateAsync(
+        NpgsqlConnection connection, RollupTable table, ILogger logger, CancellationToken cancellationToken) =>
+        ValidateAsync(connection, table, logger, ValidateTimeoutSeconds, cancellationToken);
+
+    /* The VALIDATE runs under SET LOCAL statement_timeout of timeoutSeconds. The server's cancel at that limit (57014) is a timeout of the step: the transaction
+       rolls back, the NOT VALID bound stays armed and the next pass tries again, so it is reported as a retry and not as a failed step. */
+    internal static async Task<StepResult> ValidateAsync(
+        NpgsqlConnection connection, RollupTable table, ILogger logger, int timeoutSeconds, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
         try
@@ -676,15 +685,22 @@ SELECT
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(
-                connection, $"SET LOCAL statement_timeout = '{ValidateTimeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
+                connection, $"SET LOCAL statement_timeout = '{timeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
                 .ConfigureAwait(false);
-            await ExecuteAsync(connection, ValidateSql(table), ValidateTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, ValidateSql(table), timeoutSeconds + ValidateClientMarginSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogInformation("Query Store rollup table {Table}: validating the legacy bound hit a lock wait; the background loop retries.", table.Parent);
             return new StepResult(StepOutcome.RetryLater, "lock wait");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.QueryCanceled)
+        {
+            logger.LogWarning(
+                "Query Store rollup table {Table}: validating the legacy bound of {Legacy} timed out after {Seconds} s; the bound stays armed and the background loop tries again on its next pass.",
+                table.Parent, table.Legacy, timeoutSeconds);
+            return new StepResult(StepOutcome.RetryLater, $"validate timed out after {timeoutSeconds} s");
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
@@ -937,6 +953,10 @@ SELECT
         NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime floor, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         DeleteBelowFloorAsync(connection, transaction, InGroup(RollupGroup.Compose), floor, commandTimeoutSeconds, cancellationToken);
 
+    /// <summary>The row delete of one relation <see cref="RowDeleteTargetsAsync"/> names: every row whose <paramref name="timeColumn"/> is below <c>$1</c>, the retention floor.
+    /// It deletes by the floor and not by the hours the ledger returned, so a row of an hour that a build before V221 retired without deleting its rows still goes after a roll forward.</summary>
+    internal static string DeleteBelowFloorSql(string target, string timeColumn) => $"DELETE FROM {target} WHERE {timeColumn} < $1;";
+
     /// <summary>
     /// Removes by row the rows of <paramref name="tables"/> below <paramref name="floor"/> that a partition drop cannot remove, inside the caller's
     /// transaction: the legacy table's and the DEFAULT partition's, while they exist. A day partition is never row-deleted. A table that is still a
@@ -953,7 +973,7 @@ SELECT
         {
             foreach (var target in await RowDeleteTargetsAsync(connection, transaction, table, cancellationToken).ConfigureAwait(false))
             {
-                await using var delete = new NpgsqlCommand($"DELETE FROM {target} WHERE {table.TimeColumn} < $1;", connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+                await using var delete = new NpgsqlCommand(DeleteBelowFloorSql(target, table.TimeColumn), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
                 delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
                 removed += await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }

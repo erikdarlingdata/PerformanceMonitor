@@ -130,6 +130,61 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
     }
 
     [Fact]
+    public async Task AValidateThatHitsItsStatementTimeout_IsReportedAsATimeoutToRetry_LeavesTheBoundArmed_AndValidatesOnTheNextPass()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var blocker = new NpgsqlConnection(scratch.ConnectionString);
+        await blocker.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var s0 = QueryStoreRollupPartitions.ArmBound(T0);
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                var armed = await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: false, new QueryStoreIntervalPartitionsLiveTests.ListLogger(), ct);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, armed.Outcome);
+
+                var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+                QueryStoreRollupPartitions.StepResult held;
+                await using (var hold = await blocker.BeginTransactionAsync(ct))
+                {
+                    /* The hold is SHARE UPDATE EXCLUSIVE on the legacy table, the lock a VALIDATE needs, and lasts until the VALIDATE has ended. The VALIDATE waits for it
+                       under a one second statement timeout, which is shorter than the lock timeout, so the server cancels it at the statement timeout every time. */
+                    await ExecAsync(blocker, $"LOCK TABLE ONLY {table.Legacy} IN SHARE UPDATE EXCLUSIVE MODE", ct);
+                    held = await QueryStoreRollupPartitions.ValidateAsync(connection, table, log, 1, ct);
+                    await hold.RollbackAsync(ct);
+                }
+
+                /* A timeout of the step: a retry that names the seconds, logged as a warning with the table and the seconds, and not a failed step or a lock wait. */
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.RetryLater, held.Outcome);
+                Assert.Equal("validate timed out after 1 s", held.Detail);
+                Assert.Contains(log.Lines, line => line.Level == LogLevel.Warning && line.Message.Contains(table.Parent, StringComparison.Ordinal) && line.Message.Contains("timed out after 1 s", StringComparison.Ordinal));
+                Assert.DoesNotContain(log.Lines, line => line.Message.Contains("lock wait", StringComparison.Ordinal));
+
+                /* The transaction rolled back: the bound is still armed, not valid, and at the same S. */
+                var state = await QueryStoreRollupPartitions.ReadStateAsync(connection, table, ct);
+                Assert.True(state.CheckPresent);
+                Assert.False(state.CheckValid);
+                Assert.Equal(s0, state.CheckBound);
+
+                /* The next pass, with the hold gone, validates and promotes. */
+                var next = await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, new QueryStoreIntervalPartitionsLiveTests.ListLogger(), ct);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, next.Outcome);
+                Assert.Equal($"FOR VALUES FROM (MINVALUE) TO ('{QueryStoreIntervalPartitions.Literal(s0)}')", await BoundAsync(connection, table.Legacy, ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task APromotionThatHitsItsLockTimeout_IsTriedPromoteRetriesMoreTimesByTheBackgroundLoop_OnceByTheTick_AndPromotesWhenTheHoldEnds()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);

@@ -600,15 +600,6 @@ WHERE {FactAlias}.collection_time >= $1
   AND {ServerFilterSql}
 GROUP BY {FactAlias}.server_id, {FactAlias}.query_hash;";
 
-    /// <summary>
-    /// Removes every hash-hourly row below the floor: $1 the floor, served by the (hour, server_id) index. By the floor and not by
-    /// the hours <see cref="GcHoursSql"/> returned in one call, as <see cref="GcBuiltSql"/> and the day cleanup do: a build before
-    /// V221 (a documented rollback) retires hours without touching this table, and those rows must still go after a roll forward.
-    /// </summary>
-    public const string GcHashHourlySql = @"
-DELETE FROM collect.query_store_hash_hourly
-WHERE hour < $1;";
-
     /// <summary>The store schema version that has <see cref="FleetTable"/> (V239, #7146).</summary>
     public const int FleetRungVersion = 239;
 
@@ -619,7 +610,7 @@ WHERE hour < $1;";
     /// <summary>
     /// V239 (#7146): the fleet rollup of <see cref="Table"/> and the ledger column that says which pairs it covers. A PLAIN table on
     /// every store, as the stamp and the hash-hourly table are (no hypertable, no compression, no Timescale policy): the builder's
-    /// own cleanup removes it by the retention floor (<see cref="GcFleetSql"/>). Same partial columns, names and types as the stamp
+    /// own cleanup removes it by the retention floor (<see cref="QueryStoreRollupPartitions"/>). Same partial columns, names and types as the stamp
     /// (<see cref="PartialColumnMap"/>), so the compiler combines them with the expressions it uses on the stamp. The grain is the exact
     /// stamp time and <c>query_hash</c>, never the hour. No unique index, as the stamp: the grain is held by the builder's GROUP BY and
     /// its one-transaction DELETE and INSERT. <c>fleet_built_seq</c> is the late_seq this table's pair was built against: NULL on every
@@ -695,12 +686,6 @@ GROUP BY s.collection_time, s.query_hash;";
 UPDATE collect.query_store_compose_stamp_built
 SET fleet_built_seq = built_seq
 WHERE hour = $1;";
-
-    /// <summary>Removes every fleet row below the floor: $1 the floor, served by the (collection_time) index. By the floor, as
-    /// <see cref="GcHashHourlySql"/>, so rows of an hour a build that predates the table retired still go.</summary>
-    public const string GcFleetSql = @"
-DELETE FROM collect.query_store_compose_fleet
-WHERE collection_time < $1;";
 
     /// <summary>The store schema version that has <see cref="TopHourlyTable"/> (V296, #9280).</summary>
     public const int TopHourlyRungVersion = 296;
@@ -801,12 +786,6 @@ SET top_built_seq = u.late_seq
 FROM unnest($2::integer[], $3::bigint[]) AS u (server_id, late_seq)
 WHERE b.hour = $1
   AND b.server_id = u.server_id;";
-
-    /// <summary>Removes every top-hourly row below the floor: $1 the floor, served by the (hour, server_id) index. By the floor, as
-    /// <see cref="GcHashHourlySql"/>, so rows of an hour a build that predates the table retired still go.</summary>
-    public const string GcTopHourlySql = @"
-DELETE FROM collect.query_store_top_hourly
-WHERE hour < $1;";
 
     /// <summary>The savepoint the top-hourly insert of a full build runs under (#9280).</summary>
     private const string TopSavepoint = "top_hourly_build";
@@ -1193,10 +1172,9 @@ ORDER BY f.hour DESC;";
 
     /// <summary>
     /// The first step of the cleanup: removes the hours below the floor from the hours table and returns them: $1 the floor.
-    /// The second step removes each returned hour's rollup rows by the (collection_time, server_id) index
-    /// (<see cref="GcRollupSql"/>), so the cleanup is driven from the small tables (the #5507 shape, as
-    /// <c>PlanRegressionDaily</c> and <c>QueryStoreTopDaily</c>): a delete on the rollup with a bare
-    /// <c>collection_time &lt; floor</c> predicate would read an index range even when nothing is due.
+    /// The rollup rows are not deleted by hour: a day partition is dropped whole (<see cref="QueryStoreRollupPartitions"/>), and the
+    /// rows below the floor that a drop cannot reach, the legacy table's and the DEFAULT partition's, go by
+    /// <see cref="QueryStoreRollupPartitions.DeleteBelowFloorAsync(NpgsqlConnection, NpgsqlTransaction, DateTime, int, CancellationToken)"/>.
     /// </summary>
     public const string GcHoursSql = @"
 DELETE FROM collect.query_store_compose_stamp_hours
@@ -1207,12 +1185,6 @@ RETURNING hour;";
     public const string GcBuiltSql = @"
 DELETE FROM collect.query_store_compose_stamp_built
 WHERE hour < $1;";
-
-    /// <summary>Removes one expired hour of rollup rows, every server's: $1 the hour. Served by the (collection_time, server_id) index.</summary>
-    public const string GcRollupSql = @"
-DELETE FROM collect.query_store_compose_stamp
-WHERE collection_time >= $1
-  AND collection_time < $1 + interval '1 hour';";
 
     /// <summary>One planned build: <paramref name="Failures"/> is the hour's consecutive failed builds (#5867, 0 for none), and
     /// <paramref name="Extended"/> is true when the last one was a statement timeout, so this attempt runs under
@@ -1429,9 +1401,9 @@ WHERE collection_time >= $1
     /// <summary>
     /// Removes the hours below <see cref="FloorHour"/> from all three tables, the failure records and (V221, #6800) the hash-hourly
     /// table, and the days wholly below it from the day tables (<see cref="QueryStoreHashDaily.GcAsync"/>), in ONE transaction and returns how many hours
-    /// went. Step one deletes the hours and the validity rows (small tables) and returns the hours; step two removes each
-    /// returned hour's rollup rows by the index. A rollup row is always written in the same transaction as its hour's row,
-    /// so no rollup row is left without one.
+    /// went. Step one deletes the hours and the validity rows (small tables) and returns the hours; step two row-deletes the
+    /// rollup rows below the floor that a partition drop cannot remove (<see cref="QueryStoreRollupPartitions.DeleteBelowFloorAsync(NpgsqlConnection, NpgsqlTransaction, DateTime, int, CancellationToken)"/>).
+    /// A rollup row is always written in the same transaction as its hour's row, so no rollup row is left without one.
     /// </summary>
     public static async Task<long> GcAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, CancellationToken cancellationToken)

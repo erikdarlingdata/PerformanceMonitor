@@ -349,14 +349,28 @@ public sealed class QueryStoreComposeStampTests
     }
 
     [Fact]
-    public void TheCleanup_IsTheTwoStepShape_DrivenFromTheSmallTables()
+    public void TheCleanup_DrivesFromTheSmallTables_AndRowDeletesTheComposeRollupsByTheFloorAlone()
     {
         Assert.Contains("RETURNING hour", QueryStoreComposeStamp.GcHoursSql, StringComparison.Ordinal);
         Assert.Contains("collect.query_store_compose_stamp_hours", QueryStoreComposeStamp.GcHoursSql, StringComparison.Ordinal);
         Assert.Contains("collect.query_store_compose_stamp_built", QueryStoreComposeStamp.GcBuiltSql, StringComparison.Ordinal);
-        /* Step two probes the (collection_time, server_id) index with the hour's two constants; it never filters the rollup by "< floor". */
-        Assert.Contains("collection_time >= $1", QueryStoreComposeStamp.GcRollupSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time < $1 + interval '1 hour'", QueryStoreComposeStamp.GcRollupSql, StringComparison.Ordinal);
+
+        /* Step two is the row delete that runs after the partition drop (GcAsync calls DeleteBelowFloorAsync, which builds each statement here). It names one relation,
+           the table's legacy table or its DEFAULT partition, and filters by the floor on the table's own time column and by nothing else: not an hour range, so a row of
+           an hour that no ledger row names still goes. A day partition is never a target (the live test of the cleanup counts its deletes). */
+        var composeTables = QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Compose);
+        Assert.Equal(
+            new[] { "collect.query_store_compose_stamp", "collect.query_store_compose_fleet", "collect.query_store_top_hourly", "collect.query_store_hash_hourly" },
+            composeTables.Select(table => table.Parent).ToArray());
+        foreach (var table in composeTables)
+        {
+            foreach (var relation in new[] { table.Legacy, table.Default })
+            {
+                var sql = QueryStoreRollupPartitions.DeleteBelowFloorSql(relation, table.TimeColumn);
+                Assert.Equal($"DELETE FROM {relation} WHERE {table.TimeColumn} < $1;", sql);
+                Assert.DoesNotContain(">=", sql, StringComparison.Ordinal);
+            }
+        }
     }
 
     [Fact]

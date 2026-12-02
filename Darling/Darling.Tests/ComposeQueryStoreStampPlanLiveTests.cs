@@ -15,6 +15,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
@@ -90,6 +91,19 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
         n.Index is not null
         && (IsStamp(n) || (n.Relation is null && Regex.IsMatch(n.Path, @"/Bitmap Heap Scan\(query_store_compose_stamp(_legacy|_default|_p[0-9]{8})?\)/Bitmap Index Scan$", RegexOptions.CultureInvariant)));
 
+    private const string StampLegacy = "query_store_compose_stamp_legacy";
+
+    /// <summary>The relations of the stamp rollup a plan reads, sorted and without repeats. A bitmap index scan names none, but the bitmap heap scan above it does.</summary>
+    private static string[] StampRelations(IReadOnlyList<PlanNode> nodes) =>
+        nodes.Where(IsStamp).Select(n => n.Relation!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>Every row of the seed is in the legacy partition and the window ends below S, so the read scans that one partition: not the table's DEFAULT partition, not a day partition.</summary>
+    private static void AssertScansOnlyTheLegacyStamp(string label, IReadOnlyList<PlanNode> nodes)
+    {
+        var scanned = StampRelations(nodes);
+        Assert.True(scanned.SequenceEqual(new[] { StampLegacy }, StringComparer.Ordinal), $"{label}: the stamp read scans [{string.Join(", ", scanned)}] and not exactly the legacy partition\n{Dump(nodes)}");
+    }
+
     private static string Literal(DateTime value) => "'" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
 
     /// <summary>The wide-table scans of the TAIL arm: the ones that carry the lower bound at the stamp-through instant.</summary>
@@ -141,6 +155,7 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
                    from the stamp-through instant only. */
                 var (sql, nodes) = await ExplainAsync(connection, Panel, context, ct);
                 Assert.Contains("query_store_compose_stamp", sql, StringComparison.Ordinal);
+                AssertScansOnlyTheLegacyStamp(label + " natural plan", nodes);
                 var tail = TailScans(nodes, through.Value);
                 Assert.True(tail.Count > 0, $"{label}: no wide-table scan carries the stamp-through lower bound\n{Dump(nodes)}");
                 var wideScans = nodes.Where(n => IsWide(n) && n.Type.Contains("Scan", StringComparison.Ordinal)).ToList();
@@ -162,6 +177,7 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
                        _legacy suffix, each day partition has its own copy), and the table has no other index. The scan is an index scan or a
                        bitmap index scan, whichever the planner's cost settings pick. */
                     var rollup = forced.Where(ReadsStampThroughIndex).ToList();
+                    AssertScansOnlyTheLegacyStamp(label + " index plan", forced);
                     Assert.True(rollup.Count > 0, $"{label}: the rollup arm does not read through the stamp table's (collection_time, server_id) index\n{Dump(forced)}");
                     Assert.True(rollup.Any(n => n.Conditions.Contains("collection_time >= " + Literal(start.AddSeconds(0)), StringComparison.Ordinal)
                         && n.Conditions.Contains("collection_time < " + Literal(through.Value), StringComparison.Ordinal)), $"{label}: the index condition lacks a bound\n{Dump(forced)}");
@@ -170,6 +186,30 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
                 {
                     await ComposeStampLiveSupport.ExecAsync(connection, "RESET enable_seqscan", ct);
                 }
+            }
+
+            /* Promoted: the legacy partition is bounded at S and the day partitions from S on exist. The window ends below S, so the read still scans the legacy
+               partition alone, and the day partitions and the DEFAULT partition are pruned by their bounds. */
+            var stamp = QueryStoreRollupPartitions.All.Single(t => t.Name == "query_store_compose_stamp");
+            var armed = await QueryStoreRollupPartitions.ReadStateAsync(connection, stamp, ct);
+            Assert.True(armed.CheckBound.HasValue, "the tick armed the legacy bound");
+            var promoted = await QueryStoreRollupPartitions.ConvertAsync(connection, stamp, hourNow, validate: true, NullLogger.Instance, ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, promoted.Outcome);
+            var partitions = await QueryStoreRollupPartitions.ReadPartitionsAsync(connection, stamp, ct);
+            Assert.NotEmpty(partitions.Where(p => !p.IsDefault && !p.UpperUnbounded && p.Lower >= armed.CheckBound!.Value));
+            await ComposeStampLiveSupport.ExecAsync(connection, "ANALYZE collect.query_store_compose_stamp", ct);
+            var afterContext = QueryStoreRankedHarness.WideContext(hourNow.AddHours(-28).AddMinutes(17), hourNow.AddMinutes(-40), null) with { QueryStoreStampThrough = through };
+            var (_, afterNodes) = await ExplainAsync(connection, Panel, afterContext, ct);
+            AssertScansOnlyTheLegacyStamp("promoted natural plan", afterNodes);
+            await ComposeStampLiveSupport.ExecAsync(connection, "SET enable_seqscan = off", ct);
+            try
+            {
+                var (_, afterForced) = await ExplainAsync(connection, Panel, afterContext, ct);
+                AssertScansOnlyTheLegacyStamp("promoted index plan", afterForced);
+            }
+            finally
+            {
+                await ComposeStampLiveSupport.ExecAsync(connection, "RESET enable_seqscan", ct);
             }
 
             bodySucceeded = true;

@@ -719,6 +719,9 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
             bool OnTable(string relation) => relation == "query_store_hash_hourly" || relation.StartsWith("query_store_hash_hourly_", StringComparison.Ordinal);
             var tableNodes = nodes.Where(n => OnTable(Text(n, "Relation Name"))).ToList();
             Assert.NotEmpty(tableNodes);
+            /* Every row of the seed is in the legacy partition and the window ends below S, so the arm reaches that one partition: not the table's DEFAULT partition, not a day partition. */
+            var scanned = tableNodes.Select(n => Text(n, "Relation Name")).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            Assert.True(scanned.SequenceEqual(new[] { "query_store_hash_hourly_legacy" }, StringComparer.Ordinal), $"the arm scans [{string.Join(", ", scanned)}] and not exactly the legacy partition");
             /* #7240 step 4: the arm reads a range of hours, so the heap is reached through the index as an index scan or as a bitmap heap scan over a bitmap index scan of it. */
             Assert.All(tableNodes, n => Assert.NotEqual("Seq Scan", Text(n, "Node Type")));
             Assert.Contains(nodes, n => Text(n, "Index Name").Contains("query_store_hash_hourly", StringComparison.Ordinal) && Text(n, "Index Name").Contains("hour_server", StringComparison.Ordinal));
