@@ -494,6 +494,7 @@ HAVING sum(delta_execution_count) > 0";
     /// </summary>
     internal static IReadOnlyList<(string Database, long QueryId)> AutoActedQueries(ChangeWatchRow watch)
     {
+        return []; /* REVERT PROOF */
         var auto = watch.Changes.Where(c => string.Equals(c.PlanForcingType, ChangeWatchPlanForcing.Auto, StringComparison.Ordinal)).ToList();
         if (auto.Count == 0 || auto.Count == watch.Changes.Count)
         {

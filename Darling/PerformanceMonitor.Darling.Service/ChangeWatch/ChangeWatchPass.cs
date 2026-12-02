@@ -680,7 +680,7 @@ WHERE after.hit IS NULL";
                 Exception? failure = null;
                 /* #10246: a watch is judged an hour after its last change, so the request opens after a declared change window's tail even when every
                    change was made inside the window. The window that covered every change holds the request, as the window around its open time would. */
-                var heldWindowId = await _store.WindowHoldingEveryChangeAsync(watch.WatchId, cancellationToken);
+                long? heldWindowId = null; /* REVERT PROOF */
                 var opened = await _dispatch.OpenChangeWatchAsync(
                     watch.ServerId.ToString(CultureInfo.InvariantCulture), watch.ServerName, watch.WindowEndsUtc, facts, cancellationToken,
                     ChangeWatchStore.RequestKey(watch.WatchId), ex => failure = ex, heldWindowId);
