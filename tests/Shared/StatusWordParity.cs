@@ -59,6 +59,7 @@ internal static class StatusWordParity
 
     private static readonly IReadOnlyDictionary<string, string> NoArgs = new Dictionary<string, string>();
     private static readonly IReadOnlyDictionary<string, string> DatabaseArgs = new Dictionary<string, string> { ["database_name"] = "ParityDb" };
+    private static readonly IReadOnlyDictionary<string, string> CounterArgs = new Dictionary<string, string> { ["counter_name"] = "Batch Requests/sec" };
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
@@ -67,6 +68,19 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
+        /* #10204 third batch, part B: 11 more shared reads whose empty answer reads collector state. */
+        new("get_file_io_stats", "file_io_stats", NoArgs),
+        new("get_memory_clerks", "memory_clerks", NoArgs),
+        new("get_memory_grants", "memory_grant_stats", NoArgs),
+        new("get_memory_pressure_events", "memory_pressure_events", NoArgs),
+        new("get_memory_stats", "memory_stats", NoArgs),
+        new("get_perfmon_stats", "perfmon_stats", NoArgs),
+        new("get_plan_corrections", "plan_correction", NoArgs),
+        new("get_query_store_health", "query_store_health", NoArgs),
+        new("get_resource_semaphore", "memory_grant_stats", NoArgs),
+        new("get_server_config", "server_config", NoArgs),
+        new("get_session_stats", "session_stats", NoArgs),
+
         new("get_deadlocks", "deadlocks", NoArgs),
         new("get_blocked_process_xml", "blocked_process_report", NoArgs),
         new("get_client_timeouts", "attention", NoArgs),
@@ -81,6 +95,7 @@ internal static class StatusWordParity
 
         /* #10204 second batch: the next 15 shared reads whose empty answer depends on collector state. */
         new("get_current_waits_trend", "waiting_tasks", NoArgs),
+        new("get_waiting_tasks", "waiting_tasks", NoArgs),
         new("get_query_heatmap", "query_stats", NoArgs),
         new("get_object_locking", "index_object_stats", DatabaseArgs),
         new("get_query_store_duration_trend", "query_store", NoArgs),
@@ -95,6 +110,24 @@ internal static class StatusWordParity
         new("get_latch_stats", "latch_stats", NoArgs),
         new("get_lock_wait_trend", "wait_stats", NoArgs),
         new("get_memory_trend", "memory_stats", NoArgs),
+
+        /* #10204 third batch, part A. Left out: analyze_query_store_plan (needs a plan id and fetches the plan live), get_resource_use_by_tag (answers empty whenever the store defines no query tag, in every state). */
+        new("get_perfmon_trend", "perfmon_stats", CounterArgs),
+        new("get_plan_cache_bloat", "plan_cache_stats", NoArgs),
+        new("get_spinlock_stats", "spinlock_stats", NoArgs),
+        new("get_top_procedures_by_cpu", "procedure_stats", NoArgs),
+        new("get_top_queries_by_cpu", "query_stats", NoArgs),
+        new("get_wait_stats", "wait_stats", NoArgs),
+        new("get_wait_types", "wait_stats", NoArgs),
+        new("get_blocking_trend", "blocked_process_report", NoArgs),
+        new("get_cpu_by_database", "query_stats", NoArgs),
+        new("get_database_config", "database_config", NoArgs),
+        new("get_database_config_changes", "database_config", NoArgs),
+        new("get_server_config_changes", "server_config", NoArgs),
+        new("get_trace_flag_changes", "trace_flags", NoArgs),
+        new("get_database_scoped_config", "database_scoped_config", NoArgs),
+        new("get_database_sizes", "database_size_stats", NoArgs),
+        new("get_deadlock_detail", "deadlocks", NoArgs),
     ];
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
@@ -153,18 +186,30 @@ internal static class StatusWordParity
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
-        ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
+        ["get_file_io_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_memory_clerks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_memory_grants"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_memory_pressure_events"] = ["empty", "empty", "precondition", "not_collected"],
+        ["get_memory_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_perfmon_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_plan_corrections"] = ["empty", "empty", "precondition", "empty"],
+        ["get_query_store_health"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_resource_semaphore"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_server_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_session_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_deadlocks"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_blocked_process_xml"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_client_timeouts"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_default_trace_events"] = ["empty", "empty", "precondition", "not_collected"],
+        ["get_default_trace_events"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_long_query_completions"] = ["not_collected", "empty", "precondition", "not_collected"],
         ["get_query_store_top"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_running_jobs"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_tempdb_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_object_usage"] = ["empty", "empty", "precondition", "empty"],
+        ["get_object_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_index_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_table_index_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_current_waits_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_waiting_tasks"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_heatmap"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_object_locking"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_store_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
@@ -179,6 +224,22 @@ internal static class StatusWordParity
         ["get_latch_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_lock_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_perfmon_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_plan_cache_bloat"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_spinlock_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_top_procedures_by_cpu"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_top_queries_by_cpu"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_wait_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_wait_types"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_blocking_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_cpu_by_database"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_database_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_database_config_changes"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_server_config_changes"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_trace_flag_changes"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>

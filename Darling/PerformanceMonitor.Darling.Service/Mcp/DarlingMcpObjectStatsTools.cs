@@ -765,6 +765,10 @@ public sealed class DarlingMcpObjectStatsTools
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
                            databases.Describe())
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? McpHelpers.WithDatabase(
+                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
+                        databases.Describe())
                     ?? McpHelpers.StatusForDatabase("unavailable", "No database size data available. The size collector may not have run yet.", databases.Describe());
             }
 

@@ -152,6 +152,31 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal("precondition", never.GetProperty("status").GetString());
     }
 
+    /// <summary>
+    /// #10235: the collector's newest-run precondition answers ahead of the rung that only says the asked type was captured before the window. An event
+    /// of the type from outside the window measures nothing about the window, so a newest <c>PERMISSIONS</c> run names the refused grant instead of the
+    /// quiet-window answer. Before that run exists the same read answers the quiet-window rung, so the order is the only thing that changes the answer.
+    /// Darling's twin is in <c>DarlingMcpHealthParserToolsTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task ThePrecondition_AnswersAheadOfTheRung_ThatOnlySaysTheTypeWasCapturedBeforeTheWindow()
+    {
+        var service = new LocalDataService(_duckDb);
+        var oldOom = Truncate(DateTime.UtcNow.AddHours(-48));
+        await SeedEventAsync(SystemHealthParser.MemoryNodeOomEvent, LoadFixture("memory_node_oom.xml"), oldOom, oldOom);
+        /* A success keeps the server online, so the newest run is what the rungs below it are asked about. */
+        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+
+        var quiet = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
+        Assert.Equal("empty", quiet.GetProperty("status").GetString());
+        Assert.Equal(oldOom.ToString("o"), quiet.GetProperty("last_captured_of_type_at").GetString());
+
+        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
+
+        var refused = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
+        Assert.Equal("precondition", refused.GetProperty("status").GetString());
+    }
+
     private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc, string status, string? errorMessage)
     {
         using var readLock = _duckDb.AcquireReadLock();

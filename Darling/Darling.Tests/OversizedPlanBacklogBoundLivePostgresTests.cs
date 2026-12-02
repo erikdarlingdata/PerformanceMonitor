@@ -55,6 +55,13 @@ AND   captured_at IS NULL
 AND   expired_at IS NULL;";
 
     /// <summary>
+    /// How far apart the rounds' sightings are. A later sighting supersedes an earlier row of the same query only when it is newer
+    /// by more than <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/>, so a round arrives a sweep interval after that.
+    /// </summary>
+    private static readonly TimeSpan RoundSpacing =
+        TimeSpan.FromMinutes(OversizedPlanBacklog.SightingRefreshWidthMinutes) + OversizedPlanBacklogSweep.SweepInterval;
+
+    /// <summary>
     /// Every round re-keys the same thirty queries under a fresh plan handle, the shape plan-cache churn gives one
     /// query's plan, and the claim takes ten. One pending row a query is all the read surfaces can use: they serve
     /// the latest capture for a query, not one for each handle it ever had.
@@ -71,8 +78,7 @@ AND   expired_at IS NULL;";
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
-        var start = WholeSecond(DateTime.UtcNow.AddHours(-6));
-        var lastRoundAt = await RunRoundsAsync(postgres, start, ct);
+        var lastRoundAt = await RunRoundsAsync(postgres, FirstRoundAt(), ct);
 
         /* What is left is the newest sighting of each query still waiting: nothing sighted in an earlier round. */
         var (pending, oldestSighting) = await PendingAsync(postgres, ct);
@@ -96,8 +102,7 @@ AND   expired_at IS NULL;";
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
-        var start = WholeSecond(DateTime.UtcNow.AddHours(-6));
-        await RunRoundsAsync(postgres, start, ct);
+        await RunRoundsAsync(postgres, FirstRoundAt(), ct);
 
         var json = await DarlingMcpOversizedPlanBacklogTools.GetOversizedPlanBacklog(postgres, cancellationToken: ct);
         using var document = JsonDocument.Parse(json);
@@ -278,23 +283,27 @@ ORDER BY plan_handle;"))
 
         var now = WholeSecond(DateTime.UtcNow);
 
+        /* A later sighting supersedes only when it is newer by more than the refresh width, so each sighting of the query is further
+           than that from the next. */
+        var gap = TimeSpan.FromMinutes(OversizedPlanBacklog.SightingRefreshWidthMinutes + 30);
+
         await using (var seed = postgres.CreateCommand(@"
 INSERT INTO collect.oversized_plan_backlog
 (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset,
  database_name, query_hash, observed_bytes, first_seen_at, last_seen_at, last_attempt_at)
 VALUES
-    /* one query, tried once three hours ago and not sighted since */
+    /* one query, tried once and not sighted since */
     (4301, 'query_stats', '0xTRIED', '0xSQL', 0, 400, 'bound_db', '0xHASH', 600001, $1, $1, $1),
-    /* the same query under another handle, last sighted two hours ago */
+    /* the same query under another handle, last sighted a gap after that */
     (4301, 'query_stats', '0xEARLIER', '0xSQL', 0, 400, 'bound_db', '0xHASH', 600002, $2, $2, NULL),
-    /* and under three handles sighted together an hour ago */
+    /* and under three handles sighted together a gap after that */
     (4301, 'query_stats', '0xTOGETHER_1', '0xSQL', 0, 400, 'bound_db', '0xHASH', 600003, $3, $3, NULL),
     (4301, 'query_stats', '0xTOGETHER_2', '0xSQL', 0, 400, 'bound_db', '0xHASH', 600004, $3, $3, NULL),
     (4301, 'query_stats', '0xTOGETHER_3', '0xSQL', 0, 400, 'bound_db', '0xHASH', 600005, $3, $3, NULL);"))
         {
-            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now.AddHours(-3) });
-            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now.AddHours(-2) });
-            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now.AddHours(-1) });
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - (3 * gap) });
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - (2 * gap) });
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - gap });
             await seed.ExecuteNonQueryAsync(ct);
         }
 
@@ -366,9 +375,10 @@ VALUES
 
         var distinctQueries = PendingCap - 100;
         var reKeys = 2 * OversizedPlanBacklogSweep.MaxRowsDroppedPerServerPerTick;
-        var firstSighting = WholeSecond(DateTime.UtcNow.AddHours(-20));
+        var firstSighting = WholeSecond(DateTime.UtcNow.AddHours(-22));
 
-        /* The distinct queries were sighted first, one a second; the one re-keyed query's handles after them. */
+        /* The distinct queries were sighted first, one a second; the one re-keyed query's handles after them, the newest of those
+           later than the rest by more than the refresh width, since only a row that far behind the newest is superseded. */
         await using (var seed = postgres.CreateCommand(@"
 INSERT INTO collect.oversized_plan_backlog
 (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset,
@@ -383,14 +393,15 @@ SELECT
     'bound_db',
     CASE WHEN i > $3 THEN '0xREKEYED' ELSE '0xHASH' || i END,
     600000 + i,
-    $2 + make_interval(secs => i),
-    $2 + make_interval(secs => i)
+    $2 + make_interval(secs => i) + CASE WHEN i = $3 + $4 THEN make_interval(mins => $5) ELSE interval '0' END,
+    $2 + make_interval(secs => i) + CASE WHEN i = $3 + $4 THEN make_interval(mins => $5) ELSE interval '0' END
 FROM generate_series(1, $3 + $4) AS i;"))
         {
             seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
             seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = firstSighting });
             seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = distinctQueries });
             seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = reKeys });
+            seed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = OversizedPlanBacklog.SightingRefreshWidthMinutes + 1 });
             await seed.ExecuteNonQueryAsync(ct);
         }
 
@@ -422,8 +433,12 @@ AND   expired_at IS NULL;");
     private static int PendingCap =>
         OversizedPlanBacklogSweep.RowsPerServerPerDayCeiling * DarlingRetention.OversizedPlanBacklogRetentionDays;
 
+    /// <summary>The first round's time: early enough that the last round, and the captures after it, are in the past.</summary>
+    private static DateTime FirstRoundAt() =>
+        WholeSecond(DateTime.UtcNow - (Rounds * RoundSpacing) - TimeSpan.FromHours(1));
+
     /// <summary>
-    /// <see cref="Rounds"/> rounds a sweep interval apart: thirty sightings, one claim, and every claimed row captured.
+    /// <see cref="Rounds"/> rounds <see cref="RoundSpacing"/> apart: thirty sightings, one claim, and every claimed row captured.
     /// Pending is held to one row a query after every round. Returns the last round's sighting time.
     /// </summary>
     private static async Task<DateTime> RunRoundsAsync(NpgsqlDataSource postgres, DateTime start, CancellationToken ct)
@@ -432,7 +447,7 @@ AND   expired_at IS NULL;");
 
         for (var round = 0; round < Rounds; round++)
         {
-            at = start + (round * OversizedPlanBacklogSweep.SweepInterval);
+            at = start + (round * RoundSpacing);
 
             var sightings = new List<OversizedPlanObservation>(Queries);
             for (var query = 0; query < Queries; query++)

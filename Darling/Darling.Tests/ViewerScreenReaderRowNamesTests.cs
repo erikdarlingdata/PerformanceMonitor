@@ -252,6 +252,155 @@ public sealed class ViewerScreenReaderRowNamesTests
         AssertWatchersFollowTheRealizedCells(scrolled);
     }
 
+    /// <summary>#10111: a wide grid row. A tag shown only when there is one (a template that hides itself), a formatted count, ratio and date, a blank column.</summary>
+    public sealed class WideRow
+    {
+        public string Tag { get; set; } = "";
+        public bool HasTag => Tag.Length > 0;
+        public string A { get; set; } = "";
+        public int Count { get; set; }
+        public double Ratio { get; set; }
+        public DateTime When { get; set; }
+        public string Note { get; set; } = "";
+        public string G { get; set; } = "";
+        public string H { get; set; } = "";
+    }
+
+    private static DataTemplate TagTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetBinding(UIElement.VisibilityProperty, new Binding("HasTag") { Converter = new BooleanToVisibilityConverter() });
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty, new Binding("Tag"));
+        border.AppendChild(text);
+        return new DataTemplate { VisualTree = border };
+    }
+
+    private static DataGrid NewWideGrid(IEnumerable<WideRow> rows, bool columnVirtualization)
+    {
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false,
+            HeadersVisibility = DataGridHeadersVisibility.Column,
+            EnableColumnVirtualization = columnVirtualization,
+            FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+            FontSize = 12,
+        };
+
+        foreach (var styled in new[] { typeof(DataGrid), typeof(DataGridRow), typeof(DataGridCell), typeof(System.Windows.Controls.Primitives.DataGridColumnHeader) })
+        {
+            grid.Resources[styled] = new Style(styled);
+        }
+
+        grid.Columns.Add(new DataGridTemplateColumn { Header = "Tag", CellTemplate = TagTemplate(), Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "A", Binding = new Binding("A"), Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Count", Binding = new Binding("Count") { StringFormat = "N0" }, Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Ratio", Binding = new Binding("Ratio") { StringFormat = "N2" }, Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "When", Binding = new Binding("When") { StringFormat = "d" }, Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "Note", Binding = new Binding("Note"), Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "G", Binding = new Binding("G"), Width = 150 });
+        grid.Columns.Add(new DataGridTextColumn { Header = "H", Binding = new Binding("H"), Width = 150 });
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        grid.ItemsSource = rows.ToList();
+        return grid;
+    }
+
+    private static WideRow WideRowAt(int i) => new()
+    {
+        Tag = i % 2 == 1 ? "t" + i : "",
+        A = "a" + i,
+        Count = i * 1000,
+        Ratio = i + 0.5,
+        When = new DateTime(2026, 11, 10).AddDays(i),
+        G = "g" + i,
+        H = "h" + i,
+    };
+
+    /// <summary>The name a row must carry whatever the grid is scrolled to: the first two columns with text, read from the item.</summary>
+    private static string WideName(WideRow r) =>
+        r.HasTag ? "Tag " + r.Tag + ", A " + r.A : "A " + r.A + ", Count " + r.Count.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+
+    [Fact]
+    public void TheTextReadFromTheItem_IsTheTextTheRealizedCellShows_ForNumbersDatesBlanksAndTemplates()
+    {
+        var pairs = StaTestThread.Run(() =>
+        {
+            AccessibleNames.Register();
+            var grid = NewWideGrid(new[] { WideRowAt(1), WideRowAt(2) }, columnVirtualization: false);
+            var window = new Window { Content = grid, Width = 1800, Height = 300 };
+            Settle(window);
+            var found = new List<(string Row, string Column, string? Realized, string Bound)>();
+
+            foreach (var item in grid.Items.OfType<WideRow>())
+            {
+                var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(item);
+
+                foreach (var column in grid.Columns)
+                {
+                    var content = column.GetCellContent(row);
+                    var realized = content is null
+                        ? null
+                        : Descendants(content).Prepend(content).OfType<TextBlock>().Where(t => t.IsVisible).Select(t => t.Text.Trim()).FirstOrDefault(t => t.Length > 0) ?? "";
+                    found.Add((item.A, (string)column.Header, realized, AccessibleNames.UnrealizedCellText(column, row) ?? ""));
+                }
+            }
+
+            window.Close();
+            return found;
+        });
+
+        Assert.All(pairs, p => Assert.True(p.Realized is not null, p.Row + " " + p.Column + " was not realized, so there is nothing to compare"));
+        Assert.All(pairs, p => Assert.True(p.Realized == p.Bound, p.Row + " " + p.Column + ": the cell shows '" + p.Realized + "', the item gives '" + p.Bound + "'"));
+        /* The comparison reaches formatted, blank and hidden cells, not only plain text. */
+        Assert.Contains(pairs, p => p.Row == "a2" && p.Column == "Count" && p.Bound == "2,000");
+        Assert.Contains(pairs, p => p.Row == "a2" && p.Column == "Ratio" && p.Bound == "2.50");
+        Assert.Contains(pairs, p => p.Row == "a2" && p.Column == "Note" && p.Bound == "" && p.Realized == "");
+        Assert.Contains(pairs, p => p.Row == "a2" && p.Column == "Tag" && p.Bound == "" && p.Realized == "");
+        Assert.Contains(pairs, p => p.Row == "a1" && p.Column == "Tag" && p.Bound == "t1");
+        Assert.Contains(pairs, p => p.Row == "a1" && p.Column == "When" && p.Bound.Length > 0);
+    }
+
+    [Fact]
+    public void ARowName_StaysTheSame_WhenColumnVirtualizationHasLeftItsFirstColumnsUnrealized()
+    {
+        var (unrealized, checkedRows, wrong) = StaTestThread.Run(() =>
+        {
+            AccessibleNames.Register();
+            var grid = NewWideGrid(Enumerable.Range(0, 60).Select(WideRowAt), columnVirtualization: true);
+            var window = new Window { Content = grid, Width = 400, Height = 300 };
+            Settle(window);
+            var scroll = Descendants(grid).OfType<ScrollViewer>().First();
+            scroll.ScrollToRightEnd();
+            Settle(window);
+            var first = Descendants(grid).OfType<DataGridRow>().First(r => r.Item is WideRow);
+            var notRealized = grid.Columns[1].GetCellContent(first) is null;
+
+            /* Rows scrolled in now are built with their first columns out of the viewport. */
+            scroll.ScrollToVerticalOffset(30);
+            Settle(window);
+            var bad = new List<string>();
+            var seen = 0;
+
+            foreach (var row in Descendants(grid).OfType<DataGridRow>().Where(r => r.Item is WideRow))
+            {
+                seen++;
+                var item = (WideRow)row.Item;
+
+                if (AutomationProperties.GetName(row) != WideName(item))
+                {
+                    bad.Add(item.A + ": '" + AutomationProperties.GetName(row) + "'");
+                }
+            }
+
+            window.Close();
+            return (notRealized, seen, bad);
+        });
+
+        Assert.True(unrealized, "the grid realized its first columns while scrolled right, so the test shows nothing");
+        Assert.True(checkedRows >= 3, "only " + checkedRows + " rows were checked");
+        Assert.True(wrong.Count == 0, "rows named from the wrong columns: " + string.Join(", ", wrong.Take(5)));
+    }
+
     [Fact]
     public void ATemplatedCellWithNothingVisible_IsNamedBlank_AndKeepsItsRealContent()
     {

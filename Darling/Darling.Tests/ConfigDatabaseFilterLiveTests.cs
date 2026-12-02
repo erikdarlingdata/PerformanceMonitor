@@ -85,6 +85,13 @@ public sealed class ConfigDatabaseFilterLiveTests
 
             await PlantDatabaseConfigAsync(connection, now.AddHours(-3), OneCapture, "FULL", ct);
 
+            /* #10250: a database_config collector with no run logged answers unavailable, so the empty answers below are for a server whose
+               collector has run, the last run a minute ago so the server is collecting now. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1, $2, $3, 'database_config', $4, 0, 'SUCCESS', NULL, 0, 0, 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+
             // No filter is every database; [A, B] is A and B; the order of the list does not matter.
             Assert.Equal([A, B, C], ChangeDatabases(Root(await Changes(postgres, DatabaseFilter.All))));
             Assert.Equal([A, B], ChangeDatabases(Root(await Changes(postgres, Of(A, B)))));
@@ -293,6 +300,7 @@ VALUES ($1, $2, $3, $4, $5,
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM collection_log WHERE server_id = {ServerId}; " +
             $"DELETE FROM database_config WHERE server_id = {ServerId}; " +
             $"DELETE FROM database_scoped_config WHERE server_id = {ServerId}; " +
             $"DELETE FROM query_store_health WHERE server_id = {ServerId}; " +

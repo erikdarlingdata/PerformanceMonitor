@@ -39,6 +39,8 @@ public sealed class McpWaitTools
                 var emptyStart = windowEnd.AddHours(-hours_back);
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", awsRdsKind: AwsRdsKind.None)
+                        /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats")
                         ?? McpHelpers.Status("unavailable", "No wait stats data available for the specified time range."),
                     dataService, QueryWindowRelation.WaitStats, resolved.ServerId, emptyStart, windowEnd, "wait_stats");
             }
@@ -120,6 +122,12 @@ public sealed class McpWaitTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats") is { } precondition)
+                {
+                    return precondition;
                 }
 
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
@@ -258,13 +266,17 @@ public sealed class McpWaitTools
                    not_collected), and only then says the CHOSEN database had none, in Darling's words: it is not a
                    verdict on the databases nobody read. */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", awsRdsKind: AwsRdsKind.None)
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                        database == null
-                            ? "No waiting tasks captured in the specified time range." + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them.")
-                            : $"No waiting tasks captured in the specified time range{McpDatabaseSelection.ForChosen(new[] { database })}. "
-                              + "The filter was applied in SQL over the whole window, so waiting tasks of other databases may well exist; drop it to see what the window holds."
-                              + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."),
-                        notice.AsHints()), requestedStart, "waiting_tasks");
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer, as get_current_waits_trend gives it. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks")
+                    /* #10250: then a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks",
+                        await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
+                            database == null
+                                ? "No waiting tasks captured in the specified time range." + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them.")
+                                : $"No waiting tasks captured in the specified time range{McpDatabaseSelection.ForChosen(new[] { database })}. "
+                                  + "The filter was applied in SQL over the whole window, so waiting tasks of other databases may well exist; drop it to see what the window holds."
+                                  + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."),
+                            notice.AsHints()), requestedStart, "waiting_tasks"));
             }
 
             var truncated = rows.Count > limit;

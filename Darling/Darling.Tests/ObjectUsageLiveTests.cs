@@ -361,6 +361,54 @@ public sealed class ObjectUsageLiveTests
         Assert.Null((await DarlingObjectUsageReader.ReadExecutionsAsync(dataSource, PrimaryId, "NoHealth", windowStart, ct)).QueryCaptureMode);
     }
 
+    /// <summary>
+    /// #10250 review: the empty arm covers the object list too, so the never-ran <c>unavailable</c> needs BOTH <c>index_object_stats</c> and
+    /// <c>object_inventory</c> to have no logged run. A run of either one means the server was looked at, and a misspelled database then
+    /// keeps the empty answer with its name-check sentence.
+    /// </summary>
+    [Fact]
+    public async Task NothingFound_IsUnavailableOnlyWhenNeitherTheStatsNorTheInventoryCollectorEverRan()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingMcpTestData.RegisterServerAsync(connection, PrimaryId, Primary, ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        const string Misspelled = "Salez";
+
+        async Task<JsonElement> AskAsync() =>
+            JsonDocument.Parse(await DarlingMcpObjectUsageTools.GetObjectUsage(dataSource, Primary, Misspelled, 60, false, 100, 0, now, ct)).RootElement;
+
+        Task PlantRunAsync(string collector) =>
+            DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), PrimaryId, Primary, collector, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+
+        /* Neither collector has a run: nothing was collected, so this is not an all-clear. */
+        var neither = await AskAsync();
+        Assert.Equal("unavailable", neither.GetProperty("status").GetString());
+
+        /* The object list was collected and the database is not in it: the name check is the useful answer. */
+        await PlantRunAsync("object_inventory");
+        var inventoryOnly = await AskAsync();
+        Assert.Equal("empty", inventoryOnly.GetProperty("status").GetString());
+        Assert.Contains("get_database_sizes", inventoryOnly.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        /* Index/object stats alone ran: still looked at, still empty. */
+        await ExecuteAsync(connection, "DELETE FROM collection_log", ct);
+        await PlantRunAsync("index_object_stats");
+        var statsOnly = await AskAsync();
+        Assert.Equal("empty", statsOnly.GetProperty("status").GetString());
+        Assert.Contains("get_database_sizes", statsOnly.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────────────────
 
     private static Task PlantIndexAsync(

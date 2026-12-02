@@ -3591,7 +3591,7 @@ public sealed class DarlingComposeTests
         + "    UNION ALL\n"
         + "    SELECT mm.server_name, mm.sql_handle, mm.object_name, mm.schema_name, mm.database_name\n"
         + "    FROM collect.module_map AS mm\n"
-        + "    WHERE mm.last_seen >= $1\n"
+        + "    WHERE mm.last_seen >= $1 - " + DarlingModuleMap.LastSeenWidthSql + "\n"
         + (scopeParam is null ? string.Empty : $"      AND mm.server_name = ANY({scopeParam})\n")
         + "      AND NOT EXISTS (SELECT 1 FROM m_last AS r WHERE r.server_name = mm.server_name AND r.sql_handle = mm.sql_handle)\n"
         + ")\n";

@@ -118,6 +118,12 @@ CREATE TABLE IF NOT EXISTS collect.query_stats_collection_floor
     /// a sum past bigint would fail the statement, which is 292,000 years of elapsed time in one collection. Run it on the COPY's own
     /// transaction, after the COPY and before the commit.
     ///
+    /// <para><b>Only a changed row is written.</b> The filter sits in the SELECT that feeds the INSERT (a <c>WHERE</c> on <c>DO UPDATE</c>
+    /// still locks and WAL-logs the row it skips): a database whose stored row already holds the recomputed measures, compared exactly with
+    /// <c>IS NOT DISTINCT FROM</c> on every column (all integers, so no rounding), is not written. A re-attempted batch therefore writes nothing and a
+    /// late batch writes only the databases it changed. The conflict arm stays for a concurrent writer. The statement's row count is the rows
+    /// written, not the databases computed.</para>
+    ///
     /// <para><b>Limited to the batch's databases.</b> <c>$3</c> is the <c>text[]</c> of the non-NULL database names the batch wrote and
     /// <c>$4</c> says whether the batch wrote a NULL database; a NULL <c>$3</c> reads the whole collection. A read-back of the whole
     /// collection in each of N per-database batches would grow with the square of N. Summaries are per database and a batch holds whole
@@ -125,21 +131,46 @@ CREATE TABLE IF NOT EXISTS collect.query_stats_collection_floor
     /// matches only through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
     /// </summary>
     public const string UpsertSql = """
+WITH agg AS
+(
+    SELECT
+        server_id,
+        collection_time,
+        database_name,
+        COUNT(*) AS n,
+        SUM(delta_elapsed_time)::bigint AS sum_elapsed,
+        SUM(delta_execution_count)::bigint AS sum_exec,
+        MAX(sample_interval_seconds) AS max_interval
+    FROM collect.query_stats
+    WHERE server_id = $1::integer
+    AND   collection_time = $2::timestamp
+    AND   ($3::text[] IS NULL OR database_name = ANY($3::text[]) OR ($4::boolean AND database_name IS NULL))
+    GROUP BY server_id, collection_time, database_name
+)
 INSERT INTO collect.query_stats_collection AS t
     (server_id, collection_time, database_name, n, sum_elapsed, sum_exec, max_interval)
 SELECT
-    server_id,
-    collection_time,
-    database_name,
-    COUNT(*),
-    SUM(delta_elapsed_time)::bigint,
-    SUM(delta_execution_count)::bigint,
-    MAX(sample_interval_seconds)
-FROM collect.query_stats
-WHERE server_id = $1::integer
-AND   collection_time = $2::timestamp
-AND   ($3::text[] IS NULL OR database_name = ANY($3::text[]) OR ($4::boolean AND database_name IS NULL))
-GROUP BY server_id, collection_time, database_name
+    a.server_id,
+    a.collection_time,
+    a.database_name,
+    a.n,
+    a.sum_elapsed,
+    a.sum_exec,
+    a.max_interval
+FROM agg AS a
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collect.query_stats_collection AS s
+          WHERE s.server_id = a.server_id
+          AND   s.collection_time = a.collection_time
+          AND   s.database_name IS NOT DISTINCT FROM a.database_name
+          AND   s.n = a.n
+          AND   s.sum_elapsed IS NOT DISTINCT FROM a.sum_elapsed
+          AND   s.sum_exec IS NOT DISTINCT FROM a.sum_exec
+          AND   s.max_interval IS NOT DISTINCT FROM a.max_interval
+          OFFSET 0
+      )
 ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
     n = EXCLUDED.n,
     sum_elapsed = EXCLUDED.sum_elapsed,
@@ -210,7 +241,7 @@ ON CONFLICT (server_id) DO UPDATE SET
     /// not stored, so raw and the summary commit together or not at all, and the read can trust a summary row to equal its collection's
     /// rows. A <paramref name="rowsWritten"/> of 0 or less writes nothing and costs no round trip. <paramref name="databaseNames"/> are
     /// the databases the batch wrote (null entries are the NULL database); a null collection reads the whole collection. Returns the
-    /// summary rows the upsert wrote (one per database in the batch).
+    /// summary rows the upsert wrote: one per database in the batch whose stored row differs, so a re-attempt returns 0.
     /// </summary>
     public static async Task<int> UpsertBatchAsync(
         NpgsqlConnection connection,

@@ -139,7 +139,11 @@ public sealed class DarlingMcpPlanCorrectionTools
 
             if (tuning.Count == 0 && rows.Count == 0)
             {
-                return McpHelpers.WithDatabase(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken), databaseFilter.Describe())
+                return McpHelpers.WithDatabase(
+                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken)
+                           /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
+                           ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken),
+                           databaseFilter.Describe())
                     ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
                         !databaseFilter.IsAll
                             ? $"No plan correction data found{DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)}."

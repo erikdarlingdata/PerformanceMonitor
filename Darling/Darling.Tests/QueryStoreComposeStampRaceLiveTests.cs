@@ -189,10 +189,12 @@ public sealed class QueryStoreComposeStampRaceLiveTests
             await BoundLockWaitsAsync(builder, ct);
             await using var open = await writer.BeginTransactionAsync(ct);
 
-            /* The writer bumps server 1's pair (a late row) and holds the bump uncommitted. Step 1, a plain read, sees the committed value;
-               the aggregation does not see the row; the build's upsert of that pair waits for the writer's row lock. */
+            /* A committed late row makes server 1's pair stale, so the build covers it. The writer then bumps the pair again (a second late row)
+               and holds the bump uncommitted. Step 1, a plain read, sees the committed value; the aggregation does not see the second row; the
+               build's upsert of that pair waits for the writer's row lock. */
+            await InsertRowAsync(connection, 1, hour.AddMinutes(10), 9_100_002, ct);
             await InsertRowAsync(writer, 1, hour.AddMinutes(20), 9_100_003, ct);
-            Assert.Equal(0, await StalePairsAsync(connection, ct));
+            Assert.Equal(1, await StalePairsAsync(connection, ct));
             var build = QueryStoreComposeStamp.BuildHourAsync(builder, hour, DateTime.UtcNow, ct);
             Assert.True(await SomeoneWaitsOnALockAsync(connection, ct), "the build should reach its upsert of the pair and wait for the writer");
             Assert.False(build.IsCompleted);

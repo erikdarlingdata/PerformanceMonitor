@@ -108,13 +108,29 @@ public sealed record IdentitySkippedDatabase(string DatabaseName, string Reason,
 /// <summary>What <see cref="DarlingIdentityCapacityReader.ReadAsync"/> found.</summary>
 /// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first. Empty when every scanned database is clean.</param>
 /// <param name="Databases">The databases with a marker in the window, by name.</param>
+/// <param name="OmittedDatabases">The scanned databases left out because they were dropped or are OFFLINE (#10247).</param>
+/// <param name="OfflineDatabases">The omitted databases that were left out because the newest state snapshot records them OFFLINE, not because they were dropped (#10247).</param>
+/// <param name="OfflineAsOf">The collection time of that state snapshot (UTC), set when <paramref name="OfflineDatabases"/> is not empty.</param>
 /// <param name="NotYetScanned">The server's online databases from its newest database config capture that have no marker in the window, by name, each with the time of its last scan when an older one exists. Empty when the server has no config capture.</param>
 public sealed record IdentityCapacityRead(
     IReadOnlyList<IdentityColumnFact> Columns,
     IReadOnlyList<IdentityScannedDatabase> Databases,
     IReadOnlyList<IdentityNotYetScannedDatabase>? NotYetScanned = null,
-    IReadOnlyList<IdentitySkippedDatabase>? SkippedOnPurpose = null)
+    IReadOnlyList<IdentitySkippedDatabase>? SkippedOnPurpose = null,
+    IReadOnlyList<string>? OmittedDatabases = null,
+    IReadOnlyList<string>? OfflineDatabases = null,
+    DateTime? OfflineAsOf = null)
 {
+    /// <summary>The omitted databases the newest state snapshot records OFFLINE (#10247), never null. A dropped database is in <see cref="Omitted"/> only.</summary>
+    public IReadOnlyList<string> Offline => OfflineDatabases ?? Array.Empty<string>();
+
+    /// <summary>
+    /// The scanned databases the read left out because the server no longer has them or its newest state snapshot says they are OFFLINE
+    /// (#7547, #10247), never null. A read with no scanned database left but one of these still judged something: the alert must clear what it
+    /// had open for them, where an unscanned window judges nothing.
+    /// </summary>
+    public IReadOnlyList<string> Omitted => OmittedDatabases ?? Array.Empty<string>();
+
     /// <summary>The databases the collector skipped on purpose with a stored reason, never null.</summary>
     public IReadOnlyList<IdentitySkippedDatabase> Skipped => SkippedOnPurpose ?? Array.Empty<IdentitySkippedDatabase>();
 
@@ -220,8 +236,9 @@ ORDER BY lower(d.database_name), d.database_name";
         ArgumentNullException.ThrowIfNull(postgres);
         var (scanned, columns) = await ReadScansAsync(postgres, serverId, databases, start, end, commandTimeoutSeconds, cancellationToken);
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
-        OmitDropped(scanned, columns, current);
-        return Assemble(scanned, columns, null, null);
+        var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
+        var gone = OmitGone(scanned, columns, current, notOnline);
+        return Assemble(scanned, columns, null, null, gone);
     }
 
     /// <summary>Reads the newest scan of every database with a marker in the window <paramref name="start"/> to <paramref name="end"/> (UTC), and the databases still waiting or skipped on purpose.</summary>
@@ -234,7 +251,8 @@ ORDER BY lower(d.database_name), d.database_name";
         ArgumentNullException.ThrowIfNull(postgres);
         var (scanned, columns) = await ReadScansAsync(postgres, serverId, databases, start, end, commandTimeoutSeconds, cancellationToken);
         var current = await ReadCurrentDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
-        OmitDropped(scanned, columns, current);
+        var notOnline = await ReadNotOnlineDatabasesAsync(postgres, serverId, databases, end, logger, cancellationToken);
+        var gone = OmitGone(scanned, columns, current, notOnline);
 
         // A database the rotation has not reached has no marker, so the scan answer alone would leave it out and the server could look
         // clean. The server's database list is its newest database config capture (every online database, once per capture).
@@ -260,6 +278,12 @@ ORDER BY lower(d.database_name), d.database_name";
                 if (CurrentDatabaseScope.IsDropped(current?.Databases, name) && !(current is not null && names.GetDateTime(3) > current.TakenAt))
                     continue;
 
+                /* #10247: a database the newest state snapshot records in any state but ONLINE (the config capture that lists it as online is older,
+                   or it would have been taken after the state change) is not waiting for a scan: the collector skips it silently. This listing clears
+                   nothing, so it skips RECOVERING and the rest too, where the omission below leaves out only OFFLINE. */
+                if (CurrentDatabaseScope.IsNotOnline(notOnline, name, names.GetDateTime(3)))
+                    continue;
+
                 var lastScannedAt = names.IsDBNull(1) ? null : (DateTime?)names.GetDateTime(1);
                 if (names.IsDBNull(2))
                     notYetScanned.Add(new IdentityNotYetScannedDatabase(name, lastScannedAt));
@@ -268,7 +292,7 @@ ORDER BY lower(d.database_name), d.database_name";
             }
         }
 
-        return Assemble(scanned, columns, notYetScanned, skipped);
+        return Assemble(scanned, columns, notYetScanned, skipped, gone);
     }
 
     /// <summary>
@@ -284,24 +308,47 @@ ORDER BY lower(d.database_name), d.database_name";
             : Task.FromResult<CurrentDatabaseScope.Snapshot?>(null);
 
     /// <summary>
+    /// #10247: the databases the server's newest state snapshot records as not ONLINE, and the OFFLINE ones among them. Null (nothing is left out)
+    /// under a database filter, as <see cref="ReadCurrentDatabasesAsync"/>, and when no database is not online or the snapshot is unknown.
+    /// </summary>
+    private static Task<CurrentDatabaseScope.NotOnlineStates?> ReadNotOnlineDatabasesAsync(
+        NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime end, ILogger? logger, CancellationToken cancellationToken) =>
+        databases.IsAll
+            ? CurrentDatabaseScope.ReadNotOnlineAsync(postgres, serverId, end, logger, cancellationToken)
+            : Task.FromResult<CurrentDatabaseScope.NotOnlineStates?>(null);
+
+    /// <summary>
     /// Takes a dropped database out of the scan answer (#7547), so its last marker and its columns stop counting once the server no longer
     /// has it: they would otherwise stay for the whole window, and a full column on a dropped database would hold the server critical for
     /// seven days. A marker stamped after the snapshot was taken is kept, because its database may have been created since.
     /// </summary>
-    private static void OmitDropped(Dictionary<string, DateTime> scanned, List<IdentityColumnFact> columns, CurrentDatabaseScope.Snapshot? current)
+    private static (List<string> Omitted, List<string> Offline, DateTime? OfflineAsOf) OmitGone(
+        Dictionary<string, DateTime> scanned, List<IdentityColumnFact> columns, CurrentDatabaseScope.Snapshot? current, CurrentDatabaseScope.NotOnlineStates? notOnline)
     {
-        if (current is null)
-            return;
+        if (current is null && notOnline is null)
+            return (new List<string>(), new List<string>(), null);
 
-        var dropped = scanned.Where(d => CurrentDatabaseScope.IsDropped(current.Databases, d.Key) && d.Value <= current.TakenAt)
+        /* #10247: a database the server holds but records as OFFLINE (set so after its last scan) is left out the same way: its last scan stays
+           the newest for the whole window because the collector never scans it again, and its columns would keep warning. Only OFFLINE: a database
+           RECOVERING or RESTORING is passing through a restart or failover, and clearing an open alert there would fire it again on the next
+           snapshot. A marker newer than the state snapshot was written while the database was ONLINE, so it stays. */
+        var dropped = current is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : scanned.Where(d => CurrentDatabaseScope.IsDropped(current.Databases, d.Key) && d.Value <= current.TakenAt)
+                .Select(d => d.Key).ToHashSet(StringComparer.Ordinal);
+        var offline = scanned.Where(d => !dropped.Contains(d.Key) && CurrentDatabaseScope.IsOffline(notOnline, d.Key, d.Value))
             .Select(d => d.Key).ToHashSet(StringComparer.Ordinal);
-        if (dropped.Count == 0)
-            return;
+        if (dropped.Count == 0 && offline.Count == 0)
+            return (new List<string>(), new List<string>(), null);
 
-        foreach (var name in dropped)
+        foreach (var name in dropped.Concat(offline))
             scanned.Remove(name);
 
-        columns.RemoveAll(c => dropped.Contains(c.DatabaseName));
+        columns.RemoveAll(c => dropped.Contains(c.DatabaseName) || offline.Contains(c.DatabaseName));
+        return (
+            dropped.Concat(offline).OrderBy(n => n, StringComparer.Ordinal).ToList(),
+            offline.OrderBy(n => n, StringComparer.Ordinal).ToList(),
+            offline.Count == 0 ? null : notOnline!.Offline!.TakenAt);
     }
 
     private static async Task<(Dictionary<string, DateTime> Scanned, List<IdentityColumnFact> Columns)> ReadScansAsync(
@@ -339,14 +386,18 @@ ORDER BY lower(d.database_name), d.database_name";
 
     private static IdentityCapacityRead Assemble(
         Dictionary<string, DateTime> scanned, List<IdentityColumnFact> columns,
-        List<IdentityNotYetScannedDatabase>? notYetScanned, List<IdentitySkippedDatabase>? skipped) =>
+        List<IdentityNotYetScannedDatabase>? notYetScanned, List<IdentitySkippedDatabase>? skipped,
+        (List<string> Omitted, List<string> Offline, DateTime? OfflineAsOf) gone) =>
         new(
             columns.OrderByDescending(c => c.PercentUsed ?? -1)
                 .ThenBy(c => c.DatabaseName, StringComparer.Ordinal).ThenBy(c => c.SchemaName, StringComparer.Ordinal)
                 .ThenBy(c => c.TableName, StringComparer.Ordinal).ThenBy(c => c.ColumnName, StringComparer.Ordinal).ToList(),
             scanned.OrderBy(d => FoldAscii(d.Key), StringComparer.Ordinal).ThenBy(d => d.Key, StringComparer.Ordinal).Select(d => new IdentityScannedDatabase(d.Key, d.Value)).ToList(),
             notYetScanned,
-            skipped);
+            skipped,
+            gone.Omitted,
+            gone.Offline,
+            gone.OfflineAsOf);
 
     /// <summary>
     /// Lower-cases only A-Z (#7550). The SQL lists in the same card sort on <c>lower()</c>, which under a managed store's <c>LC_CTYPE C</c>

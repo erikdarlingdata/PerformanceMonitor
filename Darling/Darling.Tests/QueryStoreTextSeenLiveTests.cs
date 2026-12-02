@@ -88,7 +88,7 @@ public sealed class QueryStoreTextSeenLiveTests
             var verdicts = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (1L, (string?)"0xA1") }, now, TimeoutSeconds, ct);
 
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts.Single());
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts.Single() with { StampedAtUtc = null });
             Assert.Equal(new Writes(0, 0, 0), (await WritesInThisTransactionAsync(connection, "query_store_text", ct)).Since(textWritesBefore));
             Assert.Equal(new Writes(0, 1, 0), (await WritesInThisTransactionAsync(connection, "query_store_text_seen", ct)).Since(seenWritesBefore));
             await transaction.CommitAsync(ct);
@@ -105,7 +105,7 @@ public sealed class QueryStoreTextSeenLiveTests
             var verdicts = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (1L, (string?)"0xA1") }, now.AddMinutes(5), TimeoutSeconds, ct);
 
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts.Single());
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts.Single() with { StampedAtUtc = null });
             Assert.Equal(new Writes(0, 0, 0), (await WritesInThisTransactionAsync(connection, "query_store_text", ct)).Since(textWritesBefore));
             Assert.Equal(new Writes(0, 0, 0), (await WritesInThisTransactionAsync(connection, "query_store_text_seen", ct)).Since(seenWritesBefore));
             await transaction.CommitAsync(ct);
@@ -156,7 +156,7 @@ public sealed class QueryStoreTextSeenLiveTests
                     new FetchProbeVerdict(2, Resolved: true, HashStale: false),
                     new FetchProbeVerdict(3, Resolved: true, HashStale: false),
                 },
-                verdicts);
+                verdicts.Select(verdict => verdict with { StampedAtUtc = null }));
 
             /* Text rows 1 (restamped) and 3 (hash adopted). Seen rows 1 and 2 (past the guard); 3's is an hour old. */
             Assert.Equal(new Writes(0, 2, 0), (await WritesInThisTransactionAsync(connection, "query_store_text", ct)).Since(textWritesBefore));
@@ -204,7 +204,7 @@ public sealed class QueryStoreTextSeenLiveTests
                     new FetchProbeVerdict(1, Resolved: true, HashStale: false),
                     new FetchProbeVerdict(2, Resolved: false, HashStale: false),
                 },
-                verdicts);
+                verdicts.Select(verdict => verdict with { StampedAtUtc = null }));
             Assert.Equal(new Writes(0, 0, 0), (await WritesInThisTransactionAsync(connection, "query_store_text", ct)).Since(textWritesBefore));
             Assert.Equal(new Writes(1, 0, 0), (await WritesInThisTransactionAsync(connection, "query_store_text_seen", ct)).Since(seenWritesBefore));
             await transaction.CommitAsync(ct);
@@ -536,7 +536,7 @@ public sealed class QueryStoreTextSeenLiveTests
         {
             var verdicts = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 toucher, ServerId, Db, new[] { (1L, (string?)"0xA1") }, now, TimeoutSeconds, ct);
-            Assert.Equal(new[] { new FetchProbeVerdict(1, Resolved: true, HashStale: false) }, verdicts);
+            Assert.Equal(new[] { new FetchProbeVerdict(1, Resolved: true, HashStale: false) }, verdicts.Select(verdict => verdict with { StampedAtUtc = null }));
 
             var prune = PruneAsync(pruner, cutoff, ct);
             waited = await WaitsOnALockHeldByAsync(watcher, pruner.ProcessID, toucher.ProcessID, prune, ct);
