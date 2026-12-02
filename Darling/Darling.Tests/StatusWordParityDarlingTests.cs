@@ -205,6 +205,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     {
         tool.Args.TryGetValue("database_name", out var database);
         tool.Args.TryGetValue("counter_name", out var counter);
+        tool.Args.TryGetValue("wait_type", out var waitType);
 
         return tool.Name switch
         {
@@ -267,6 +268,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             "get_database_scoped_config" => DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, server),
             "get_database_sizes" => DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, server),
             "get_deadlock_detail" => DarlingMcpBlockingTools.GetDeadlockDetail(postgres, server),
+            "get_deadlock_trend" => DarlingMcpBlockingTools.GetDeadlockTrend(postgres, server),
+            "get_wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, waitType!, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }

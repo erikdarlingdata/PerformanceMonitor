@@ -60,6 +60,7 @@ internal static class StatusWordParity
     private static readonly IReadOnlyDictionary<string, string> NoArgs = new Dictionary<string, string>();
     private static readonly IReadOnlyDictionary<string, string> DatabaseArgs = new Dictionary<string, string> { ["database_name"] = "ParityDb" };
     private static readonly IReadOnlyDictionary<string, string> CounterArgs = new Dictionary<string, string> { ["counter_name"] = "Batch Requests/sec" };
+    private static readonly IReadOnlyDictionary<string, string> WaitTypeArgs = new Dictionary<string, string> { ["wait_type"] = "CXPACKET" };
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
@@ -137,6 +138,10 @@ internal static class StatusWordParity
         new("get_database_scoped_config", "database_scoped_config", NoArgs),
         new("get_database_sizes", "database_size_stats", NoArgs),
         new("get_deadlock_detail", "deadlocks", NoArgs),
+
+        /* #10204 fourth batch, part A. Not added: the eight get_health_parser_* reads other than significant_waits (both products answer `unavailable` on a healthy last run, see the PR body). */
+        new("get_deadlock_trend", "deadlocks", NoArgs),
+        new("get_wait_trend", "wait_stats", WaitTypeArgs),
     ];
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
@@ -254,6 +259,8 @@ internal static class StatusWordParity
         ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_deadlock_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
