@@ -458,7 +458,7 @@ public sealed class PlanRegressionInputsLiveTests
     /// <item>605: no text hash, each map hash is the compared one: dropped. 606: the latest map hash is another one: kept, unverified.</item>
     /// <item>607: no text hash and no map hash: the check keeps its own verdict: dropped.</item>
     /// <item>608: each text carries the compared hash and the map hash moved: the text decides: dropped.</item>
-    /// <item>609: both sides are one plan_id (it carries both hashes): the pair is not compared, kept, unverified, though its one stored plan is readable.</item>
+    /// <item>609: both sides are one plan_id (it carries both hashes), and its one stored plan names no hash and the map holds none: the pair is not compared, kept, unverified, though a compare of the plan with itself would say the values are the same.</item>
     /// <item>610, 611: two queries hold the same two plan_ids under different hashes (the ids were renumbered). The stored plans carry 610's
     /// hashes: 610 is dropped and 611 is kept, unverified. The pass's outcome cache is keyed by both hashes, so the second query does not take the
     /// first one's verdict for the same two ids.</item>
@@ -521,11 +521,11 @@ public sealed class PlanRegressionInputsLiveTests
                         HashServerId, overrideMapHash: c.LatestMap != OwnMapHash, mapHashOverride: c.LatestMap);
                 }
 
-                /* 609: plan 6091 carries both hashes, the cheap one early and the costly one late. */
+                /* 609: plan 6091 carries both hashes, the cheap one early and the costly one late. Its stored plan and its map row name no hash, so only the one plan_id rule keeps the pair out of the compare. */
                 await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xBH609", 200_000, best, periodStart, periodEnd, false, ct);
                 await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xLH609", 600_000, periodEnd, periodStart, periodEnd, false, ct);
                 await InsertTextAsync(connection, HashServerId, 609, Text, periodEnd, ct);
-                await InsertPlanAsync(connection, 6091, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, HashServerId);
+                await InsertPlanAsync(connection, 6091, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, HashServerId, overrideMapHash: true);
 
                 /* 610 and 611: Query Store renumbered its ids, so two queries of the database hold the same two plan_ids, each under its own pair of
                    hashes. The plans stored under the ids carry query 610's hashes: its compare is of the stored plans (dropped) and query 611's is
