@@ -201,6 +201,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
             "get_index_usage" => McpObjectStatsTools.GetIndexUsage(d, m, server, database_name: database),
             "get_table_index_sizes" => McpObjectStatsTools.GetTableIndexSizes(d, m, server, database_name: database),
             "get_current_waits_trend" => McpHealthTools.GetCurrentWaitsTrend(d, m, server),
+            "get_waiting_tasks" => McpWaitTools.GetWaitingTasks(d, m, server),
             "get_query_heatmap" => McpQueryTools.GetQueryHeatmap(d, m, server),
             "get_object_locking" => McpObjectStatsTools.GetObjectLocking(d, m, server, database_name: database),
             "get_query_store_duration_trend" => McpQueryTools.GetQueryStoreDurationTrend(d, m, server),
