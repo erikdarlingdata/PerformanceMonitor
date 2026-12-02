@@ -120,30 +120,37 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityDifference> IntentionalDifferences =
     [
+        /* None for the tools and states covered so far: Lite and Darling answered the same word for every pair on the first run. */
     ];
 
-    /// <summary>The word every product answers for a (tool, state) unless <see cref="IntentionalDifferences"/> lists it.</summary>
-    private static readonly Dictionary<(string Tool, ParityState State), string> CommonWords = BuildCommonWords();
-
-    private static Dictionary<(string Tool, ParityState State), string> BuildCommonWords()
+    /// <summary>
+    /// The word every product answers for a (tool, state) unless <see cref="IntentionalDifferences"/> lists it. One row per tool, one word
+    /// per state in <see cref="ParityState"/> order: never ran, last run succeeded, last run named skip, engine gap. "n/a" is a cell listed in
+    /// <see cref="NotCovered"/>.
+    ///
+    /// <para>The words are what both products answered on the first run of this suite. The suite pins agreement, so a change to a word is
+    /// made here once and both suites follow it, and a change on one side only fails that side.</para>
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        var words = new Dictionary<(string Tool, ParityState State), string>();
-        foreach (var tool in Tools)
-        {
-            words[(tool.Name, ParityState.NeverRan)] = "empty";
-            words[(tool.Name, ParityState.LastRunSucceeded)] = "empty";
-            words[(tool.Name, ParityState.LastRunNamedSkip)] = "precondition";
-            words[(tool.Name, ParityState.EngineGap)] = "not_collected";
-        }
-
-        return words;
-    }
+        ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
+        ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
+        ["get_client_timeouts"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_default_trace_events"] = ["empty", "empty", "precondition", "not_collected"],
+        ["get_long_query_completions"] = ["not_collected", "empty", "precondition", "not_collected"],
+        ["get_query_store_top"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_running_jobs"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_tempdb_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_object_usage"] = ["empty", "empty", "n/a", "empty"],
+        ["get_index_usage"] = ["unavailable", "empty", "n/a", "unavailable"],
+        ["get_table_index_sizes"] = ["unavailable", "empty", "n/a", "unavailable"],
+    };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
     public static string ExpectedWord(ParityTool tool, ParityState state, ParitySku sku)
     {
         var difference = IntentionalDifferences.FirstOrDefault(d => d.Tool == tool.Name && d.State == state && d.Sku == sku);
-        return difference?.Word ?? CommonWords[(tool.Name, state)];
+        return difference?.Word ?? CommonWords[tool.Name][(int)state];
     }
 
     public static bool IsCovered(ParityTool tool, ParityState state) =>
