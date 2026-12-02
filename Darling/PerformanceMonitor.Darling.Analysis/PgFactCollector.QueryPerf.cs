@@ -426,7 +426,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
        of one plan_id and hash with plain aggregates, and the outer level recombines them per plan_id and runs the pick over those rows, so the
        pick runs once per plan_id and hash, not once per interval row (the max over text[] costs far more per row than a sum). The daily read's
        plan_agg input is already one row per plan_id and hash per built day or live group, so it has the outer level only. Every source column is
-       timestamp (no zone) and text, so the pick reads no session setting. */
+       timestamp (no zone) and text, so the pick reads no session setting. The interval table read runs with enable_sort and
+       enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why); the raw and daily reads keep the server's settings. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
@@ -595,7 +596,10 @@ WITH plan_agg AS
     --
     -- Two levels (#10200), as the raw twin's plan_agg has them: the inner SELECT sums the intervals of one plan_id and hash with plain
     -- aggregates, and the outer SELECT recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once
-    -- per interval row, and a plan_id usually has one hash, so the outer level sees about one row per plan_id.
+    -- per interval row, and a plan_id usually has one hash, so the outer level sees about one row per plan_id. The collector runs this read
+    -- with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql): the planner estimates the (plan key, hash) groups
+    -- far above the real count, costs both hash levels as spilling, and takes a sorted path (Merge Append, Incremental Sort and two
+    -- GroupAggregates) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off both levels hash.
     SELECT
         database_name,
         query_id,
@@ -832,6 +836,21 @@ WITH plan_agg AS
     internal const string PlanRegressionWorkMemSql = "SET LOCAL work_mem = '64MB'";
 
     /// <summary>
+    /// The planner settings of the interval table read (<see cref="PlanRegressionTableSql"/> and its anchored twin), set with
+    /// <c>SET LOCAL</c> in the short exact-bound transaction that read runs in, right after <see cref="PlanRegressionWorkMemSql"/>, so they
+    /// end with it; the daily read, the raw read and the built-days and blocks reads keep the server's settings. The planner estimates the
+    /// (plan key, hash) groups of the table at the product of the per-column distinct counts over the whole table, and the server filter
+    /// does not narrow that product, so on a store with a large table the estimate is far above the real group count and the planner costs
+    /// both hash levels of <c>plan_agg</c> as spilling. It takes a sorted path instead: a Merge Append over the (server_id, database_name,
+    /// query_id, ...) indexes, an Incremental Sort of every interval row and two GroupAggregates. That sorted <c>plan_agg</c> has a known
+    /// output order, and the two candidate lookups (latest plan, best plan) become merge joins over it inside a 100-loop nested loop.
+    /// With <c>enable_incremental_sort</c> off alone the planner takes a full Sort, which is slower still, so both sorts are switched off:
+    /// <c>plan_agg</c> then hashes at both levels over the bitmap scans and the lookups are hash joins. The transaction ends right after
+    /// the read, so nothing else runs under these settings.
+    /// </summary>
+    internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
+
+    /// <summary>
     /// M: the start of the day the comparison window's exact edge (<paramref name="rawWindowStart"/>) falls in (#5448).
     /// </summary>
     internal static DateTime PlanRegressionWindowFloor(DateTime rawWindowStart) =>
@@ -926,6 +945,10 @@ WITH plan_agg AS
     /// <summary>Test seam (#5448): runs between the PLAN_REGRESSION built-days read and the daily read, so a test can change the
     /// store from another connection at exactly the point a snapshot has to hold. Null in production.</summary>
     internal static readonly System.Threading.AsyncLocal<Func<System.Threading.CancellationToken, System.Threading.Tasks.Task>?> TestOnlyAfterBuiltDaysRead = new();
+
+    /// <summary>Test seam (#10200): runs on the connection and transaction the PLAN_REGRESSION read executes in, just before it, with the
+    /// command it is about to execute, so a test sees the planner settings and the plan the collector itself gets. Null in production.</summary>
+    internal static readonly System.Threading.AsyncLocal<Func<NpgsqlConnection, NpgsqlTransaction?, NpgsqlCommand, System.Threading.Tasks.Task>?> TestOnlyBeforeRegressionRead = new();
 
     /// <summary>Test seam (#9225): receives the live floor the daily read binds, so a test asserts the value the collector sends and not
     /// a count taken through <c>pg_stat_statements</c>. Null in production.</summary>
@@ -1249,6 +1272,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                    the plan reads below and the next user of the pooled connection keep the server's own value. */
                 snapshot = await connection.BeginTransactionAsync(context.CancellationToken);
                 await BoundTheReadAsync();
+
+                /* The interval table read (no built day) also takes PlanRegressionTableReadSettingsSql. Only the stored-text key test and the
+                   read itself run in this transaction, which is disposed right after the read, so the settings need no reset. */
+                if (readsTable)
+                {
+                    await using var tableSettings = new NpgsqlCommand(PlanRegressionTableReadSettingsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds };
+                    await tableSettings.ExecuteNonQueryAsync(context.CancellationToken);
+                }
             }
 
             /* #7730: the key table's test in place of the marker-only text test once its backfill has run, so the old statements the
@@ -1356,6 +1387,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var candidates = reused is null ? new List<PlanRegressionCandidate>() : new List<PlanRegressionCandidate>(reused);
             if (reused is null)
             {
+                if (TestOnlyBeforeRegressionRead.Value is { } beforeRead)
+                {
+                    await beforeRead(connection, snapshot, cmd);
+                }
+
                 using (var reader = await cmd.ExecuteReaderAsync(context.CancellationToken))
                 {
                     while (await reader.ReadAsync(context.CancellationToken))
