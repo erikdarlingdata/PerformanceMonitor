@@ -1742,17 +1742,18 @@ public sealed partial class DarlingWorker
                 JsonError($"no statement text is stored for queryid {queryId} on '{displayName}'. Text is refreshed on its own cadence and a major-version upgrade re-keys every queryid, so a statement first seen minutes ago genuinely has none yet. There is nothing to re-plan until it does."));
         }
 
-        return await RunHypotheticalIndexCheckAsync(config, runtime, displayName, request, statementText, cancellationToken);
+        return await RunHypotheticalIndexCheckAsync(config, runtime, displayName, request, statementText, null, cancellationToken);
     }
 
     /// <summary>
     /// The sign-in and the experiment of <c>test_hypothetical_index</c>, after the statement text is known: the check's own login, its connection
     /// (opened once more when the first open loses its connection, #10242), and the plan comparison. Separate from the lookup of the statement
-    /// text so a test can drive the open without a store.
+    /// text so a test can drive the open without a store. <paramref name="openClock"/> is the clock the open's connect budget is measured on: null
+    /// for the system clock, a test's own so the budget never depends on elapsed time.
     /// </summary>
     internal async Task<CommandOutcome> RunHypotheticalIndexCheckAsync(
         MonitoredServer config, ServerRuntime runtime, string displayName, HypotheticalIndexRequest request, string statementText,
-        CancellationToken cancellationToken)
+        TimeProvider? openClock, CancellationToken cancellationToken)
     {
         /* #6170: the check runs under its own login, never the monitoring login. Planning can evaluate a function a database role created
            when its arguments are constants, and the monitoring login usually holds pg_monitor or pg_read_all_stats. With no login set up
@@ -1771,8 +1772,8 @@ public sealed partial class DarlingWorker
             await using var connection = PostgresTargetProvider.CreatePinnedConnection(hypotheticalIndexConnectionString);
             /* #10242: a sign-in that is reset loses the server's answer, so an open that fails with a transport error is opened once more. The
                connection comes from a data source, whose physical-connection initializer is part of it, so its connection string is not replaced
-               for the second open. */
-            await PostgresConnectionOpen.OpenAsync(connection, _logger, null, retimeSecondOpen: false, cancellationToken);
+               for the second open and the second open keeps the connection's own connect timeout. */
+            await PostgresConnectionOpen.OpenAsync(connection, _logger, openClock, cancellationToken);
 
             var result = await Targets.HypotheticalIndexExperiment.RunAsync(
                 connection, statementText, request.BuildCreateIndexStatement(),
