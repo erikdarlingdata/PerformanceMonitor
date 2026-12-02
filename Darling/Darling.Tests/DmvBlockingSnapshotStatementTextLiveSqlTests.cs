@@ -96,8 +96,9 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         return await DmvBlockingSnapshotCollector.Instance.ReadAsync(reader, context, ct);
     }
 
-    /* The marker of the first statement of the waiter's two-statement batch. */
+    /* The markers of the first and the third statement of the waiter's three-statement batch. The blocked statement is the middle one. */
     private const string FirstStatementMarker = "pm7083_first_statement";
+    private const string ThirdStatementMarker = "pm7083_third_statement";
 
     /* Polls the observer until the blocker's session holds an exclusive key lock, so the waiter starts only once there is a lock for it to
        wait on. Bounded: it fails with what the observer saw when the blocker never gets there. */
@@ -197,19 +198,23 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             var waiterSpid = await SpidAsync(waiter, ct);
             running = RunAsync(blocker, "EXEC tempdb." + proc + ";", ct);
             await WaitForBlockerHoldingItsLockAsync(observer, blockerSpid, running, ct);
-            /* The waiter's batch holds two statements, so the blocked side's offsets have a first statement to cut away. */
-            waiting = RunAsync(waiter, "SELECT 1 AS " + FirstStatementMarker + "; SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
+            /* The waiter's batch holds three statements and the blocked one is the middle one, so each of the blocked side's offsets cuts something
+               away: the first statement before the blocked one (the start offset is above 0) and the third after it (the end offset is not -1).
+               TOP and a query hint keep the server from simple-parameterizing the statement. A plain statement is reported in its parameterized
+               form, (@1 tinyint)SELECT [v] FROM ..., a text of its own whose start offset is only the length of the parameter list, so a cut that
+               ignored the start offset would still show the verb and the table, and no first statement is in it to give the cut away. */
+            var blockedStatement = "SELECT TOP (1) v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1 OPTION (MAXDOP 1)";
+            waiting = RunAsync(waiter, "SELECT 1 AS " + FirstStatementMarker + "; " + blockedStatement + "; SELECT 2 AS " + ThirdStatementMarker + ";", ct);
 
             var row = await WaitForPairAsync(observer, blockerSpid, waiterSpid, waiting, ct);
 
             Assert.Contains("WAITFOR DELAY", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CREATE PROCEDURE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("UPDATE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
-            /* The server may hold the waiter's statement in its parameterized form (SELECT [v] FROM [tempdb].[dbo].[...] WITH ...), so the check is for
-               the statement's verb and its table, not for the text as sent. The batch's first statement is not the blocked one, so it is not in the text. */
-            Assert.Contains("SELECT", row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("pm7083_t_" + suffix, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(FirstStatementMarker, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(ThirdStatementMarker, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
+            /* The text is the blocked statement and nothing else; the server may or may not keep the statement's closing semicolon in the cut. */
+            Assert.Equal(blockedStatement, row.BlockedSqlText.Trim().TrimEnd(';'));
 
             await running.WaitAsync(TimeSpan.FromSeconds(40), ct);
             await waiting.WaitAsync(TimeSpan.FromSeconds(40), ct);
