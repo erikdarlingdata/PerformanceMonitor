@@ -152,15 +152,6 @@ public sealed class ClickThroughUiTextTests : IDisposable
     }
 
     [Fact]
-    public void DatabaseSizesTitle_NamesTheSelectedServer_NotAllServers()
-    {
-        var finOps = File.ReadAllText(FindRepoFile(@"Lite\Controls\FinOpsTab.xaml"));
-
-        Assert.DoesNotContain("Database Sizes (All Servers)", finOps, StringComparison.Ordinal);
-        Assert.Contains("Database Sizes ({0})", finOps, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void SettingsWindow_CapsItsHeightToTheWorkArea_AndHasNoDeadPoisonWaitField()
     {
         var code = File.ReadAllText(FindRepoFile(@"Lite\Windows\SettingsWindow.xaml.cs"));

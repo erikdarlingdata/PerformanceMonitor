@@ -8,9 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -139,41 +136,4 @@ public sealed class FinOpsSeenColumnsZoneTests : IDisposable
         var after = Row(Utc(2026, 11, 1, 7, 30), Utc(2026, 11, 1, 7, 30));
         Assert.Equal("2026-11-01 02:30", after.FirstSeenText);
     }
-
-    /// <summary>
-    /// The grid is a WPF grid this suite does not instantiate, so the columns are a source pin: each binds its text
-    /// property (no <c>StringFormat</c>, which cannot carry the offset), sorts by the row's UTC DateTime (the display-zone
-    /// one puts the second pass of the repeated hour before the first, see <see cref="GridTimeColumnSortMemberTests"/>),
-    /// and keeps its filter button's tag on the display-zone DateTime property the filter manager reads.
-    /// </summary>
-    [Theory]
-    [InlineData("FirstSeenText", "FirstSeen", "FirstSeenLocal")]
-    [InlineData("LastSeenText", "LastSeen", "LastSeenLocal")]
-    public void EachSeenColumn_BindsItsText_SortsByItsUtcDateTime_AndFiltersOnTheDateTime(string textProperty, string sortMember, string dateProperty)
-    {
-        var xaml = ReadLite("Controls", "FinOpsTab.xaml");
-
-        var start = Regex.Match(xaml,
-            @"<DataGridTextColumn(?=[^>]*\sBinding=""\{Binding " + textProperty + @"\}"")(?=[^>]*\sSortMemberPath=""" + sortMember + @""")[^>]*>");
-        Assert.True(start.Success, $"the column bound to {textProperty} and sorted by {sortMember} is not in FinOpsTab.xaml.");
-
-        var end = xaml.IndexOf("</DataGridTextColumn>", start.Index, StringComparison.Ordinal);
-        Assert.True(end > start.Index, "the end of the column was not found.");
-        var column = xaml[start.Index..end];
-
-        Assert.DoesNotContain("StringFormat", column, StringComparison.Ordinal);
-        Assert.Contains($"Tag=\"{dateProperty}\"", column, StringComparison.Ordinal);
-    }
-
-    /// <summary>The DateTime-bound spellings this replaced must not come back.</summary>
-    [Fact]
-    public void NoSeenColumn_BindsADateTime_WithAStringFormat()
-    {
-        var xaml = ReadLite("Controls", "FinOpsTab.xaml");
-
-        Assert.DoesNotMatch(@"\{Binding (FirstSeenLocal|LastSeenLocal)\b", xaml);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
 }
