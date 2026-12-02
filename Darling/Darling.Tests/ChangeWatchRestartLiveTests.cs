@@ -829,6 +829,7 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal(new[] { ChangeWatchRestarts.Kind, "server_config" }, watch.Changes.Select(c => c.Kind).OrderBy(k => k, StringComparer.Ordinal).ToArray());
 
             clock = h.Now.AddMinutes(95);
+            h.SetStoreNow(clock);
             await pass.EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
