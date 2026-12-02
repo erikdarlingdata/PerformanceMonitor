@@ -958,6 +958,14 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
             var cleared = Assert.Single(h.History.Records);
             Assert.Equal("Identity Capacity Cleared", cleared.MetricName);
+
+            /* The tool answers the same empty state with the same status word, and says the scanned database is not online instead of "no scan". */
+            var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
+            Assert.Equal("unavailable", tool.GetProperty("status").GetString());
+            var message = tool.GetProperty("message").GetString()!;
+            Assert.Contains("Parked", message, StringComparison.Ordinal);
+            Assert.Contains("not online", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("No identity capacity scan", message, StringComparison.Ordinal);
         });
     }
 

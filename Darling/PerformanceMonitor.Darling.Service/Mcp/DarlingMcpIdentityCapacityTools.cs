@@ -119,6 +119,19 @@ public sealed class DarlingMcpIdentityCapacityTools
                 }
 
                 var noScan = await NoticeAsync(emptyAnswer: true);
+
+                /* #10247: the window holds scans, but every scanned database was left out because the server's newest state snapshot records it as
+                   not ONLINE (or the server no longer has it). Say so, not that nothing was scanned. Same status word as the answer below. */
+                if (read.Omitted.Count > 0)
+                {
+                    return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable",
+                            $"Every database scanned{where} in the {hours_back}-hour window ending {Format(windowEnd)} is not online now, so its last scan is not reported: " +
+                            $"{CountText.Plural(read.Omitted.Count, "database")} ({string.Join(", ", read.Omitted.Take(10))}{(read.Omitted.Count > 10 ? ", ..." : "")}) " +
+                            "not ONLINE in the server's newest database state snapshot, or no longer on the server. " +
+                            "The collector scans only online databases, so a scan resumes when they are back online.",
+                            noScan.AsHints()), noScan);
+                }
+
                 return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable",
                         $"No identity capacity scan{where} in the {hours_back}-hour window ending {Format(windowEnd)}" +
                         (unscanned.Count == 0 ? "" : $", and {CountText.Plural(unscanned.Count, "database")} not yet scanned ({string.Join(", ", unscanned.Take(10).Select(u => u.DatabaseName))}{(unscanned.Count > 10 ? ", ..." : "")})") +
