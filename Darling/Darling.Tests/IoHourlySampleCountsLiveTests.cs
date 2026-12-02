@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Tests;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
