@@ -100,7 +100,7 @@ public sealed class TopListTotalOrderPinTests : IDisposable
             }
         }
 
-        Assert.Equal(1, answers.Distinct().Count());
+        Assert.Single(answers.Distinct());
     }
 
     [Fact]
@@ -125,6 +125,6 @@ public sealed class TopListTotalOrderPinTests : IDisposable
             }
         }
 
-        Assert.Equal(1, answers.Distinct().Count());
+        Assert.Single(answers.Distinct());
     }
 }
