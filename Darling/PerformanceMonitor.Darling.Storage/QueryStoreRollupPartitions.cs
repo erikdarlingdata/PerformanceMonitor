@@ -36,14 +36,18 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>CHECK (time &lt; S) NOT VALID</c> (a brief lock), proves the old rows with a VALIDATE (a heap read under SHARE UPDATE EXCLUSIVE, which blocks
 /// no writer) and promotes: DETACH, ATTACH as <c>MINVALUE..S</c> (no scan, the valid CHECK implies the bound) and the day partitions from S through
 /// today plus <see cref="DaysAhead"/>, in one transaction under a <see cref="LockTimeoutSeconds"/> s lock timeout. S is <see cref="ArmDays"/> days after
-/// today's midnight, and a CHECK that is still not valid with S closer than <see cref="ReArmWithin"/> is armed again. The VALIDATE runs only in the
-/// background loop (<see cref="RunDelayedAsync"/>), never in the hourly tick.</para>
+/// today's midnight. Until the table is promoted the CHECK is a wall at S that refuses every insert at or after it, so a table that is still not
+/// promoted with S closer than <see cref="ReArmWithin"/> is armed again, whether its CHECK is valid or not (a valid one costs a new VALIDATE), and a
+/// VALIDATE never starts when S is closer than <see cref="ValidateGuard"/>. The VALIDATE runs only in the background loop
+/// (<see cref="RunDelayedAsync"/>), never in the hourly tick, and a promotion that hits a lock timeout there is tried again
+/// <see cref="PromoteRetries"/> times, <see cref="PromoteRetryDelay"/> apart. These are the interval tables' rules and settings.</para>
 ///
 /// <para><b>Upkeep.</b> <see cref="CreateAheadAsync"/> creates the days through today plus <see cref="DaysAhead"/> with no holes, before each
 /// tick's builds. A day the job missed is not an error: its rows land in the DEFAULT partition, and the next creation moves them into the new day
 /// (create, move, attach) before the attach. <see cref="DropExpiredAsync"/> drops every partition whose upper bound is at or below the retention
 /// floor, the legacy table included once S is at or below it. <see cref="DeleteBelowFloorAsync"/> removes by row only what a partition drop cannot:
-/// the legacy table's rows below the floor while it exists, and the DEFAULT partition's.</para>
+/// the legacy table's rows below the floor while it exists, and the DEFAULT partition's. The background loop also runs the interval tables' ANALYZE
+/// steps (<see cref="MaintainAsync"/>): the parent once a day and the day partition that holds the clock every hour.</para>
 ///
 /// <para><b>Retention is a whole day.</b> The rollup's floor (<see cref="QueryStoreComposeStamp.FloorHour"/>) moves one hour per tick. A day
 /// partition is dropped when the whole day is below it, so the day that contains the floor keeps its rows below the floor until the day ends, up to
@@ -61,7 +65,7 @@ public static class QueryStoreRollupPartitions
     /// <summary>The arm's bound S: this many whole days after today's UTC midnight.</summary>
     public const int ArmDays = 3;
 
-    /// <summary>Arm a CHECK that is still not valid again once S is closer than this.</summary>
+    /// <summary>Arm the CHECK again, valid or not, once the table is still not promoted and S is closer than this.</summary>
     public static readonly TimeSpan ReArmWithin = TimeSpan.FromHours(12);
 
     /// <summary>The lock wait of every DDL step, in seconds.</summary>
@@ -69,6 +73,19 @@ public static class QueryStoreRollupPartitions
 
     /// <summary>The validate's command deadline (a heap read of the legacy table), in seconds.</summary>
     public const int ValidateTimeoutSeconds = 7200;
+
+    /// <summary>
+    /// A VALIDATE never starts when S is closer than this: its deadline plus <see cref="ReArmWithin"/> (14 h). A VALIDATE that starts is over
+    /// before the re-arm window opens, so no hourly pass queues its ACCESS EXCLUSIVE lock behind a running VALIDATE (a queued request stalls every
+    /// insert for the whole lock wait), and the re-arm that follows a failed one is not racing S. The interval tables' rule (#5571).
+    /// </summary>
+    public static readonly TimeSpan ValidateGuard = TimeSpan.FromSeconds(ValidateTimeoutSeconds) + ReArmWithin;
+
+    /// <summary>How many times a promotion that hit a lock timeout is tried again in one background pass: the interval tables' count.</summary>
+    public const int PromoteRetries = QueryStoreIntervalPartitions.PromoteRetries;
+
+    /// <summary>How far apart those tries are: the interval tables' delay.</summary>
+    public static readonly TimeSpan PromoteRetryDelay = QueryStoreIntervalPartitions.PromoteRetryDelay;
 
     /// <summary>Deadline for the catalog reads and the short DDL, in seconds.</summary>
     public const int ShortTimeoutSeconds = 60;
@@ -96,6 +113,9 @@ public static class QueryStoreRollupPartitions
 
         /// <summary>A precondition failed and the step rolled back and logged.</summary>
         Refused,
+
+        /// <summary>A VALIDATE was not started because S is too close for it to finish safely; the CHECK is armed again first.</summary>
+        ReArmFirst,
     }
 
     /// <summary>A step's outcome, a line for the log or a test, and a count (days created, partitions dropped).</summary>
@@ -135,6 +155,13 @@ public static class QueryStoreRollupPartitions
             var suffix = day.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             return $"{Schema}.{Name}_p{suffix}";
         }
+
+        /// <summary>
+        /// The table as the interval tables' upkeep (<see cref="QueryStoreIntervalPartitions"/>) takes it. Every name that upkeep reads
+        /// (<c>X_legacy</c>, <c>X_default</c>, the CHECK's name, the day partitions' bounds) is the same for a rollup, so the ANALYZE steps
+        /// run on a rollup unchanged. <paramref name="retentionDays"/> is the horizon the interval record carries.
+        /// </summary>
+        public QueryStoreIntervalPartitions.IntervalTable AsIntervalTable(int retentionDays) => new(Name, retentionDays);
     }
 
     /// <summary>The stamp-grain rollup, partitioned on its exact stamp time.</summary>
@@ -221,6 +248,10 @@ $rung$;";
     public static bool ShouldReArm(DateTime checkBound, DateTime utcNow) =>
         checkBound - DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) < ReArmWithin;
 
+    /// <summary>Whether a VALIDATE may start: S is at least <see cref="ValidateGuard"/> away.</summary>
+    public static bool CanStartValidate(DateTime checkBound, DateTime utcNow) =>
+        checkBound - DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) >= ValidateGuard;
+
     /// <summary>The CHECK's S read back from <c>pg_get_constraintdef</c> text for <paramref name="table"/>'s time column, or null.</summary>
     public static DateTime? ParseCheckBound(RollupTable table, string? constraintDefinition)
     {
@@ -253,7 +284,9 @@ SELECT
     (SELECT k.convalidated FROM pg_constraint AS k WHERE k.conrelid = to_regclass($2) AND k.conname = $3) AS check_valid,
     (SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_class AS c WHERE c.oid = to_regclass($2)) AS legacy_bound;";
 
-    private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSeconds}s';";
+    private static string LockTimeoutSql => LockTimeoutFor(TimeSpan.FromSeconds(LockTimeoutSeconds));
+
+    private static string LockTimeoutFor(TimeSpan timeout) => $"SET LOCAL lock_timeout = '{(long)timeout.TotalMilliseconds}ms';";
 
     internal static string AddCheckSql(RollupTable table, DateTime s) =>
         $"ALTER TABLE {table.Legacy} ADD CONSTRAINT {table.CheckName} CHECK ({table.TimeColumn} < '{QueryStoreIntervalPartitions.Literal(s)}'::timestamp) NOT VALID;";
@@ -333,11 +366,30 @@ SELECT
     }
 
     /// <summary>
-    /// Bounds the legacy table, proves the bound and promotes it (see the type's summary). <paramref name="validate"/> lets the step run the
-    /// VALIDATE, which the hourly tick never does. A table with no unbounded legacy partition returns <see cref="StepOutcome.NothingToDo"/>.
+    /// Bounds the legacy table, proves the bound and promotes it, the way the interval tables do (<see cref="QueryStoreIntervalPartitions"/>,
+    /// #5571). The hourly tick calls it with <paramref name="validate"/> false, as <c>ConvergeUnpromotedAsync</c>: arm when there is no CHECK,
+    /// arm again when the CHECK is not valid and S is closer than <see cref="ReArmWithin"/>, one promotion of a valid CHECK, and, when the table
+    /// is still not promoted and S is closer than <see cref="ReArmWithin"/>, arm again whether the CHECK is valid or not (a valid one costs a
+    /// new VALIDATE). Until the table is promoted the CHECK is the only thing between a row at or after S and a refused insert, so a promotion
+    /// that waited out its lock, was refused or failed never leaves S behind the clock. The background loop calls it with
+    /// <paramref name="validate"/> true, as <c>RunPromotionAsync</c>: the same, plus the VALIDATE (never started when S is closer than
+    /// <see cref="ValidateGuard"/>), a lock timeout of the promotion retried <see cref="PromoteRetries"/> times <paramref name="promoteRetryDelay"/>
+    /// apart, and one ANALYZE of the parent after the promotion. A table with no unbounded legacy partition returns
+    /// <see cref="StepOutcome.NothingToDo"/>.
     /// </summary>
-    public static async Task<StepResult> ConvertAsync(
-        NpgsqlConnection connection, RollupTable table, DateTime utcNow, bool validate, ILogger logger, CancellationToken cancellationToken)
+    public static Task<StepResult> ConvertAsync(
+        NpgsqlConnection connection, RollupTable table, DateTime utcNow, bool validate, ILogger logger, CancellationToken cancellationToken) =>
+        ConvertAsync(connection, table, utcNow, validate, logger, PromoteRetryDelay, TimeSpan.FromSeconds(LockTimeoutSeconds), cancellationToken);
+
+    internal static async Task<StepResult> ConvertAsync(
+        NpgsqlConnection connection,
+        RollupTable table,
+        DateTime utcNow,
+        bool validate,
+        ILogger logger,
+        TimeSpan promoteRetryDelay,
+        TimeSpan promoteLockTimeout,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(table);
@@ -374,6 +426,18 @@ SELECT
                 return new StepResult(StepOutcome.NothingToDo, "armed; the background validate proves it");
             }
 
+            if (!state.CheckBound.HasValue)
+            {
+                return new StepResult(StepOutcome.NotReady, "the legacy bound could not be read");
+            }
+
+            if (!CanStartValidate(state.CheckBound.Value, utcNow))
+            {
+                return new StepResult(
+                    StepOutcome.ReArmFirst,
+                    $"the bound {QueryStoreIntervalPartitions.Literal(state.CheckBound.Value)} is too close for a validate to finish: re-arm first");
+            }
+
             var validated = await ValidateAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
             if (validated.Outcome != StepOutcome.Done)
             {
@@ -381,7 +445,97 @@ SELECT
             }
         }
 
-        return await PromoteAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
+        StepResult promote;
+        try
+        {
+            promote = await PromoteWithRetriesAsync(
+                connection, table, utcNow, validate ? PromoteRetries : 0, promoteRetryDelay, promoteLockTimeout, logger, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* A promotion that fails for any reason but a lock wait must not skip the re-arm below: at S a valid CHECK refuses every current row. */
+            logger.LogWarning(
+                "Query Store rollup table {Table}: the promotion failed ({Message}); the CHECK is armed again if S is close, and the next pass tries again.",
+                table.Parent, ex.Message);
+            promote = new StepResult(StepOutcome.Refused, $"the promotion failed: {ex.Message}");
+        }
+
+        if (promote.Outcome == StepOutcome.Done)
+        {
+            if (validate)
+            {
+                await AnalyzeParentAfterPromotionAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+            }
+
+            return promote;
+        }
+
+        if (promote.Outcome == StepOutcome.NothingToDo)
+        {
+            return promote;
+        }
+
+        /* Not promoted: a lock wait, a refusal, an error, or a bound that changed under the lock. Read the CHECK again, because the arm above or a
+           concurrent pass may have moved it, and arm it again, valid or not, when S is closer than ReArmWithin. */
+        var current = await ReadStateAsync(connection, table, cancellationToken).ConfigureAwait(false);
+        if (current.LegacyUnbounded && current.CheckBound.HasValue && ShouldReArm(current.CheckBound.Value, utcNow))
+        {
+            var rearmed = await ArmAsync(connection, table, utcNow, current.CheckPresent, logger, cancellationToken).ConfigureAwait(false);
+            if (rearmed.Outcome == StepOutcome.Done)
+            {
+                return rearmed;
+            }
+        }
+
+        return promote;
+    }
+
+    /* Promotion attempts: one try plus up to `retries` more, `delay` apart, while the step ends in a lock wait. */
+    private static async Task<StepResult> PromoteWithRetriesAsync(
+        NpgsqlConnection connection,
+        RollupTable table,
+        DateTime utcNow,
+        int retries,
+        TimeSpan delay,
+        TimeSpan lockTimeout,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        StepResult promote = default;
+        for (var attempt = 0; attempt <= retries; attempt++)
+        {
+            promote = await PromoteAsync(connection, table, utcNow, lockTimeout, logger, cancellationToken).ConfigureAwait(false);
+            if (promote.Outcome != StepOutcome.RetryLater)
+            {
+                break;
+            }
+
+            if (attempt < retries)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return promote;
+    }
+
+    /* The parent's statistics exist only when an ANALYZE writes them (autovacuum never analyzes a partitioned table), so the promotion is
+       followed by one, on the interval tables' machinery. A failure is logged: the daily ANALYZE of the background loop retries it. */
+    private static async Task AnalyzeParentAfterPromotionAsync(
+        NpgsqlConnection connection, RollupTable table, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await QueryStoreIntervalPartitions.AnalyzeAsync(connection, table.AsIntervalTable(QueryStoreIntervalPartitions.WideHorizonDays), logger, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                "Query Store rollup table {Table}: analyzing the parent after the promotion failed ({Message}); the daily ANALYZE retries.",
+                table.Parent, ex.Message);
+        }
     }
 
     private static async Task<StepResult> ArmAsync(
@@ -445,12 +599,12 @@ SELECT
     }
 
     private static async Task<StepResult> PromoteAsync(
-        NpgsqlConnection connection, RollupTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+        NpgsqlConnection connection, RollupTable table, DateTime utcNow, TimeSpan lockTimeout, ILogger logger, CancellationToken cancellationToken)
     {
         try
         {
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, LockTimeoutFor(lockTimeout), ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, $"LOCK TABLE {table.Parent} IN ACCESS EXCLUSIVE MODE;", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
 
             var locked = await ReadStateAsync(connection, table, cancellationToken, transaction).ConfigureAwait(false);
@@ -506,7 +660,7 @@ SELECT
         }
         catch (PostgresException ex) when (IsLockContention(ex))
         {
-            logger.LogInformation("Query Store rollup table {Table}: the promotion hit a lock wait; the next pass retries.", table.Parent);
+            logger.LogInformation("Query Store rollup table {Table}: the promotion hit a lock wait and rolled back; it is tried again.", table.Parent);
             return new StepResult(StepOutcome.RetryLater, "lock wait");
         }
     }
@@ -659,8 +813,14 @@ SELECT
     }
 
     /// <summary>
-    /// One maintenance pass over the four tables: convert (<paramref name="validate"/> allows the VALIDATE), create ahead, drop expired. Each step
-    /// of each table is failure-isolated and logged, a lock wait is not an error, and only cancellation propagates.
+    /// One maintenance pass over the four tables: convert (<paramref name="validate"/> allows the VALIDATE), create ahead, drop expired, and, on
+    /// the background pass (<paramref name="validate"/> true), the interval tables' ANALYZE steps (#5571, #5594, #7353): the parent's daily
+    /// ANALYZE and the hourly ANALYZE of the day partition that holds <paramref name="utcNow"/>. Autovacuum never analyzes a partitioned parent,
+    /// and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and today's partition on stale
+    /// or missing statistics. Both run through <see cref="QueryStoreIntervalPartitions"/> and keep its rules: a lock wait below half of
+    /// <c>deadlock_timeout</c>, no lock request while <c>pg_stat_progress_vacuum</c> or <c>pg_stat_progress_analyze</c> shows a worker on the
+    /// target, and no ANALYZE by a role that may not run it. Each step of each table is failure-isolated and logged, a lock wait is not an error,
+    /// and only cancellation propagates.
     /// </summary>
     public static async Task<IReadOnlyList<StepResult>> MaintainAsync(
         NpgsqlConnection connection, DateTime utcNow, int retentionDays, ILogger logger, bool validate, CancellationToken cancellationToken)
@@ -674,10 +834,22 @@ SELECT
             results.Add(await TryStepAsync(table, "convert", () => ConvertAsync(connection, table, utcNow, validate, logger, cancellationToken), logger).ConfigureAwait(false));
             results.Add(await TryStepAsync(table, "create ahead", () => CreateAheadAsync(connection, table, utcNow, retentionDays, logger, cancellationToken), logger).ConfigureAwait(false));
             results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+            if (validate)
+            {
+                var interval = table.AsIntervalTable(retentionDays);
+                results.Add(await TryStepAsync(
+                    table, "analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                results.Add(await TryStepAsync(
+                    table, "current partition analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+            }
         }
 
         return results;
     }
+
+    /* The interval upkeep's result in this class's own terms: the outcomes carry the same names. */
+    private static StepResult FromInterval(QueryStoreIntervalPartitions.StepResult result) =>
+        new(Enum.Parse<StepOutcome>(result.Outcome.ToString()), result.Detail, result.Count);
 
     private static async Task<StepResult> TryStepAsync(RollupTable table, string step, Func<Task<StepResult>> run, ILogger logger)
     {
@@ -724,7 +896,8 @@ SELECT
                     logger.LogWarning(ex, "Query Store rollup partitions: the background pass failed; the next pass retries it.");
                 }
 
-                await Task.Delay(BackgroundInterval, cancellationToken).ConfigureAwait(false);
+                /* The interval tables' pacing (#7353): an hour, or less when the UTC day changes sooner, so a new day's partition is analyzed within a minute of midnight. */
+                await Task.Delay(QueryStoreIntervalPartitions.NextPassDelay(DateTime.UtcNow, BackgroundInterval), cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
