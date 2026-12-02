@@ -86,6 +86,22 @@ public sealed class InvestigationEvidenceHashGroupsLiveTests
         var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(connection, null, 60, InvestigationEvidenceCapture.RegressionTargetsSql, ct);
         var targets = await TargetsAsync(connection, sql, ct);
 
+        /* Each scenario is judged on its own, so one run names every scenario that went wrong. */
+        var wrong = new List<string>();
+        if (!targets.Contains("700|1|0xPA|1|0xPB"))
+            wrong.Add("a plan_id that carries two hashes gives no pair");
+        if (targets.Any(t => t.StartsWith("701|", StringComparison.Ordinal)))
+            wrong.Add("a hash group below the execution floor pairs");
+        if (!targets.Contains("702|1|0xPA|2|0xPB"))
+            wrong.Add("a hash group with no hash takes a rank or blocks the pair");
+        if (targets.Any(t => t.StartsWith("703|", StringComparison.Ordinal)))
+            wrong.Add("a hash group with no hash pairs");
+        if (!targets.Contains("704|2|0xPA|1|0xPB"))
+            wrong.Add("a plan_id another hash group holds is named while the group has another");
+        if (!targets.Contains("705|2|0xPA|3|0xPB"))
+            wrong.Add("one hash over two plan_ids is not one group");
+        Assert.True(wrong.Count == 0, string.Join(", ", wrong) + " (rows: " + string.Join(" ", targets.OrderBy(t => t, StringComparer.Ordinal)) + ")");
+
         var expected = new List<string>
         {
             "700|1|0xPA|1|0xPB",
