@@ -911,7 +911,7 @@ public static class ComposeCompiler
 
             predicates.AddRange(filterClauses);
             var where = string.Join(" AND ", predicates);
-            return "(" + halves.HalfAggregateSql(true, FactAlias, keys, where) + " UNION ALL " + halves.HalfAggregateSql(false, FactAlias, keys, where) + ") AS " + FactAlias;
+            return "(" + halves.HalfAggregateSql(true, ComposeRoute.FactAlias, keys, where) + " UNION ALL " + halves.HalfAggregateSql(false, ComposeRoute.FactAlias, keys, where) + ") AS " + ComposeRoute.FactAlias;
         }
 
         var factBodyHasWhere = true;
