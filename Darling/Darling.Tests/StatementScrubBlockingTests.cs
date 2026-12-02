@@ -391,7 +391,9 @@ public sealed partial class StatementCollectionCensusTests
     /// <summary>The size of the baseline run the linearity guards compare against.</summary>
     internal const int SmallBytes = 1_000_000;
 
-    /// <summary>The size of the big run: four times the baseline's.</summary>
+    /// <summary>The size of the big run: four times the baseline's. The session memo holds 4,096 verdicts and the 4 MB runs
+    /// carry about 2,000 distinct statements, so a BigBytes past about 8 MB fills the memo, values are judged again and the
+    /// work arm reads growth that no regression made.</summary>
     internal const int BigBytes = 4_000_000;
 
     /// <summary>The input a judging run reads: about <paramref name="bytes"/> of blocked-process reports, a fifth of

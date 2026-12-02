@@ -11,8 +11,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -42,10 +40,48 @@ namespace Darling.Tests;
 [Collection("timing")]
 public sealed class StatementScrubBlockingTimingTests
 {
+    /// <summary>Alternating base and big runs the verdict is the median of.</summary>
     private const int Pairs = 5;
+
+    /// <summary>The most a pair's big run may exceed its base run in seconds per megabyte, as a ratio: a linear collector
+    /// reads about 1.0 and a quadratic one about 4, the size ratio.</summary>
     private const double RateGrowthLimit = 2.5;
+
+    /// <summary>
+    /// A base run under this many seconds per megabyte is divided as this, because a 1 MB run under 20 ms is about one
+    /// scheduler quantum and its ratio is timer noise. The floor is a limit of the clock arm: growth of 4x per megabyte
+    /// reads 4c / max(c, floor) for a 1 MB rate of c, so a 1 MB rate under <see cref="FloorBlindSecondsPerMegabyte"/>
+    /// (12.5 ms/MB) makes the clock arm unable to see quadratic growth, and the count arms
+    /// (<see cref="StatementCollectionCensusTests"/>) then carry the growth inside the filter. Every run of the guard
+    /// reports the median 1 MB rate and whether the floor engaged.
+    /// </summary>
     private const double BaselineFloorSecondsPerMegabyte = 0.02;
+
+    /// <summary>The 1 MB rate under which a pure 4x growth per megabyte still passes: the limit times the floor over the size
+    /// ratio of the big run to the base run.</summary>
+    private const double FloorBlindSecondsPerMegabyte =
+        RateGrowthLimit * BaselineFloorSecondsPerMegabyte / (StatementCollectionCensusTests.BigBytes / StatementCollectionCensusTests.SmallBytes);
+
+    /// <summary>A single run slower than this is a hang, not a load: far above anything a loaded machine produces.</summary>
     private const double HangBackstopSeconds = 60;
+
+    /// <summary>How many times the base run's own cost the quadratic self-test waits at the base size: its pair ratios are
+    /// (1 + 4x) / (1 + x) for x of this, 3.57 at 6, against the limit of 2.5.</summary>
+    private const double QuadraticOverLinear = 6;
+
+    /// <summary>The least the quadratic self-test waits at the base size, in seconds: about four 15.6 ms Windows scheduler
+    /// quanta, so its base run is never the noise of a single one.</summary>
+    private const double QuadraticBaseWaitMinimumSeconds = 0.06;
+
+    /// <summary>The most the quadratic self-test waits at the base size, so a measured run that a stall slowed cannot make
+    /// the big runs (16 times the wait) last minutes.</summary>
+    private const double QuadraticBaseWaitMaximumSeconds = 0.25;
+
+    /// <summary>The most the load test counts the first base run's rate at when it sizes its load, so a first run that a
+    /// stall slowed cannot become a long busy-wait: the load adds at most three times this per megabyte to the 24 MB the
+    /// other nine runs read, about 15 s in all. A first run slower than three times this leaves the load too small to
+    /// exercise the check, and the test says so.</summary>
+    private const double LoadSizingRateCapSecondsPerMegabyte = 0.2;
 
     /// <summary>One timed read and write of a buffer: the seconds it took, its size and its output.</summary>
     private sealed record TimedRun(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)
@@ -77,8 +113,17 @@ public sealed class StatementScrubBlockingTimingTests
         return new TimedRun(watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
     }
 
-    /// <summary>Runs the small and the big case alternately, <paramref name="pairs"/> times each, and checks every run's
-    /// output for the canary.</summary>
+    /// <summary>Fails at once for a run that took <see cref="HangBackstopSeconds"/> or longer, so a hang costs the one run
+    /// and not every run after it.</summary>
+    private static void AssertNotHung(TimedRun run, int pair)
+    {
+        Assert.True(
+            run.Seconds < HangBackstopSeconds,
+            $"pair {pair + 1}: the {F(run.Megabytes, "F2")} MB run took {F(run.Seconds, "F2")} s, past the {F(HangBackstopSeconds, "F0")} s hang backstop");
+    }
+
+    /// <summary>Runs the small and the big case alternately, <paramref name="pairs"/> times each, checking each run
+    /// against the hang backstop as it ends and every run's output for the canary at the end.</summary>
     private static async Task<(List<TimedRun> Baselines, List<TimedRun> Bigs)> AlternateAsync(
         Func<int, Task<TimedRun>> time, int small, int big, int pairs)
     {
@@ -86,8 +131,13 @@ public sealed class StatementScrubBlockingTimingTests
         var bigs = new List<TimedRun>();
         for (var pair = 0; pair < pairs; pair++)
         {
-            baselines.Add(await time(small));
-            bigs.Add(await time(big));
+            var baseline = await time(small);
+            AssertNotHung(baseline, pair);
+            baselines.Add(baseline);
+
+            var bigRun = await time(big);
+            AssertNotHung(bigRun, pair);
+            bigs.Add(bigRun);
         }
 
         foreach (var run in baselines.Concat(bigs))
@@ -127,14 +177,28 @@ public sealed class StatementScrubBlockingTimingTests
             : $"{label}: the median of {bigs.Count} pair ratios is x{F(rate, "F2")} against the limit of x{F(RateGrowthLimit, "F2")} (ratios {Join(PairRatios(baselines, bigs), "F2")}: {F(bigs[0].Megabytes, "F2")} MB runs {Join(bigs.Select(r => r.SecondsPerMegabyte), "F3")} s/MB, {F(baselines[0].Megabytes, "F2")} MB runs {Join(baselines.Select(r => r.SecondsPerMegabyte), "F3")} s/MB), so the work is not linear";
     }
 
-    private static string Describe(string label, IReadOnlyList<TimedRun> baselines, IReadOnlyList<TimedRun> bigs) =>
-        $"{label}: x{F(Rate(baselines, bigs), "F2")} (pair ratios {Join(PairRatios(baselines, bigs), "F2")}; {F(bigs[0].Megabytes, "F2")} MB runs {Join(bigs.Select(r => r.SecondsPerMegabyte), "F3")} s/MB; {F(baselines[0].Megabytes, "F2")} MB runs {Join(baselines.Select(r => r.SecondsPerMegabyte), "F3")} s/MB)";
+    /// <summary>The pairs whose base run was under the floor, so that the floor and not the run was the divisor.</summary>
+    private static int PairsOnTheFloor(IReadOnlyList<TimedRun> baselines) =>
+        baselines.Count(r => r.SecondsPerMegabyte < BaselineFloorSecondsPerMegabyte);
+
+    /// <summary>The line every run reports: the verdict, every run's rate, and the median base rate with whether the floor
+    /// engaged, which says whether this run's clock arm could see 4x growth at all (see
+    /// <see cref="BaselineFloorSecondsPerMegabyte"/>).</summary>
+    private static string Describe(string label, IReadOnlyList<TimedRun> baselines, IReadOnlyList<TimedRun> bigs)
+    {
+        var medianBase = Median(baselines.Select(r => r.SecondsPerMegabyte));
+        var blind = medianBase < FloorBlindSecondsPerMegabyte
+            ? $", under the {F(FloorBlindSecondsPerMegabyte, "F4")} s/MB below which this arm cannot see 4x growth, so the count arms carry growth inside the filter"
+            : ", over it, so this arm sees 4x growth";
+        return $"{label}: x{F(Rate(baselines, bigs), "F2")} (pair ratios {Join(PairRatios(baselines, bigs), "F2")}; {F(bigs[0].Megabytes, "F2")} MB runs {Join(bigs.Select(r => r.SecondsPerMegabyte), "F3")} s/MB; {F(baselines[0].Megabytes, "F2")} MB runs {Join(baselines.Select(r => r.SecondsPerMegabyte), "F3")} s/MB); "
+            + $"median {F(baselines[0].Megabytes, "F2")} MB rate {F(medianBase, "F4")} s/MB, floor {F(BaselineFloorSecondsPerMegabyte, "F3")} s/MB engaged in {PairsOnTheFloor(baselines)} of {baselines.Count} pairs{blind}";
+    }
 
     /// <summary>
     /// A blocked-process ring buffer and a deadlock set of about 4 MB each are read, judged and written in time linear in
-    /// their size: the median of the five pairs' ratios of seconds per megabyte, 4 MB over 1 MB, stays within 2.5. The
-    /// median 4 MB run is held to a 60 second hang backstop last, so a stall long enough to trip it still leaves the rate
-    /// verdict in the message.
+    /// their size: the median of the five pairs' ratios of seconds per megabyte, 4 MB over 1 MB, stays within 2.5. Each
+    /// run is held to the 60 second hang backstop as it ends, so a hang costs one run and not all ten. Every run reports
+    /// the median 1 MB rate and whether the floor engaged, which says whether this run's clock arm had full power.
     /// </summary>
     [Fact]
     public async Task ABlockingRingBufferOfAboutFourMegabytes_IsReadJudgedAndWrittenInTimeLinearInItsSize()
@@ -158,13 +222,6 @@ public sealed class StatementScrubBlockingTimingTests
             {
                 failures.Add(message);
             }
-        }
-
-        var reportsMedian = Median(reports.Bigs.Select(r => r.Seconds));
-        var graphsMedian = Median(graphs.Bigs.Select(r => r.Seconds));
-        if (reportsMedian >= HangBackstopSeconds || graphsMedian >= HangBackstopSeconds)
-        {
-            failures.Add($"the median 4 MB run took {reportsMedian:F2} s for reports and {graphsMedian:F2} s for graphs: past the {HangBackstopSeconds:F0} s hang backstop");
         }
 
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
@@ -260,8 +317,9 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>
     /// A linear collector passes the rate check under a load that starts after the first base run and stays. The load is a
     /// delay after every row written by every run but the first base run, sized from that first run at three times its
-    /// rate (or the floor, if larger) per megabyte, so the delay is the same per megabyte for both sizes. The runs go
-    /// through the same collector, alternation and check as the real guard.
+    /// rate (or the floor, if larger, and never past <see cref="LoadSizingRateCapSecondsPerMegabyte"/>) per megabyte, so
+    /// the delay is the same per megabyte for both sizes. The runs go through the same collector, alternation and check as
+    /// the real guard.
     /// </summary>
     [Fact]
     public async Task ALinearCollectorUnderALoadThatStartsAfterTheFirstBaseline_PassesTheRateCheck()
@@ -282,7 +340,8 @@ public sealed class StatementScrubBlockingTimingTests
             var run = await TimeBprAsync(bytes, load);
             if (loadPerRow == 0)
             {
-                loadPerRow = 3 * Math.Max(run.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte) * run.Megabytes / run.Count;
+                var rate = Math.Min(Math.Max(run.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
+                loadPerRow = 3 * rate * run.Megabytes / run.Count;
             }
 
             return run;
@@ -301,37 +360,48 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.Null(RateFailure("reports", reports.Baselines, reports.Bigs));
     }
 
-    /// <summary>Hashes every string the collector has written so far, once for each row written: the cost of a collector
-    /// that computes an identity over its accumulated rows, which grows with the square of the rows.</summary>
-    private static void RehashEveryRowWritten(StatementScrubRecordingWriter writer)
+    /// <summary>A wait after each row written that grows with the rows written so far: row k waits k times
+    /// <paramref name="secondsPerRowPair"/>, so n rows wait n(n+1)/2 times it in all. It is the cost of a collector that
+    /// does work over every earlier row for each new one, and it is set by the clock, so how fast this host hashes or
+    /// copies cannot move it. Each call returns a counter of its own: one per run.</summary>
+    private static Action<StatementScrubRecordingWriter> QuadraticWait(double secondsPerRowPair)
     {
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        foreach (var text in writer.Strings)
-        {
-            SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan()), digest);
-        }
+        var rows = 0;
+        return _ => Spin(secondsPerRowPair * ++rows);
     }
 
     /// <summary>
-    /// The rate check is red for a collector that rehashes its accumulated rows after each row it writes, outside the
-    /// statement filter, where no count of the filter's work can see it. The check, the collector and the input are the
-    /// ones the real guard uses, at a quarter and a full megabyte so the quadratic term stays affordable. The check
-    /// compares per-megabyte rates, so the sizes only have to be four apart. With the quadratic term at <c>x</c> times the
-    /// linear cost at the baseline size, each pair's ratio is (1 + 4x) / (1 + x), and 2.5 needs x of at least 1. The term
-    /// here is several times the linear cost, and the diagnostic line carries the measured ratios.
+    /// The rate check is red for a collector whose work after each row it writes grows with the rows before it, outside
+    /// the statement filter, where no count of the filter's work can see it. The check, the collector and the input are
+    /// the ones the real guard uses, at a quarter and a full megabyte so the quadratic term stays affordable, in the same
+    /// five alternating pairs. The check compares per-megabyte rates, so the sizes only have to be four apart.
+    ///
+    /// <para>The quadratic term is a wait set by the clock, sized from a measured run of the base size (a warm-up run comes
+    /// first): at the base size it is <see cref="QuadraticOverLinear"/> times that run's own cost, and never under
+    /// <see cref="QuadraticBaseWaitMinimumSeconds"/>, so the base run is several scheduler quanta long and never the
+    /// timer noise of one. With the quadratic term at <c>x</c> times the linear cost at the base size, each pair's ratio
+    /// is (1 + 4x) / (1 + x), and 2.5 needs x of at least 1. Here x is 6 or more on any host whose base run costs under
+    /// 40 ms, so every pair reads 3.57 or more whatever the host's speed at hashing or copying. The diagnostic line
+    /// carries the measured ratios.</para>
     /// </summary>
     [Fact]
-    public async Task ACollectorThatRehashesItsAccumulatedRows_FailsTheRateCheck()
+    public async Task ACollectorWhoseWorkGrowsWithTheSquareOfItsRows_FailsTheRateCheck()
     {
         const int Quarter = StatementCollectionCensusTests.SmallBytes / 4;
 
         await StatementFilterWarmUp.EnsureAsync();
         await TimeBprAsync(Quarter);
+        var measured = await TimeBprAsync(Quarter);
+
+        var baseWait = Math.Clamp(QuadraticOverLinear * measured.Seconds, QuadraticBaseWaitMinimumSeconds, QuadraticBaseWaitMaximumSeconds);
+        var secondsPerRowPair = baseWait / (measured.Count * (measured.Count + 1) / 2.0);
 
         var reports = await AlternateAsync(
-            bytes => TimeBprAsync(bytes, RehashEveryRowWritten), Quarter, Quarter * 4, 3);
+            bytes => TimeBprAsync(bytes, QuadraticWait(secondsPerRowPair)), Quarter, Quarter * 4, Pairs);
 
-        TestContext.Current.SendDiagnosticMessage("time with a quadratic collector: " + Describe("reports", reports.Baselines, reports.Bigs));
+        TestContext.Current.SendDiagnosticMessage(
+            $"time with a quadratic collector (a wait of {F(baseWait, "F3")} s at the base size, the base run measured {F(measured.Seconds, "F3")} s without it): "
+            + Describe("reports", reports.Baselines, reports.Bigs));
         Assert.NotNull(RateFailure("reports", reports.Baselines, reports.Bigs));
     }
 }
