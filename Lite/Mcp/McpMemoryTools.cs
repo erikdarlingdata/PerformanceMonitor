@@ -26,6 +26,7 @@ public sealed class McpMemoryTools
             if (stats == null)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats")
                     ?? McpHelpers.Status("unavailable", "No memory stats available.");
             }
 
@@ -186,6 +187,7 @@ public sealed class McpMemoryTools
                     twin.
                 */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks")
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
@@ -237,6 +239,7 @@ public sealed class McpMemoryTools
             if (rows.Count == 0)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_pressure_events")
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No memory pressure events found in the requested time range.",
                         (await McpQueryTools.WindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
@@ -324,6 +327,7 @@ public sealed class McpMemoryTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats")
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
                     dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
             }
@@ -407,6 +411,7 @@ public sealed class McpMemoryTools
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats")
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
                     dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
             }

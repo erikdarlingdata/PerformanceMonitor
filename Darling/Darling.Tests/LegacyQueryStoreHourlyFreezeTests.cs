@@ -22,8 +22,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #10227: the legacy Query Store hourly stops refreshing once the corrected pair has taken over the whole hourly tier. The freeze
 /// depends on one fact of the store, the milestone: the corrected hourly reaches the hourly tier's horizon, or does not. The legacy
-/// daily does not decide it. A window that starts before the corrected daily's floor reads the legacy daily below that floor and the
-/// corrected daily from it, as one relation, so freezing the legacy hourly (the legacy daily's parent) loses no day. A read of the
+/// daily does not decide it. A window that starts before the corrected daily's first day reads the legacy daily below the stitch
+/// boundary (#10239's rule) and the corrected daily from it, as one relation, so freezing the legacy hourly (the legacy daily's
+/// parent) loses no day. A read of the
 /// store that fails is its own answer and changes nothing. Every instant a decision reads is a parameter the tests pin on a fixed
 /// anchor, so no test waits on a clock. The ensure sweep reads the real clock, and the seeded history is far enough behind it that
 /// the store is at the milestone for the sweep whenever the tests run.
@@ -238,8 +239,9 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     /// from day 0, the corrected pair from day 12). The freeze fires anyway, and every daily read still returns every day the legacy
     /// daily held: below the stitch boundary the legacy daily is read, from it the corrected daily, as one relation. Each interval is
     /// snapshotted twice, so the legacy pair (which sums the snapshots) and the corrected pair (which keeps the last) give a
-    /// different value for the same day, and the value of a day says which side it was read from. The boundary is the corrected
-    /// daily's floor, moved one day on when the corrected hourly starts inside that first day. The window assertions run on the
+    /// different value for the same day, and the value of a day says which side it was read from. The boundary is the end of the
+    /// corrected daily's first day when the corrected hourly starts inside that day, and the daily's floor when it starts on it. The
+    /// window assertions run on the
     /// relation the stitched read produces, and each is compared with a read of the side that owns the window.
     /// </summary>
     [Fact]
@@ -354,6 +356,128 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             var wholeDayRead = await ReadDaysAsync(
                 connection, wholeDay.StitchedRelationSql(LegacyDaily, "f", wide, RollupCoverage.StitchTier.Daily), everyDay.Start, everyDay.End, ct);
             Assert.Equal(new[] { (0, 20m), (12, 15m), (100, 10m), (129, 10m) }, wholeDayRead);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The corrected daily's first day is partial (the corrected hourly's first bucket sat inside it) and stays partial after the
+    /// corrected hourly ages out: its retention drops the old buckets and the daily keeps the day. The coverage probe measures the
+    /// legacy daily's newest bucket for the Query Store pair like it does for the trio, and the stitch splits at the end of the
+    /// corrected daily's first day, so the first day is read from the legacy daily, whole, and once. The legacy side owns the seam day
+    /// (day 12, legacy value 20 against the corrected 10), and every other day is read from the side that owns it.
+    /// </summary>
+    [Fact]
+    public async Task AnAgedCorrectedHourly_LeavesThePartialFirstDayOnTheLegacySide_ThroughTheCoverageProbe()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10227 aged-hourly test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
+
+            foreach (var day in new[] { 0, 12, 100, 129 })
+            {
+                var first = D0.AddDays(day).AddHours(6).AddMinutes(30);
+                await InsertRowAsync(connection, first, day + 1, ct, intervalN: day);
+                await InsertRowAsync(connection, first.AddMinutes(10), day + 201, ct, intervalN: day, firstExecution: first);
+            }
+
+            await RefreshCorrectedAsync(connection, D0.AddDays(10), D0.AddDays(130), ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(-2), D0.AddDays(130), ct);
+
+            /* The corrected hourly's retention drops everything older than day 50, which takes its first bucket (day 12, 06:00). The
+               corrected daily keeps day 12, built from that bucket alone. */
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(50), ct);
+            Assert.Equal(D0.AddDays(100).AddHours(6), await FloorAsync(connection, CorrectedHourly, ct));
+            Assert.Equal(D0.AddDays(12), await FloorAsync(connection, CorrectedDaily, ct));
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Equal(D0.AddDays(129), coverage.LastBucketOf(LegacyDaily));
+            var wide = D0.AddDays(-10);
+            Assert.Equal(D0.AddDays(13), coverage.StitchFloor(LegacyDaily, RollupCoverage.StitchTier.Daily, wide));
+
+            var everyDay = (Start: D0.AddDays(-10), End: D0.AddDays(131));
+            var stitched = coverage.StitchedRelationSql(LegacyDaily, "f", wide, RollupCoverage.StitchTier.Daily);
+            Assert.Contains("UNION ALL", stitched, StringComparison.Ordinal);
+            var stitchedRead = await ReadDaysAsync(connection, stitched, everyDay.Start, everyDay.End, ct);
+            Assert.Equal(new[] { (0, 20m), (12, 20m), (100, 10m), (129, 10m) }, stitchedRead);
+            Assert.Equal(stitchedRead.Count, stitchedRead.Select(r => r.Day).Distinct().Count());
+
+            /* A window across the seam day reads that day once, from the legacy daily, whole. */
+            var seam = (Start: D0.AddDays(11), End: D0.AddDays(14));
+            var seamClause = coverage.StitchedRelationSql(LegacyDaily, "f", seam.Start, RollupCoverage.StitchTier.Daily);
+            Assert.Contains("UNION ALL", seamClause, StringComparison.Ordinal);
+            Assert.Equal(new[] { (12, 20m) }, await ReadDaysAsync(connection, seamClause, seam.Start, seam.End, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A legacy daily that ends before the corrected daily's first day (the legacy pair was refreshed through day 8 only, the corrected
+    /// pair from day 12) hands that day to the corrected daily. The coverage probe measures the legacy daily's newest bucket for the
+    /// Query Store pair, so the boundary stays at the corrected daily's floor: a boundary one day later would read day 12 from a legacy
+    /// daily that lacks it, and the day would come back empty.
+    /// </summary>
+    [Fact]
+    public async Task ALegacyDailyThatEndsBeforeTheCorrectedDaily_HandsItsFirstDayToTheCorrectedDaily()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10227 short-legacy test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
+
+            foreach (var day in new[] { 0, 12, 100, 129 })
+            {
+                var first = D0.AddDays(day).AddHours(6).AddMinutes(30);
+                await InsertRowAsync(connection, first, day + 1, ct, intervalN: day);
+                await InsertRowAsync(connection, first.AddMinutes(10), day + 201, ct, intervalN: day, firstExecution: first);
+            }
+
+            await RefreshCorrectedAsync(connection, D0.AddDays(10), D0.AddDays(130), ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(-2), D0.AddDays(8), ct);
+            Assert.Equal(D0.AddDays(12).AddHours(6), await FloorAsync(connection, CorrectedHourly, ct));
+            Assert.Equal(D0.AddDays(12), await FloorAsync(connection, CorrectedDaily, ct));
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Equal(D0, coverage.LastBucketOf(LegacyDaily));
+            var wide = D0.AddDays(-10);
+            Assert.Equal(D0.AddDays(12), coverage.StitchFloor(LegacyDaily, RollupCoverage.StitchTier.Daily, wide));
+
+            var stitched = coverage.StitchedRelationSql(LegacyDaily, "f", wide, RollupCoverage.StitchTier.Daily);
+            var stitchedRead = await ReadDaysAsync(connection, stitched, D0.AddDays(-10), D0.AddDays(131), ct);
+            Assert.Equal(new[] { (0, 20m), (12, 10m), (100, 10m), (129, 10m) }, stitchedRead);
 
             bodySucceeded = true;
         }
@@ -539,6 +663,24 @@ VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, 'FreezeDb', 100, 1000,
         }
 
         return rows;
+    }
+
+    /// <summary>The view's retention: drops the materialized buckets older than <paramref name="cutoff"/> from its materialization hypertable.</summary>
+    private static async Task RollAsync(NpgsqlConnection connection, string view, DateTime cutoff, CancellationToken ct)
+    {
+        string table;
+        await using (var lookup = new NpgsqlCommand(@"
+SELECT materialization_hypertable_schema || '.' || materialization_hypertable_name
+FROM timescaledb_information.continuous_aggregates
+WHERE view_schema = 'collect' AND view_name = $1", connection))
+        {
+            lookup.Parameters.AddWithValue(view);
+            table = (string)(await lookup.ExecuteScalarAsync(ct))!;
+        }
+
+        await using var delete = new NpgsqlCommand($"DELETE FROM {table} WHERE bucket < $1", connection);
+        delete.Parameters.AddWithValue(cutoff);
+        await delete.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>The refresh policy jobs of the view, matched on either identity the jobs view may report.</summary>

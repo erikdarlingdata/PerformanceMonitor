@@ -16,10 +16,11 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10227: the Query Store daily tier read as one relation, the legacy daily below the corrected daily's floor and the corrected daily
-/// from it, so the legacy hourly (the legacy daily's parent) can freeze without a deep daily window losing a day. Pure, no live
-/// store: the clause text, the boundary and the degrades are pinned here, and the live proof that the clause executes and returns each
-/// day once is in <c>LegacyQueryStoreHourlyFreezeTests</c>.
+/// #10227: the Query Store daily tier read as one relation, the legacy daily below the stitch boundary and the corrected daily from
+/// it, so the legacy hourly (the legacy daily's parent) can freeze without a deep daily window losing a day. The boundary is the
+/// rule the interval-honest trio uses (<see cref="RollupCoverage.DailyStitchBoundary"/>, #10239). Pure, no live store: the clause
+/// text, the boundary and the degrades are pinned here, and the live proof that the clause executes and returns each day once is in
+/// <c>LegacyQueryStoreHourlyFreezeTests</c>.
 /// </summary>
 public sealed class QueryStoreDailyStitchTests
 {
@@ -40,7 +41,8 @@ public sealed class QueryStoreDailyStitchTests
         string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
 
     private static RollupCoverage Coverage(
-        DateTime? legacyDaily, DateTime? correctedDaily, DateTime? correctedHourly, RollupAvailability? availability = null)
+        DateTime? legacyDaily, DateTime? correctedDaily, DateTime? correctedHourly, RollupAvailability? availability = null,
+        DateTime? legacyLastBucket = null)
     {
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         if (legacyDaily is { } l)
@@ -58,43 +60,107 @@ public sealed class QueryStoreDailyStitchTests
             floors[CorrectedHourly] = h;
         }
 
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All);
+        var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (legacyLastBucket is { } last)
+        {
+            lastBuckets[LegacyDaily] = last;
+        }
+
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All)
+        {
+            LastBuckets = lastBuckets,
+        };
     }
 
     /// <summary>
-    /// The boundary is the corrected daily's own floor. It moves to the next day only when the corrected hourly's first bucket lies
-    /// strictly inside that first day, which marks the day as partial. A corrected hourly that has aged past its first day (it keeps 90
-    /// days and the daily keeps every day) leaves the boundary where it is, because a boundary that followed the rolling hourly would
-    /// pass the last day the frozen legacy daily holds and leave the days between unread.
+    /// The boundary of the Query Store pair is the rule the interval-honest trio uses (#10239), at every age of the corrected hourly.
+    /// The corrected daily's first day is built from the corrected hourly's first buckets, so it is partial when that hourly's first
+    /// bucket sat inside it, and it stays partial after the hourly ages out (the hourly keeps 90 days, the daily keeps every day). That
+    /// day is read from the legacy daily for as long as the legacy daily holds it, so the boundary is the end of the corrected daily's
+    /// first day, and the boundary never follows the aging hourly past the last day the frozen legacy daily holds. A legacy daily that
+    /// ends before the corrected daily's first day hands that day to the corrected daily, and an unmeasured end reads as holding it.
     /// </summary>
     [Fact]
-    public void TheBoundary_IsTheCorrectedDailysFloor_MovedOneDayOnlyForAPartialFirstDay()
+    public void TheBoundary_KeepsAPartialFirstDayOnTheLegacySide_AtEveryAgeOfTheCorrectedHourly()
     {
         var floor = Midnight(120);
+        var windowStart = Midnight(150);
+        var legacyLast = Midnight(100);
 
-        Assert.Equal(floor, TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor));
-        Assert.Equal(floor.AddDays(1), TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor.AddHours(6)));
-        Assert.Equal(floor.AddDays(1), TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor.AddDays(1).AddSeconds(-1)));
-        Assert.Equal(floor, TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor.AddDays(1)));
-        Assert.Equal(floor, TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor.AddDays(40).AddHours(5)));
-        Assert.Equal(floor, TimescaleSupport.DailyStitchBoundary(LegacyDaily, floor, floor.AddHours(-3)));
+        var cases = new (string Name, DateTime Hourly, DateTime? LegacyLast, DateTime Expected)[]
+        {
+            ("whole first day", floor, legacyLast, floor),
+            ("partial first day, hourly six hours in", floor.AddHours(6), legacyLast, floor.AddDays(1)),
+            ("partial first day, hourly one second before the next midnight", floor.AddDays(1).AddSeconds(-1), legacyLast, floor.AddDays(1)),
+            ("hourly at the next midnight", floor.AddDays(1), legacyLast, floor.AddDays(1)),
+            ("hourly aged forty days and five hours", floor.AddDays(40).AddHours(5), legacyLast, floor.AddDays(1)),
+            ("hourly aged to the legacy daily's last day", legacyLast.AddHours(5), legacyLast, floor.AddDays(1)),
+            ("hourly aged past the legacy daily's last day", legacyLast.AddDays(9), legacyLast, floor.AddDays(1)),
+            ("hourly earlier than the floor", floor.AddHours(-3), legacyLast, floor),
+            ("legacy daily ends the day before the floor", floor.AddDays(40).AddHours(5), floor.AddDays(-1), floor),
+            ("legacy daily ends long before the floor", floor.AddDays(40).AddHours(5), floor.AddDays(-30), floor),
+            ("legacy daily's last day is the first day", floor.AddDays(40).AddHours(5), floor, floor.AddDays(1)),
+            ("legacy daily's end unmeasured", floor.AddDays(40).AddHours(5), null, floor.AddDays(1)),
+        };
+
+        foreach (var c in cases)
+        {
+            var coverage = Coverage(Midnight(200), floor, c.Hourly, legacyLastBucket: c.LegacyLast);
+
+            Assert.True(
+                c.Expected == RollupCoverage.DailyStitchBoundary(floor, c.Hourly, c.LegacyLast),
+                $"{c.Name}: the rule says {RollupCoverage.DailyStitchBoundary(floor, c.Hourly, c.LegacyLast):O}");
+            Assert.True(
+                c.Expected == coverage.StitchFloor(LegacyDaily, RollupCoverage.StitchTier.Daily, windowStart),
+                $"{c.Name}: the stitch splits at {coverage.StitchFloor(LegacyDaily, RollupCoverage.StitchTier.Daily, windowStart):O}");
+            Assert.Contains(
+                Literal(c.Expected), coverage.StitchedRelationSql(LegacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily), StringComparison.Ordinal);
+        }
     }
 
-    /// <summary>The interval-honest trio keeps its own rule, the later of the successor daily's floor and the first whole day after the
-    /// successor hourly's first bucket, so the Query Store rule does not leak into them.</summary>
+    /// <summary>Every pair a stitched daily read splits, the interval-honest trio's and the Query Store pair, takes one boundary from one
+    /// function: the same inputs give the same split for each.</summary>
     [Fact]
-    public void TheTriosBoundary_IsUnchanged()
+    public void EveryStitchedDailyPair_SplitsAtTheSameBoundaryForTheSameInputs()
     {
         var floor = Midnight(120);
-        var trio = TimescaleSupport.SupersededDailyRollups.Select(p => p.LegacyDaily).ToArray();
-        Assert.NotEmpty(trio);
+        var windowStart = Midnight(150);
+        var pairs = TimescaleSupport.StitchedDailyPairs.ToArray();
+        Assert.Equal(TimescaleSupport.SupersededDailyRollups.Length + 1, pairs.Length);
+        Assert.Contains(TimescaleSupport.SupersededQueryStoreDaily, pairs);
 
-        foreach (var legacyDaily in trio)
+        foreach (var (legacyDaily, successorDaily, successorHourly) in pairs)
         {
-            Assert.Equal(floor, TimescaleSupport.DailyStitchBoundary(legacyDaily, floor, floor));
-            Assert.Equal(floor.AddDays(1), TimescaleSupport.DailyStitchBoundary(legacyDaily, floor, floor.AddHours(6)));
-            Assert.Equal(floor.AddDays(41), TimescaleSupport.DailyStitchBoundary(legacyDaily, floor, floor.AddDays(40).AddHours(5)));
-            Assert.Equal(floor.AddDays(40), TimescaleSupport.DailyStitchBoundary(legacyDaily, floor, floor.AddDays(40)));
+            foreach (var (hourly, legacyLast) in new (DateTime, DateTime?)[]
+            {
+                (floor, Midnight(100)),
+                (floor.AddHours(6), Midnight(100)),
+                (floor.AddDays(40).AddHours(5), Midnight(100)),
+                (floor.AddDays(40).AddHours(5), floor.AddDays(-1)),
+                (floor.AddDays(40).AddHours(5), null),
+            })
+            {
+                var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+                {
+                    [legacyDaily] = Midnight(200),
+                    [successorDaily] = floor,
+                    [successorHourly] = hourly,
+                };
+                var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+                if (legacyLast is { } last)
+                {
+                    lastBuckets[legacyDaily] = last;
+                }
+
+                var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All)
+                {
+                    LastBuckets = lastBuckets,
+                };
+
+                Assert.Equal(
+                    RollupCoverage.DailyStitchBoundary(floor, hourly, legacyLast),
+                    coverage.StitchFloor(legacyDaily, RollupCoverage.StitchTier.Daily, windowStart));
+            }
         }
     }
 
@@ -132,8 +198,8 @@ public sealed class QueryStoreDailyStitchTests
     /// <summary>
     /// A window that starts below the boundary reads one relation: the legacy daily for the buckets below the boundary and the
     /// corrected daily for the buckets from it, the same instant on both sides, so a day is on exactly one side. The boundary is the
-    /// corrected daily's floor for a corrected hourly that has aged well past it, and the next day for one that starts inside the
-    /// first day.
+    /// corrected daily's floor for a corrected hourly that starts on it (a whole first day), and the next day for one that starts inside
+    /// the first day or has aged well past it (a first day that is partial, or was).
     /// </summary>
     [Fact]
     public void AWindowBelowTheBoundary_ReadsTheLegacyDailyBelowItAndTheCorrectedDailyFromIt()
@@ -143,12 +209,12 @@ public sealed class QueryStoreDailyStitchTests
 
         foreach (var (correctedHourly, boundary) in new[]
         {
-            (Midnight(30).AddHours(7), floor),
+            (Midnight(30).AddHours(7), floor.AddDays(1)),
             (floor, floor),
             (floor.AddHours(7), floor.AddDays(1)),
         })
         {
-            var coverage = Coverage(legacyDaily: Midnight(200), correctedDaily: floor, correctedHourly: correctedHourly);
+            var coverage = Coverage(legacyDaily: Midnight(200), correctedDaily: floor, correctedHourly: correctedHourly, legacyLastBucket: Midnight(100));
 
             var sql = coverage.StitchedRelationSql(LegacyDaily, "f", windowStart, RollupCoverage.StitchTier.Daily);
 
@@ -172,8 +238,9 @@ public sealed class QueryStoreDailyStitchTests
 
         var cases = new (string Name, RollupCoverage Coverage, DateTime WindowStart, string? Expected)[]
         {
-            ("window starts at the boundary", Coverage(Midnight(200), floor, hourly), floor, correctedOnly),
+            ("window starts at the boundary", Coverage(Midnight(200), floor, hourly), floor.AddDays(1), correctedOnly),
             ("window starts after the boundary", Coverage(Midnight(200), floor, hourly), Midnight(60), correctedOnly),
+            ("window starts inside the corrected daily's first day", Coverage(Midnight(200), floor, hourly), floor.AddHours(3), null),
             ("legacy daily empty", Coverage(null, floor, hourly), Midnight(150), correctedOnly),
             ("corrected daily empty", Coverage(Midnight(200), null, hourly), Midnight(150), legacyOnly),
             ("corrected hourly empty", Coverage(Midnight(200), floor, null), Midnight(150), legacyOnly),

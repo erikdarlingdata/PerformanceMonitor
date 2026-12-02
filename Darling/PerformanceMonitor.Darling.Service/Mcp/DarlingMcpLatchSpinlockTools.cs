@@ -192,6 +192,8 @@ public sealed class DarlingMcpLatchSpinlockTools
             var rows = truncated ? fetched.Take(top).ToList() : fetched;
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
                     /* #7010: an answer with no rows over a window the store may not reach back to is not a true negative, so the window
                        keys ride on it under hints, as get_waiting_tasks writes them. A failed probe leaves the hints off. */
                     ?? McpHelpers.Status("unavailable", "No spinlock statistics available in the requested time range.",

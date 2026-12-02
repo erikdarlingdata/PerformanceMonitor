@@ -2085,8 +2085,8 @@ AND   j.hypertable_name = '{relation}'", connection))
             {
                 await PassSteps.StepAsync(StorePassSteps.StoreSelfMetricsPass, "collection_log_hourly", async () =>
                 {
-                    var rows = await CollectionLogHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
-                    return new StorePassSteps.StepCounts(Built: rows);
+                    var rolled = await CollectionLogHourly.RollUpAsync(connection, DateTime.UtcNow, _logger, hourlyBudget.Token);
+                    return CollectionLogHourlyStepCounts(rolled);
                 });
             }
             catch (Exception ex) when (ex is not OperationCanceledException

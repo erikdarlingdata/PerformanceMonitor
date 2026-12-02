@@ -1072,6 +1072,7 @@
                                       RowStyle="{StaticResource GridPlanRowStyle}"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                                       CanUserSortColumns="True"
+                                      EnableColumnVirtualization="True"
                                       SelectionChanged="QueryStoreGrid_SelectionChanged"
                                       Sorting="QueryStoreGrid_Sorting"
                                       MouseDoubleClick="QueryStoreGrid_MouseDoubleClick">

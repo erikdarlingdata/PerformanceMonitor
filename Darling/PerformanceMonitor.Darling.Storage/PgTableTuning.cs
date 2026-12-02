@@ -859,7 +859,8 @@ public static class PgTableTuning
            already mostly empty space needs one rewrite before the settings show (the store health page flags it, #8787).
 
            Each table was classified by its write path:
-           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at and observed_bytes, a
+           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at once per
+             OversizedPlanBacklog.SightingRefreshWidthMinutes and observed_bytes when it changes, a
              fetch updates plan_xml, captured_at and the attempt stamps, and the trim and the retention horizon delete. Its
              indexes lead on observed_bytes and on expired_at, so a deleted row leaves half-empty pages in the middle of the
              index that VACUUM never merges (#8570). Fillfactor 80 lets an update that leaves those columns alone stay on its
@@ -910,11 +911,12 @@ public static class PgTableTuning
            - pg_io_stats_hourly: clears and rebuilds an hour, and prunes below the retention floor.
            - analysis_findings, fleet_sweep_server_verdicts and procedure_stats_totals: inserts plus a retention DELETE of the
              oldest rows. Whole pages empty out, but only a vacuum makes them reusable.
-           - collection_log_hourly: UPDATE-heavy. Every pass upserts the newest CollectionLogHourly.RecomputeHours hours, so a
-             row is rewritten many times. The upsert changes only value columns. total_runs and error_count are carried by the
+           - collection_log_hourly: UPDATE-heavy. Every pass recomputes the newest CollectionLogHourly.RecomputeHours hours and
+             writes the rows whose values differ from the stored row (#10216), so a row is rewritten when a run lands late in an
+             hour already rolled. The upsert changes only value columns. total_runs and error_count are carried by the
              covering index idx_collection_log_hourly_server_hour_cover (#10098), so an update that changes either of them is not
-             HOT and writes a new entry in every index on the table. An update that writes the same values can still be HOT when
-             the page has room, and fillfactor 80 gives it that room.
+             HOT and writes a new entry in every index on the table. An update that changes neither can be HOT when the page has
+             room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
         "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_compose_fleet SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",

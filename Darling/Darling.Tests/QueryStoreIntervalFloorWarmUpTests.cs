@@ -226,7 +226,8 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             }
 
             /* #7007: wait, before the warm-up, until no transaction or snapshot older than the drain is open (see the
-               logger), so the warm-up can mark the entries. */
+               logger), so the warm-up can mark the entries. #10251: and until the drain's commits are flushed, which the
+               sweep's own asynchronous run-record would otherwise keep from setting the deleted rows' hint bits. */
             var horizonWait = new HorizonWaitLogger(log, scratch.ConnectionString);
             var summary = await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, horizonWait, ct);
 
@@ -420,7 +421,10 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             await PgMigrations.MigrateAsync(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
-            var utcNow = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc); // #5608: the test clock override reaches the seed
+            /* #10251: seeded from the real clock, not LiveClock. DarlingRetention.PurgeAsync reads DateTime.UtcNow and takes no
+               clock, so a pinned day ahead of the real day seeds a "whole expired day" the pass does not yet see as expired
+               (the pinned-hour CI job failed this test at 00:30 UTC on the next day). */
+            var utcNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
 
             var dropped = new List<string>();
             foreach (var table in QueryStoreIntervalPartitions.All)
@@ -651,6 +655,13 @@ FROM generate_series(1, $2) AS g;";
     /// right after the warm-up, gave 40,221 buffers on the first read in 3 of 3 runs on each table. Two conditions:
     /// the xmin of a fresh snapshot (running xids of every database) has reached the xmax taken at the summary line,
     /// and no other backend of this database has a snapshot xmin older than that xmax.
+    ///
+    /// <para>#10251: the horizon is not the only thing the warm-up needs. It also needs each deleted row's XMAX_COMMITTED hint,
+    /// which PostgreSQL withholds while the commit-log group of the deleter's xid holds an unflushed commit LSN. The run-record
+    /// the sweep writes next commits asynchronously, so the wait also closes the drain's xid group and flushes the WAL
+    /// (<see cref="CloseTheDrainsXidGroup"/>). Measured with the WAL writer slowed to 10 s on a throwaway cluster, without
+    /// that step the first read after the warm-up walked 40,112 buffers on both tables; closing the group alone, or
+    /// flushing alone, left it at 40,112, and both together passed.</para>
     /// </summary>
     private sealed class HorizonWaitLogger(ILogger inner, string connectionString) : ILogger
     {
@@ -678,16 +689,51 @@ FROM generate_series(1, $2) AS g;";
             using var xmax = new NpgsqlCommand("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", watcher);
             var drainXmax = ulong.Parse((string)xmax.ExecuteScalar()!, CultureInfo.InvariantCulture)
                 .ToString(CultureInfo.InvariantCulture);
+            var settleXmax = CloseTheDrainsXidGroup(watcher, drainXmax);
             using var check = new NpgsqlCommand(
-                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{drainXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
+                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{settleXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
                 watcher);
-            if (!TestWait.TryWaitUntil(() => (bool)check.ExecuteScalar()!, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50)))
+            var gone = TestWait.TryWaitUntil(() => (bool)check.ExecuteScalar()!, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50));
+            FlushWal(watcher);
+            if (!gone)
             {
                 using var holders = new NpgsqlCommand(
                     "SELECT current_database() || ' :: ' || coalesce(string_agg(format('%s/%s/%s/%s/%s', datname, state, backend_xmin, now() - xact_start, left(query, 60)), ' ## '), 'none') FROM pg_stat_activity WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()",
                     watcher);
                 TimedOutHolders = (string)holders.ExecuteScalar()! + " (still open 30 s after the drain)";
             }
+        }
+
+        /// <summary>
+        /// #10251: spends transaction ids until the next one is past the end of the 32-xid commit-log group that holds the
+        /// drain's last xid, and returns the xmax a snapshot must reach for every xid in that group to be finished. PostgreSQL
+        /// keeps one commit LSN per group of 32 consecutive xids, the highest of any ASYNCHRONOUS commit in the group, and
+        /// sets a deleted row's XMAX_COMMITTED hint (which an index scan needs before it marks the entry dead) only when
+        /// that LSN is flushed. The sweep writes its SUCCESS run-record, which commits with synchronous_commit off
+        /// (DarlingObservability.InsertCollectionLogSql), right after the summary line this logger waits at, so on a quiet
+        /// cluster its xid sits in the drain's group and the warm-up, a millisecond later, finds the whole drain unhinted
+        /// until the WAL writer flushes: no holder, a "warmed" log line, and the first real read pays the whole walk. The
+        /// record's xid has to land in a later group, and nothing in the drain's group may commit after the flush below.
+        /// </summary>
+        private static string CloseTheDrainsXidGroup(NpgsqlConnection watcher, string drainXmax)
+        {
+            const ulong GroupSize = 32;
+            var groupEnd = ((ulong.Parse(drainXmax, CultureInfo.InvariantCulture) - 1) / GroupSize + 1) * GroupSize;
+            using var spend = new NpgsqlCommand("SELECT pg_current_xact_id()::text", watcher);
+            var last = 0UL;
+            for (var attempt = 0; attempt < (int)GroupSize + 2 && last < groupEnd; attempt++)
+            {
+                last = ulong.Parse((string)spend.ExecuteScalar()!, CultureInfo.InvariantCulture);
+            }
+
+            return (last + 1).ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Makes every commit record written so far durable, so no group's commit LSN is ahead of the flush position (#10251).</summary>
+        private static void FlushWal(NpgsqlConnection watcher)
+        {
+            using var flush = new NpgsqlCommand("SELECT pg_logical_emit_message(false, 'darling-test', 'flush', true)::text", watcher);
+            flush.ExecuteScalar();
         }
     }
 

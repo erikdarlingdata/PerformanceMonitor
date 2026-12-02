@@ -136,12 +136,13 @@ public sealed class CollectionLogHourlyCoverLiveTests
             CROSS JOIN (VALUES ('wait_stats'), ('query_stats'), ('cpu_utilization')) AS c(name)
             """, ct);
 
-        Assert.True(await CollectionLogHourly.RollUpAsync(connection, now, null, ct) > 0);
+        Assert.True((await CollectionLogHourly.RollUpAsync(connection, now, null, ct)).Written > 0);
         var first = await SumsAsync(connection, ct);
         Assert.True(first.Rows > 0 && first.Runs > 0 && first.Errors > 0, $"the pass should roll runs and errors, it rolled {first}");
 
-        /* The second pass rewrites the same hours: the rows, the runs and the errors are unchanged. */
-        Assert.True(await CollectionLogHourly.RollUpAsync(connection, now, null, ct) > 0);
+        /* The second pass recomputes the same hours and finds every stored row unchanged: it writes none, and the rows, the runs and the errors stay. */
+        var second = await CollectionLogHourly.RollUpAsync(connection, now, null, ct);
+        Assert.True(second.Recomputed > 0 && second.Written == 0, $"the second pass should recompute rows and write none, it recomputed {second.Recomputed} and wrote {second.Written}");
         Assert.Equal(first, await SumsAsync(connection, ct));
     }
 

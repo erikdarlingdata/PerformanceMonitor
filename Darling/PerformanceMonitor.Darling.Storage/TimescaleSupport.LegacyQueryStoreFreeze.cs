@@ -55,10 +55,12 @@ public enum LegacyQueryStoreFreeze
 /// never reads the legacy hourly.</para>
 ///
 /// <para><b>The daily tier is not a condition of the freeze.</b> The legacy daily is hierarchical from the legacy hourly, so
-/// a frozen parent leaves it with no new day. A window past the hourly tier that starts before the corrected daily's floor
-/// reads the legacy daily below that floor and the corrected daily from it (<see cref="DailyStitchPairFor"/>,
-/// <see cref="DailyStitchBoundary"/>, read through <see cref="RollupCoverage.StitchedRelationSql"/>), so no day the legacy daily
-/// held before the freeze is lost and no day after it is missed. The legacy daily keeps its refresh policy: its first refreshes
+/// a frozen parent leaves it with no new day. A window past the hourly tier that starts before the corrected daily's first day
+/// reads the legacy daily below the stitch boundary and the corrected daily from it (<see cref="DailyStitchPairFor"/>,
+/// <see cref="RollupCoverage.DailyStitchBoundary"/>, read through <see cref="RollupCoverage.StitchedRelationSql"/>), so no day the
+/// legacy daily held before the freeze is lost and no day after it is missed. The boundary is the rule the interval-honest trio
+/// uses: the corrected daily's first day stays on the legacy side while the legacy daily holds it, because that day is built from
+/// the corrected hourly's first partial day and stays partial after the hourly ages out. The legacy daily keeps its refresh policy: its first refreshes
 /// after the freeze take in the last days of the frozen parent (the legacy hourly's retention waits for the daily to cover them,
 /// <see cref="RetentionPolicies"/>), and a refresh of an unchanged parent writes nothing after that.</para>
 ///
@@ -258,7 +260,7 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
 
     /// <summary>
     /// The Query Store pair whose daily tier is read stitched (#10227): the legacy daily, the corrected daily that replaces it from
-    /// its own floor on, and the corrected hourly the corrected daily's first whole day is read from. It is a separate pair from
+    /// the stitch boundary on, and the corrected hourly the corrected daily is built from. It is a separate pair from
     /// <see cref="SupersededDailyRollups"/> on purpose: that registry is the interval-honest trio's, which also drives their freeze,
     /// the hole walk's ordering and the daily summary's per-pair reads, and the Query Store legacy daily is not frozen with them.
     /// </summary>
@@ -283,30 +285,9 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     internal static bool IsDailyStitchPair(string legacyDaily, string successorDaily)
         => string.Equals(DailyStitchPairFor(legacyDaily).SuccessorDaily, successorDaily, StringComparison.Ordinal);
 
-    /// <summary>
-    /// The instant a stitched daily read splits at: the legacy daily is read below it and the successor daily from it, so each day is
-    /// read once. <paramref name="successorDailyFloor"/> is the successor daily's oldest bucket and
-    /// <paramref name="successorHourlyFloor"/> the oldest bucket of the hourly it is built from.
-    ///
-    /// <para>For the interval-honest trio it is the later of the successor daily's floor and the first whole day after the hourly's
-    /// first bucket, so the hourly's partial first day stays on the legacy side.</para>
-    ///
-    /// <para>For the Query Store pair it is the corrected daily's own floor, moved to the next day only when the corrected hourly's
-    /// first bucket lies strictly inside that first day (a partial first day). The corrected hourly keeps 90 days and is trimmed
-    /// from its first bucket on, while the corrected daily keeps every day, so once the hourly has aged the daily's first day is whole
-    /// and the boundary stays at the daily's floor. A boundary that followed the aging hourly would move past the last day the frozen
-    /// legacy daily holds and leave the days between unread.</para>
-    /// </summary>
-    internal static DateTime DailyStitchBoundary(string legacyDaily, DateTime successorDailyFloor, DateTime successorHourlyFloor)
-    {
-        if (string.Equals(SupersededQueryStoreDaily.LegacyDaily, legacyDaily, StringComparison.Ordinal))
-        {
-            return successorHourlyFloor > successorDailyFloor && successorHourlyFloor < successorDailyFloor.AddDays(1)
-                ? successorDailyFloor.AddDays(1)
-                : successorDailyFloor;
-        }
-
-        var ceilDay = successorHourlyFloor == successorHourlyFloor.Date ? successorHourlyFloor : successorHourlyFloor.Date.AddDays(1);
-        return successorDailyFloor > ceilDay ? successorDailyFloor : ceilDay;
-    }
+    /// <summary>Every daily pair a stitched read splits: the interval-honest trio's (<see cref="SupersededDailyRollups"/>) and the Query
+    /// Store pair (<see cref="SupersededQueryStoreDaily"/>). The coverage probe measures the legacy daily's newest bucket of each, because
+    /// <see cref="RollupCoverage.DailyStitchBoundary"/> reads it for every one of them.</summary>
+    internal static IEnumerable<(string LegacyDaily, string SuccessorDaily, string SuccessorHourly)> StitchedDailyPairs
+        => SupersededDailyRollups.Append(SupersededQueryStoreDaily);
 }

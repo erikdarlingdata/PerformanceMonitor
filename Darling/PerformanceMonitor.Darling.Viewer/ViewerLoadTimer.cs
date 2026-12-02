@@ -205,6 +205,30 @@ public sealed class ViewerLoadTimer
         }
     }
 
+    /// <summary>#10111: waits for the dispatcher to run out of work the load's binds queued after the stamp, and books the wait as the step
+    /// "render to idle". <see cref="SettleLayoutAsync"/> stops at <see cref="DispatcherPriority.Background"/>, so work a bind queued to run behind it
+    /// (a grid's deferred container work, a chart's late draw) ran after the load's clock had stopped and no line named it. This waits at
+    /// <see cref="DispatcherPriority.ContextIdle"/>, the next level down, so a slow tab's line says how long the panel kept the UI thread busy
+    /// after the stamp. The caller stamps first, so the stamp waits no longer than it did. Off the UI thread, or once the dispatcher is shutting
+    /// down, there is nothing to wait for and it returns at once.</summary>
+    internal async Task SettleIdleAsync(Dispatcher dispatcher)
+    {
+        if (!dispatcher.CheckAccess() || dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        var started = ElapsedMs;
+        try
+        {
+            await dispatcher.InvokeAsync(static () => { }, DispatcherPriority.ContextIdle);
+        }
+        finally
+        {
+            RecordStep("render to idle", ElapsedMs - started);
+        }
+    }
+
     /// <summary>#8549: books a stretch of client work that ran before this clock could time it (a tab's construction) as <paramref name="step"/>.</summary>
     internal void BookStep(string step, long ms) => RecordStep(step, ms);
 
