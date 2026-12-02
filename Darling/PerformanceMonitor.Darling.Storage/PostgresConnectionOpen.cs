@@ -69,7 +69,7 @@ public static class PostgresConnectionOpen
     /// <param name="logger">Receives the warning for a first error that the second open got past. Null for none.</param>
     /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock; a test passes its own so it never waits.</param>
     /// <param name="retimeSecondOpen">
-    /// True for a connection built from its own connection string (<c>new NpgsqlConnection(string)</c>) that has not been opened before: the second
+    /// True for a connection created from its own connection string (the string constructor of <see cref="NpgsqlConnection"/>) that has not been opened before: the second
     /// open runs with its connect <c>Timeout</c> set to the seconds left of the budget, rounded up and at least one, so Npgsql's reads of the answers
     /// to the requests for encryption, which no token ends, end by the budget. False for a connection a data source made: its connection string
     /// cannot be replaced without dropping the data source's physical-connection initializer, so the second open keeps its own timeout.
