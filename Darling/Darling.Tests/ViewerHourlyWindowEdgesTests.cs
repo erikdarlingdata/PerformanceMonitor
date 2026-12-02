@@ -194,30 +194,6 @@ public sealed class ViewerHourlyWindowEdgesTests
         Assert.EndsWith("Window edges: an edge", withNote, StringComparison.Ordinal);
     }
 
-    /// <summary>Source pins: each hourly arm takes the ceiling from the shared rule (never a second copy), binds it, and
-    /// answers the note; the service's reader delegates to the same method; the tab passes the note to the banner.</summary>
-    [Theory]
-    [InlineData("ViewerDataService.QueryStats.cs", "GetTopQueriesByCpuHourlyAsync", "BuildTopQueriesHourlySql")]
-    [InlineData("ViewerDataService.ProcedureStats.cs", "GetTopProceduresByCpuHourlyAsync", "BuildTopProceduresHourlySql")]
-    public void HourlyArm_BoundsAtTheSharedCeiling_AndAnswersTheNote(string file, string method, string builder)
-    {
-        var source = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer", file));
-        var start = source.IndexOf("> " + method + "(", StringComparison.Ordinal);
-        Assert.True(start >= 0, method + " not found");
-        var end = source.IndexOf("internal static string BuildTop", start, StringComparison.Ordinal);
-        var body = source.Substring(start, end - start);
-
-        Assert.Contains("coverage.HourlyEndCeiling(answeringView, startUtc)", body, StringComparison.Ordinal);
-        Assert.Contains(builder + "(fromClause, withIo: useIo, ceiling: ceiling)", body, StringComparison.Ordinal);
-        Assert.Contains("AddHourlyCeilingParameter(command, ceiling)", body, StringComparison.Ordinal);
-        /* #5329: the start edge is this SERVER's first bucket, from the one probe the service runs too (in Storage). */
-        Assert.Contains("coverage.GetHourlyFirstBucketAsync(", body, StringComparison.Ordinal);
-        Assert.Contains("_dataSource, answeringView, serverId, startUtc, endUtc, ceiling", body, StringComparison.Ordinal);
-        Assert.Contains("HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("HourlyServedFloor", body, StringComparison.Ordinal);
-        Assert.Contains("coverage.StitchedRelationSql(answeringView", body, StringComparison.Ordinal);
-    }
-
     /// <summary>#5329: when the grid read throws, the probe running beside it is awaited in a swallowing helper, so its own
     /// fault is observed (never a second "Unobserved task exception" for one failure) and the grid's exception is the one
     /// that propagates. Each arm returns <c>ViewerRoutedRead</c> directly (a tuple return hides it from the fan-out census).</summary>

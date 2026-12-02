@@ -422,8 +422,8 @@ public sealed class DarlingPgOperationalAlertTests
     /// Source pin: each of the four host arms passes its grade at its fire site and none still passes
     /// <c>Severity: null</c>. The arms are private and need a live store to drive, so the pin reads the
     /// fire sites out of the source, sliced per arm so a grade on one cannot vouch for another. The
-    /// deliverer's #2090 fold — what carries an outcome-only tier into the persisted context — is pinned
-    /// beside them, because every arm relies on it.
+    /// deliverer's #2090 fold, which carries an outcome-only tier into the persisted context, runs for real in
+    /// <see cref="APgHostFire_PersistsTheTierItFiredAt_SoTheRowRendersItInsteadOfTheName"/>.
     /// </summary>
     [Fact]
     public void PgHostAlertArms_PassTheirGradeAtTheFireSite_NoneFiresSeverityNull()
@@ -454,10 +454,6 @@ public sealed class DarlingPgOperationalAlertTests
            tree (the SQL engine's two ungraded arms), so its absence above is a real absence. */
         var engine = RepoFile.ReadRepoFileLf("PerformanceMonitor.Alerting", "AlertEngine.cs");
         Assert.Contains("Severity: null,\n", engine, StringComparison.Ordinal);
-
-        var deliverer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertDeliverer.cs");
-        Assert.Contains("context ??= new AlertContext();", deliverer, StringComparison.Ordinal);
-        Assert.Contains("context.SeverityOverride ??= outcome.Severity;", deliverer, StringComparison.Ordinal);
     }
 
     private static string Slice(string source, string startMarker, string endMarker)

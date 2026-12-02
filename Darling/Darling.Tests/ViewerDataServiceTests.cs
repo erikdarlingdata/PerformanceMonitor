@@ -492,8 +492,8 @@ public sealed class ViewerSchemaVersionGateTests
     /// gets that far: the connect gate in <c>MainWindow</c> reads the probed version, and a store below the build's version
     /// stops the load with a message that says to update or restart the service, before any tab or editor loads. That is why
     /// the viewer's schedule read has no older-store fallback of its own, the way the CLI's read-back has one (the CLI works
-    /// against a store older than its binary and the viewer does not). This pins the three parts: the probe carries the column,
-    /// the map puts a store without it below the required version, and the gate stops on a store below it. Relaxing the gate to
+    /// against a store older than its binary and the viewer does not). This pins the gate that stops on a store below the required
+    /// version (the probe's sentinel and the map are pinned by <c>MigrationProbeLadderTests</c>). Relaxing the gate to
     /// open an older store fails this, and the read then needs the fallback.
     ///
     /// <para>The probe is the one thing that can fail open: a probe that throws returns no version and the gate does not block
@@ -510,11 +510,6 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorScheduleServerUpsertSql, StringComparison.Ordinal);
         Assert.Contains("FROM config.config_collector_run_times", ViewerDataService.CollectorRunTimesSelectSql, StringComparison.Ordinal);
         Assert.Contains("INTO config.config_collector_run_times", ViewerDataService.CollectorRunTimeServerUpsertSql, StringComparison.Ordinal);
-
-        /* The probe carries the table as a sentinel. */
-        Assert.Contains(
-            "to_regclass('config.config_collector_run_times') IS NOT NULL",
-            ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
         /* The gate: a probed version below the required one shows the failure and returns, and it does so before the first tab
            loads from the store. */
