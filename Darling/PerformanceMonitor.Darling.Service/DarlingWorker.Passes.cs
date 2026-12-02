@@ -1258,6 +1258,28 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The Query Store daily summary tick as step counts. Built is the days the tick processed. The detail says how many of them were
+    /// found unchanged and how many summary rows were written out of those computed, so a tick that only checked days reads as such and
+    /// the days' rows are not mistaken for rows written. The deferred note follows it.
+    /// </summary>
+    internal static StorePassSteps.StepCounts QueryStoreTopDailyStepCounts(QueryStoreTopDaily.TickResult tick)
+    {
+        var parts = new List<string>();
+        if (tick.Built > 0)
+        {
+            parts.Add($"{tick.Unchanged} of {tick.Built} day(s) unchanged, {tick.RowsWritten} of {tick.RowsComputed} summary row(s) written");
+        }
+
+        if (DeferredText(tick.Deferred) is { } deferred)
+        {
+            parts.Add(deferred);
+        }
+
+        return new StorePassSteps.StepCounts(
+            Built: tick.Built, Removed: tick.DaysRemoved, Failed: tick.Failed, Detail: parts.Count == 0 ? null : string.Join(", ", parts));
+    }
+
+    /// <summary>
     /// #10216: the collection log hourly pass as step counts. The step's built count is the rows the pass wrote, and the detail names the rows it
     /// recomputed beside it: a pass that finds every stored row unchanged recomputes its rows and writes none, so a zero built is not read as a pass
     /// that did nothing.
@@ -1406,7 +1428,7 @@ public sealed partial class DarlingWorker
             {
                 var tick = await QueryStoreTopDaily.RunTickAsync(
                     _postgres!, DateTime.UtcNow, DarlingRetention.QueryStoreIntervalWideRetentionDays, _logger, stoppingToken);
-                return new StorePassSteps.StepCounts(Built: tick.Built, Removed: tick.DaysRemoved, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+                return QueryStoreTopDailyStepCounts(tick);
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
