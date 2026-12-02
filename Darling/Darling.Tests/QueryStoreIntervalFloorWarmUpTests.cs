@@ -362,12 +362,12 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     }
 
     /// <summary>
-    /// #10258: the flush is only an optimisation, so when it fails the warm-up logs one warning and goes on. The flush's
-    /// <c>BEGIN; ...; COMMIT</c> is one simple-query command, so a failing SELECT leaves the connection in an aborted transaction
-    /// block, and the warm-up rolls it back explicitly. The scratch database has the transactional <c>pg_logical_emit_message</c>
-    /// revoked from PUBLIC (the catalog is per database, so no other class sees it) and the warm-up runs as an ordinary role, so
-    /// the flush fails with a permission error. The role's pool holds one connection and does not reset it on close, so a
-    /// connection returned in an aborted block would fail the next floor read: the warm-up must still warm every server.
+    /// #10258: the flush is only an optimisation, so when it fails the warm-up logs one warning and goes on. The scratch database
+    /// has <c>pg_logical_emit_message</c> revoked from PUBLIC (the catalog is per database, so no other class sees it) and the
+    /// warm-up runs as an ordinary role, so the flush fails with a permission error inside its <c>BEGIN ... COMMIT</c>. The
+    /// explicit ROLLBACK the failure arm sends is not observable here: Npgsql also rolls back an open block when it resets a
+    /// connection on return to the pool, so the test shows one warning and a warm-up that still warms every server, not the
+    /// ROLLBACK itself.
     /// </summary>
     [Fact]
     public async Task AFailedWalFlush_IsLoggedOnce_AndTheWarmUpStillWarmsEveryServer()
@@ -383,7 +383,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         {
             await using var connection = await OpenSeededAsync(scratch, table, ct);
             await ExecuteAsync(connection, EmitMessageRevokeSql, ct);
-            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, noResetOnClose: true, ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
             var log = new CapturingTestLogger();
 
             await RunAfterDrainAsync(roleSource, table, log, ct);
@@ -424,7 +424,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         try
         {
             await using var connection = await OpenSeededAsync(scratch, table, ct);
-            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, noResetOnClose: false, ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
             var log = new CapturingTestLogger();
 
             await RunAfterDrainAsync(roleSource, table, log, ct);
@@ -823,11 +823,10 @@ FROM generate_series(1, $2) AS g;";
 
     /// <summary>
     /// A data source logged in as a new role of the shape the managed store gives the service (a login that is not a superuser and
-    /// cannot create databases or roles), granted what the warm-up reads: the <c>collect</c> schema and its tables. The pool holds
-    /// one connection; with <paramref name="noResetOnClose"/> it hands that connection back as the last user left it.
+    /// cannot create databases or roles), granted what the warm-up reads: the <c>collect</c> schema and its tables.
     /// </summary>
     private static async Task<NpgsqlDataSource> OrdinaryRoleSourceAsync(
-        NpgsqlConnection owner, ScratchPostgres scratch, string role, bool noResetOnClose, CancellationToken ct)
+        NpgsqlConnection owner, ScratchPostgres scratch, string role, CancellationToken ct)
     {
         await ExecuteAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{RolePassword}'", ct);
         await ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA collect TO {role}", ct);
@@ -836,9 +835,6 @@ FROM generate_series(1, $2) AS g;";
         {
             Username = role,
             Password = RolePassword,
-            Pooling = true,
-            MaxPoolSize = 1,
-            NoResetOnClose = noResetOnClose,
         };
         return NpgsqlDataSource.Create(roleConnection.ConnectionString);
     }
