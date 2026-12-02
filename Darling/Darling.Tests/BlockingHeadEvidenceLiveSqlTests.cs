@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// where the runner has no SQL Server. It creates and drops its own scratch database; <c>DARLING_TEST_SQL_READONLY=1</c> skips it, because it
 /// creates objects and a server that holds real monitoring data must not get them.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class BlockingHeadEvidenceLiveSqlTests
 {
     private const string SkipMessage =

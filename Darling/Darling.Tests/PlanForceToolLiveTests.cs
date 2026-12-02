@@ -37,6 +37,7 @@ namespace Darling.Tests;
 /// the tool as an <c>env:</c> reference set in this process, and drops both in its own <c>finally</c>. The server row's host is the test SQL Server.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed partial class PlanForceToolLiveTests
 {
     private static string? StoreConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

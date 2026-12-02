@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// number of plans the host rendered on the target.</para>
 /// </summary>
 [Collection("live-postgres")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStatsDeferredPlanFetchLiveTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG and DARLING_TEST_SQL to run the deferred plan fetch end-to-end tests.";

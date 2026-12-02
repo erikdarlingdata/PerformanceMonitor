@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// collector's own statements do not enter the store between the two runs. Needs <c>DARLING_TEST_SQL</c> with user and password; skips without.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStoreSplitJoinsLiveTests : IClassFixture<QueryStoreSplitJoinsLiveTests.ScratchDatabase>
 {
     private const string OldPayloadWithText = @"IF NOT EXISTS

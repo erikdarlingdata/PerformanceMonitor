@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// <c>DARLING_TEST_SQL_USER</c> and <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL
 /// Server, and on <c>DARLING_TEST_SQL_READONLY=1</c>. It creates and drops one scratch table and one procedure in tempdb.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
 {
     private const string Skip = "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the statement-text live test; DARLING_TEST_SQL_READONLY=1 skips it.";

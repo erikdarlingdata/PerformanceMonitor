@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// login, hands the login to the code as an <c>env:</c> reference set in this process, and drops both in its own <c>finally</c>.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class RemediationLiveSqlTests
 {
     private static string? Host => Environment.GetEnvironmentVariable("DARLING_TEST_SQL");

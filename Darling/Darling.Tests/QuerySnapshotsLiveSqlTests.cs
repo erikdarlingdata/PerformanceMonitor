@@ -39,6 +39,7 @@ namespace Darling.Tests;
 /// scratch table in tempdb, drops it, and holds its connections unpooled. <c>DARLING_TEST_SQL_READONLY=1</c> skips the
 /// class: it creates a table, and a server that holds real monitoring data must not get one.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class QuerySnapshotsLiveSqlTests
 {
     private const string SkipMessage =

@@ -32,6 +32,7 @@ namespace Darling.Tests;
 /// </summary>
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 [Collection("schema-xe-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class ColumnStatsEndToEndLiveTests
 {
     private const string SkipMessage =

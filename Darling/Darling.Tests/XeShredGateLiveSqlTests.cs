@@ -38,6 +38,7 @@ namespace Darling.Tests;
 /// the setting is 0 in use. No test here changes that server-wide setting. Each blocked-process test reads it and runs on the
 /// side it covers: the gate test where the threshold is set, the threshold-off test where it is 0.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class XeShredGateLiveSqlTests
 {
     private static string? ConnectionString(string applicationName)
