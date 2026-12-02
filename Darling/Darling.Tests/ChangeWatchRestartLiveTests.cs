@@ -1321,4 +1321,28 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal("request_opened", (await ClosedWatchAsync(h, ct)).Result);
         });
     }
+
+    /// <summary>
+    /// A snapshot taken at or after the window's end shows every restart before it, so it is enough with no collector run at all: a server whose collectors that
+    /// read the start time are off is evaluated at once, as it was before the check.
+    /// </summary>
+    [Fact]
+    public async Task ASnapshotTakenAfterTheWindowEnded_IsEnoughWithNoRun()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-70);
+            var windowEnd = change.AddHours(1);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, windowEnd.AddMinutes(1), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, _) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("request_opened", result);
+            Assert.Equal(1, requests);
+        });
+    }
 }
