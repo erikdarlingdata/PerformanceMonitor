@@ -137,6 +137,8 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var service = new LocalDataService(_duckDb);
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
+        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal. */
+        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
         var gated = JsonDocument.Parse(await McpHealthParserTools.GetMemoryConditions(service, _serverManager, ServerName, 1, 50)).RootElement;
@@ -150,7 +152,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal("precondition", never.GetProperty("status").GetString());
     }
 
-    private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc, string status, string errorMessage)
+    private async Task SeedRunAsync(string collector, DateTime collectionTimeUtc, string status, string? errorMessage)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -164,7 +166,7 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7)";
         cmd.Parameters.Add(new DuckDBParameter { Value = collector });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTimeUtc });
         cmd.Parameters.Add(new DuckDBParameter { Value = status });
-        cmd.Parameters.Add(new DuckDBParameter { Value = errorMessage });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)errorMessage ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 
