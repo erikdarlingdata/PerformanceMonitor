@@ -84,7 +84,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var planned = await QueryStoreReducedSource.RunAsync(
             connection, store, plan, ServerId, windows, partials: true, source => Task.FromResult(source.PartialPlanForTests), token);
         /* The probe leaves no kept verdicts: the read that follows starts as a call over partials nothing has read yet. */
-        QueryStoreReducedSource.ForgetKeptVerdictsForTests(store.ArchivePath);
+        QueryStoreReducedSource.ForgetKeptVerdictsForTests(store);
         return planned;
     }
 

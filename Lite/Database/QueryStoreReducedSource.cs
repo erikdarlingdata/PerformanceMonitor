@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -448,7 +449,7 @@ internal sealed class QueryStoreReducedSource
                partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
                files are not read at all: the check could only confirm what is known. */
             var checkFrom = Stopwatch.GetTimestamp();
-            verdicts = await PartialsOnlyVerdictsAsync(connection, serverId, ready, partialPaths, unmatched, cancellationToken);
+            verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready, partialPaths, unmatched, cancellationToken);
             string? stamped = null;
             if (verdicts.Values.Any(v => v.Stands) && !BelowShareFloor(candidates, verdicts))
             {
@@ -493,28 +494,23 @@ internal sealed class QueryStoreReducedSource
     /* The partials-only verdicts of a set of partials, kept for the next call that reads the same set (#10263). The verdicts read nothing but
        the partials' own slot rows, so they are a function of the partials, each written once under a name that carries its derived file's length
        and write time: the same paths, lengths and write times are the same verdicts, whatever the windows and the hot part hold. A call that
-       finds its set here runs no partials-only check, and reads as it does without partials when the verdicts leave nothing to read from them. */
-    private static readonly ConcurrentDictionary<string, Dictionary<string, ClaimVerdict>> s_partialsOnlyVerdicts = new(StringComparer.Ordinal);
+       finds its set here runs no partials-only check, and reads as it does without partials when the verdicts leave nothing to read from them.
+       The sets are kept per store object, so two stores never share one and a store's sets go with it. */
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<string, Dictionary<string, ClaimVerdict>>> s_partialsOnlyVerdicts = new();
 
     private const int MaxKeptVerdictSets = 16;
 
-    /// <summary>Forgets the partials-only verdicts kept for the partials under <paramref name="archivePath"/>, so a test reads them again.</summary>
-    internal static void ForgetKeptVerdictsForTests(string archivePath)
-    {
-        var folder = Slashed(archivePath);
-        foreach (var key in s_partialsOnlyVerdicts.Keys.Where(k => k.Contains(folder, StringComparison.OrdinalIgnoreCase)))
-        {
-            s_partialsOnlyVerdicts.TryRemove(key, out _);
-        }
-    }
+    /// <summary>Forgets the partials-only verdicts kept for <paramref name="store"/>, so a test reads them again.</summary>
+    internal static void ForgetKeptVerdictsForTests(DuckDbInitializer store) => s_partialsOnlyVerdicts.Remove(store);
 
     private static async Task<Dictionary<string, ClaimVerdict>> PartialsOnlyVerdictsAsync(
-        DuckDBConnection connection, int serverId, bool ready, IReadOnlyList<string> partialPaths, IReadOnlyList<string> unmatched,
-        CancellationToken cancellationToken)
+        DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, bool ready, IReadOnlyList<string> partialPaths,
+        IReadOnlyList<string> unmatched, CancellationToken cancellationToken)
     {
         var tally = s_tally.Value;
+        var sets = s_partialsOnlyVerdicts.GetOrCreateValue(duckDb);
         var key = string.Create(CultureInfo.InvariantCulture, $"{serverId}\n{string.Join("\n", partialPaths.Select(p => FileIdentity("p", p)))}");
-        if (s_partialsOnlyVerdicts.TryGetValue(key, out var kept))
+        if (sets.TryGetValue(key, out var kept))
         {
             if (tally is not null) Interlocked.Increment(ref tally.KeptVerdictReuses);
             return kept;
@@ -522,8 +518,8 @@ internal sealed class QueryStoreReducedSource
 
         if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
         var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
-        if (s_partialsOnlyVerdicts.Count >= MaxKeptVerdictSets) s_partialsOnlyVerdicts.Clear();
-        s_partialsOnlyVerdicts[key] = verdicts;
+        if (sets.Count >= MaxKeptVerdictSets) sets.Clear();
+        sets[key] = verdicts;
         return verdicts;
     }
 
