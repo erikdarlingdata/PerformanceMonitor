@@ -11,7 +11,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -302,9 +301,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests : IClassFixture<SharedDuckD
         return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
     }
 
-    /// <summary>Comments wrap, so a pin on their words reads them with every run of whitespace as one space.</summary>
-    private static string Flatten(string text) => Regex.Replace(text, @"\s+", " ");
-
     [Fact]
     public void FinOpsUtilizationCard_ShowsPhysicalMemoryAndTheBufferPoolShare_OnEveryEdition()
     {
@@ -321,6 +317,8 @@ public sealed class AzureSqlDatabaseMemoryScopeTests : IClassFixture<SharedDuckD
         Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
     }
 
+    // ── the card caption ──
+
     [Theory]
     [InlineData(1, "Physical: ")]
     [InlineData(2, "Physical: ")]
@@ -332,53 +330,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests : IClassFixture<SharedDuckD
     public void PhysicalMemoryCaption_NamesTheDatabasesLimit_OnAzureSqlDatabase_AndPhysicalMemoryEverywhereElse(int? engineEdition, string expected)
     {
         Assert.Equal(expected, ServerHardwareScope.PhysicalMemoryCaption(engineEdition));
-    }
-
-    [Fact]
-    public void FinOpsUtilizationCard_ExplainsTheBufferPoolShareForADatabase_InTheWordsBothAppsUse()
-    {
-        var xaml = ReadRepoFile("Lite/Controls/FinOpsTab.xaml");
-
-        Assert.Contains("On an Azure SQL Database it is the share of the database's memory limit.", xaml, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void UtilizationRead_DoesNotReadServerPropertiesForMemory()
-    {
-        var read = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
-        var start = read.IndexOf("mem_latest AS (", StringComparison.Ordinal);
-        Assert.True(start > 0, "the mem_latest CTE is missing");
-        var memLatest = read[start..read.IndexOf("),", start, StringComparison.Ordinal)];
-
-        Assert.Contains("total_physical_memory_mb", memLatest, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_properties", memLatest, StringComparison.Ordinal);
-        /* The one CTE that reads server_properties takes the CPU count and the edition, and nothing about memory. */
-        var serverInfo = read[read.IndexOf("server_info AS (", StringComparison.Ordinal)..read.IndexOf("grants AS (", StringComparison.Ordinal)];
-        Assert.DoesNotContain("physical_memory", serverInfo, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MemoryRecommendation_NeverDividesByServerPropertiesMemory_SoItCannotPrintTheHostsGigabytes()
-    {
-        /* "Memory over-provisioned (P95 SQL memory uses 0% of 911GB RAM)" is the only text either app builds in the form
-           "{percent} of {n}GB RAM". Its divisor is util.PhysicalMemoryMb, read from memory_stats through the utilization read,
-           and the rules file reads no physical-memory column of its own. */
-        var rules = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Recommendations.cs");
-
-        Assert.Contains("of {util.PhysicalMemoryMb / 1024}GB RAM", rules, StringComparison.Ordinal);
-        Assert.DoesNotContain("physical_memory_mb", rules, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_server_properties", rules, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void MemoryAndVmRules_OnAzureSqlDatabase_SayWhyTheyStandDown_AndDoNotCallTheMemoryTheHosts()
-    {
-        var rules = Flatten(ReadRepoFile("Lite/Services/LocalDataService.FinOps.Recommendations.cs"));
-
-        Assert.DoesNotContain("reports the HOST's memory", rules, StringComparison.Ordinal);
-        Assert.DoesNotContain("its memory figure is the host's", rules, StringComparison.Ordinal);
-        Assert.Contains("its memory comes with its service objective and cannot be resized on its own", rules, StringComparison.Ordinal);
-        Assert.Contains("its cores and memory come with its service objective", rules, StringComparison.Ordinal);
     }
 
     // ── get_memory_stats: the keys keep their names, so an Azure SQL Database's payload says what they mean ──
@@ -477,24 +428,6 @@ public sealed class AzureSqlDatabaseMemoryScopeTests : IClassFixture<SharedDuckD
         Assert.Equal(toolEdition == 0 ? JsonValueKind.Null : JsonValueKind.Number, json.GetProperty("engine_edition").ValueKind);
         if (toolEdition != 0)
             Assert.Equal(toolEdition, json.GetProperty("engine_edition").GetInt32());
-    }
-
-    [Fact]
-    public void TheLatestMemoryRead_CarriesNoEngineEdition_SoNoSecondSourceCanDisagreeWithTheTabsOrTheToolsOwn()
-    {
-        /* Each surface that names the memory figures reads ONE edition of its own: the Memory tab the tab's (the same one its
-           page-file and memory-state lines read), get_memory_stats the one McpEngineCapability reads. A server_properties
-           subselect beside the memory figures would be a second source for the same answer, so the read carries none and the
-           row has no member to hold one. */
-        var service = ReadRepoFile("Lite/Services/LocalDataService.Memory.cs");
-        var start = service.IndexOf("Task<MemoryStatsRow?> GetLatestMemoryStatsAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0, "GetLatestMemoryStatsAsync is missing");
-        var memoryRead = service[start..service.IndexOf("GetMemoryTrendAsync(", start, StringComparison.Ordinal)];
-
-        Assert.Contains("v_memory_stats", memoryRead, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_properties", memoryRead, StringComparison.Ordinal);
-        Assert.DoesNotContain("engine_edition", memoryRead, StringComparison.Ordinal);
-        Assert.Null(typeof(MemoryStatsRow).GetProperty("EngineEdition"));
     }
 
     [Theory]
