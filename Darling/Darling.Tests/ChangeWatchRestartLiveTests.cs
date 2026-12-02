@@ -737,7 +737,6 @@ public sealed class ChangeWatchRestartLiveTests
     {
         await RunAsync(true, async (h, ct) =>
         {
-            await AddServerAsync(h.Connection, ct);
             var clock = h.Now;
             var pass = h.NewPassAt(() => clock);
             var oldStart = h.Now.AddDays(-3);
@@ -804,7 +803,6 @@ public sealed class ChangeWatchRestartLiveTests
     {
         await RunAsync(true, async (h, ct) =>
         {
-            await AddServerAsync(h.Connection, ct);
             var clock = h.Now;
             var pass = h.NewPassAt(() => clock);
             var earlyRestart = h.Now.AddHours(-3);
@@ -892,7 +890,6 @@ public sealed class ChangeWatchRestartLiveTests
     {
         await RunAsync(true, async (h, ct) =>
         {
-            await AddServerAsync(h.Connection, ct);
             var empty = await DarlingMcpChangeWatchTools.GetChangeWatches(h.Source, ServerName, null, 20, cancellationToken: ct);
             Assert.Contains("an instance restart or an instance resize", empty, StringComparison.Ordinal);
 
