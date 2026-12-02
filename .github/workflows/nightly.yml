@@ -1642,27 +1642,27 @@ jobs:
     uses: ./.github/workflows/darling-linux-tests.yml
 
   # #10276: the Darling live SQL Server classes against one SQL Server 2022 container, on Linux. Every other Darling test job leaves
-  # DARLING_TEST_SQL unset, so these classes (query stats and Query Store reads, blocking and deadlock snapshots, the default trace, Extended
-  # Events sessions and ring buffers, remediation, plan forcing, the monitoring grant script) skipped everywhere, and a change to the SQL that
-  # Darling sends to a monitored SQL Server was caught only by a canned-reader test, if one existed. The classes run one at a time, each in its
-  # own test host (.github/scripts/run-darling-live-sql.sh): they create and drop server-level objects on the one server they share. A class
-  # reaches the leg by carrying [Trait("LiveSql", "leg")]; LiveSqlLegCensusTests fails a class that reads DARLING_TEST_SQL and carries neither
-  # that trait nor [Trait("LiveSql", "cannot-run: <reason>")], so the list cannot drift. The classes that need what one container cannot give
-  # (an availability group with a readable secondary, Azure SQL Database, memory-optimized tempdb metadata) name that in their trait and skip
-  # with the same reason.
+  # DARLING_TEST_SQL unset, so the classes that read it (query stats and Query Store reads, blocking and deadlock snapshots, the default trace,
+  # Extended Events sessions and ring buffers, remediation, plan forcing, the monitoring grant script) skip there, and this job is the one that
+  # checks the SQL Darling sends to a SQL Server against a real one. The classes run one at a time, each in its own test host
+  # (.github/scripts/run-darling-live-sql.sh): they create and drop server-level objects on the one server they share. A class reaches the
+  # leg by carrying [Trait("LiveSql", "leg")]. LiveSqlLegCensusTests fails a class that reads DARLING_TEST_SQL and carries neither that trait
+  # nor [Trait("LiveSql", "cannot-run: <reason>")], so the list cannot drift. A class that needs what one container cannot give (an
+  # availability group with a readable secondary) says so in its trait and skips with the same reason.
   #
   # The password is generated for this run and masked before anything uses it; no repository secret is involved. The container is a `docker run`
   # and not a `services:` entry, because a service container's environment is fixed before the first step runs and cannot take a password
   # a step generates. Both containers are published on loopback only. The store is the Linux TimescaleDB the Darling Linux tests use.
   #
   # Report-only (continue-on-error) until the classes it runs are green: it is NOT in publish's needs, for the same reason as the web UI smoke
-  # above, and a red class is a finding to read. The run script names the one-test skips it accepts and fails on any other skip.
+  # above, and a red class is a finding to read. The run script names the one-test skips it accepts (allowed_skips) and fails the leg on any
+  # other skip, on a class that fails, and on a class that runs no test.
   darling-live-sql:
     name: Darling live SQL Server tests
     needs: check
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 70
     continue-on-error: true
     env:
       STORE_IMAGE: timescale/timescaledb:2.32.1-pg17
@@ -1725,7 +1725,7 @@ jobs:
       # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter: XeShredGateLiveSqlTests
       # skips and XeTargetByAddressLiveSqlTests has no gate verdict to read, so the threshold is set.
       - name: Start SQL Server 2022 (a container, with a password generated for this run)
-        timeout-minutes: 10
+        timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
@@ -1767,13 +1767,13 @@ jobs:
 
       # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
       - name: Build the suite without the Viewer
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
 
       # `localhost` and not 127.0.0.1: McpMachineIdentitySqlServerLiveTests reaches the server by a second name (the address the host name
       # resolves to) and skips when the host is already an address.
       - name: Run the live SQL classes
-        timeout-minutes: 30
+        timeout-minutes: 35
         shell: bash
         env:
           DARLING_TEST_SQL: localhost
