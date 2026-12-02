@@ -82,6 +82,7 @@ public sealed class LiveClockCensusTests
         ["QueryStoreIntervalPurgeRowCappedTests.cs"] = "Plain tables, fixed dates for the plan asserts, and whole-day margins around the retention horizon.",
         ["QueryStoreIntervalWideBelowFloorLiveTests.cs"] = "Anchored to the date (6 days back); the clock is only a stamp.",
         ["QueryStoreIntervalWideGridLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
+        ["QueryStoreRollupPartitionsHardeningLiveTests.cs"] = "The plan test reads native day partitions (no chunks) over windows built from a fixed date, so no window moves with the hour. The one wall-clock read is the start of the hourly-tick test, which hands it to the tick as that run's own clock and compares the days created ahead against the same value, so no assertion reads a plan or depends on where a boundary falls.",
         ["QueryStoreTopLiteralEndStraddleLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryStoreTopMcpLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryTagMapBuilderLiveTests.cs"] = "The one EXPLAIN is of the rebuild's page statement over the two sightings tables, which are plain tables: the plan is a ctid range of one heap and no chunk is chosen, wherever the rows' times fall. The clock is only a collection stamp.",
