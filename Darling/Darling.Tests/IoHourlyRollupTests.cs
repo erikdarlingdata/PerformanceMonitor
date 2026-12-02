@@ -278,16 +278,17 @@ public sealed class IoHourlyRollupLiveTests
         {
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
 
+            /* Each io hourly's sample-count child (V330) exists on a fresh store. */
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+
             await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE", connection))
             {
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
-            /* Each io hourly's sample-count child (V330) exists on a fresh store, and the drop's CASCADE takes the dropped view's child with it, so
-               only the sweep can bring the child back: the detect above reads the rollups and never the children. */
-            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
-            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-
+            /* The drop's CASCADE takes the dropped view's sample-count child with it, so only the sweep can bring the child back: the detect reads
+               the rollups and never the children. */
             var missing = await DetectAsync(storeConnectionString, ct);
             Assert.True(missing.QueryGrainIoHourly);
             Assert.False(missing.ProcedureGrainIoHourly);
