@@ -810,6 +810,17 @@ WITH plan_agg AS
     internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
 
     /// <summary>
+    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), set with <c>SET LOCAL</c> in the
+    /// snapshot transaction it runs in, so it ends with it. <c>plan_agg</c> groups the built days' rows and the live rows by (plan_id, hash), about
+    /// two million rows into more than a hundred thousand groups. The planner costs a Gather of the workers' partial groups (its estimate of the
+    /// groups, times the workers, times <c>parallel_tuple_cost</c>) above what a serial hash aggregate saves over the cheap per-row sums, and at the
+    /// default 0.1 it plans the serial aggregate over a single scan. At 0.02 it plans the parallel scan with a partial aggregate in each worker. On
+    /// a plant of 123,600 plans over 15 built days the read took about 1,450 ms at the default and about 980 ms at 0.02. With no parallel workers
+    /// (<c>max_parallel_workers_per_gather</c> 0) the setting changes nothing.
+    /// </summary>
+    internal const string PlanRegressionDailyReadSettingsSql = "SET LOCAL parallel_tuple_cost = 0.02";
+
+    /// <summary>
     /// M: the start of the day the comparison window's exact edge (<paramref name="rawWindowStart"/>) falls in (#5448).
     /// </summary>
     internal static DateTime PlanRegressionWindowFloor(DateTime rawWindowStart) =>
@@ -1220,9 +1231,17 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     await snapshot.DisposeAsync();
                     snapshot = null;
                 }
-                else if (TestOnlyAfterBuiltDaysRead.Value is { } afterBuiltDays)
+                else
                 {
-                    await afterBuiltDays(context.CancellationToken);
+                    await using (var dailySettings = new NpgsqlCommand(PlanRegressionDailyReadSettingsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds })
+                    {
+                        await dailySettings.ExecuteNonQueryAsync(context.CancellationToken);
+                    }
+
+                    if (TestOnlyAfterBuiltDaysRead.Value is { } afterBuiltDays)
+                    {
+                        await afterBuiltDays(context.CancellationToken);
+                    }
                 }
             }
 
@@ -1808,7 +1827,8 @@ AND   m.plan_id = ANY($3)";
                     found.Add(hash);
             }
         }
-        catch (System.Xml.XmlException)
+        // A parse of a string, with no store call and no pass token: nothing here is an abandonment, and the filter takes only the XML fault.
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, System.Threading.CancellationToken.None) && ex is System.Xml.XmlException)
         {
             return new List<string>();
         }
