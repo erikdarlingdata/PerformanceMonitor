@@ -301,8 +301,9 @@ public sealed class PostgresTlsChainRootTests
         try
         {
             var otherPem = await File.ReadAllTextAsync(other.RootPemPath);
-            await File.WriteAllTextAsync(bundleForCallback, otherPem + await File.ReadAllTextAsync(labWithCallback.RootPemPath));
-            await File.WriteAllTextAsync(bundleForRaw, otherPem + await File.ReadAllTextAsync(labWithout.RootPemPath));
+            /* A newline between the two blocks: the PEM text of one certificate has no trailing newline, and a block glued to the one before it is not found. */
+            await File.WriteAllTextAsync(bundleForCallback, otherPem + Environment.NewLine + await File.ReadAllTextAsync(labWithCallback.RootPemPath));
+            await File.WriteAllTextAsync(bundleForRaw, otherPem + Environment.NewLine + await File.ReadAllTextAsync(labWithout.RootPemPath));
             PolicySnapshot? seen = null;
 
             var outcome = await OpenAsync(true, ConnectionStringWithRoot(labWithCallback.ConnectionString(mode), bundleForCallback), s => seen = s);
