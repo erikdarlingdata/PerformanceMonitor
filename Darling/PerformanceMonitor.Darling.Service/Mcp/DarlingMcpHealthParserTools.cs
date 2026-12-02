@@ -932,11 +932,11 @@ public sealed class DarlingMcpHealthParserTools
     private static Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
         ILogger? logger = null, CancellationToken cancellationToken = default) =>
-        EmptyAsync(postgres, c, hoursBack, eventType, noneQualifiedBecause, healthyWhenNoNote: true, logger, cancellationToken);
+        EmptyAsync(postgres, c, hoursBack, eventType, noneQualifiedBecause, healthyWhenNoNote: false, logger, cancellationToken);
 
     /// <summary>
-    /// The ladder above. With <paramref name="healthyWhenNoNote"/> (#10212 for get_health_parser_significant_waits, #10204 for the other eight
-    /// reads) a newest run that SUCCEEDED and left no note at all answers <c>empty</c> on the last rung.
+    /// The ladder above. <paramref name="healthyWhenNoNote"/> is get_health_parser_significant_waits' alone (#10212): a newest run that
+    /// SUCCEEDED and left no note at all answers <c>empty</c> on the last rung.
     /// </summary>
     private static async Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
@@ -1029,7 +1029,7 @@ public sealed class DarlingMcpHealthParserTools
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
-        /* #10212, and #10204 for the other eight reads: system_health_events can finish a run with nothing to store, so a newest run that
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
            SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Lite's twin. */
         if (healthyWhenNoNote

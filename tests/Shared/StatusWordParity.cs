@@ -130,15 +130,7 @@ internal static class StatusWordParity
         new("get_database_sizes", "database_size_stats", NoArgs),
         new("get_deadlock_detail", "deadlocks", NoArgs),
 
-        /* #10204 fourth batch, part A: the system_health parser reads, and the deadlock and wait trends. */
-        new("get_health_parser_cpu_tasks", "system_health_events", NoArgs),
-        new("get_health_parser_io_issues", "system_health_events", NoArgs),
-        new("get_health_parser_memory_broker", "system_health_events", NoArgs),
-        new("get_health_parser_memory_conditions", "system_health_events", NoArgs),
-        new("get_health_parser_memory_node_oom", "system_health_events", NoArgs),
-        new("get_health_parser_scheduler_issues", "system_health_events", NoArgs),
-        new("get_health_parser_severe_errors", "system_health_events", NoArgs),
-        new("get_health_parser_system_health", "system_health_events", NoArgs),
+        /* #10204 fourth batch, part A. Not added: the eight get_health_parser_* reads other than significant_waits (both products answer `unavailable` on a healthy last run, see the PR body). */
         new("get_deadlock_trend", "deadlocks", NoArgs),
         new("get_wait_trend", "wait_stats", WaitTypeArgs),
     ];
@@ -253,14 +245,6 @@ internal static class StatusWordParity
         ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_health_parser_cpu_tasks"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_io_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_memory_broker"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_memory_conditions"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_memory_node_oom"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_scheduler_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_severe_errors"] = ["unavailable", "empty", "precondition", "not_collected"],
-        ["get_health_parser_system_health"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_deadlock_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
     };

@@ -685,7 +685,7 @@ public sealed class McpHealthParserTools
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
         string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null,
-        bool healthyWhenNoNote = true)
+        bool healthyWhenNoNote = false)
     {
         /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run (a named skip: a stopped session, a refused
            grant) is asked below, after the rungs that answer from what the window measured. Darling's twin does the same. */
@@ -770,7 +770,7 @@ public sealed class McpHealthParserTools
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }
 
-        /* #10212, and #10204 for the other eight reads: system_health_events can finish a run with nothing to store, so a newest run that
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
            SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
            notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Darling's twin. */
         if (healthyWhenNoNote
