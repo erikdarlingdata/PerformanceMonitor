@@ -141,11 +141,18 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* A failure after the file exists: the route answers 500. A gate still held answers 429, so the 500 is what shows the export
-               got past the gate and failed. */
-            gate.BeforeSend = () => throw new IOException("the connection went bad");
+            /* A failure after the file exists: the route answers 500. A gate still held answers 429, so the 500 shows the export got past
+               the gate, and the flag shows the failure came from the seam the route runs once the work file exists, so the folder check
+               below has a file to find gone. */
+            var beforeSendRan = false;
+            gate.BeforeSend = () =>
+            {
+                beforeSendRan = true;
+                throw new IOException("the connection went bad");
+            };
             var failed = await Send("GET", "/api/investigation-export", null, null);
             Assert.Equal(500, failed.Status);
+            Assert.True(beforeSendRan);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
@@ -166,11 +173,10 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             /* The client sees the abort before the server's handler has unwound and closed its delete-on-close handle, so the file goes
                a moment after the client call returns (#6317: slower under the TimescaleDB store). It must still go: wait for it, bounded. */
-            var goneBy = DateTime.UtcNow.AddSeconds(15);
-            while (Left(folder).Length > 0 && DateTime.UtcNow < goneBy)
-            {
-                await Task.Delay(50, ct);
-            }
+            await TestWait.UntilAsync(
+                () => Left(folder).Length == 0,
+                "the work file to be deleted after the client went away (the export folder still holds a file)",
+                InvestigationFeedbackLiveTests.ExportGateWait, ct);
 
             Assert.Empty(Left(folder));
 
@@ -189,8 +195,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* And the gate was given back each time: the next export is not told busy. */
-            Assert.NotEqual(429, refused.Status);
+            /* The refusal is the credential-statement check's own answer, a 500: not the 429 of a gate still held (the wait before the send
+               shows it was free) and not the 403 of a seat or a login the export refuses. */
+            Assert.Equal(500, refused.Status);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
