@@ -9,8 +9,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -440,6 +442,44 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         /* The utilization card's caption and the Memory tab's label are the same words. */
         Assert.Equal(ServerHardwareScope.MemoryTabTotalLabel(5) + ": ", ServerHardwareScope.PhysicalMemoryCaption(5));
         Assert.Equal("Physical: ", ServerHardwareScope.PhysicalMemoryCaption(3));
+    }
+
+    // ── the wiring, pinned at the source ──
+
+    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
+    {
+        var dir = Path.GetDirectoryName(thisFile)!;
+        var parts = relativePath.Split('/');
+        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
+            dir = Path.GetDirectoryName(dir);
+
+        Assert.NotNull(dir);
+        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
+    }
+
+    [Fact]
+    public void FinOpsTab_AsksTheSharedRules_ForTheCpuUnit_TheWorkerThreadsCard_TheHealthTooltip_AndTheInventoryCpuTerm()
+    {
+        var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
+        var xaml = ReadRepoFile("Lite/Controls/FinOpsTab.xaml");
+
+        Assert.Contains("CpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(data.EngineEdition);", tab, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"CpuCountUnitText\"", xaml, StringComparison.Ordinal);
+
+        Assert.Contains(
+            "WorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsText(data.CurrentWorkersCount, data.MaxWorkersCount);",
+            tab, StringComparison.Ordinal);
+        Assert.DoesNotContain("$\"{data.CurrentWorkersCount:N0} / {data.MaxWorkersCount:N0}\"", tab, StringComparison.Ordinal);
+
+        /* The badge with no CPU sample is a dash with its own tooltip, not a partial score (FinOpsHealthBadgeNoCpuTests). */
+        Assert.Contains(
+            "HealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;",
+            tab, StringComparison.Ordinal);
+
+        /* The inventory grid's score comes with the collected overlay, the Utilization tab's own rule (FinOpsHealthCalculator.Score): a server
+           with no CPU sample has no score (a dash), not defaults alone. */
+        Assert.DoesNotContain("InventoryScore(", tab, StringComparison.Ordinal);
+        Assert.DoesNotContain("item.AvgCpuPct ?? 0m", tab, StringComparison.Ordinal);
     }
 }
 
