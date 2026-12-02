@@ -44,6 +44,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// NULL), which is safe: the next tick rebuilds the hour. A writer that bumps a pair the build has already upserted waits for the
 /// build's commit on that row, from (4) on.</para>
 ///
+/// <para><b>Whole hour or stale servers.</b> A build of an hour the hours table has not recorded, and a build of an hour whose pairs are ALL stale (every
+/// hour after a rung that adds a ledger column), covers every server of the hour with no server filter. A build of a recorded hour with some valid pairs
+/// covers only the servers whose pair is stale (the <c>stale</c> column of <see cref="ReadPairsSql"/>, read in the same statement as <c>late_seq</c>): the
+/// server filter (<see cref="ServerFilterSql"/>) is on the stamp, hash-hourly and top-hourly deletes and inserts, and the upsert of step (4) names only
+/// those servers, so a valid pair's rows and ledger row are not written. The fleet table spans servers: its hour is rebuilt whole from the hour's stamp rows
+/// (no wide-table read) whenever any server was rebuilt. A pair a late writer bumps or creates after step (1) is outside the set or above the value
+/// step (4) writes, so it stays stale for the next tick.</para>
+///
 /// <para><b>Order:</b> stale hours first (a stale hour is one the compiler can no longer serve from the rollup), then the hours
 /// the builder has never done, newest first, so the default one-day window is servable after about 21 builds rather than after
 /// the whole backlog. An hour is built once it is <see cref="BuildLag"/> (90 minutes, #7762) old, when most rows of it have stopped
@@ -168,6 +176,13 @@ public static class QueryStoreComposeStamp
     /// map's <see cref="PartialColumn.FactExpression"/> is written over it, verbatim the text <c>TryBuildPartialValueExpr</c>
     /// adds to its <c>PartialColumns</c>, and the builder reads the wide table under the same alias.</summary>
     public const string FactAlias = "f";
+
+    /// <summary>
+    /// The server filter of every wide-table build statement (the stamp, hash-hourly and top-hourly inserts): <c>$2</c> is the servers to
+    /// build, or NULL for every server of the hour. A NULL array applies no filter, so a whole-hour build reads every server. The parameter is
+    /// typed by its cast, so a NULL binds as an untyped array.
+    /// </summary>
+    internal const string ServerFilterSql = "($2::integer[] IS NULL OR " + FactAlias + ".server_id = ANY($2::integer[]))";
 
     /// <summary>One partial a Query Store panel can ask for, and the rollup column that holds it.</summary>
     /// <param name="Column">The rollup column.</param>
@@ -557,13 +572,15 @@ CREATE TABLE IF NOT EXISTS collect.query_store_hash_daily_failures
 );
 """;
 
-    /// <summary>Clears the hour's rows of the hash-hourly table before they are rebuilt: $1 the hour. Served by the (hour, server_id) index.</summary>
+    /// <summary>Clears the hour's rows of the hash-hourly table before they are rebuilt: $1 the hour, $2 the servers to clear (NULL: every server of the hour).
+    /// Served by the (hour, server_id) index.</summary>
     public const string DeleteHashHourSql = @"
 DELETE FROM collect.query_store_hash_hourly
-WHERE hour = $1;";
+WHERE hour = $1
+  AND ($2::integer[] IS NULL OR server_id = ANY($2::integer[]));";
 
     /// <summary>
-    /// Fills the hash-hourly table for one hour from the wide table: $1 the hour. The same rows as <see cref="BuildHourInsertSql"/>
+    /// Fills the hash-hourly table for one hour from the wide table: $1 the hour, $2 the servers to build (NULL: every server). The same rows as <see cref="BuildHourInsertSql"/>
     /// (its bounds, the <c>first_execution_time</c> floor included), grouped by <c>server_id, query_hash</c>. The measure expressions are
     /// the ones the tag roll-up's Query Store statement (<c>QueryTagRollupSql.QueryStoreSql</c>) sums, without the COALESCE and the cast,
     /// which the read applies after adding the hours.
@@ -580,6 +597,7 @@ FROM collect.query_store_interval_wide AS {FactAlias}
 WHERE {FactAlias}.collection_time >= $1
   AND {FactAlias}.collection_time < $1 + interval '1 hour'
   AND {FactAlias}.first_execution_time >= $1 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
+  AND {ServerFilterSql}
 GROUP BY {FactAlias}.server_id, {FactAlias}.query_hash;";
 
     /// <summary>
@@ -734,13 +752,14 @@ ALTER TABLE collect.query_store_compose_stamp_built
     ADD COLUMN IF NOT EXISTS top_built_seq bigint;
 """;
 
-    /// <summary>Clears the hour's top-hourly rows before they are rebuilt: $1 the hour. Served by the (hour, server_id) index.</summary>
+    /// <summary>Clears the hour's top-hourly rows before they are rebuilt: $1 the hour, $2 the servers to clear (NULL: every server of the hour). Served by the (hour, server_id) index.</summary>
     public const string DeleteTopHourSql = @"
 DELETE FROM collect.query_store_top_hourly
-WHERE hour = $1;";
+WHERE hour = $1
+  AND ($2::integer[] IS NULL OR server_id = ANY($2::integer[]));";
 
     /// <summary>
-    /// Fills the top-hourly table for one hour from the wide table (#9280): $1 the hour. The same rows as <see cref="BuildHourInsertSql"/> (its bounds,
+    /// Fills the top-hourly table for one hour from the wide table (#9280): $1 the hour, $2 the servers to build (NULL: every server). The same rows as <see cref="BuildHourInsertSql"/> (its bounds,
     /// the <c>first_execution_time</c> floor included), grouped by the key of <c>collect.query_store_top_daily</c> plus <c>server_id</c>. The measure
     /// expressions are <see cref="QueryStoreTopDaily.BuildDaySql"/>'s, so a day of these rows sums to the day table's. The key columns hold NULLs and two
     /// NULLs are one group, as GROUP BY has it. <c>ORDER BY server_id</c> lays each (hour, server) down together for the read's per-server probe.
@@ -765,6 +784,7 @@ FROM collect.query_store_interval_wide AS {FactAlias}
 WHERE {FactAlias}.collection_time >= $1
   AND {FactAlias}.collection_time < $1 + interval '1 hour'
   AND {FactAlias}.first_execution_time >= $1 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
+  AND {ServerFilterSql}
 GROUP BY {FactAlias}.server_id, {FactAlias}.database_name, {FactAlias}.query_id, {FactAlias}.plan_id, {FactAlias}.query_hash,
          {FactAlias}.execution_type_desc, {FactAlias}.replica_role, {FactAlias}.module_name
 ORDER BY {FactAlias}.server_id;";
@@ -907,7 +927,10 @@ ORDER BY w.xact_start NULLS FIRST, w.pid
 LIMIT 1;";
 
     /// <summary>
-    /// Reads each of the hour's pairs' <c>late_seq</c>: $1 the hour. A plain <c>SELECT</c>, with no row lock: the hour's advisory
+    /// Reads each of the hour's pairs' <c>late_seq</c>: $1 the hour. <c>stale</c> is true for a pair that any of the four tables' sequences
+    /// (<c>built_seq</c>, <c>hash_built_seq</c>, <c>fleet_built_seq</c>, <c>top_built_seq</c>) trails, and <c>top_stale</c> for one that
+    /// <c>top_built_seq</c> trails: both come from the same snapshot as <c>late_seq</c>, so a pair that reads valid here and is bumped
+    /// afterwards is stale for the next tick, and a pair that reads stale is built against the <c>late_seq</c> read with it. A plain <c>SELECT</c>, with no row lock: the hour's advisory
     /// lock already serializes builders, and what keeps the rollup exact is the ORDER, this read before the aggregation's
     /// snapshot. A bump committed before this read has its rows committed with it, so the aggregation sees them. A bump not
     /// committed at this read leaves <c>late_seq</c> above the <c>built_seq</c> the build writes (the upsert waits for that
@@ -916,19 +939,30 @@ LIMIT 1;";
     /// hour's pairs wait for the whole build, under the collector's 5 s lock timeout (#5582 review round 1).
     /// </summary>
     public const string ReadPairsSql = @"
-SELECT server_id, late_seq
+SELECT server_id, late_seq,
+       (built_seq IS DISTINCT FROM late_seq OR hash_built_seq IS DISTINCT FROM late_seq OR fleet_built_seq IS DISTINCT FROM late_seq OR top_built_seq IS DISTINCT FROM late_seq) AS stale,
+       (top_built_seq IS DISTINCT FROM late_seq) AS top_stale
 FROM collect.query_store_compose_stamp_built
 WHERE hour = $1
 ORDER BY server_id;";
 
-    /// <summary>Clears the hour's rollup rows before they are rebuilt: $1 the hour. Served by the (collection_time, server_id) index.</summary>
+    /// <summary>
+    /// Whether the hours table has recorded the hour: $1 the hour. Read under the hour's advisory lock, which every writer of the row holds, so
+    /// the answer cannot change before the build ends. An hour that is not recorded is built for every server, whatever its pairs say: a server
+    /// with no pair row yet has wide rows the build must still roll up.
+    /// </summary>
+    public const string HourRecordedSql = @"
+SELECT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_hours WHERE hour = $1);";
+
+    /// <summary>Clears the hour's rollup rows before they are rebuilt: $1 the hour, $2 the servers to clear (NULL: every server of the hour). Served by the (collection_time, server_id) index.</summary>
     public const string DeleteHourSql = @"
 DELETE FROM collect.query_store_compose_stamp
 WHERE collection_time >= $1
-  AND collection_time < $1 + interval '1 hour';";
+  AND collection_time < $1 + interval '1 hour'
+  AND ($2::integer[] IS NULL OR server_id = ANY($2::integer[]));";
 
     /// <summary>
-    /// Rolls up one hour of the wide table and returns the number of wide rows it read: $1 the hour. The partial expressions are
+    /// Rolls up one hour of the wide table: $1 the hour, $2 the servers to roll up (NULL: every server). The partial expressions are
     /// the map's <see cref="PartialColumn.FactExpression"/> verbatim (the compiler's text), so a rollup column is exactly the
     /// aggregate the single-scan read computes over the same rows. <c>ORDER BY collection_time, server_id</c> lays the
     /// rows down in index order.
@@ -947,11 +981,13 @@ FROM collect.query_store_interval_wide AS {FactAlias}
 WHERE {FactAlias}.collection_time >= $1
   AND {FactAlias}.collection_time < $1 + interval '1 hour'
   AND {FactAlias}.first_execution_time >= $1 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
+  AND {ServerFilterSql}
 GROUP BY {FactAlias}.collection_time, {string.Join(", ", DimensionColumns.Select(d => FactAlias + "." + d))}
 ORDER BY {FactAlias}.collection_time, {FactAlias}.server_id;";
 
-    /// <summary>The wide rows the hour read, as the sum of the rollup's <c>wide_rows</c>: $1 the hour. A separate statement from
-    /// the insert, on the rollup rows the transaction just wrote (a few thousand).</summary>
+    /// <summary>The wide rows the hour's rollup rows cover, every server's, as the sum of the rollup's <c>wide_rows</c>: $1 the hour. On a
+    /// build of the stale servers it counts the servers left as they were as well as the ones rebuilt. A separate statement from the
+    /// insert, on the hour's rollup rows (a few thousand).</summary>
     public const string SourceRowsSql = @"
 SELECT COALESCE(sum(wide_rows), 0)::bigint
 FROM collect.query_store_compose_stamp
@@ -959,8 +995,10 @@ WHERE collection_time >= $1
   AND collection_time < $1 + interval '1 hour';";
 
     /// <summary>
-    /// Records the hour's validity rows: $1 the hour, $2 built_at, $3 the servers read in step 1, $4 their <c>late_seq</c>.
-    /// Every server of step 1 and every server in the new rollup rows gets a row. <c>built_seq</c> is the value read in step
+    /// Records the hour's validity rows: $1 the hour, $2 built_at, $3 the servers the build covered and read in step 1, $4 their <c>late_seq</c>, $6 true
+    /// for a whole-hour build. A whole-hour build gives every server of step 1 and every server in the new rollup rows a row. A build of the stale
+    /// servers (<c>$6</c> false) gives a row to the servers of $3 only, and counts their rollup rows alone, so a valid pair's row is not written.
+    /// <c>built_seq</c> is the value read in step
     /// 1, 0 for a server that had no row, and <c>late_seq</c> is not touched: a row a writer created or bumped after step 1
     /// therefore stays stale. <c>hash_built_seq</c> (V221, #6800) is written with the same value as <c>built_seq</c>: the hash-hourly rows
     /// were built in the same pass from the same rows. A build that sets <c>built_seq</c> only (a service host that predates V221) leaves
@@ -976,7 +1014,8 @@ FROM
     UNION
     SELECT s.server_id
     FROM collect.query_store_compose_stamp AS s
-    WHERE s.collection_time >= $1
+    WHERE $6::boolean
+      AND s.collection_time >= $1
       AND s.collection_time < $1 + interval '1 hour'
 ) AS x
 LEFT JOIN unnest($3::integer[], $4::bigint[]) AS l (server_id, late_seq) ON l.server_id = x.server_id
@@ -986,6 +1025,7 @@ LEFT JOIN
     FROM collect.query_store_compose_stamp AS s
     WHERE s.collection_time >= $1
       AND s.collection_time < $1 + interval '1 hour'
+      AND ($6::boolean OR s.server_id = ANY($3::integer[]))
     GROUP BY s.server_id
 ) AS r ON r.server_id = x.server_id
 ON CONFLICT (server_id, hour) DO UPDATE
@@ -1168,8 +1208,11 @@ RETURNING hour;";
 DELETE FROM collect.query_store_compose_stamp_built
 WHERE hour < $1;";
 
-    /// <summary>Removes one expired hour of rollup rows: $1 the hour.</summary>
-    public const string GcRollupSql = DeleteHourSql;
+    /// <summary>Removes one expired hour of rollup rows, every server's: $1 the hour. Served by the (collection_time, server_id) index.</summary>
+    public const string GcRollupSql = @"
+DELETE FROM collect.query_store_compose_stamp
+WHERE collection_time >= $1
+  AND collection_time < $1 + interval '1 hour';";
 
     /// <summary>One planned build: <paramref name="Failures"/> is the hour's consecutive failed builds (#5867, 0 for none), and
     /// <paramref name="Extended"/> is true when the last one was a statement timeout, so this attempt runs under
@@ -1434,7 +1477,8 @@ WHERE hour < $1;";
     }
 
     /// <summary>
-    /// Builds one hour in one transaction (the five steps in the type's summary). Returns the wide rows read, or null when the hour
+    /// Builds one hour in one transaction (the five steps in the type's summary). Returns the wide rows the hour's rollup rows cover,
+    /// every server's (<see cref="SourceRowsSql"/>), or null when the hour
     /// was DEFERRED because a writing transaction that could hold an unmarked row of it is still open (<see cref="OpenWriterSql"/>);
     /// a deferred hour changes nothing and is planned again next tick. An hour with no wide rows still gets its row in the hours table.
     /// <paramref name="statementTimeoutSeconds"/> is the transaction's <c>statement_timeout</c>: <see cref="BuildStatementTimeoutSeconds"/>,
@@ -1485,8 +1529,16 @@ WHERE hour < $1;";
             }
         }
 
+        bool recorded;
+        await using (var recordedCheck = NewCommand(HourRecordedSql))
+        {
+            recordedCheck.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+            recorded = Convert.ToBoolean(await recordedCheck.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         var servers = new List<int>();
         var lateSeqs = new List<long>();
+        var staleFlags = new List<bool>();
         await using (var readPairs = NewCommand(ReadPairsSql))
         {
             readPairs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
@@ -1495,76 +1547,105 @@ WHERE hour < $1;";
             {
                 servers.Add(reader.GetInt32(0));
                 lateSeqs.Add(reader.GetInt64(1));
+                staleFlags.Add(reader.GetBoolean(2));
             }
         }
 
-        await using (var delete = NewCommand(DeleteHourSql))
+        /* The servers this build covers: every server (a NULL filter) for an hour not recorded yet and for an hour whose pairs are all stale, so a
+           first build and a rung's backfill build as they always do; otherwise the servers whose pair is stale, and a valid pair's rows and
+           ledger row are left as they are. Each covered server is built against the late_seq read with its stale flag. */
+        var whole = !recorded || staleFlags.TrueForAll(flag => flag);
+        var coveredServers = new List<int>();
+        var coveredSeqs = new List<long>();
+        for (var i = 0; i < servers.Count; i++)
         {
-            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await delete.ExecuteNonQueryAsync(cancellationToken);
+            if (whole || staleFlags[i])
+            {
+                coveredServers.Add(servers[i]);
+                coveredSeqs.Add(lateSeqs[i]);
+            }
         }
 
-        await using (var insert = NewCommand(BuildHourInsertSql))
-        {
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await insert.ExecuteNonQueryAsync(cancellationToken);
-        }
+        var rebuild = whole || coveredServers.Count > 0;
+        NpgsqlParameter ServerFilter() => new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = whole ? DBNull.Value : (object)coveredServers.ToArray() };
 
-        /* V221 (#6800): the hash-hourly rows of the same hour, in this transaction, so the table and the stamp rows come from the same
-           pass. The ledger's hash_built_seq below is the same value as built_seq. */
-        await using (var deleteHash = NewCommand(DeleteHashHourSql))
-        {
-            deleteHash.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await deleteHash.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var insertHash = NewCommand(BuildHashHourInsertSql))
-        {
-            insertHash.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await insertHash.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        /* V239 (#7146): the fleet rows of the same hour, from this transaction's new stamp rows. A rebuild of the hour (a stale hour) goes
-           through here too, so the fleet rows are always a fresh aggregate of the hour's stamp rows. fleet_built_seq below is built_seq. */
-        await using (var deleteFleet = NewCommand(DeleteFleetHourSql))
-        {
-            deleteFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await deleteFleet.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var insertFleet = NewCommand(BuildFleetHourInsertSql))
-        {
-            insertFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await insertFleet.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        /* V296 (#9280): the top-hourly rows of the same hour, from the wide rows, in this transaction, inside a savepoint. The stamp insert already runs
-           close to its statement timeout on a large store, so a top insert that fails (a timeout above all) must not fail the hour the stamp, hash-hourly
-           and fleet rows came from. On failure the savepoint is rolled back, the hour commits without top rows, and top_built_seq stays NULL, so the
-           top-only path builds them later. A cancellation is not swallowed. top_built_seq below is the late_seq read in step 1. */
         var topBuilt = true;
-        await transaction.SaveAsync(TopSavepoint, cancellationToken);
-        try
+        if (rebuild)
         {
-            await using (var deleteTop = NewCommand(DeleteTopHourSql))
+            await using (var delete = NewCommand(DeleteHourSql))
             {
-                deleteTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-                await deleteTop.ExecuteNonQueryAsync(cancellationToken);
+                delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                delete.Parameters.Add(ServerFilter());
+                await delete.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using (var insertTop = NewCommand(BuildTopHourInsertSql))
+            await using (var insert = NewCommand(BuildHourInsertSql))
             {
-                insertTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-                await insertTop.ExecuteNonQueryAsync(cancellationToken);
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                insert.Parameters.Add(ServerFilter());
+                await insert.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await transaction.ReleaseAsync(TopSavepoint, cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            await transaction.RollbackAsync(TopSavepoint, cancellationToken);
-            topBuilt = false;
-            logger?.LogWarning("Query Store compose rollup: the top rows of hour {Hour:yyyy-MM-dd HH}:00 failed ({Message}); the hour is built without them and the top-only pass retries them", hourValue, ex.Message);
+            /* V221 (#6800): the hash-hourly rows of the same hour and servers, in this transaction, so the table and the stamp rows come from the same
+               pass. The ledger's hash_built_seq below is the same value as built_seq. */
+            await using (var deleteHash = NewCommand(DeleteHashHourSql))
+            {
+                deleteHash.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                deleteHash.Parameters.Add(ServerFilter());
+                await deleteHash.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var insertHash = NewCommand(BuildHashHourInsertSql))
+            {
+                insertHash.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                insertHash.Parameters.Add(ServerFilter());
+                await insertHash.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            /* V239 (#7146): the fleet rows of the hour, from the hour's stamp rows in this transaction. The fleet table spans servers, so the hour is
+               always rebuilt whole: a fresh aggregate of every server's stamp rows, the rebuilt servers' new rows and the others' untouched ones.
+               fleet_built_seq below is built_seq. */
+            await using (var deleteFleet = NewCommand(DeleteFleetHourSql))
+            {
+                deleteFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                await deleteFleet.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var insertFleet = NewCommand(BuildFleetHourInsertSql))
+            {
+                insertFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                await insertFleet.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            /* V296 (#9280): the top-hourly rows of the same hour and servers, from the wide rows, in this transaction, inside a savepoint. The stamp insert already runs
+               close to its statement timeout on a large store, so a top insert that fails (a timeout above all) must not fail the hour the stamp, hash-hourly
+               and fleet rows came from. On failure the savepoint is rolled back, the hour commits without top rows, and top_built_seq stays NULL, so the
+               top-only path builds them later. A cancellation is not swallowed. top_built_seq below is the late_seq read in step 1. */
+            await transaction.SaveAsync(TopSavepoint, cancellationToken);
+            try
+            {
+                await using (var deleteTop = NewCommand(DeleteTopHourSql))
+                {
+                    deleteTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                    deleteTop.Parameters.Add(ServerFilter());
+                    await deleteTop.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await using (var insertTop = NewCommand(BuildTopHourInsertSql))
+                {
+                    insertTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                    insertTop.Parameters.Add(ServerFilter());
+                    await insertTop.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await transaction.ReleaseAsync(TopSavepoint, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await transaction.RollbackAsync(TopSavepoint, cancellationToken);
+                topBuilt = false;
+                logger?.LogWarning("Query Store compose rollup: the top rows of hour {Hour:yyyy-MM-dd HH}:00 failed ({Message}); the hour is built without them and the top-only pass retries them", hourValue, ex.Message);
+            }
         }
 
         long sourceRows;
@@ -1574,21 +1655,25 @@ WHERE hour < $1;";
             sourceRows = Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken));
         }
 
-        await using (var built = NewCommand(UpsertBuiltSql))
+        if (rebuild)
         {
-            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
-            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = servers.ToArray() });
-            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = lateSeqs.ToArray() });
-            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = topBuilt });
-            await built.ExecuteNonQueryAsync(cancellationToken);
-        }
+            await using (var built = NewCommand(UpsertBuiltSql))
+            {
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = coveredServers.ToArray() });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = coveredSeqs.ToArray() });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = topBuilt });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = whole });
+                await built.ExecuteNonQueryAsync(cancellationToken);
+            }
 
-        await using (var hours = NewCommand(UpsertHourSql))
-        {
-            hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
-            await hours.ExecuteNonQueryAsync(cancellationToken);
+            await using (var hours = NewCommand(UpsertHourSql))
+            {
+                hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
+                await hours.ExecuteNonQueryAsync(cancellationToken);
+            }
         }
 
         await using (var clear = NewCommand(ClearFailureSql))
@@ -1730,8 +1815,16 @@ WHERE hour < $1;";
             }
         }
 
+        bool recorded;
+        await using (var recordedCheck = NewCommand(HourRecordedSql))
+        {
+            recordedCheck.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+            recorded = Convert.ToBoolean(await recordedCheck.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         var servers = new List<int>();
         var lateSeqs = new List<long>();
+        var topStaleFlags = new List<bool>();
         await using (var readPairs = NewCommand(ReadPairsSql))
         {
             readPairs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
@@ -1740,27 +1833,49 @@ WHERE hour < $1;";
             {
                 servers.Add(reader.GetInt32(0));
                 lateSeqs.Add(reader.GetInt64(1));
+                topStaleFlags.Add(reader.GetBoolean(3));
             }
         }
 
-        await using (var deleteTop = NewCommand(DeleteTopHourSql))
+        /* As the full build: every server for an hour not recorded and for an hour whose pairs are all stale for the table, otherwise the
+           servers whose top_built_seq trails, built and marked against the late_seq read with the flag. */
+        var whole = !recorded || topStaleFlags.TrueForAll(flag => flag);
+        var coveredServers = new List<int>();
+        var coveredSeqs = new List<long>();
+        for (var i = 0; i < servers.Count; i++)
         {
-            deleteTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await deleteTop.ExecuteNonQueryAsync(cancellationToken);
+            if (whole || topStaleFlags[i])
+            {
+                coveredServers.Add(servers[i]);
+                coveredSeqs.Add(lateSeqs[i]);
+            }
         }
 
-        await using (var insertTop = NewCommand(BuildTopHourInsertSql))
-        {
-            insertTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await insertTop.ExecuteNonQueryAsync(cancellationToken);
-        }
+        NpgsqlParameter ServerFilter() => new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = whole ? DBNull.Value : (object)coveredServers.ToArray() };
 
-        await using (var mark = NewCommand(MarkTopBuiltSql))
+        if (whole || coveredServers.Count > 0)
         {
-            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = servers.ToArray() });
-            mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = lateSeqs.ToArray() });
-            await mark.ExecuteNonQueryAsync(cancellationToken);
+            await using (var deleteTop = NewCommand(DeleteTopHourSql))
+            {
+                deleteTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                deleteTop.Parameters.Add(ServerFilter());
+                await deleteTop.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var insertTop = NewCommand(BuildTopHourInsertSql))
+            {
+                insertTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                insertTop.Parameters.Add(ServerFilter());
+                await insertTop.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var mark = NewCommand(MarkTopBuiltSql))
+            {
+                mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = coveredServers.ToArray() });
+                mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = coveredSeqs.ToArray() });
+                await mark.ExecuteNonQueryAsync(cancellationToken);
+            }
         }
 
         long sourceRows;

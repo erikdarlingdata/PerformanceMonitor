@@ -910,11 +910,12 @@ public static class PgTableTuning
            - pg_io_stats_hourly: clears and rebuilds an hour, and prunes below the retention floor.
            - analysis_findings, fleet_sweep_server_verdicts and procedure_stats_totals: inserts plus a retention DELETE of the
              oldest rows. Whole pages empty out, but only a vacuum makes them reusable.
-           - collection_log_hourly: UPDATE-heavy. Every pass upserts the newest CollectionLogHourly.RecomputeHours hours, so a
-             row is rewritten many times. The upsert changes only value columns. total_runs and error_count are carried by the
+           - collection_log_hourly: UPDATE-heavy. Every pass recomputes the newest CollectionLogHourly.RecomputeHours hours and
+             writes the rows whose values differ from the stored row (#10216), so a row is rewritten when a run lands late in an
+             hour already rolled. The upsert changes only value columns. total_runs and error_count are carried by the
              covering index idx_collection_log_hourly_server_hour_cover (#10098), so an update that changes either of them is not
-             HOT and writes a new entry in every index on the table. An update that writes the same values can still be HOT when
-             the page has room, and fillfactor 80 gives it that room.
+             HOT and writes a new entry in every index on the table. An update that changes neither can be HOT when the page has
+             room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
         /* #10222: query_store_compose_stamp, query_store_compose_fleet and query_store_hash_hourly are partitioned parents (V330), and a partitioned
            parent refuses storage parameters. Each day partition is created with the same autovacuum settings (QueryStoreRollupPartitions.CreateDaySql). */

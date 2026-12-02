@@ -530,6 +530,62 @@ VALUES ($1,$2,$3,$4,$5,5,'PERMISSIONS','The user does not have permission to per
         }
     }
 
+    /// <summary>
+    /// #10235: the collector's newest-run precondition answers ahead of the rung that only says the asked type was captured before the window. An event
+    /// of the type from outside the window measures nothing about the window, so a newest <c>PERMISSIONS</c> run names the refused grant instead of the
+    /// quiet-window answer. Before that run exists the same read answers the quiet-window rung, so the order is the only thing that changes the answer.
+    /// Lite's twin is <c>McpZeroIsAMeasurementTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task ThePrecondition_AnswersAheadOfTheRung_ThatOnlySaysTheTypeWasCapturedBeforeTheWindow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live health-parser-tools test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var captured = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-48);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), captured, ServerId, ServerName, captured, SystemHealthParser.MemoryNodeOomEvent, LoadFixture("memory_node_oom.xml"));
+            /* A success keeps the server online, so the newest run is what the rungs below it are asked about. */
+            await InsertRunAsync(connection, ct, DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+
+            var quiet = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, ServerName, hours_back: 1)).RootElement;
+            Assert.Equal("empty", quiet.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.String, quiet.GetProperty("last_captured_of_type_at").ValueKind);
+
+            await InsertRunAsync(connection, ct, DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
+
+            var refused = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, ServerName, hours_back: 1)).RootElement;
+            Assert.Equal("precondition", refused.GetProperty("status").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static Task InsertRunAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime collectionTime, string status, string? errorMessage) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message)
+VALUES ($1,$2,$3,$4,$5,5,$6,$7)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, "system_health_events", collectionTime, status, (object?)errorMessage ?? DBNull.Value);
+
     [Fact]
     public async Task GetSevereErrors_BaseFilter_DropsBelow16AndIgnoredNumbers_KeepsOnly19PlusSignificant()
     {

@@ -793,6 +793,11 @@ public partial class ViewerServerTab : UserControl
                    stamp the rest was read at, instead of a bare "refreshed" that reads as if nothing had gone wrong. */
                 StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             }
+
+            /* #10111: after the stamp, so it waits no longer for this: the work the binds queued behind the render pass above (a grid's
+               deferred container work, a chart's late draw) runs before the dispatcher is idle, and the line names how long it kept the
+               UI thread. Every inner tab goes through here, so Top Queries, Top Procedures and Query Store read the same step. */
+            await timer.SettleIdleAsync(Dispatcher);
         }
         catch (Exception) when (cancel.IsCancellationRequested)
         {
