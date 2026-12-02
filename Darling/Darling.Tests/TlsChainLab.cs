@@ -12,6 +12,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -32,6 +33,14 @@ namespace Darling.Tests;
 /// can answer for this one. The server certificate names this lab's own responder for its issuer (AIA) and its revocation list
 /// (CRL), and the server sends the certificate alone, so a client has to fetch the issuer to build the chain. The responder counts
 /// every request it gets, which is how a test tells a handshake that fetched from one that did not, without any timing.
+///
+/// <para>A request is the client's only if it arrives after the server has written its first handshake flight, because a client
+/// cannot know the certificate's addresses before it has the certificate. The server's own TLS stack can ask for them while it
+/// prepares that flight (Windows SChannel builds the server's chain from the leaf), so the lab answers a request that arrives
+/// earlier with 404 and lists it apart in <see cref="ServerSidePaths"/>. <see cref="FetchPaths"/> then holds the client's
+/// requests alone, and the server's lookup neither counts as a client fetch nor leaves the issuer behind for the client to find
+/// in a cache. A platform whose server stack builds no chain asks for nothing, which <see cref="AssertNoClientRequests"/>
+/// checks. <see cref="Describe"/> lists every event with its time since the lab was built, for a failure message.</para>
 ///
 /// <para>The PostgreSQL side is a listener that answers the SSL request, completes the TLS handshake and answers the startup
 /// message with a FATAL error, so a handshake the client accepts ends in a <see cref="PostgresException"/> and one it rejects ends
@@ -58,10 +67,14 @@ internal sealed class TlsChainLab : IDisposable
     private readonly byte[] _rootCrl;
     private readonly SslStreamCertificateContext _context;
     private readonly ConcurrentQueue<string> _paths = new();
+    private readonly ConcurrentQueue<string> _serverPaths = new();
+    private readonly ConcurrentQueue<string> _events = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly Task _responderLoop;
     private readonly Task _serverLoop;
     private int _tlsCompleted;
     private int _connections;
+    private int _serverBuilding;
 
     private TlsChainLab(bool expiredIssuing, bool revokeLeaf)
     {
@@ -142,11 +155,30 @@ internal sealed class TlsChainLab : IDisposable
     /// <summary>The issuing CA, so a test can remove what .NET cached of it.</summary>
     public X509Certificate2 Issuing { get; }
 
-    /// <summary>The requests the AIA, CRL and OCSP responder has answered.</summary>
+    /// <summary>The requests the client made to the AIA, CRL and OCSP responder.</summary>
     public int FetchHits => _paths.Count;
 
-    /// <summary>The paths the responder was asked for, in arrival order.</summary>
+    /// <summary>The paths the client asked the responder for, in arrival order.</summary>
     public IReadOnlyCollection<string> FetchPaths => _paths.ToArray();
+
+    /// <summary>The paths the server's own TLS stack asked the responder for while it prepared its first flight, in arrival order.
+    /// The responder answered each with 404.</summary>
+    public IReadOnlyCollection<string> ServerSidePaths => _serverPaths.ToArray();
+
+    /// <summary>Every event the lab saw with its time in milliseconds since the lab was built, one per line, for a failure message.</summary>
+    public string Describe() => string.Join(Environment.NewLine, _events);
+
+    /// <summary>Asserts the client asked the responder for nothing. Where the server's TLS stack builds no chain of its own the server
+    /// asks for nothing too, so the check also holds the ordering the lab relies on: a request that came before the server's first flight
+    /// would be listed as the server's and kept out of the client's list.</summary>
+    public void AssertNoClientRequests()
+    {
+        Xunit.Assert.True(_paths.IsEmpty, $"The client asked the responder for {string.Join(", ", _paths)}.{Environment.NewLine}{Describe()}");
+        if (!OperatingSystem.IsWindows())
+        {
+            Xunit.Assert.True(_serverPaths.IsEmpty, $"The server asked the responder for {string.Join(", ", _serverPaths)}.{Environment.NewLine}{Describe()}");
+        }
+    }
 
     /// <summary>The TLS handshakes the server finished. Exact for a handshake the client accepted, unreliable for one it rejected.</summary>
     public int TlsCompleted => Volatile.Read(ref _tlsCompleted);
@@ -195,7 +227,7 @@ internal sealed class TlsChainLab : IDisposable
 
     /// <summary>
     /// Reloads a certificate that carries an in-memory key from its PKCS#12 image. SChannel cannot use an in-memory key for the server
-    /// role, so without the reload the fake server's handshake fails on Windows; the reloaded key works on every platform and never
+    /// role, so without the reload the fake server's handshake fails on Windows. The reloaded key works on every platform and never
     /// reaches a certificate store.
     /// </summary>
     private static X509Certificate2 ReloadWithUsableKey(X509Certificate2 withKey)
@@ -248,10 +280,13 @@ internal sealed class TlsChainLab : IDisposable
 
                 var parts = text.Split("\r\n")[0].Split(' ');
                 var path = parts.Length > 1 ? parts[1] : string.Empty;
-                _paths.Enqueue(path);
+                var fromServer = Volatile.Read(ref _serverBuilding) > 0;
+                (fromServer ? _serverPaths : _paths).Enqueue(path);
+                Log($"responder: {(fromServer ? "the server's TLS stack" : "the client")} asked {path}");
 
                 var (status, contentType, body) =
-                    path == $"/{_prefix}/ca.cer" ? ("200 OK", "application/pkix-cert", _issuingDer)
+                    fromServer ? ("404 Not Found", "text/plain", Array.Empty<byte>())
+                    : path == $"/{_prefix}/ca.cer" ? ("200 OK", "application/pkix-cert", _issuingDer)
                     : path == $"/{_prefix}/ca.crl" ? ("200 OK", "application/pkix-crl", _issuingCrl)
                     : path == $"/{_prefix}/root.crl" ? ("200 OK", "application/pkix-crl", _rootCrl)
                     : ("404 Not Found", "text/plain", Array.Empty<byte>());
@@ -291,8 +326,20 @@ internal sealed class TlsChainLab : IDisposable
                 }
 
                 await stream.WriteAsync(new[] { (byte)'S' }, _stop.Token);
-                await using var tls = new SslStream(stream);
-                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificateContext = _context }, _stop.Token);
+                Log("server: SSL request answered, the TLS handshake starts");
+                await using var transport = new FlightStream(this, client.Client);
+                await using var tls = new SslStream(transport);
+                transport.StartBuilding();
+                try
+                {
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificateContext = _context }, _stop.Token);
+                }
+                finally
+                {
+                    transport.StopBuilding("server: the handshake ended before it wrote a flight");
+                }
+
+                Log("server: the TLS handshake is done");
                 Interlocked.Increment(ref _tlsCompleted);
 
                 var length = new byte[4];
@@ -308,6 +355,64 @@ internal sealed class TlsChainLab : IDisposable
             {
                 /* the lab is stopping */
             }
+        }
+    }
+
+    private void Log(string text) => _events.Enqueue($"{_clock.ElapsedMilliseconds,7} ms  {text}");
+
+    /// <summary>The server's side of a connection once it speaks TLS. The first write is the server's first handshake flight, so a
+    /// request the responder hears before it is the server's own and a request after it is the client's. The mark is set before the
+    /// write starts, so a client that has the certificate can only ask after it.</summary>
+    private sealed class FlightStream : NetworkStream
+    {
+        private readonly TlsChainLab _lab;
+        private int _building;
+
+        public FlightStream(TlsChainLab lab, Socket socket)
+            : base(socket, ownsSocket: false)
+        {
+            _lab = lab;
+        }
+
+        public void StartBuilding()
+        {
+            if (Interlocked.Exchange(ref _building, 1) == 0)
+            {
+                Interlocked.Increment(ref _lab._serverBuilding);
+            }
+        }
+
+        public void StopBuilding(string reason)
+        {
+            if (Interlocked.Exchange(ref _building, 0) == 1)
+            {
+                Interlocked.Decrement(ref _lab._serverBuilding);
+                _lab.Log(reason);
+            }
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            StopBuilding("server: the first flight is written");
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            StopBuilding("server: the first flight is written");
+            base.Write(buffer);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            StopBuilding("server: the first flight is written");
+            return base.WriteAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            StopBuilding("server: the first flight is written");
+            return base.WriteAsync(buffer, cancellationToken);
         }
     }
 

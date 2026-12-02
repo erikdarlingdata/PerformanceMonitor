@@ -156,7 +156,7 @@ public sealed class PostgresTlsChainPolicyTests
 
         var outcome = await OpenAsync(path, lab.ConnectionString(mode));
 
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
         Assert.Equal(Accepted, outcome);
         Assert.Equal(1, lab.TlsCompleted);
     }
@@ -173,7 +173,7 @@ public sealed class PostgresTlsChainPolicyTests
 
         var outcome = await OpenAsync(path, lab.ConnectionString(mode, checkRevocation: true));
 
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
         Assert.Equal(Accepted, outcome);
         Assert.Equal(1, lab.TlsCompleted);
     }
@@ -188,7 +188,7 @@ public sealed class PostgresTlsChainPolicyTests
         var outcome = await OpenAsync("connection", lab.ConnectionString(SslMode.Require, checkRevocation: true));
 
         Assert.Equal(Accepted, outcome);
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
     }
 
     /// <summary>The control: the same lab without the callback. It shows the lab sees a fetch, so the zero above is the callback
@@ -308,7 +308,7 @@ public sealed class PostgresTlsChainPolicyTests
         });
 
         Assert.IsType<PostgresException>(ex);
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
         Assert.Equal(1, lab.TlsCompleted);
     }
 
@@ -363,7 +363,7 @@ public sealed class PostgresTlsChainPolicyTests
             Assert.Equal(rawOutcome, outcome);
             if (rawOutcome == Accepted)
             {
-                Assert.Empty(labWithCallback.FetchPaths);
+                labWithCallback.AssertNoClientRequests();
             }
             else
             {
@@ -388,6 +388,6 @@ public sealed class PostgresTlsChainPolicyTests
         Assert.Equal(Accepted, outcome);
         Assert.Equal(1, lab.TlsCompleted);
         Assert.True(lab.Connections >= 2, "a plain startup first, then the TLS retry");
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
     }
 }

@@ -25,7 +25,7 @@ public sealed class StoreConnectionFactoryTlsChainTests
 
         await Assert.ThrowsAsync<PostgresException>(() => StoreConnectionFactory.OpenAsync(builder, CancellationToken.None));
 
-        Assert.Empty(lab.FetchPaths);
+        lab.AssertNoClientRequests();
         Assert.Equal(1, lab.TlsCompleted);
     }
 
