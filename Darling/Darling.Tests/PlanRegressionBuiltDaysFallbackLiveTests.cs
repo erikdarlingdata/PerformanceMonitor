@@ -182,6 +182,50 @@ public sealed class PlanRegressionBuiltDaysFallbackLiveTests
     }
 
     /// <summary>
+    /// The daily read sends <see cref="PgFactCollector.PlanRegressionDailyReadSettingsSql"/> in its snapshot transaction (#10260). The setting is
+    /// transaction-local (<c>set_config(..., true)</c>), so it reaches the daily read only when it runs on the connection and inside the
+    /// transaction that read runs in. A seam right after the built days read looks at the collector's own backend in
+    /// <c>pg_stat_activity</c>: a backend that is idle in a transaction whose last statement is the setting. A collector that dropped the
+    /// statement, or sent it outside the transaction, leaves no such backend.
+    /// </summary>
+    [Fact]
+    public async Task TheDailyRead_SendsItsParallelSetting_InsideTheSnapshotTransaction()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 daily setting test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var (periodStart, periodEnd) = await SeedAndBuildAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var seamRan = false;
+        var backendsInTransaction = -1L;
+        PgFactCollector.TestOnlyAfterBuiltDaysRead.Value = async token =>
+        {
+            seamRan = true;
+            await using var probe = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND state = 'idle in transaction' AND query = $1", connection);
+            probe.Parameters.AddWithValue(PgFactCollector.PlanRegressionDailyReadSettingsSql);
+            backendsInTransaction = Convert.ToInt64(await probe.ExecuteScalarAsync(token), System.Globalization.CultureInfo.InvariantCulture);
+        };
+        try
+        {
+            await new PgFactCollector(postgres).CollectFactsAsync(NewContext(periodStart, periodEnd));
+        }
+        finally
+        {
+            PgFactCollector.TestOnlyAfterBuiltDaysRead.Value = null;
+        }
+
+        Assert.True(seamRan, "the daily read never reached the seam after the built days read");
+        Assert.Equal(1L, backendsInTransaction);
+    }
+
+    /// <summary>
     /// A late row marks its day (#5448): T-14, the window's first day, is built; a real late insert (the trigger is on) with
     /// a first execution in it takes that day and the next one out of the built days, so the fact reads them live, and it
     /// still finds the regression.

@@ -810,15 +810,16 @@ WITH plan_agg AS
     internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
 
     /// <summary>
-    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), set with <c>SET LOCAL</c> in the
-    /// snapshot transaction it runs in, so it ends with it. <c>plan_agg</c> groups the built days' rows and the live rows by (plan_id, hash), about
+    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), set with a transaction-local
+    /// <c>set_config</c> in the snapshot transaction it runs in, so it ends with it. Lower-only: a store already tuned at or under 0.02 keeps its own value. <c>plan_agg</c> groups the built days' rows and the live rows by (plan_id, hash), about
     /// two million rows into more than a hundred thousand groups. The planner costs a Gather of the workers' partial groups (its estimate of the
     /// groups, times the workers, times <c>parallel_tuple_cost</c>) above what a serial hash aggregate saves over the cheap per-row sums, and at the
     /// default 0.1 it plans the serial aggregate over a single scan. At 0.02 it plans the parallel scan with a partial aggregate in each worker. On
     /// a plant of 123,600 plans over 15 built days the read took about 1,450 ms at the default and about 980 ms at 0.02. With no parallel workers
     /// (<c>max_parallel_workers_per_gather</c> 0) the setting changes nothing.
     /// </summary>
-    internal const string PlanRegressionDailyReadSettingsSql = "SET LOCAL parallel_tuple_cost = 0.02";
+    internal const string PlanRegressionDailyReadSettingsSql =
+        "SELECT set_config('parallel_tuple_cost', '0.02', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.02";
 
     /// <summary>
     /// M: the start of the day the comparison window's exact edge (<paramref name="rawWindowStart"/>) falls in (#5448).
