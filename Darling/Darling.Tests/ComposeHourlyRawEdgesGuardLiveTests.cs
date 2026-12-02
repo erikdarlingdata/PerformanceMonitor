@@ -376,6 +376,35 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(10 + 20, ValueOf(raw, "OnHourDb"), 6);
     }
 
+    /// <summary>#10279: a run on the hourly-edges snapshot resolves its scoped names once, in the snapshot's REPEATABLE READ transaction, and
+    /// the count guard and the panel statement take the same array. Without the run binding that array to the panel statement, the
+    /// statement's own read would resolve the names a second time on the shared connection, and this run would count two lookups.</summary>
+    [Fact]
+    public async Task AScopedRunOnTheSnapshot_ResolvesItsServerIdsOnce_TheGuardAndThePanelStatementShareThem()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        var lookups = 0;
+        ComposePanelRunner.BeforeServerIdsLookup.Value = token =>
+        {
+            Interlocked.Increment(ref lookups);
+            return Task.CompletedTask;
+        };
+        try
+        {
+            var outcome = await RunAsync(store, PanelByDatabase, ServerA);
+            Assert.True(outcome.Error is null, $"compose run failed: {outcome.Error}");
+            AssertHybridTaken(outcome.Payload!);
+        }
+        finally
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = null;
+        }
+
+        Assert.Equal(1, lookups);
+    }
+
     [Fact]
     public void ThisClass_ReadsNoWallClock_AndNeverWaits()
     {

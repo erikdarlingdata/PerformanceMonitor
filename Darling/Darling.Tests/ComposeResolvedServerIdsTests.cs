@@ -164,21 +164,23 @@ public sealed class ComposeResolvedServerIdsTests
         Assert.Equal(plain.Parameters.Count, resolved.Parameters.Count);
     }
 
-    /// <summary>The ids parameter sits after the name list and the unregistered list, so the parameters the other emitters read keep their
-    /// numbers up to it, and the registry lookup that binds it is the one the sub-select spelled out.</summary>
+    /// <summary>The ids parameter takes the name list's place: it follows the unregistered list, the statement binds no name list that no
+    /// scope cites, and the registry lookup that binds the ids is the one the sub-select spelled out.</summary>
     [Fact]
-    public void TheIdsParameter_FollowsTheNamesAndTheUnregisteredList_AndTheLookupIsTheSubSelectsRead()
+    public void TheIdsParameter_TakesTheNamesPlace_AfterTheUnregisteredList_AndTheLookupIsTheSubSelectsRead()
     {
         var plain = Compile(Plan(WaitPanel), Context(TwoServers, RollupAvailability.None, ["GHOST"], resolve: false));
         var resolved = Compile(Plan(WaitPanel), Context(TwoServers, RollupAvailability.None, ["GHOST"], resolve: true));
-        Assert.Equal(plain.Parameters.Count + 1, resolved.Parameters.Count);
-        Assert.Equal("$5", IdsPlaceholder(resolved));
-        Assert.Equal(TwoServers, (string[])resolved.Parameters[2].Value!);
-        Assert.Equal(new[] { "GHOST" }, (string[])resolved.Parameters[3].Value!);
+        Assert.Equal(plain.Parameters.Count, resolved.Parameters.Count);
+        Assert.Equal("$4", IdsPlaceholder(resolved));
+        Assert.Equal(new[] { "GHOST" }, (string[])resolved.Parameters[2].Value!);
+        Assert.DoesNotContain(resolved.Parameters, parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers));
+        Assert.Contains(plain.Parameters, parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers));
 
         Assert.Equal("SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY($1) ORDER BY reg.server_id", ServerScopeSql.ResolveIdsSql);
         Assert.Equal("f.server_id = ANY($5)", ServerScopeSql.ResolvedPredicate("f.", "$5", null));
         Assert.Equal("(f.server_id = ANY($5) OR f.server_name = ANY($4))", ServerScopeSql.ResolvedPredicate("f.", "$5", "$4"));
+        Assert.Equal(ServerScopeSql.ResolvedPredicate("f.", "$5", "$4"), ComposeCompiler.ServerScope("f.", null, "$4", null, "$5"));
         Assert.Equal(ServerScopeSql.ResolvedPredicate("f.", "$5", "$4"), ComposeCompiler.ServerScope("f.", "$3", "$4", null, "$5"));
         Assert.Equal(ServerScopeSql.Predicate("f.", "$3", "$4"), ComposeCompiler.ServerScope("f.", "$3", "$4"));
     }
@@ -206,6 +208,72 @@ public sealed class ComposeResolvedServerIdsTests
         Assert.Equal(sides, Regex.Matches(names, Regex.Escape("$3::text[] IS NULL OR ")).Count);
         Assert.Contains("collect.servers AS reg", names, StringComparison.Ordinal);
     }
+
+    /// <summary>The stamp route spells its own server scope, on the registry join its three arms share (<c>s.</c>) and on the ledger row its
+    /// stale arm probes (<c>b.</c>). A resolved compile scopes both by the bound id array and carries no registry sub-select.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AResolvedStampCompile_ScopesEveryArmAndTheLedgerProbe_ByTheBoundIdArray(bool withUnregisteredName)
+    {
+        var day = new DateTime(2026, 10, 7, 0, 0, 0, DateTimeKind.Unspecified);
+        var context = new ComposeRunContext(
+            TwoServers, day, day.AddDays(1), ComposeRunContext.NoVariables, RollupAvailability.None, day.AddDays(1), RollupCoverage.Unknown,
+            QueryStoreWideEligible: true, QueryStoreGroupMembers: 10, QueryStoreStampThrough: day.AddHours(12),
+            UnregisteredServers: withUnregisteredName ? new[] { "GHOST" } : null, ScopeByResolvedIds: true);
+        var plan = QueryStoreRankedHarness.Parse(
+            "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}");
+        var (compiled, error) = ComposeCompiler.CompileCore(plan, context, true, null);
+        Assert.True(error is null, error);
+        Assert.Contains("collect.query_store_compose_stamp AS f", compiled!.Sql, StringComparison.Ordinal);
+
+        var ids = IdsPlaceholder(compiled);
+        var cited = Regex.Matches(compiled.Sql, @"\b([sb])\.server_id = ANY\((\$\d+)\)")
+            .Select(m => (Alias: m.Groups[1].Value, Parameter: m.Groups[2].Value))
+            .ToList();
+        var arms = cited.Count(c => c.Alias == "s");
+        Assert.True(arms >= 3 && arms % 3 == 0, $"each fact relation scopes its three arms on s.server_id, found {arms}");
+        Assert.True(cited.Count(c => c.Alias == "b") >= 1, "the stale arm scopes its ledger probe on b.server_id");
+        Assert.All(cited, c => Assert.Equal(ids, c.Parameter));
+        Assert.DoesNotContain("AS reg", compiled.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("reg.server_id", compiled.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain(compiled.Parameters, parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers));
+    }
+
+    /// <summary>A store without <c>collect.module_map</c> ranks the whole window's procedure rows into the module CTE; that statement's
+    /// scope is spelled apart from the fact scan's. A resolved compile scopes it by the bound id array, binds no name list (the map-first
+    /// CTE that cites the names is not emitted) and carries no registry sub-select.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AResolvedModuleCompileWithoutTheMap_ScopesTheRankedModuleCte_ByTheBoundIdArray_AndBindsNoNames(bool withUnregisteredName)
+    {
+        var context = new ComposeRunContext(
+            TwoServers, Start, End, ComposeRunContext.NoVariables, RollupAvailability.None, End, RollupCoverage.Unknown,
+            ModuleMapMissing: true, UnregisteredServers: withUnregisteredName ? new[] { "GHOST" } : null, ScopeByResolvedIds: true);
+        var compiled = Compile(Plan(EdgePanel), context);
+
+        var ids = IdsPlaceholder(compiled);
+        var rankedAt = compiled.Sql.IndexOf(") ranked_modules", StringComparison.Ordinal);
+        Assert.True(rankedAt > 0, "the statement carries the window-ranked module CTE");
+        var moduleCte = compiled.Sql[..rankedAt];
+        Assert.Contains("FROM collect.procedure_stats", moduleCte, StringComparison.Ordinal);
+        Assert.Contains("server_id = ANY(" + ids + ")", moduleCte, StringComparison.Ordinal);
+        Assert.DoesNotContain("collect.module_map", compiled.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("AS reg", compiled.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("reg.server_id", compiled.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain(compiled.Parameters, parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers));
+    }
+
+    /// <summary>A scope spelled from no names, no resolved ids and no grant would read every server, so the compiler refuses to spell it
+    /// (a call site that forgot the ids parameter of a resolved run fails here and not as a fleet-wide read).</summary>
+    [Fact]
+    public void ASpelledScope_WithNothingToSpellItFrom_IsRefused_NotRenderedEmpty()
+    {
+        Assert.Throws<InvalidOperationException>(() => ComposeCompiler.ServerScope("f.", null, "$4", null, null));
+        Assert.Throws<InvalidOperationException>(() => ComposeCompiler.ServerScope(string.Empty, null, null));
+        Assert.Equal("f.server_id = ANY($6)", ComposeCompiler.ServerScope("f.", null, null, "$6", null));
+    }
 }
 
 /// <summary>
@@ -224,6 +292,19 @@ public sealed class ComposeResolvedServerIdsLiveTests
     private const string NameB = "s10279-b";
     private const string NameC = "s10279-c";
     private const string GhostName = "s10279-ghost";
+    private const int IdRenamed = -10279004;
+    private const int IdTwinOne = -10279005;
+    private const int IdTwinTwo = -10279006;
+    private const string NameRenamedNow = "s10279-renamed-now";
+    private const string NameRenamedBefore = "s10279-renamed-before";
+    private const string NameTwin = "s10279-twin";
+    private const string NameTwinBefore = "s10279-twin-before";
+
+    private static readonly int[] AllIds = [IdA, IdB, IdC, IdGhost, IdRenamed, IdTwinOne, IdTwinTwo];
+
+    /// <summary>Distinct ids and distinct seconds for the rows the extras seed, so no two rows tie on a time or an id and every reader's
+    /// answer is the same on either scope (a DISTINCT ON over equal times could pick either row).</summary>
+    private static long s_tick = 10279_000;
 
     private const string WaitPanel =
         "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"topN\":20,\"groupBy\":[\"server\",\"wait_type\"],\"viz\":\"bar\"}";
@@ -331,11 +412,225 @@ VALUES (1, $1, $2, $3, $4, 1, $5, 0, 1, $5, 0)", connection);
 
     private static async Task CleanAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var table in new[] { "wait_stats", "servers" })
+        foreach (var table in new[] { "wait_stats", "query_store_stats", "deadlocks", "server_properties", "servers" })
         {
             await using var command = new NpgsqlCommand($"DELETE FROM collect.{table} WHERE server_id = ANY($1)", connection);
-            command.Parameters.AddWithValue(new[] { IdA, IdB, IdC, IdGhost });
+            command.Parameters.AddWithValue(AllIds);
             await command.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static async Task InsertQueryStoreAsync(
+        NpgsqlConnection connection, DateTime time, int serverId, string serverName, long queryId, long executions, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us,
+    max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, 'db10279', $5, $5 * 10, 'Regular', $2, 'proc10279', md5('h' || $5::text), $6, 300, 200, 900, 400, 'PRIMARY', 1, date_trunc('hour', $2))", connection);
+        command.Parameters.AddWithValue(Interlocked.Increment(ref s_tick));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(time, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.AddWithValue(executions);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task InsertDeadlockAsync(NpgsqlConnection connection, DateTime time, int serverId, string serverName, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(@"
+INSERT INTO collect.deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+VALUES ($1, $2, $3, $4, $2, 'process1', 'SELECT 1', '<deadlock />')", connection);
+        command.Parameters.AddWithValue(Interlocked.Increment(ref s_tick));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(time, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task InsertClockAsync(NpgsqlConnection connection, DateTime time, int serverId, string serverName, int offsetMinutes, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES ($1, $2, $3, $4, $5)", connection);
+        command.Parameters.AddWithValue(Interlocked.Increment(ref s_tick));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(time, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        command.Parameters.AddWithValue(offsetMinutes);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>One row of every kind the readers return (a wait, two collections of one Query Store interval row for the dedupe and a second
+    /// query, a deadlock for the annotation, a clock row), under a registry id and the name the rows were written under.</summary>
+    private static async Task SeedRowsAsync(NpgsqlConnection connection, DateTime end, int serverId, string serverName, long queryId, long executions, CancellationToken ct)
+    {
+        var at = end.AddHours(-1).AddSeconds(Interlocked.Increment(ref s_tick) % 600);
+        await InsertAsync(connection, at, serverId, serverName, "SEEDWAIT", executions, ct);
+        await InsertQueryStoreAsync(connection, at, serverId, serverName, queryId, executions, ct);
+        await InsertQueryStoreAsync(connection, at.AddMinutes(10), serverId, serverName, queryId, executions + 1, ct);
+        await InsertQueryStoreAsync(connection, at.AddMinutes(5), serverId, serverName, queryId + 1, executions + 2, ct);
+        await InsertDeadlockAsync(connection, at, serverId, serverName, ct);
+        await InsertClockAsync(connection, at, serverId, serverName, -300, ct);
+    }
+
+    /// <summary>The scopes the base seed does not have: a server renamed since its rows were written (the rows under its old name follow its
+    /// id), a name two registry rows hold, and two servers.</summary>
+    private static async Task SeedExtrasAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, IdRenamed, NameRenamedNow, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, IdTwinOne, NameTwin, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, IdTwinTwo, NameTwin, ct);
+        await SeedRowsAsync(connection, end, IdA, NameA, 1001, 10, ct);
+        await SeedRowsAsync(connection, end, IdB, NameB, 2001, 20, ct);
+        await SeedRowsAsync(connection, end, IdRenamed, NameRenamedNow, 3001, 30, ct);
+        await SeedRowsAsync(connection, end, IdRenamed, NameRenamedBefore, 3101, 31, ct);
+        await SeedRowsAsync(connection, end, IdTwinOne, NameTwin, 4001, 40, ct);
+        await SeedRowsAsync(connection, end, IdTwinTwo, NameTwin, 4101, 41, ct);
+        await SeedRowsAsync(connection, end, IdTwinTwo, NameTwinBefore, 4201, 42, ct);
+    }
+
+    /// <summary>The scopes of the extras: the names the run scopes to and the part of them the registry does not hold.</summary>
+    private static IEnumerable<(string Label, string[] Servers, string[]? Unregistered)> ExtraScopes()
+    {
+        yield return ("two servers", [NameA, NameB], null);
+        yield return ("a renamed server by its current name", [NameRenamedNow], null);
+        yield return ("the name a server was written under before its rename", [NameRenamedBefore], [NameRenamedBefore]);
+        yield return ("a name two registry rows hold", [NameTwin], null);
+    }
+
+    /// <summary>The same-answer comparison over the readers that carry data the base seed lacks (Query Store rows with a dedupe to apply, a
+    /// deadlock for the annotation, a clock row), over a renamed server and a name two registry rows hold. Every reader has rows to compare in
+    /// every scope, so an empty answer on both sides cannot pass for the same answer.</summary>
+    [Fact]
+    public async Task TheResolvedScope_ReturnsTheSubSelectRows_OverQueryStoreAnnotationAndClockRows_ARenamedServer_AndANameHeldByTwoRegistryRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, end) = Skip(out var cs);
+        await using var _ = connection;
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, end, ct);
+            await SeedExtrasAsync(connection, end, ct);
+            await using var source = NpgsqlDataSource.Create(cs!);
+
+            var compared = 0;
+            var waitRows = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var (scopeLabel, servers, unregistered) in ExtraScopes())
+            {
+                var subSelect = Readers(servers, unregistered, end, resolve: false).ToList();
+                var resolved = Readers(servers, unregistered, end, resolve: true).ToList();
+                Assert.Equal(subSelect.Select(r => r.Label), resolved.Select(r => r.Label));
+                for (var i = 0; i < subSelect.Count; i++)
+                {
+                    var label = $"{scopeLabel}, {subSelect[i].Label}";
+                    var expected = await RowsAsync(source, subSelect[i].Compiled, ct);
+                    var actual = await RowsAsync(source, resolved[i].Compiled, ct);
+                    Assert.True(expected.Count > 0, $"{label}: the seed holds rows for this reader in this scope, so an empty answer is not the same answer");
+                    AssertSameRows(label, expected, actual);
+                    if (i == 0)
+                    {
+                        waitRows[scopeLabel] = actual;
+                    }
+
+                    compared++;
+                }
+            }
+
+            Assert.True(compared >= 16, "four scopes over at least four readers");
+
+            /* The renamed server: the current name's scope reads the rows written under both names, and the old name's scope reads only the rows
+               stored under it. The name two registry rows hold reads both servers, under every name each was written under. */
+            Assert.Contains(waitRows["a renamed server by its current name"], row => row.Contains(NameRenamedNow, StringComparison.Ordinal));
+            Assert.Contains(waitRows["a renamed server by its current name"], row => row.Contains(NameRenamedBefore, StringComparison.Ordinal));
+            Assert.DoesNotContain(waitRows["the name a server was written under before its rename"], row => row.Contains(NameRenamedNow, StringComparison.Ordinal));
+            Assert.Contains(waitRows["a name two registry rows hold"], row => row.Contains(NameTwin, StringComparison.Ordinal));
+            Assert.Contains(waitRows["a name two registry rows hold"], row => row.Contains(NameTwinBefore, StringComparison.Ordinal));
+            var twinIds = await ComposePanelRunner.ResolveServerIdsAsync(connection, [NameTwin], ct);
+            Assert.Equal(new[] { IdTwinOne, IdTwinTwo }.OrderBy(id => id), twinIds.OrderBy(id => id));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await CleanAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>Red proof for the Query Store reader: a resolution that loses an id changes its figures, and the comparison fails on it.</summary>
+    [Fact]
+    public async Task DroppingOneResolvedId_ChangesTheQueryStoreRows_AndTheSameAnswerComparisonFailsOnIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, end) = Skip(out var cs);
+        await using var _ = connection;
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, end, ct);
+            await SeedExtrasAsync(connection, end, ct);
+            await using var source = NpgsqlDataSource.Create(cs!);
+            string[] servers = [NameA, NameB];
+            const string queryStore = "raw query_store_stats dedupe";
+
+            var expected = await RowsAsync(source, Readers(servers, null, end, resolve: false).Single(r => r.Label == queryStore).Compiled, ct);
+            Assert.NotEmpty(expected);
+            var ids = await ComposePanelRunner.ResolveServerIdsAsync(connection, servers, ct);
+            Assert.Equal(2, ids.Length);
+
+            var intact = Readers(servers, null, end, resolve: true).Single(r => r.Label == queryStore).Compiled;
+            ComposePanelRunner.BindServerIds(intact, ids);
+            AssertSameRows("both ids", expected, await RowsAsync(source, intact, ct));
+
+            var broken = Readers(servers, null, end, resolve: true).Single(r => r.Label == queryStore).Compiled;
+            ComposePanelRunner.BindServerIds(broken, ids.Skip(1).ToArray());
+            var brokenRows = await RowsAsync(source, broken, ct);
+            Assert.False(expected.SequenceEqual(brokenRows, StringComparer.Ordinal), "one id fewer reads other Query Store figures");
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertSameRows("one id dropped", expected, brokenRows));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await CleanAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#10279 minor 4: the id lookup is a statement of the run, so the driver's client timeout on it is the statement's timeout (the
+    /// marker the run's caller maps to its timed-out answer), on the panel read and on the clock read alike. A held lookup is a hook that
+    /// fails it with the timeout the driver raises, so no clock decides the outcome; any other driver fault is left as it was.</summary>
+    [Fact]
+    public async Task AClientTimeoutOnTheIdLookup_IsTheStatementsTimeout_OnThePanelReadAndTheClockRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, end) = Skip(out var cs);
+        await using var _ = connection;
+        await using var source = NpgsqlDataSource.Create(cs!);
+
+        try
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = token => throw new NpgsqlException("the lookup timed out", new TimeoutException());
+            var panel = Readers([NameA], null, end, resolve: true).First().Compiled;
+            Assert.Null(panel.ServerIdsParameter!.Value);
+            await Assert.ThrowsAsync<ComposePanelRunner.ComposeStatementClientTimeoutException>(
+                () => ComposePanelRunner.RunComposedQueryAsync(source, panel, 30, ct));
+            await Assert.ThrowsAsync<ComposePanelRunner.ComposeStatementClientTimeoutException>(
+                () => ComposePanelRunner.ReadServerClocksAsync(source, Context([NameA], null, end, resolve: true), 30, ct));
+
+            ComposePanelRunner.BeforeServerIdsLookup.Value = token => throw new NpgsqlException("the lookup failed");
+            var other = Readers([NameA], null, end, resolve: true).First().Compiled;
+            await Assert.ThrowsAsync<NpgsqlException>(() => ComposePanelRunner.RunComposedQueryAsync(source, other, 30, ct));
+            await Assert.ThrowsAsync<NpgsqlException>(
+                () => ComposePanelRunner.ReadServerClocksAsync(source, Context([NameA], null, end, resolve: true), 30, ct));
+        }
+        finally
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = null;
         }
     }
 

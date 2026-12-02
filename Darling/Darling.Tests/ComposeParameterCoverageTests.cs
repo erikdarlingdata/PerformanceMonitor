@@ -84,6 +84,9 @@ public sealed class ComposeParameterCoverageTests
     private static readonly DateTime WindowEnd = new(2026, 7, 18, 6, 0, 0, DateTimeKind.Utc);
     private static readonly string[] TwoServers = ["SERVER-A", "SERVER-B"];
 
+    /// <summary>A scoped name the registry does not hold, the list the runner finds before it compiles (#5525).</summary>
+    private static readonly string[] Unregistered = ["GHOST-SERVER"];
+
     /* ───────────────────────── the invariant ───────────────────────── */
 
     /// <summary>
@@ -152,6 +155,7 @@ public sealed class ComposeParameterCoverageTests
     internal static int PredictedParameterCount(PanelPlan plan, bool serverScoped, ComposeRunContext context) =>
         2
         + (serverScoped ? 1 : 0)
+        + (serverScoped && context.ScopeByResolvedIds && PredictsMapFirstModuleNamesBind(plan, context) ? 1 : 0)
         + ((serverScoped || context.AuthorizedServerIds is not null) && context.UnregisteredServers is { Count: > 0 } ? 1 : 0)
         + (context.AuthorizedServerIds is not null ? 1 : 0)
         + (PredictsWideStartBind(plan, context) ? 1 : 0)
@@ -161,6 +165,13 @@ public sealed class ComposeParameterCoverageTests
         + (PredictsModuleOverlayFloorBind(plan, context) ? 1 : 0)
         + plan.Filters.Count
         + (plan.Mode is PanelMode.Ranked or PanelMode.RankedTimeSeries ? 1 : 0);
+
+    /// <summary>The #10279 rule from intent alone. The server scope binds ONE array for a run that names servers: the names in the default
+    /// spelling, the registry ids the runner resolves in the resolved one, so the count above holds in both. A resolved run cites its names
+    /// in one place only, the map-first module CTE (it reads <c>collect.module_map</c> by name), which exists exactly when the module overlay
+    /// floor is bound and no grant scopes the run; that statement binds the names as well, and no other resolved statement binds them.</summary>
+    internal static bool PredictsMapFirstModuleNamesBind(PanelPlan plan, ComposeRunContext context) =>
+        context.AuthorizedServerIds is null && PredictsModuleOverlayFloorBind(plan, context);
 
     /// <summary>The hourly-raw-edges rule from intent alone: a verdict was supplied and it equals the router's
     /// candidate for this run, so the compiler binds the two edge instants. Not read back from the compiler's parameters.</summary>
@@ -224,10 +235,41 @@ public sealed class ComposeParameterCoverageTests
 
     /* ───────────────────────── the corpus sweep ───────────────────────── */
 
-    [Fact]
-    public void EveryCompiledStatement_BindsWhatItsPlanPredicts_AndCitesAllOfIt()
+    /// <summary>The sweep, in both spellings of the server scope (#10279) and with and without a scoped name the registry does not hold:
+    /// the default (a sub-select on the registry, the names bound) and the resolved one (the runner's: the registry ids bound after the
+    /// unregistered list, every later ordinal shifted by one, and the names bound only where a statement cites them). The resolved rows are
+    /// the production shape; each must bind what its plan predicts and cite every parameter it binds.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void EveryCompiledStatement_BindsWhatItsPlanPredicts_AndCitesAllOfIt(bool resolveIds, bool withUnregistered)
     {
-        var corpus = Corpus();
+        var corpus = Corpus(resolveIds, withUnregistered);
+
+        /* Which statements carry the scoped names, by their value: the default spelling cites them in every scope, the resolved one only
+           in the map-first module CTE. Pinned by statement so a resolved statement that binds them again is named. */
+        var carriesNames = corpus
+            .Where(c => c.Compiled.Parameters.Any(parameter => parameter.Value is string[] names && names.SequenceEqual(TwoServers)))
+            .Select(c => c.Label)
+            .ToHashSet(StringComparer.Ordinal);
+        if (resolveIds)
+        {
+            Assert.All(corpus.Where(c => c.ServerScoped), c => Assert.NotNull(c.Compiled.ServerIdsParameter));
+            Assert.All(corpus.Where(c => !c.ServerScoped), c => Assert.Null(c.Compiled.ServerIdsParameter));
+            var namesOutsideTheModuleMap = carriesNames.Where(label => !label.Contains("module map overlay", StringComparison.Ordinal)).OrderBy(l => l, StringComparer.Ordinal).ToArray();
+            Assert.True(
+                namesOutsideTheModuleMap.Length == 0,
+                "a resolved statement binds the scoped names where nothing cites them but the module map: " + string.Join("; ", namesOutsideTheModuleMap));
+            Assert.True(
+                carriesNames.Any(label => label.Contains("module map overlay", StringComparison.Ordinal)),
+                "the corpus has no resolved statement that reads the module map by name, so the one citation of the names is unexamined");
+        }
+        else
+        {
+            Assert.All(corpus, c => Assert.Null(c.Compiled.ServerIdsParameter));
+        }
 
         var overBound = corpus
             .Where(c => c.Compiled.Parameters.Count != c.Predicted)
@@ -407,8 +449,8 @@ public sealed class ComposeParameterCoverageTests
            read raw (#6115, PredictsSplitRawServersBind), plus the three binds of a scoped web token's permitted server ids (the fact
            relation, the server-local clock read and the annotation read; one int[] per statement, predicted by AuthorizedServerIds),
            plus the three binds of the resolved server ids (#10279: the same three statements; one int[] per statement that the runner
-           binds after it resolves the scoped names, only when the run sets ScopeByResolvedIds, which the corpus below never does, so its
-           prediction stays the default scope's and ComposeResolvedServerIdsTests renders and runs the resolved form).
+           binds after it resolves the scoped names, when the run sets ScopeByResolvedIds; the sweep above compiles the corpus in both
+           spellings, with and without an unregistered name, and predicts the resolved rows through PredictedParameterCount).
            A spelling failure: this pin counts call sites, and each new site is predicted. */
         Assert.Equal(35, sites);
     }
@@ -468,6 +510,15 @@ public sealed class ComposeParameterCoverageTests
         bool UsesVariable,
         bool WideStartBound = false);
 
+    /// <summary>The corpus being built, and the two choices that shape every run context in it: whether the runner resolves the scoped names
+    /// to registry ids (#10279) and whether a scoped name is one the registry does not hold (the unregistered list).</summary>
+    private sealed class CorpusList(bool resolveIds, bool withUnregistered) : List<Statement>
+    {
+        public bool ResolveIds { get; } = resolveIds;
+
+        public bool WithUnregistered { get; } = withUnregistered;
+    }
+
     /// <summary>
     /// Every measure in every mode its archetype and dimensions allow, fleet-wide and server-scoped; every
     /// filter operator on a measure that has a dimension to filter; a variable-resolved filter; and every
@@ -478,9 +529,9 @@ public sealed class ComposeParameterCoverageTests
     /// safe, because a skip that swallowed a whole measure or a whole mode is reported as a missing member
     /// rather than as a smaller total.</para>
     /// </summary>
-    private static List<Statement> Corpus()
+    private static List<Statement> Corpus(bool resolveIds, bool withUnregistered)
     {
-        var corpus = new List<Statement>();
+        var corpus = new CorpusList(resolveIds, withUnregistered);
 
         foreach (var measure in MeasureCatalog.Measures)
         {
@@ -671,7 +722,9 @@ public sealed class ComposeParameterCoverageTests
                     var edgeContext = new ComposeRunContext(
                         servers, edgeNow.AddHours(-24), edgeNow, ComposeRunContext.NoVariables, RollupAvailability.All, edgeNow, edgeCoverage,
                         HourlyEdges: new ComposeHourlyEdgesVerdict(edgeCandidate!.SourceTable, edgeCandidate.HourStartUtc, edgeCandidate.HourEndUtc, servers),
-                        ModuleMapThrough: moduleMapThrough);
+                        ModuleMapThrough: moduleMapThrough,
+                        UnregisteredServers: corpus.WithUnregistered && servers is not null ? Unregistered : null,
+                        ScopeByResolvedIds: corpus.ResolveIds);
                     var (edgeCompiled, edgeError) = ComposeCompiler.Compile(edgePanel, edgeContext);
                     Assert.True(edgeError is null, edgeError);
                     Assert.Contains("UNION ALL", edgeCompiled!.Sql, StringComparison.Ordinal);
@@ -730,12 +783,13 @@ public sealed class ComposeParameterCoverageTests
                 var (plan, error) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(json)!, []);
                 Assert.True(error is null, error);
 
-                foreach (var (key, compiled) in ComposeCompiler.CompileAnnotations(plan!, Context(servers, null), ComposeCompiler.NoServerClocks))
+                var annotationContext = Context(servers, null, corpus: corpus);
+                foreach (var (key, compiled) in ComposeCompiler.CompileAnnotations(plan!, annotationContext, ComposeCompiler.NoServerClocks))
                 {
                     corpus.Add(new Statement(
                         $"annotation {key} ({(servers is null ? "fleet" : "scoped")})",
                         compiled,
-                        PredictedAnnotationParameterCount(servers is not null, source.Frame == AnnotationClockFrame.ServerLocal),
+                        PredictedAnnotationParameterCount(servers is not null, source.Frame == AnnotationClockFrame.ServerLocal, annotationContext.UnregisteredServers is { Count: > 0 }),
                         PanelMode.TimeSeries,
                         servers is not null,
                         Measure: null,
@@ -748,10 +802,11 @@ public sealed class ComposeParameterCoverageTests
 
         foreach (var servers in new[] { (IReadOnlyList<string>?)null, TwoServers })
         {
+            var clockContext = Context(servers, null, corpus: corpus);
             corpus.Add(new Statement(
                 $"server clock read ({(servers is null ? "fleet" : "scoped")})",
-                ComposeCompiler.CompileServerClockRead(Context(servers, null)),
-                PredictedServerClockReadParameterCount(servers is not null),
+                ComposeCompiler.CompileServerClockRead(clockContext),
+                PredictedServerClockReadParameterCount(servers is not null, clockContext.UnregisteredServers is { Count: > 0 }),
                 PanelMode.TimeSeries,
                 servers is not null,
                 Measure: null,
@@ -764,7 +819,7 @@ public sealed class ComposeParameterCoverageTests
     }
 
     private static void Add(
-        List<Statement> corpus,
+        CorpusList corpus,
         string json,
         IReadOnlyList<string>? servers,
         string measureKey,
@@ -786,7 +841,7 @@ public sealed class ComposeParameterCoverageTests
             return;
         }
 
-        var context = Context(servers, variables, wide, stampThrough) with { AuthorizedServerIds = authorizedServerIds };
+        var context = Context(servers, variables, wide, stampThrough, corpus) with { AuthorizedServerIds = authorizedServerIds };
         var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
         if (compileError is not null)
         {
@@ -814,7 +869,8 @@ public sealed class ComposeParameterCoverageTests
         IReadOnlyList<string>? servers,
         IReadOnlyDictionary<string, string?>? variables,
         (bool Eligible, DateTime? Start)? wide = null,
-        DateTime? stampThrough = null) =>
+        DateTime? stampThrough = null,
+        CorpusList? corpus = null) =>
         new(
             servers,
             WindowStart,
@@ -825,7 +881,9 @@ public sealed class ComposeParameterCoverageTests
             RollupCoverage.Unknown,
             QueryStoreWideEligible: wide?.Eligible ?? false,
             QueryStoreWideStart: wide?.Start,
-            QueryStoreStampThrough: stampThrough);
+            QueryStoreStampThrough: stampThrough,
+            UnregisteredServers: corpus is { WithUnregistered: true } && servers is not null ? Unregistered : null,
+            ScopeByResolvedIds: corpus is { ResolveIds: true });
 
     /// <summary>The repository root, from this file's own compile-time path — the same anchor
     /// <c>StartupCommandTimeoutTests</c> and <c>ServerLocalReadFrameDisciplineTests</c> use, so the source

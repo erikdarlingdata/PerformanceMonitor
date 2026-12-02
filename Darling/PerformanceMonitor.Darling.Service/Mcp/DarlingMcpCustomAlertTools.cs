@@ -862,6 +862,7 @@ public sealed class DarlingMcpCustomAlertTools
 
             var replays = new List<CustomAlertBacktest.ServerReplay>(covered.Count);
             var unregisteredByServer = new Dictionary<int, IReadOnlyList<string>>();
+            var serverIdsByServer = new Dictionary<int, IReadOnlyList<int>?>();
             foreach (var target in covered)
             {
                 var step = CustomAlertBacktest.StepFor(span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides));
@@ -881,13 +882,17 @@ public sealed class DarlingMcpCustomAlertTools
                 unregisteredByServer[target.ServerId] =
                     await ComposeServerScope.FindUnregisteredAsync(postgres, new[] { target.StorageName }, cancellationToken)
                     ?? Array.Empty<string>();
+                /* #10279: the storage name's registry ids, once per server for every step of its replay. */
+                serverIdsByServer[target.ServerId] =
+                    await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken);
             }
 
             // Every step is the evaluator's own scalar seam as of that step, on this least-privilege mcp pool, never the owner's.
             var run = await CustomAlertBacktest.ReplayAsync(
                 replays,
                 (target, at, ct) => CustomAlertEvaluator.EvaluateScalarNowAsync(
-                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId]),
+                    postgres, def, target.StorageName, at, rollups, coverage, composedSeconds, logger: null, ct, unregisteredByServer[target.ServerId],
+                    serverIdsByServer[target.ServerId]),
                 CustomAlertBacktest.MaxQueries,
                 CustomAlertBacktest.MaxElapsed,
                 cancellationToken);

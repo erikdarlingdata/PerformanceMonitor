@@ -1486,7 +1486,6 @@ internal static class ComposePanelRunner
         await using var ownedScope = ownedConnection;
         await using var ownedTransactionScope = ownedTransaction;
         var connection = sharedConnection ?? ownedConnection!;
-        await BindServerIdsAsync(connection, compiled, cancellationToken);
         var priorHashMemMultiplier = await RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, ownedTransaction);
         command.CommandTimeout = clientDeadlineSeconds;
@@ -1498,6 +1497,8 @@ internal static class ComposePanelRunner
         var rows = new JsonArray();
         try
         {
+            /* #10279: the id lookup is a statement of this run, so a client timeout of its own is the statement's timeout. */
+            await BindServerIdsAsync(connection, compiled, cancellationToken);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -1579,6 +1580,11 @@ FROM prior");
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>#10279 test seam: awaited on the calling async flow just before the id lookup's statement runs, so a test holds the lookup,
+    /// or fails it with the driver's client timeout, without the clock. Unset in the product. An AsyncLocal, so a hook is seen only by the
+    /// runs its own test starts.</summary>
+    internal static readonly System.Threading.AsyncLocal<Func<System.Threading.CancellationToken, Task>?> BeforeServerIdsLookup = new();
+
     /// <summary>
     /// #10279: the registry ids of <paramref name="names"/> (<see cref="ServerScopeSql.ResolveIdsSql"/>, one small read of
     /// <c>collect.servers</c>), on the caller's connection and in its open transaction. A name two registry rows carry resolves to both
@@ -1588,6 +1594,11 @@ FROM prior");
     internal static async Task<int[]> ResolveServerIdsAsync(
         NpgsqlConnection connection, IReadOnlyList<string> names, System.Threading.CancellationToken cancellationToken)
     {
+        if (BeforeServerIdsLookup.Value is { } before)
+        {
+            await before(cancellationToken);
+        }
+
         /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape the store-receiver census
            recognises. */
         var resolveSql = ServerScopeSql.ResolveIdsSql;
@@ -1656,13 +1667,12 @@ FROM prior");
     /// <summary>Each panel server's clock, read before a server-local annotation query so that query can place
     /// every marker by the offset in force on its own date (#4821). Same pool and same timeout as the
     /// annotation queries; a failure surfaces through the caller's try/catch the same way.</summary>
-    private static async Task<IReadOnlyDictionary<string, PerformanceMonitor.Analysis.Baselines.ServerClock>> ReadServerClocksAsync(
+    internal static async Task<IReadOnlyDictionary<string, PerformanceMonitor.Analysis.Baselines.ServerClock>> ReadServerClocksAsync(
         NpgsqlDataSource postgres, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken)
     {
         var compiled = ComposeCompiler.CompileServerClockRead(runContext);
         await using var connection = await OpenComposeConnectionAsync(postgres, cancellationToken);
         await using var transaction = await BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
-        await BindServerIdsAsync(connection, compiled, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, transaction);
         command.CommandTimeout = clientDeadlineSeconds;
         foreach (var parameter in compiled.Parameters)
@@ -1672,6 +1682,8 @@ FROM prior");
 
         try
         {
+            /* #10279: the id lookup is a statement of this read, so a client timeout of its own is the statement's timeout. */
+            await BindServerIdsAsync(connection, compiled, cancellationToken);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return await ComposeCompiler.ReadServerClocksAsync(reader, cancellationToken);
         }

@@ -705,14 +705,20 @@ public static class ComposeCompiler
         var startParam = p.AddTimestamp(context.StartUtc);
         var endParam = p.AddTimestamp(context.EndUtc);
         var hasServerScope = context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null;
-        var serverScopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+        var namesScoped = context.Servers is { Count: > 0 };
+        /* The scoped names bind here when every scope cites them (the default spelling, a sub-select on the registry). A run that scopes
+           by resolved ids (#10279) cites its names in one place only, the map-first module CTE's read of collect.module_map, so it binds
+           them there (ScopedNamesParam binds once, on first use) and a statement with no such CTE binds no names at all. */
+        string? boundNames = null;
+        string? ScopedNamesParam() => boundNames ??= namesScoped ? p.AddTextArray(context.Servers!) : null;
+        var serverScopeParam = context.ScopeByResolvedIds ? null : ScopedNamesParam();
         var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
         var unregisteredParam = hasServerScope && context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
         /* #10279: the registry ids of the scoped names, one int[] parameter the runner binds on the statement's own connection before it
            runs (ComposePanelRunner.BindServerIdsAsync). Every scope below then reads `server_id = ANY($n)`, so the planner plans the fact scan
            with the ids in hand. Bound only for a run that names servers and whose runner resolves them. */
-        var serverIdsParam = serverScopeParam is not null && context.ScopeByResolvedIds ? p.AddServerIds() : null;
-        string FactScope() => ServerScope($"{FactAlias}.", serverScopeParam!, unregisteredParam, authorizedParam, serverIdsParam);
+        var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
+        string FactScope() => ServerScope($"{FactAlias}.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam);
 
         /* The hourly-raw-edges route binds its two edge instants here and no other route binds anything, so every
            other compile keeps its parameters. wideStartParam below is Query Store only and the hybrid route never
@@ -821,8 +827,8 @@ public static class ComposeCompiler
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
-                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam!, unregisteredParam, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
-                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam!, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
         /* #9960: the module pre-aggregate, on every raw route that joins modules (raw and hourly-raw-edges, with either module CTE).
@@ -1065,7 +1071,7 @@ public static class ComposeCompiler
                #5811. */
             if (!context.ModuleMapMissing && context.AuthorizedServerIds is null && moduleOverlayFloorParam is not null)
             {
-                AppendMapFirstModuleCte(sql, startParam, endParam, moduleOverlayFloorParam, hasServerScope ? serverScopeParam : null, unregisteredParam, serverIdsParam);
+                AppendMapFirstModuleCte(sql, startParam, endParam, moduleOverlayFloorParam, hasServerScope ? ScopedNamesParam() : null, unregisteredParam, serverIdsParam);
             }
             else
             {
@@ -1079,7 +1085,7 @@ public static class ComposeCompiler
                 sql.Append("          AND collection_time <= ").Append(endParam).Append('\n');
                 if (hasServerScope)
                 {
-                    sql.Append("          AND ").Append(ServerScope(string.Empty, serverScopeParam!, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
+                    sql.Append("          AND ").Append(ServerScope(string.Empty, serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
                 }
 
                 sql.Append("          AND sql_handle IS NOT NULL\n");
@@ -1464,7 +1470,9 @@ public static class ComposeCompiler
     /// <para><b>Resolved ids (#10279).</b> A run whose runner resolves the names itself (<see cref="ComposeRunContext.ScopeByResolvedIds"/>)
     /// passes <paramref name="resolvedIdsParam"/>, an <c>int[]</c> parameter holding the registry ids of the scoped names, and the scope is
     /// <see cref="ServerScopeSql.ResolvedPredicate"/>: <c>&lt;prefix&gt;server_id = ANY($ids)</c>. The InitPlan above keeps the ids from the
-    /// planner when it plans the fact scan, and a bound array does not. The rows are the same ones, and the unregistered arm is unchanged.</para>
+    /// planner when it plans the fact scan, and a bound array does not. The rows are the same ones, and the unregistered arm is unchanged.
+    /// That scope cites no names, so <paramref name="namesParam"/> is null for it, and a statement binds the names only where it reads
+    /// the name-keyed module map.</para>
     ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
@@ -1478,10 +1486,16 @@ public static class ComposeCompiler
     /// </summary>
     internal static string ServerScope(string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null)
     {
-        var requested = namesParam is null ? null
-            : resolvedIdsParam is null ? ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam)
-            : ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam);
+        var requested = resolvedIdsParam is not null ? ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
+            : namesParam is null ? null
+            : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
         var authorized = authorizedParam is null ? null : $"{prefix}server_id = ANY({authorizedParam})";
+        if (requested is null && authorized is null)
+        {
+            /* A call site that forgot the ids parameter of a resolved run would otherwise spell no scope and read every server. */
+            throw new InvalidOperationException("The server scope was asked for with no names, no resolved ids and no authorized ids to spell it from.");
+        }
+
         return requested is null ? authorized!
             : authorized is null ? requested : $"({requested} AND {authorized})";
     }
@@ -1512,10 +1526,11 @@ public static class ComposeCompiler
         sql.Append("WHERE utc_offset_minutes IS NOT NULL\n");
         if (context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null)
         {
-            var scopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+            var namesScoped = context.Servers is { Count: > 0 };
+            var scopeParam = namesScoped && !context.ScopeByResolvedIds ? p.AddTextArray(context.Servers!) : null;
             var unregisteredParam = context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
             var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
-            var serverIdsParam = scopeParam is not null && context.ScopeByResolvedIds ? p.AddServerIds() : null;
+            var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
             sql.Append("AND   ").Append(ServerScope(string.Empty, scopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
         }
 
@@ -1699,10 +1714,11 @@ public static class ComposeCompiler
         var startParam = p.AddTimestamp(context.StartUtc);
         var endParam = p.AddTimestamp(context.EndUtc);
         var hasServerScope = context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null;
-        var serverScopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+        var namesScoped = context.Servers is { Count: > 0 };
+        var serverScopeParam = namesScoped && !context.ScopeByResolvedIds ? p.AddTextArray(context.Servers!) : null;
         var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
         var unregisteredParam = hasServerScope && context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
-        var serverIdsParam = serverScopeParam is not null && context.ScopeByResolvedIds ? p.AddServerIds() : null;
+        var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
         var serverLocal = source.Frame == AnnotationClockFrame.ServerLocal;
 
         var ts = serverLocal
@@ -1724,7 +1740,7 @@ public static class ComposeCompiler
         sql.Append("  AND ").Append(ts).Append(" <= ").Append(endParam).Append('\n');
         if (hasServerScope)
         {
-            sql.Append("  AND ").Append(ServerScope($"{FactAlias}.", serverScopeParam!, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
+            sql.Append("  AND ").Append(ServerScope($"{FactAlias}.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
         }
 
         sql.Append("ORDER BY ts\n");
