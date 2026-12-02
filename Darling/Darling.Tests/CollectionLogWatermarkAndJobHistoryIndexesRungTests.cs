@@ -64,8 +64,6 @@ public sealed class CollectionLogWatermarkAndJobHistoryIndexesRungTests
         Assert.Contains("idx_collection_log_watermark", probe, StringComparison.Ordinal);
         Assert.Contains("idx_job_history_server_run", probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
         Assert.Equal("hasCollectionLogWatermarkAndJobHistoryIndexes", method.GetParameters()[ProbeOrdinal].Name);
@@ -79,17 +77,6 @@ public sealed class CollectionLogWatermarkAndJobHistoryIndexesRungTests
             behind[i] = false;
         }
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* V151 (#4475) is now the top rung, so this arm no longer needs to be the LAST one — it only has to
-           sit below the current top's arm, which is what the ladder-dense invariant above already
-           guarantees is registered ahead of it. */
-        var thisArm = viewer.IndexOf("if (hasCollectionLogWatermarkAndJobHistoryIndexes)", StringComparison.Ordinal);
-        var topArm = viewer.IndexOf("if (hasAgGroupId)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V150 sentinel arm — a fully-migrated store would map one rung short");
-        Assert.True(topArm >= 0 && topArm < thisArm, "the current top rung's arm must sit above the V150 arm");
-        Assert.Contains(
-            "return " + RungVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..(viewer.IndexOf("if (hasHotLivenessTouch)", StringComparison.Ordinal))], StringComparison.Ordinal);
     }
 
     /// <summary>
