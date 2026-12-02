@@ -139,6 +139,10 @@ public sealed class IdentityCapacityGrantPreconditionLiveTests
         {
             foreach (var database in new[] { "Sales", "Hr" })
             {
+                /* The reader lists a skipped database only when the server's database config capture names it. */
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc) VALUES ($1,$2,$3,$4,$5,$6)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-2)), ServerId, Server, database, "ONLINE");
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name, skip_reason) VALUES ($1,$2,$3,$4,$5,$6)",
                     CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-1)), ServerId, Server, database,
