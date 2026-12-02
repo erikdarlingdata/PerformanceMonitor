@@ -1105,10 +1105,14 @@ public sealed class ChangeWatchRestartLiveTests
 
     /// <summary>One successful run of <paramref name="collector"/>, logged (at its end) at <paramref name="loggedAt"/> after running for 100 ms, with the note the run carries (null for a run that saw nothing move).</summary>
     private static Task CollectorRunAsync(NpgsqlConnection c, string collector, DateTime loggedAt, string? note, CancellationToken ct) =>
+        CollectorRunAsync(c, collector, loggedAt, 100, note, ct);
+
+    /// <summary>One successful run of <paramref name="collector"/>, logged (at its end) at <paramref name="loggedAt"/> after running for <paramref name="durationMs"/>, so it started that long before.</summary>
+    private static Task CollectorRunAsync(NpgsqlConnection c, string collector, DateTime loggedAt, int durationMs, string? note, CancellationToken ct) =>
         SeedAsync(c, "collection_log", new Dictionary<string, object>
         {
             ["log_id"] = PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), ["server_id"] = ServerId, ["server_name"] = ServerName,
-            ["collector_name"] = collector, ["collection_time"] = Naive(loggedAt), ["duration_ms"] = 100, ["status"] = "SUCCESS", ["rows_collected"] = 10,
+            ["collector_name"] = collector, ["collection_time"] = Naive(loggedAt), ["duration_ms"] = durationMs, ["status"] = "SUCCESS", ["rows_collected"] = 10,
             ["error_message"] = (object?)note ?? DBNull.Value,
         }, ct);
 
@@ -1177,7 +1181,8 @@ public sealed class ChangeWatchRestartLiveTests
     /// <summary>
     /// No collector run that reads the start time and no snapshot after the window ended. The watch waits while the bound (30 minutes after the window's end) has not
     /// passed, then every measure is not measured with the unread start time as the reason, the watch had no data and opens no request. A run before the window's
-    /// end and a run of a collector that does not read the start time (query_stats) after it are no evidence.
+    /// end, a run that was logged after it but started before it (the start time was read before the window ended) and a run of a collector that does not read the
+    /// start time (query_stats) after it are no evidence.
     /// </summary>
     [Theory]
     [InlineData(10, "open", "")]
@@ -1194,6 +1199,7 @@ public sealed class ChangeWatchRestartLiveTests
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
             await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(-2), null, ct);
             await CollectorRunAsync(h.Connection, "query_stats", windowEnd.AddMinutes(1), null, ct);
+            await CollectorRunAsync(h.Connection, "cpu_utilization", windowEnd.AddMinutes(1), 180_000, null, ct);
 
             await h.NewPass().EvaluateDueAsync(ct);
 
