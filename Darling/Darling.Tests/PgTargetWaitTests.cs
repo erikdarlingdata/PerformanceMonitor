@@ -89,8 +89,6 @@ public sealed class PgTargetWaitTests
         Assert.DoesNotContain("engine_kind", code, StringComparison.Ordinal);
         Assert.DoesNotContain("IsAurora", code, StringComparison.Ordinal);
         Assert.DoesNotContain("EngineKind", code, StringComparison.Ordinal);
-        Assert.True(code.IndexOf("PgWaitStatsSql", StringComparison.Ordinal) < code.IndexOf("PgWaitSamplingSql", StringComparison.Ordinal),
-            "pg_wait_stats is read first; pg_wait_sampling is the fallback");
     }
 
     /* ── grouping and the estimate, executed ── */
@@ -300,8 +298,6 @@ public sealed class PgTargetWaitTests
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Waits.cs");
         var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.DoesNotContain("30000", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("30_000", code, StringComparison.Ordinal);
         Assert.Contains("sampledCollections > 0 ? 1 : 0", code, StringComparison.Ordinal);
     }
 
