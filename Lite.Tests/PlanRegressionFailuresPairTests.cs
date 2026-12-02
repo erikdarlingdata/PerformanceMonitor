@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -24,7 +25,12 @@ namespace Lite.Tests;
 /// rows its own read returns, whatever the other window holds: a failure in both windows, in only one of them, in neither, an
 /// interval whose newest snapshot was collected after the first window's end, a query whose baseline exists only in the second
 /// window, and a secondary-replica scope.
+///
+/// <para>The class runs alone (<see cref="StoreLockRendezvousCollection"/>): one of its tests keeps the cost read's hold and the failures
+/// read's hold of the process-wide store lock open at once, each waiting for the other, and a writer another class queues between the
+/// two acquisitions would keep the second hold from ever opening.</para>
 /// </summary>
+[Collection(StoreLockRendezvousCollection.Name)]
 public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const int ServerId = 99942;
@@ -225,6 +231,22 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
         Assert.Equal(2, otherSideMet.Count);
         Assert.All(otherSideMet, met => Assert.True(met, "a hold ended its wait without the other read's hold open"));
+    }
+
+    /// <summary>
+    /// The rendezvous above needs the store lock to itself: its class sits in a collection that xunit runs alone, after the parallel
+    /// classes, so no writer of another class is queued between the cost read's acquisition and the failures read's.
+    /// </summary>
+    [Fact]
+    public void TheClass_RunsInACollectionThatRunsAlone()
+    {
+        var member = typeof(PlanRegressionFailuresPairTests).GetCustomAttribute<CollectionAttribute>();
+        var definition = typeof(StoreLockRendezvousCollection).GetCustomAttribute<CollectionDefinitionAttribute>();
+
+        Assert.NotNull(member);
+        Assert.NotNull(definition);
+        Assert.Equal(definition.Name, member.Name);
+        Assert.True(definition.DisableParallelization, "the collection must run alone, or the rendezvous shares the store lock with other classes' writers");
     }
 
     /// <summary>The compare's two windows, both under one pass token as a pass's contexts are.</summary>
