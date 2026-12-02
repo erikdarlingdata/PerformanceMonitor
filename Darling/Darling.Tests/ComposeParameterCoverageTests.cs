@@ -403,11 +403,14 @@ public sealed class ComposeParameterCoverageTests
         var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
         var sites = Regex.Matches(code, @"\bp\.Add[A-Za-z]+\s*\(").Count;
 
-        /* 32: the 27 before #5582 part 3, plus the one $stampThrough bind (PredictsStampThroughBind), plus the one split bind of the servers
+        /* 35: the 27 before #5582 part 3, plus the one $stampThrough bind (PredictsStampThroughBind), plus the one split bind of the servers
            read raw (#6115, PredictsSplitRawServersBind), plus the three binds of a scoped web token's permitted server ids (the fact
-           relation, the server-local clock read and the annotation read; one int[] per statement, predicted by AuthorizedServerIds).
+           relation, the server-local clock read and the annotation read; one int[] per statement, predicted by AuthorizedServerIds),
+           plus the three binds of the resolved server ids (#10279: the same three statements; one int[] per statement that the runner
+           binds after it resolves the scoped names, only when the run sets ScopeByResolvedIds, which the corpus below never does, so its
+           prediction stays the default scope's and ComposeResolvedServerIdsTests renders and runs the resolved form).
            A spelling failure: this pin counts call sites, and each new site is predicted. */
-        Assert.Equal(32, sites);
+        Assert.Equal(35, sites);
     }
 
     /// <summary>
