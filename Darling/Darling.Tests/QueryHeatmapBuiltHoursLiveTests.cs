@@ -427,6 +427,20 @@ VALUES ($1, $2, $3, $4, $5, $6, 60, $7::bigint, $8::bigint, $9::bigint, $10::big
                 await PlantAsync(connection, at.AddMinutes(21), "Alpha", null, 10, 5, inline ? prefix + " inline b" : null, inline ? null : digestB, ct);
                 await PlantAsync(connection, at.AddMinutes(31), "Alpha", "0xONE-C", inline ? 11 : 10, 5, inline ? prefix + " inline c" : null, inline ? null : digestC, ct);
             }
+
+            /* The premise of the order: the digest is bytea like the array's other elements, and the cell's array keeps the row with no inline text, since a NULL element is
+               larger than any other. The two rows share their first 120 characters, so the cell's preview alone cannot tell which row the array kept. */
+            await using var probe = new NpgsqlCommand(@"
+SELECT pg_typeof(query_text_digest)::text,
+       (SELECT (MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]))[4] IS NOT NULL
+        FROM query_stats WHERE server_id = $1 AND query_hash = '0xONE-A' AND collection_time >= $2 AND collection_time < $2 + INTERVAL '1 hour')
+FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
+            probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
+            probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(at) });
+            await using var kept = await probe.ExecuteReaderAsync(ct);
+            Assert.True(await kept.ReadAsync(ct));
+            Assert.Equal("bytea", kept.GetString(0));
+            Assert.True(kept.GetBoolean(1));
         }
 
         await LedgerAndBuildAsync(connection, h, h.AddHours(2), Hours(h, 2), ct);
