@@ -1109,7 +1109,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
           ON  p.database_name = t.database_name
           AND p.query_id = t.query_id
           AND p.replica_role IS NOT DISTINCT FROM t.replica_role
-        LEFT JOIN collect.query_store_plan_map AS m
+        LEFT JOIN query_store_plan_map AS m
           ON  m.server_id = $1
           AND m.database_name = p.database_name
           AND m.plan_id = p.plan_id
