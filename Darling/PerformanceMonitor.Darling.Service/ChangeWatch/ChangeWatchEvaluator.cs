@@ -518,7 +518,8 @@ HAVING sum(delta_execution_count) > 0";
     /// #10246: the Query Store queries the engine acted on by itself in a watch that ALSO holds another kind of change: a plan automatic plan correction forced
     /// or unforced, or a Query Store hint CE feedback set, changed or cleared (<see cref="ChangeWatchChange.IsAutomatic"/>). Such a query moved because a plan
     /// regressed, which is what set the correction off (its own alerts say so, #6550), or because the engine retuned it, so the watch's duration measure leaves it
-    /// out. A watch of only automatic changes (closed as <see cref="ChangeWatchStore.ResultAutoPlanCorrection"/> when something moved) and a watch with none returns none.
+    /// out. A query a non-automatic change in the watch also names is not left out, so a person's own change on it is measured. A watch of only automatic changes
+    /// (closed as <see cref="ChangeWatchStore.ResultAutoPlanCorrection"/> when something moved) and a watch with none returns none.
     /// </summary>
     internal static IReadOnlyList<(string Database, long QueryId)> AutoActedQueries(ChangeWatchRow watch)
     {
@@ -528,8 +529,13 @@ HAVING sum(delta_execution_count) > 0";
             return [];
         }
 
+        /* A query a person's change in the watch also names stays in: automatic plan correction forced plan A and a person forced plan B, or a person set a hint
+           on a query whose CE feedback hint the engine dropped. The person's change is measured, so the query is left out only when no non-automatic change names it. */
+        var named = watch.Changes.Where(c => !c.IsAutomatic && c.DatabaseName is not null && c.QueryId is not null)
+            .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).ToHashSet();
         return auto.Where(c => c.DatabaseName is not null && c.QueryId is not null)
-            .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).Distinct().OrderBy(q => q.Database, StringComparer.Ordinal).ThenBy(q => q.QueryId).ToList();
+            .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).Where(q => !named.Contains(q)).Distinct()
+            .OrderBy(q => q.Database, StringComparer.Ordinal).ThenBy(q => q.QueryId).ToList();
     }
 
     /// <summary>The one line that says which queries were left out and why (#10246), capped at five names.</summary>
