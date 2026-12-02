@@ -720,36 +720,6 @@ plan_dedup AS
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
-plan_pick AS
-(
-    -- #10260: the plan_id a force names for each hash group, chosen from this read's own rows (Lite has no plan map to ask). A plan_id that
-    -- carries two hashes of its query on a replica names more than one plan (Query Store renumbers its ids after a clear, a restore or a
-    -- database recreate), so a force by it can name the wrong plan: it is not offered for the hash. plan_id is the newest id of the hash
-    -- that no other hash holds, NULL when none remains; reused is true when some id of the hash is held by another hash. A group with no
-    -- hash is not a plan, so it does not make an id shared.
-    SELECT
-        g.database_name,
-        g.query_id,
-        g.replica_role,
-        g.query_plan_hash,
-        COUNT(*) AS hash_groups,
-        arg_max(g.plan_id, (g.last_exec, g.plan_id)) FILTER (WHERE g.plan_hashes = 1) AS plan_id,
-        COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
-    FROM
-    (
-        SELECT
-            database_name,
-            query_id,
-            replica_role,
-            plan_id,
-            query_plan_hash,
-            last_exec,
-            COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, replica_role, plan_id) AS plan_hashes
-        FROM plan_agg
-    ) AS g
-    WHERE g.query_plan_hash IS NOT NULL
-    GROUP BY g.database_name, g.query_id, g.replica_role, g.query_plan_hash
-),
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
@@ -773,11 +743,8 @@ compared AS
         l.cpu_per_exec AS latest_cpu,
         l.dur_per_exec AS latest_dur,
         b.query_plan_hash AS best_plan_hash,
-        -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash (best_plan_forceable says so).
-        CASE WHEN COALESCE(pk.hash_groups, 0) > 0 THEN COALESCE(pk.plan_id, 0) ELSE b.plan_id END AS best_plan_id,
-        (COALESCE(pk.hash_groups, 0) = 0 OR pk.plan_id IS NOT NULL) AS best_plan_forceable,
-        CASE WHEN pk.hash_groups > 0 AND pk.plan_id IS NULL THEN 'plan_id_reused' END AS best_plan_withheld_reason,
-        COALESCE(pk.reused, FALSE) AS best_plan_id_shared,
+        -- The best hash group's plan_id as the dedup carries it; the force target's own id is picked below, for the five rows only.
+        b.plan_id AS dedup_best_plan_id,
         b.cpu_per_exec AS best_cpu,
         b.dur_per_exec AS best_dur,
         -- #3953 parity with Darling: when the best plan last ran, which the shared force-plan remediation and
@@ -814,49 +781,94 @@ compared AS
       AND b.query_id = l.query_id
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
       AND b.cheapness = 1
-    LEFT JOIN plan_pick AS pk
-      ON  pk.database_name = b.database_name
-      AND pk.query_id = b.query_id
-      AND pk.replica_role IS NOT DISTINCT FROM b.replica_role
-      AND pk.query_plan_hash = b.query_plan_hash
     WHERE l.recency = 1
     AND   l.query_plan_hash <> b.query_plan_hash
+),
+top_rows AS
+(
+    SELECT
+        compared.*,
+        svr.offset_minutes AS server_offset_minutes,
+        svr.time_zone_id AS server_time_zone_id
+    FROM compared
+    CROSS JOIN svr
+    WHERE regression_factor >= 2
+    AND   latest_total_cpu_us >= 10000000
+    -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
+    AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
+    AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
+    -- #9353: then the row's own key (one row per database, query and replica), so ties come out in the same order every time and in the
+    -- order a read that took the databases one at a time puts them in.
+    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role
+    LIMIT 5
+),
+plan_pick AS
+(
+    -- #10260: the plan_id a force names for each hash group, chosen from this read's own rows (Lite has no plan map to ask), for the five rows
+    -- above only: it reads the plan_agg rows of those queries, not of every query of the window. A plan_id that carries two hashes of its
+    -- query on a replica names more than one plan (Query Store renumbers its ids after a clear, a restore or a database recreate), so a force
+    -- by it can name the wrong plan: it is not offered for the hash. plan_id is the newest id of the hash (a NULL last_exec is the oldest)
+    -- that no other hash holds, NULL when none remains; reused is true when some id of the hash is held by another hash. A group with no
+    -- hash is not a plan, so it does not make an id shared.
+    SELECT
+        g.database_name,
+        g.query_id,
+        g.replica_role,
+        g.query_plan_hash,
+        COUNT(*) AS hash_groups,
+        arg_max(g.plan_id, (COALESCE(g.last_exec, '-infinity'), g.plan_id)) FILTER (WHERE g.plan_hashes = 1) AS plan_id,
+        COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
+    FROM
+    (
+        SELECT
+            a.database_name,
+            a.query_id,
+            a.replica_role,
+            a.plan_id,
+            a.query_plan_hash,
+            a.last_exec,
+            COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
+        FROM plan_agg AS a
+        WHERE EXISTS (SELECT 1 FROM top_rows AS t
+                      WHERE t.database_name = a.database_name
+                      AND   t.query_id = a.query_id
+                      AND   t.replica_role IS NOT DISTINCT FROM a.replica_role)
+    ) AS g
+    WHERE g.query_plan_hash IS NOT NULL
+    GROUP BY g.database_name, g.query_id, g.replica_role, g.query_plan_hash
 )
 SELECT
-    database_name,
-    query_id,
-    latest_plan_hash,
-    latest_cpu,
-    latest_dur,
-    best_plan_hash,
-    best_plan_id,
-    best_cpu,
-    best_dur,
-    regression_factor,
-    query_text,
-    replica_role,
-    psp_creation_time,
-    best_plan_last_seen,
-    svr.offset_minutes AS server_offset_minutes,
-    svr.time_zone_id AS server_time_zone_id,
+    t.database_name,
+    t.query_id,
+    t.latest_plan_hash,
+    t.latest_cpu,
+    t.latest_dur,
+    t.best_plan_hash,
+    -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash (best_plan_forceable says so).
+    CASE WHEN COALESCE(pk.hash_groups, 0) > 0 THEN COALESCE(pk.plan_id, 0) ELSE t.dedup_best_plan_id END AS best_plan_id,
+    t.best_cpu,
+    t.best_dur,
+    t.regression_factor,
+    t.query_text,
+    t.replica_role,
+    t.psp_creation_time,
+    t.best_plan_last_seen,
+    t.server_offset_minutes,
+    t.server_time_zone_id,
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
-    lost_cpu_us,
+    t.lost_cpu_us,
     -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
-    best_plan_forceable,
-    best_plan_withheld_reason,
-    best_plan_id_shared
-FROM compared
-CROSS JOIN svr
-WHERE regression_factor >= 2
-AND   latest_total_cpu_us >= 10000000
--- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
-AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
--- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
-AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
--- #9353: then the row's own key (one row per database, query and replica), so ties come out in the same order every time and in the
--- order a read that took the databases one at a time puts them in.
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role
-LIMIT 5";
+    (COALESCE(pk.hash_groups, 0) = 0 OR pk.plan_id IS NOT NULL) AS best_plan_forceable,
+    CASE WHEN pk.hash_groups > 0 AND pk.plan_id IS NULL THEN 'plan_id_reused' END AS best_plan_withheld_reason,
+    COALESCE(pk.reused, FALSE) AS best_plan_id_shared
+FROM top_rows AS t
+LEFT JOIN plan_pick AS pk
+  ON  pk.database_name = t.database_name
+  AND pk.query_id = t.query_id
+  AND pk.replica_role IS NOT DISTINCT FROM t.replica_role
+  AND pk.query_plan_hash = t.best_plan_hash
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart.AddDays(-14) });
