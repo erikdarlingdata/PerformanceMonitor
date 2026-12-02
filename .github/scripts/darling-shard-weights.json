@@ -1183,7 +1183,6 @@
     "Darling.Tests.DeltaFamilyIntervalCompletionRungTests": 0.03,
     "Darling.Tests.DeltaGapPolicyTests": 0.01,
     "Darling.Tests.DeltaSeriesAgeTests": 0.01,
-    "Darling.Tests.DeployPowerShellProbeLimitTests": 0,
     "Darling.Tests.DesktopDatabaseFilterLiveTests": 0.86,
     "Darling.Tests.DesktopDatabaseFilterSourcePinTests": 0,
     "Darling.Tests.DetachedByNameShutdownDrainTests": 0.27,

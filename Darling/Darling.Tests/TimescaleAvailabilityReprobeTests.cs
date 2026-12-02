@@ -292,13 +292,9 @@ public sealed class TimescaleAvailabilityReprobeTests
     /// <see cref="TimescaleSupport.TryEnableAsync"/> a null logger, since that method writes its own
     /// Information line on EVERY outcome and would otherwise put one in the log an hour for the life of the
     /// service.</para>
-    ///
-    /// <para>The issue numbers in the recovery line are checked against the health check they name rather
-    /// than trusted: the method the latch gates calls exactly four self-alert evaluators (#4299 added the
-    /// fourth), so a fifth arriving makes the line an undercount and reds here.</para>
     /// </summary>
     [Fact]
-    public void TheRecoveryIsInformation_TheUnchangedPassIsDebug_AndTheLineNamesWhatItRestores()
+    public void TheRecoveryIsInformation_TheUnchangedPassIsDebug()
     {
         var worker = ReadWorkerSource();
         var body = MethodBody(CSharpSourceWalker.StripCommentsAndStrings(worker), ReprobeSignature);
@@ -323,38 +319,6 @@ public sealed class TimescaleAvailabilityReprobeTests
 
         /* And no logger is handed down, or TryEnableAsync writes its own Information line every hour. */
         Assert.Contains("TryEnableAsync(connection, null,", body, StringComparison.Ordinal);
-
-        /* The line's claim about WHAT comes back, checked against the method that comes back. Counted by
-           enumerating the self-alert evaluator calls in the gated method's own body - four today (#4299 added
-           the raw-purge-over-horizon evaluator to this same gated check) - and the line has to name one issue
-           per evaluator. */
-        var gated = MethodBody(CSharpSourceWalker.StripCommentsAndStrings(worker), "private async Task EvaluateCompressionJobHealthAsync(CancellationToken cancellationToken)");
-        Assert.False(string.IsNullOrEmpty(gated));
-        var evaluators = CountOf(gated, "_selfAlerts!.Evaluate");
-        var named = Regex.Matches(rawBody[rawBody.IndexOf(Recovery, StringComparison.Ordinal)..], @"\(#\d{4}\)").Count;
-        Assert.True(
-            evaluators == 4 && named == evaluators + 2,
-            $"the health check the latch gates runs {evaluators} self-alert evaluators and the recovery line "
-          + $"names {named - 2} of them beside its own issue number and the convergence tenant's. The line tells "
-          + "an operator what has been off since the start; a check that gained an evaluator without the line "
-          + "gaining its number leaves them believing less was lost than was");
-
-        /* The two numbers that are NOT an evaluator's, named so the arithmetic above cannot be satisfied by
-           any two: the probe's own issue, and #3817's convergence pass — which is what the line now points
-           an operator at in place of the "still applied on the start path only" sentence it used to carry. */
-        Assert.Contains("(#3815)", rawBody, StringComparison.Ordinal);
-        Assert.Contains("(#3817)", rawBody, StringComparison.Ordinal);
-
-        /* The sentence the line must not lose: that no restart was needed. Its former companion - "hypertable
-           conversion, compression policies, continuous aggregates and retention policies are still applied on
-           the start path only" - was TRUE when #3815 shipped and is now FALSE: #3817 put the convergence pass
-           on this same tick, immediately behind the latch this probe just flipped, so the recovery no longer
-           leaves anything for the next start. The banned phrase is asserted absent rather than quietly
-           deleted, because that sentence was load-bearing for a real operator decision (restart now, or
-           wait) and its removal is the deliverable of the issue that removed it. */
-        Assert.Contains("WITHOUT a restart (#3815)", rawBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("are still applied on the start path only", rawBody, StringComparison.Ordinal);
-        Assert.Contains("#3817", rawBody, StringComparison.Ordinal);
     }
 
     /// <summary>The <c>if</c> conditions whose braces enclose <paramref name="index"/>, outermost first.

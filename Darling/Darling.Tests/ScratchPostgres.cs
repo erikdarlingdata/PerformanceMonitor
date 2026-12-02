@@ -205,7 +205,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>Runs <c>CREATE DATABASE</c>, from <paramref name="template"/> when one is named, from <c>template0</c> for a
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
-    private static async Task<ScratchPostgres> MintAsync(
+    internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
         bool plainPostgres = false)
     {
@@ -229,7 +229,19 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                parallel suite on one cluster it ran past Npgsql's default 30 seconds and failed a test whose question was not
                the create (#8699). The scheduler start call in CreateAsync allows 120 seconds for the same reason. */
             create.CommandTimeout = 120;
-            await create.ExecuteNonQueryAsync(cancellationToken);
+            try
+            {
+                await create.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException ex) when (template is not null && ex.SqlState == PostgresErrorCodes.ObjectInUse)
+            {
+                /* 55006 (#10274): a session is connected to the template. PostgreSQL waits about 5 seconds for it to leave
+                   before it refuses, so the holder is no passing backend. Name it, so the failure says who it was. */
+                throw new InvalidOperationException(
+                    $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" failed with 55006. Sessions in the template: "
+                    + await DescribeTemplateHoldersAsync(admin.Connection, template),
+                    ex);
+            }
 
             /* The store's database-default search_path, set before any test connection exists (#8231). MigrateAsync sets the
                same default, idempotently, but a pooled physical connection keeps the session defaults its backend started
@@ -264,6 +276,31 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             databaseName,
             PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString),
             builder.ConnectionString);
+    }
+
+    /// <summary>The <c>pg_stat_activity</c> rows of <paramref name="template"/>, one line each, for a 55006 message. Never throws:
+    /// the diagnostic must not hide the failure it describes.</summary>
+    private static async Task<string> DescribeTemplateHoldersAsync(NpgsqlConnection admin, string template)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT pid, usename, application_name, backend_type, state, left(query, 120) FROM pg_stat_activity WHERE datname = $1",
+                admin);
+            command.Parameters.AddWithValue(template);
+            await using var reader = await command.ExecuteReaderAsync();
+            var rows = new List<string>();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(string.Join(" | ", Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? "(null)" : Convert.ToString(reader.GetValue(i)))));
+            }
+
+            return rows.Count == 0 ? "none listed (gone since the refusal)." : string.Join("; ", rows.Select(r => $"[{r}]"));
+        }
+        catch (Exception ex)
+        {
+            return $"could not be read ({ex.GetType().Name}: {ex.Message}).";
+        }
     }
 
     /// <summary>The migrated database a process clones, and whether it has TimescaleDB. See <see cref="GetTemplateAsync"/>.</summary>

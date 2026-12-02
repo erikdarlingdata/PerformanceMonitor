@@ -60,6 +60,8 @@ public sealed class PgTargetAuditConfigTests
     private static readonly int StockServerId = ServerIdHelper.GetDeterministicHashCode(StockServerName);
     private const string AuroraServerName = "darling-pg-audit-config-aurora";
     private static readonly int AuroraServerId = ServerIdHelper.GetDeterministicHashCode(AuroraServerName);
+    private const string NoFactsServerName = "darling-pg-audit-config-nofacts";
+    private static readonly int NoFactsServerId = ServerIdHelper.GetDeterministicHashCode(NoFactsServerName);
 
     /// <summary>
     /// The stock arm: <c>engine</c> present and <c>edition</c> absent, one row per planted <c>CONFIG_PG_*</c> fact
@@ -271,17 +273,70 @@ public sealed class PgTargetAuditConfigTests
         }
     }
 
+    /// <summary>
+    /// #10204: a PostgreSQL target whose pass holds no config facts answers a word from the status vocabulary, never a private
+    /// one (it used to answer <c>no_config_data</c>). With no snapshot and no logged skip it is <c>unavailable</c>, so it is not read as
+    /// an all-clear. When the pg_server_config collector's newest run recorded a named skip, that skip is the answer, as
+    /// it is for every other read: <c>precondition</c>.
+    /// </summary>
+    [Fact]
+    public async Task APostgresTarget_WithNoConfigFacts_AnswersUnavailable_AndPreconditionOnANamedSkip()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the audit_config no-facts e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, NoFactsServerId, NoFactsServerName, MonitoredEngineKind.Postgres, 18, ct);
+
+            var windowEnd = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-1);
+            await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, NoFactsServerId, NoFactsServerName, windowEnd.AddMinutes(-30), ct);
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+
+            var noSkip = await DarlingMcpTools.AuditConfig(service, postgres, NoFactsServerName);
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(noSkip));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1,$2,$3,'pg_server_config',$4,0,'PERMISSIONS',$5,0,0,0)",
+                CollectionIdGenerator.Next(), NoFactsServerId, NoFactsServerName,
+                DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)),
+                "permission denied for function pg_show_all_settings (pg_server_config)");
+
+            var skipped = await DarlingMcpTools.AuditConfig(service, postgres, NoFactsServerName);
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(skipped));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM pg_database_stats WHERE server_id IN ({StockServerId}, {AuroraServerId}); " +
-            $"DELETE FROM pg_server_config WHERE server_id IN ({StockServerId}, {AuroraServerId}); " +
-            $"DELETE FROM analysis_findings WHERE server_id IN ({StockServerId}, {AuroraServerId}); " +
-            $"DELETE FROM analysis_muted WHERE server_id IN ({StockServerId}, {AuroraServerId}); " +
-            $"DELETE FROM servers WHERE server_id IN ({StockServerId}, {AuroraServerId});", connection);
+            $"DELETE FROM pg_database_stats WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
+            $"DELETE FROM pg_server_config WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
+            $"DELETE FROM collection_log WHERE server_id IN ({NoFactsServerId}); " +
+            $"DELETE FROM analysis_findings WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
+            $"DELETE FROM analysis_muted WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
+            $"DELETE FROM servers WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

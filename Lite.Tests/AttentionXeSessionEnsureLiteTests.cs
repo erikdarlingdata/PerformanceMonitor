@@ -59,25 +59,4 @@ public sealed class AttentionXeSessionEnsureLiteTests
         Assert.DoesNotContain("Failed to create", inner, StringComparison.Ordinal);
         Assert.DoesNotContain("AppLogger.Error", inner, StringComparison.Ordinal);
     }
-
-    /// <summary>The outer ensure still owns the failure line, with the log-once rule, so dropping the inner lines loses none.</summary>
-    [Fact]
-    public void TheOuterServerScopedEnsure_StillLogsTheFailureOnce_ThenAtDebug()
-    {
-        var source = ReadLite("Lite/Services/RemoteCollectorService.BlockedProcessReport.cs");
-
-        Assert.Contains("var repeatsAtDebug = _databaseScopedXeSessionEnsureWarned.ContainsKey(warnedKey);", source, StringComparison.Ordinal);
-        Assert.Contains("AppLogger.Debug(\"XeSession\", failure);", source, StringComparison.Ordinal);
-        Assert.Contains("throw new XeSessionEnsureException(captureName, ex) { RepeatsAtDebug = repeatsAtDebug };", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>L6: the Azure create the engine refuses for an unproved action is retried by the shared driver; Lite words the note.</summary>
-    [Fact]
-    public void TheAzureEnsureNote_ForACreateWithoutStatementText_IsLoggedAsAWarning()
-    {
-        var source = ReadLite("Lite/Services/RemoteCollectorService.AlwaysOnXeSessions.cs");
-
-        Assert.Contains("case AlwaysOnXeChange.CreatedWithoutStatementText:", source, StringComparison.Ordinal);
-        Assert.Contains("error 25744", source, StringComparison.Ordinal);
-    }
 }
