@@ -17,8 +17,11 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// #10202: the grant a per-database Azure SQL Database read needs to SEE anything, as a runtime precondition.
 ///
-/// <para><b>The silent shape.</b> Azure SQL Database has no server-level grants, so the monitoring login's user in each database
-/// needs its own. Metadata visibility then filters <c>sys.objects</c>, <c>sys.indexes</c>, <c>sys.tables</c> and the other catalog
+/// <para><b>The silent shape.</b> Azure SQL Database has no server-level GRANT, so the monitoring login's user in each database
+/// needs VIEW DEFINITION, either granted in that database or inherited from the fixed server role <c>##MS_DefinitionReader##</c>
+/// (Microsoft: its members "can read all catalog views that are covered by VIEW ANY DEFINITION, respectively VIEW DEFINITION on any
+/// database on which the member of this role has a user account", from learn.microsoft.com/azure/azure-sql/database/security-server-roles).
+/// Metadata visibility then filters <c>sys.objects</c>, <c>sys.indexes</c>, <c>sys.tables</c> and the other catalog
 /// views down to what that user holds some permission on: without <c>VIEW DEFINITION</c> a join of a DMV to <c>sys.objects</c> returns
 /// no rows and no error, and the run recorded SUCCESS with 0 rows, which every read then answered as <c>empty</c> ("nothing to
 /// find"). The DMVs' own grant (VIEW DATABASE STATE) is not the silent one: a login without it is refused with a permission error
@@ -31,18 +34,24 @@ namespace PerformanceMonitor.Collectors;
 /// grant it rethrows the first so the run records <c>PERMISSIONS</c> (<see cref="CollectorRuntimePrecondition.DegradedStatus"/>),
 /// with this message as the stored sentence the reads quote. A database that returned rows is left alone: some rows is not the
 /// silent-empty shape, and discarding data that was flowing is not the fix.</para>
+///
+/// <para><b>master.</b> A logical server lists master beside its user databases, and master holds no user objects there, so
+/// a grant missing in master says nothing about the monitored data. <see cref="AzureGrantFanout"/> is the one place both
+/// hosts keep that rule: master's missing grant is not a failed database and is not counted as an attempt, and the run
+/// is all-failed when every USER database lacks the grant, whatever master answered.</para>
 /// </summary>
 public static class AzureDatabaseGrantProbe
 {
     /// <summary>
-    /// The trailing statement: whether the connected user holds VIEW DEFINITION in this database, the user's name and the
-    /// database's name. NULL from <c>HAS_PERMS_BY_NAME</c> (an invalid check) is read as present: the probe never invents a fault.
+    /// The trailing statement: whether the connected user holds VIEW DEFINITION in this database, the user's name, the
+    /// database's name and the login's name (the principal a server role takes as a member). NULL from <c>HAS_PERMS_BY_NAME</c> (an invalid check) is read as present: the probe never invents a fault.
     /// </summary>
     public const string ProbeSql = @"
 SELECT
     has_view_definition = CAST(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'VIEW DEFINITION') AS int),
     database_user = USER_NAME(),
-    database_name = DB_NAME();";
+    database_name = DB_NAME(),
+    login_name = SUSER_SNAME();";
 
     /// <summary>
     /// Reads the trailing probe when the collector's own read returned no rows, and throws
@@ -63,18 +72,20 @@ SELECT
 
         throw new AzureDatabaseGrantMissingException(
             reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
-            reader.IsDBNull(1) ? string.Empty : reader.GetString(1));
+            reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+            reader.IsDBNull(3) ? string.Empty : reader.GetString(3));
     }
 }
 
 /// <summary>
 /// A per-database Azure SQL Database read came back empty because the monitoring user lacks <c>VIEW DEFINITION</c> there (#10202).
-/// The message is the sentence stored on the run and quoted by the reads: it names the database and the exact statement to run in it.
+/// The message is the sentence stored on the run and quoted by the reads: it names the database and the two statements that fix it,
+/// the grant in that database and the one-statement fix per logical server (run in master).
 /// </summary>
 public sealed class AzureDatabaseGrantMissingException : Exception
 {
-    public AzureDatabaseGrantMissingException(string databaseName, string databaseUser)
-        : base(BuildMessage(databaseName, databaseUser))
+    public AzureDatabaseGrantMissingException(string databaseName, string databaseUser, string loginName = "")
+        : base(BuildMessage(databaseName, databaseUser, loginName))
     {
         DatabaseName = databaseName;
     }
@@ -82,12 +93,65 @@ public sealed class AzureDatabaseGrantMissingException : Exception
     /// <summary>The database whose catalog views came back hidden.</summary>
     public string DatabaseName { get; }
 
-    private static string BuildMessage(string databaseName, string databaseUser)
+    private static string BuildMessage(string databaseName, string databaseUser, string loginName)
     {
         var user = string.IsNullOrEmpty(databaseUser) ? "your monitoring user" : "[" + databaseUser.Replace("]", "]]", StringComparison.Ordinal) + "]";
         var database = string.IsNullOrEmpty(databaseName) ? "this database" : "database [" + databaseName.Replace("]", "]]", StringComparison.Ordinal) + "]";
-        return $"The monitoring user has no VIEW DEFINITION in {database}, so its catalog views (sys.objects, sys.indexes and the rest) "
-             + "show it no user objects and the read came back empty. Azure SQL Database has no server-level grants, so each database needs its own. "
-             + $"Run in {database}: GRANT VIEW DEFINITION TO {user};";
+        var message = $"The monitoring user has no VIEW DEFINITION in {database}, so its catalog views (sys.objects, sys.indexes and the rest) "
+                    + "show it no user objects and the read came back empty. Azure SQL Database has no server-level GRANT, so there are two fixes. "
+                    + $"Either run in {database}: GRANT VIEW DEFINITION TO {user};";
+        if (!string.IsNullOrEmpty(loginName))
+        {
+            /* A contained user has no login, so there is no role member to name: the grant is its only fix. */
+            message += " Or run once in master on the logical server: ALTER SERVER ROLE ##MS_DefinitionReader## ADD MEMBER ["
+                     + loginName.Replace("]", "]]", StringComparison.Ordinal)
+                     + "]; which gives VIEW DEFINITION in every database where that login has a user (it can take up to 5 minutes to apply).";
+        }
+
+        return message;
     }
+}
+
+/// <summary>
+/// The per-database loop's grant accounting, shared by both hosts (#10202). A collector that appends
+/// <see cref="AzureDatabaseGrantProbe.ProbeSql"/> hands each database's outcome here: the loop skips master's missing grant
+/// (see <see cref="IsMastersMissingGrant"/>) and counts every other database as it always did, and
+/// <see cref="EveryUserDatabaseLacksGrant"/> gives the failure for an all-failed run even when master answered, because master's empty answer is
+/// no evidence about the user databases.
+/// </summary>
+public sealed class AzureGrantFanout
+{
+    private int _userAttempted;
+    private int _userLackingGrant;
+    private AzureDatabaseGrantMissingException? _firstUserFailure;
+
+    /// <summary>True for the grant failure of master: not a failed database and not an attempt (it holds no user objects to hide).</summary>
+    public static bool IsMastersMissingGrant(string databaseName, Exception failure) =>
+        failure is AzureDatabaseGrantMissingException && AzureSweepScope.IsMaster(databaseName);
+
+    /// <summary>Records that a database is about to be read.</summary>
+    public void Attempted(string databaseName)
+    {
+        if (!AzureSweepScope.IsMaster(databaseName))
+        {
+            _userAttempted++;
+        }
+    }
+
+    /// <summary>Records a failed database, so the all-lacking answer below knows how many failed for the grant.</summary>
+    public void Failed(string databaseName, Exception failure)
+    {
+        if (failure is AzureDatabaseGrantMissingException grant && !AzureSweepScope.IsMaster(databaseName))
+        {
+            _userLackingGrant++;
+            _firstUserFailure ??= grant;
+        }
+    }
+
+    /// <summary>
+    /// The first user database's grant failure when at least one user database was read and every one of them lacked the grant,
+    /// else null. The run rethrows it when the ordinary all-failed check did not fire because master's read succeeded.
+    /// </summary>
+    public AzureDatabaseGrantMissingException? EveryUserDatabaseLacksGrant =>
+        _userAttempted > 0 && _userLackingGrant == _userAttempted ? _firstUserFailure : null;
 }

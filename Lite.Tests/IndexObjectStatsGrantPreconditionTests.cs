@@ -69,7 +69,8 @@ public sealed class IndexObjectStatsGrantPreconditionTests : IClassFixture<Share
         probe.Columns.Add("has_view_definition", typeof(int));
         probe.Columns.Add("database_user", typeof(string));
         probe.Columns.Add("database_name", typeof(string));
-        probe.Rows.Add(hasViewDefinition is null ? DBNull.Value : hasViewDefinition.Value, "monitor_user", "Sales]DB");
+        probe.Columns.Add("login_name", typeof(string));
+        probe.Rows.Add(hasViewDefinition is null ? DBNull.Value : hasViewDefinition.Value, "monitor_user", "Sales]DB", "monitor_login");
         return set.CreateDataReader();
     }
 
@@ -85,6 +86,19 @@ public sealed class IndexObjectStatsGrantPreconditionTests : IClassFixture<Share
         Assert.Equal("Sales]DB", ex.DatabaseName);
         Assert.Contains("GRANT VIEW DEFINITION TO [monitor_user];", ex.Message, StringComparison.Ordinal);
         Assert.Contains("database [Sales]]DB]", ex.Message, StringComparison.Ordinal);
+
+        /* The other fix: one statement per logical server, in master, naming the login (Microsoft's ##MS_DefinitionReader## gives
+           VIEW DEFINITION in every database where the login has a user). */
+        Assert.Contains("ALTER SERVER ROLE ##MS_DefinitionReader## ADD MEMBER [monitor_login];", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AContainedUserWithNoLogin_IsOfferedOnlyTheGrant()
+    {
+        var message = new AzureDatabaseGrantMissingException("Sales", "contained_user", "").Message;
+
+        Assert.Contains("GRANT VIEW DEFINITION TO [contained_user];", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SERVER ROLE", message, StringComparison.Ordinal);
     }
 
     [Theory]
