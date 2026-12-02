@@ -497,15 +497,17 @@ public sealed class ChangeWatchRestartLiveTests
     /// The week-earlier window. A duration that went from 1 ms to 4 ms is also 4 ms in the same hour a week earlier, so with that comparison measured the measure
     /// does not move and the watch is flat. A restart after the week-earlier window began (three days before the change, or inside that window) and not in the
     /// hour before or after leaves that comparison not measured with the restart as the reason: the measure is compared with the hour before alone, as it is
-    /// when the week-earlier window holds no rows, and it moves. A restart before that window began, or none, leaves the comparison as it is.
+    /// when the week-earlier window holds no rows, and it moves. A restart at or before that window's start, even one first captured after the window began, or
+    /// none, leaves the comparison as it is.
     /// </summary>
     [Theory]
-    [InlineData(null, "flat", 0, false)]
-    [InlineData(-8 * 24 * 60, "flat", 0, false)]
-    [InlineData(-3 * 24 * 60, "request_opened", 1, true)]
-    [InlineData((-7 * 24 * 60) + 30, "request_opened", 1, true)]
+    [InlineData(null, 2, "flat", 0, false)]
+    [InlineData(-8 * 24 * 60, 2, "flat", 0, false)]
+    [InlineData((-7 * 24 * 60) - 10, 15, "flat", 0, false)]
+    [InlineData(-3 * 24 * 60, 2, "request_opened", 1, true)]
+    [InlineData((-7 * 24 * 60) + 30, 2, "request_opened", 1, true)]
     public async Task ARestartInTheWeekEarlierSpan_LeavesThatComparisonNotMeasured_AndTheHourBeforeStillCompares(
-        int? restartMinutesFromChange, string expectedResult, int expectedRequests, bool weekNotMeasured)
+        int? restartMinutesFromChange, int capturedMinutesAfterRestart, string expectedResult, int expectedRequests, bool weekNotMeasured)
     {
         await RunAsync(true, async (h, ct) =>
         {
@@ -517,7 +519,7 @@ public sealed class ChangeWatchRestartLiveTests
             {
                 restart = change.AddMinutes(offset);
                 await PropertiesAsync(h.Connection, restart.Value.AddHours(-6), restart.Value.AddDays(-3), 65_536, 8, 0, ct);
-                await PropertiesAsync(h.Connection, restart.Value.AddMinutes(2), restart.Value, 65_536, 8, 0, ct);
+                await PropertiesAsync(h.Connection, restart.Value.AddMinutes(capturedMinutesAfterRestart), restart.Value, 65_536, 8, 0, ct);
             }
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
