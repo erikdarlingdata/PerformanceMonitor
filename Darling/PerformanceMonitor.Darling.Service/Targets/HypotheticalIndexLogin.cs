@@ -39,15 +39,16 @@ internal static class HypotheticalIndexLogin
         + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
-    /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/> becomes Require, so the check
-    /// always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full, and both channel binding and
-    /// a verified certificate exist only on TLS. Prefer signs in without TLS on one of its attempts, which can only end in the channel binding
-    /// refusal, and that refusal replaces the reason the TLS attempts failed (#10242). A PostgreSQL target's connection string is built by
-    /// <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer (encryption Optional), Require (the server certificate
-    /// is trusted) or VerifyFull and nothing else, so no weaker mode arrives.
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/> and <see cref="SslMode.Allow"/>
+    /// become Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
+    /// and both channel binding and a verified certificate exist only on TLS. Prefer signs in without TLS on one of its attempts and Allow starts
+    /// without TLS, so either can only end in the channel binding refusal, and that refusal replaces the reason the TLS attempts failed (#10242).
+    /// A PostgreSQL target's connection string is built by <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer
+    /// (encryption Optional), Require (the server certificate is trusted) or VerifyFull and nothing else, so Allow does not arrive from that
+    /// builder, and a string that carried it is raised all the same.
     /// </summary>
     public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
-        monitoringSslMode == SslMode.Prefer ? SslMode.Require : monitoringSslMode;
+        (monitoringSslMode is SslMode.Prefer or SslMode.Allow) ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
     /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see

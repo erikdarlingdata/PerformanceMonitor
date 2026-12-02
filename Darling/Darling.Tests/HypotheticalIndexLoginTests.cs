@@ -190,10 +190,11 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
 
     [Theory]
     [InlineData(SslMode.Prefer, SslMode.Require)]
+    [InlineData(SslMode.Allow, SslMode.Require)]
     [InlineData(SslMode.Require, SslMode.Require)]
     [InlineData(SslMode.VerifyCA, SslMode.VerifyCA)]
     [InlineData(SslMode.VerifyFull, SslMode.VerifyFull)]
-    public void PreferIsRaisedToRequire_AndTheStrongerModesAreKept(SslMode monitoring, SslMode expected)
+    public void PreferAndAllowAreRaisedToRequire_AndTheStrongerModesAreKept(SslMode monitoring, SslMode expected)
     {
         Assert.Equal(expected, HypotheticalIndexLogin.CheckSslMode(monitoring));
     }
