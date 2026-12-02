@@ -353,7 +353,7 @@ public static class CurrentDatabaseScope
             return rows;
         }
 
-        var sets = new Dictionary<int, NotOnlineStates?>();
+        var sets = new Dictionary<int, Snapshot?>();
         foreach (var row in rows)
         {
             var serverId = serverOf(row);
