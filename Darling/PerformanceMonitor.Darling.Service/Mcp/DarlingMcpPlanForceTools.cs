@@ -295,9 +295,7 @@ public sealed partial class DarlingMcpPlanForceTools
                 /* The plan the call named is stored with the proposal's target, so the press runs the same plan-hash check against the plan the server has then. A call that named
                    none stores the target it always did. */
                 return await ProposeAsync(owner, utcNow, decision, action!, tool, ServerActionNames.ForcePlan, resolved.ServerId, resolved.DisplayName,
-                    namedPlanHash is null
-                        ? (object)new { database = proposed.Database, query_id = proposed.QueryId, plan_id = proposed.PlanId }
-                        : new { database = proposed.Database, query_id = proposed.QueryId, plan_id = proposed.PlanId, expected_plan_hash = namedPlanHash },
+                    ForceProposalTarget(proposed.Database, proposed.QueryId, proposed.PlanId, namedPlanHash),
                     ForcePlanBinding(proposed),
                     new { statement = proposed.Statement, before = proposed.Before }, ct);
             if (prepared.Answer is { } preparedAnswer)

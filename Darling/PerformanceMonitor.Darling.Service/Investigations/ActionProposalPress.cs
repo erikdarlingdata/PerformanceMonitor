@@ -220,15 +220,21 @@ public sealed class ActionProposalPress
         return new ApprovedWriteOutcome("run", written.Message, after());
     }
 
+    /// <summary>
+    /// The <c>query_plan_hash</c> the proposing call named, read from the stored target (<see cref="DarlingMcpPlanForceTools.ForceProposalTarget"/> writes it). A proposal that
+    /// named none, or an unforce (which runs no plan-hash check), has none.
+    /// </summary>
+    internal static string? NamedPlanHash(JsonObject target, bool force) =>
+        force && target[DarlingMcpPlanForceTools.ExpectedPlanHashKey] is { } named ? named.GetValue<string>() : null;
+
     /// <summary>Force and unforce: the stored database, query and plan, the prepare step with the executor's dry run, and the write. The after
     /// image holds the plan state read after the write, as the agent's call journals it.</summary>
     private async Task<Prepared> PrepareForceAsync(ActionProposalRow proposal, ServerActionPermit permit, JsonObject target, bool force, CancellationToken ct)
     {
         var queryId = target["query_id"]!.GetValue<long>();
         var planId = target["plan_id"]!.GetValue<long>();
-        /* The plan the agent's call named when it proposed the force: the press checks it against the plan the server has behind the plan_id now, as the call did.
-           A proposal that named none, or an unforce, has none. */
-        var expectedPlanHash = force && target["expected_plan_hash"] is { } named ? named.GetValue<string>() : null;
+        /* The plan the agent's call named when it proposed the force: the press checks it against the plan the server has behind the plan_id now, as the call did. */
+        var expectedPlanHash = NamedPlanHash(target, force);
         var prepared = await DarlingMcpPlanForceTools.PrepareForcePlanAsync(_owner, _owner, _logger, permit, proposal.ServerId, permit.ServerName, force,
             Text(target, "database"), queryId, planId, dryRun: true, NoRefusalRow, expectedPlanHash, ct);
         if (prepared.Facts is not { } facts)
