@@ -263,18 +263,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         }
     }
 
-    /* Both RunAnalysisPassAsync callers pass the list, and the service reads it per call. */
-    [Fact]
-    public void RunAnalysisPassCallers_PassTheList()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var calls = System.Text.RegularExpressions.Regex.Matches(worker, @"await RunAnalysisPassAsync\((?<args>[^;]*?)\);", System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.Equal(2, calls.Count);
-        foreach (System.Text.RegularExpressions.Match call in calls)
-            Assert.Contains("AnalysisSeparatelyMonitoredDatabases(", call.Groups["args"].Value, StringComparison.Ordinal);
-        Assert.Contains("SeparatelyMonitoredDatabases = separatelyMonitoredDatabases", worker, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

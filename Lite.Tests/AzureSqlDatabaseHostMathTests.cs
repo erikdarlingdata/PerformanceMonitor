@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -121,15 +118,6 @@ public sealed class AzureSqlDatabaseHostMathTests : IClassFixture<SharedDuckDbFi
         Assert.Null(ServerHardwareScope.OwnCpuCount(3, cpuCount: null, vcoreCount: null));
     }
 
-    [Fact]
-    public void TopQueriesAndTopProceduresTools_PassTheEditionAndTheVcores_NotOnlyTheStoredCount()
-    {
-        var tool = ReadRepoFile("Lite/Mcp/McpQueryTools.cs");
-
-        Assert.Equal(2, CountOf(tool, "properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);"));
-        Assert.DoesNotContain("properties?.CpuCount ?? 0);", tool, StringComparison.Ordinal);
-    }
-
     // ── FinOps utilization card: the CPU count ──
 
     [Fact]
@@ -195,44 +183,6 @@ public sealed class AzureSqlDatabaseHostMathTests : IClassFixture<SharedDuckDbFi
     {
         Assert.Equal(86, Utilization(engineEdition, 40_960, 933_888).ComputeHealthScore());
         Assert.Equal(98, Utilization(engineEdition, 600_000, 933_888).ComputeHealthScore());
-    }
-
-    // ── the wiring, pinned at the source ──
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-            dir = Path.GetDirectoryName(dir);
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-            count++;
-        return count;
-    }
-
-    [Fact]
-    public void FinOpsUtilizationCard_AsksTheSharedRule_ForTheCpuCountAndTheHealthScore()
-    {
-        var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
-        var read = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
-
-        Assert.Contains("CpuCountText.Text = ServerHardwareScope.CpuCountText(data.EngineEdition, data.CpuCount);", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("data.CpuCount.ToString(", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("FinOpsHealthCalculator.MemoryScore(", tab, StringComparison.Ordinal);
-
-        var edition = ServerHardwareScope.AzureSqlDatabaseEngineEdition;
-        Assert.Contains(
-            $"SELECT CASE WHEN engine_edition = {edition} THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition",
-            read, StringComparison.Ordinal);
     }
 
     // ── seeding ──

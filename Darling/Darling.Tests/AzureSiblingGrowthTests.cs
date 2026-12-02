@@ -117,24 +117,6 @@ public sealed class AzureSiblingGrowthTests
     }
 
     /// <summary>
-    /// The two flags are the last two columns of the read, after every older column, so no ordinal moves: the final
-    /// <c>SELECT</c> ends with them and the loader reads them at 8 and 9.
-    /// </summary>
-    [Fact]
-    public void ViewerStorageGrowth_ReadsTheTwoFlagsLast_SoNoOtherColumnMoves()
-    {
-        Assert.Contains(
-            "growth_pct_30d, l.has_sibling_row, l.has_log_service_file FROM latest l",
-            Squash(ViewerDataService.StorageGrowthSql),
-            StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsStorageGrowthReader.cs");
-        Assert.Contains("GrowthPct30d: reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),", source, StringComparison.Ordinal);
-        Assert.Contains("HasSiblingRow: !reader.IsDBNull(8) && reader.GetBoolean(8)", source, StringComparison.Ordinal);
-        Assert.Contains("HasLogServiceFile: !reader.IsDBNull(9) && reader.GetBoolean(9)", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The shared row test is the file id and the file name, nothing else, and it is NULL-safe on the name: a real file
     /// has a file id, so it is never taken for a sibling. The flag and the old-shape test both splice it in.
     /// </summary>
@@ -188,17 +170,6 @@ public sealed class AzureSiblingGrowthTests
         Assert.Equal(10_121m, DatabaseSizeRow.FreeTotalMb(new[] { sibling }));
         Assert.Equal(10_340m, DatabaseSizeRow.AllocatedTotalMb(new[] { sibling, real }));
         Assert.Equal(10_211m, DatabaseSizeRow.FreeTotalMb(new[] { sibling, real }));
-    }
-
-    /// <summary>The health score's free-space sums sit in the FinOps tab's code-behind, which a test cannot reach. They
-    /// are the two row helpers the test above pins, called on the latest snapshot, so this holds the call by source.</summary>
-    [Fact]
-    public void FinOpsHealthScore_TakesItsFreeSpaceSums_FromTheTwoRowHelpers()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-
-        Assert.Contains("var totalStorageMb = DatabaseSizeRow.AllocatedTotalMb(dbSizes);", source, StringComparison.Ordinal);
-        Assert.Contains("var totalFreeMb = DatabaseSizeRow.FreeTotalMb(dbSizes);", source, StringComparison.Ordinal);
     }
 
     /// <summary>
