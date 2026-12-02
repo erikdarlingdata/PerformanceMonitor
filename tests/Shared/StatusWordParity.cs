@@ -125,8 +125,6 @@ internal static class StatusWordParity
     /// <summary>Reads whose empty path never asks the collector's newest run for a named skip, so a denied run reads as `unavailable` on both products (#10204).</summary>
     private static readonly string[] OpenGapNamedSkip =
     [
-        "get_current_waits_trend", "get_blocking_stats", "get_cpu_scheduler_pressure", "get_cpu_utilization", "get_file_io_trend",
-        "get_latch_stats", "get_lock_wait_trend", "get_memory_trend",
     ];
 
     /// <summary>
