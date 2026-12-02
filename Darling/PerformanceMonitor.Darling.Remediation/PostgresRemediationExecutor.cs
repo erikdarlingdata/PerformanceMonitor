@@ -192,7 +192,7 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
             if (ConnectionStringSeam.Value is { } seamString)
                 connectionString = seamString(connectionString);
             await using var connection = new NpgsqlConnection(connectionString);
-            var notOpened = await OpenAsync(connection, name, dryRun, login, ct);
+            var notOpened = await OpenAsync(connection, name, dryRun, login, _logger, ct);
             if (notOpened is not null)
                 return Log(notOpened);
 
@@ -269,13 +269,13 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is
     /// verified) and a <c>postgres</c> database the login may not open are refusals that say what to change; nothing was sent but the sign-in.
     /// An open that fails with a transport error is opened once more (<see cref="PostgresConnectionOpen"/>), so the server's answer is read unless the
-    /// connection is lost twice.
+    /// connection is lost twice. The first error is logged when the second open gets past it.
     /// </summary>
-    private static async Task<RemediationResult?> OpenAsync(NpgsqlConnection connection, string name, bool dryRun, RemediationLogin login, CancellationToken ct)
+    private static async Task<RemediationResult?> OpenAsync(NpgsqlConnection connection, string name, bool dryRun, RemediationLogin login, ILogger logger, CancellationToken ct)
     {
         try
         {
-            await PostgresConnectionOpen.OpenAsync(connection, ct);
+            await PostgresConnectionOpen.OpenAsync(connection, logger, null, ct);
 
             /* #6143: type loading is off, so this is the first statement on the connection. The sign-in sends search_path=pg_catalog,pg_temp; a
                connection pooler can drop that option without an error, and then the server's own setting for the role or database applies. The
@@ -299,7 +299,7 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
                 $"The remediation login could not open the database {RemediationConnection.PostgresDatabase} on this server: {SqlServerRemediationExecutor.ErrorText([], ex.MessageText, login.Secret)}. "
                 + $"The kill always connects to {RemediationConnection.PostgresDatabase}; a person can run GRANT CONNECT ON DATABASE {RemediationConnection.PostgresDatabase} TO the remediation login. Nothing was run.");
         }
-        catch (NpgsqlException ex) when (ex is not PostgresException && IsSignInRuleRefusal(ex))
+        catch (NpgsqlException ex) when (PostgresConnectionOpen.IsSignInRuleRefusal(ex))
         {
             return RemediationResult.Refused(name, dryRun, RemediationResult.Reasons.SignInNotStrongEnough,
                 $"The remediation connection did not sign in: {SqlServerRemediationExecutor.ErrorText([], ex.Message, login.Secret).TrimEnd('.')}. {SignInRule} Nothing was run.");
@@ -357,18 +357,6 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
         + "and give it a scram-sha-256 line in pg_hba.conf). It always signs in over TLS, so TLS must be turned on at the server (ssl = on): "
         + "channel binding needs TLS, and so does a certificate verified in full. Unless the server entry verifies the server's certificate in full "
         + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
-
-    /// <summary>
-    /// Npgsql's own refusals of a sign-in the connection string rules out: the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), offered SCRAM without channel binding when it is required (<c>ChannelBinding=Require</c>), or answered the request
-    /// for TLS with no, which is what a server without TLS does. Npgsql raises each as a plain <see cref="NpgsqlException"/>, so the text is what
-    /// tells them apart.
-    /// </summary>
-    internal static bool IsSignInRuleRefusal(NpgsqlException ex) =>
-        ex.InnerException is null
-        && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal)
-            || ex.Message.Contains("No SSL enabled connection", StringComparison.Ordinal));
 
     private static async Task<PgBackendRow?> ReadRowAsync(NpgsqlConnection connection, int pid, CancellationToken ct)
     {

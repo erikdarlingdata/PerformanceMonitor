@@ -1733,8 +1733,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
     public void AClientSideSignInRuleRefusal_IsToldApartFromOtherConnectionFailures(string message, bool withCause, bool expected)
     {
         var ex = withCause ? new NpgsqlException(message, new IOException("cause")) : new NpgsqlException(message);
-        Assert.Equal(expected, PostgresRemediationExecutor.IsSignInRuleRefusal(ex));
-        Assert.Equal(expected, HypotheticalIndexLogin.IsSignInRuleRefusal(ex));
+        Assert.Equal(expected, PostgresConnectionOpen.IsSignInRuleRefusal(ex));
     }
 
     [Fact]

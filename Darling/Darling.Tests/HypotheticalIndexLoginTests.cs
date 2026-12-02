@@ -6,6 +6,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Targets;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -515,7 +516,7 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
                 await connection.OpenAsync(ct);
             });
 
-            Assert.True(HypotheticalIndexLogin.IsSignInRuleRefusal(ex), ex.Message);
+            Assert.True(PostgresConnectionOpen.IsSignInRuleRefusal(ex), ex.Message);
             Assert.Contains("MD5", ex.Message, StringComparison.Ordinal);
             Assert.Contains("authentication method is not allowed", ex.Message, StringComparison.Ordinal);
         }
@@ -561,7 +562,7 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
             });
 
             Assert.Equal(PostgresErrorCodes.InvalidPassword, ex.SqlState);
-            Assert.False(HypotheticalIndexLogin.IsSignInRuleRefusal(ex), ex.Message);
+            Assert.False(PostgresConnectionOpen.IsSignInRuleRefusal(ex), ex.Message);
         }
         finally
         {

@@ -39,19 +39,6 @@ internal static class HypotheticalIndexLogin
         + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
-    /// Npgsql's own refusals of a sign-in the connection string rules out (#6170): the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), offered SCRAM without channel binding when it is required, or answered the request for TLS with no, which is what a
-    /// server without TLS does. Npgsql raises each as a plain <see cref="NpgsqlException"/>, so the text is what tells them apart from other
-    /// connection failures. The same test the remediation login uses.
-    /// </summary>
-    public static bool IsSignInRuleRefusal(NpgsqlException ex) =>
-        ex is not PostgresException
-        && ex.InnerException is null
-        && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal)
-            || ex.Message.Contains("No SSL enabled connection", StringComparison.Ordinal));
-
-    /// <summary>
     /// The TLS mode of the check's sign-in: the monitoring connection's, except that every mode weaker than Require (Disable, Allow and Prefer)
     /// becomes Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
     /// and both channel binding and a verified certificate exist only on TLS. Disable never negotiates TLS, and Allow and
