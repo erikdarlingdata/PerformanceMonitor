@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One recorded change a watch names: what it was, when it happened and a key that never repeats for the same change.</summary>
 /// <param name="Key">Stable per change (kind, subject, capture time), so detecting the same change on a later pass records it once.</param>
-/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c> or <c>query_store_hint</c> (#6581).</param>
+/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581) or <c>restart</c> (#10253: the instance's start time moved, a resize riding in the description).</param>
 /// <param name="ChangeTimeUtc">The capture time the change was seen at.</param>
 /// <param name="Description">One line in words, for the investigation brief.</param>
 /// <param name="DatabaseName">The database a plan change belongs to, or null.</param>
@@ -440,7 +440,7 @@ ON CONFLICT (server_id, change_key) DO NOTHING",
 
     /// <summary>The detection sources a server has a high-water mark for.</summary>
     public static readonly IReadOnlyList<string> MarkSources =
-        ["server_config", "database_config", "database_scoped_config", "trace_flags", "plan_actions", "plan_snapshots", "hint_snapshots"];
+        ["server_config", "database_config", "database_scoped_config", "trace_flags", "plan_actions", "plan_snapshots", "hint_snapshots", "server_properties"];
 
     /// <summary>The sources a PostgreSQL target has a mark for (#6234): server-wide settings, per-database and per-role overrides, and
     /// extension install state (the daily extension snapshot). The marks table keys on (server, source), so no migration is needed.</summary>

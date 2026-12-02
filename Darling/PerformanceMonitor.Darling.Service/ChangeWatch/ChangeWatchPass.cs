@@ -31,7 +31,7 @@ namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 /// <para><b>Detect, at most once an hour per target.</b> It reads the recorded changes since the target's last detect (the same snapshot readers and diff the
 /// <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and <c>get_trace_flag_changes</c> tools use; the
 /// database-scoped configuration snapshots; plan forcing by an agent, from the plan-force ledger, and by a person, from the forced-plan
-/// snapshots) and records them: each change opens a watch for its server or extends the open one. A configuration change is rare and the
+/// snapshots; an instance restart, with the resize that came with it, from the <c>server_properties</c> snapshots, #10253) and records them: each change opens a watch for its server or extends the open one. A configuration change is rare and the
 /// read is the costliest statement the service sends to the store (the database-scoped configuration diff), so a target is read once per
 /// <see cref="DetectInterval"/> (#6234), not on every sweep tick. The time of a target's last detect is kept in memory only: a new
 /// instance (a restart) detects every target on its first run, and the marks and the change keys in the store, not that time, are what
@@ -289,7 +289,7 @@ WHERE after.hit IS NULL";
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
-    private static string Stamp(DateTime time) => Utc(time).ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture);
+    internal static string Stamp(DateTime time) => Utc(time).ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture);
 
     /// <summary>One detect pass and one evaluate pass. A failure on one server is logged and the others go on.</summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
@@ -471,12 +471,29 @@ WHERE after.hit IS NULL";
         DateTime Mark(string source) => Naive(marks[source]);
 
         var serverMark = Mark("server_config");
+
+        /* #10253: the instance's restarts, from the server_properties snapshots. A restart is its own change, dated at the instance's start time. The read starts
+           at the older of the two marks, so a server setting found across a restart that an earlier detect already recorded still finds its restart. */
+        var propertiesMark = Mark("server_properties");
+        var restarts = await ChangeWatchRestarts.ReadAsync(
+            _readSource, serverId, propertiesMark < serverMark ? propertiesMark : serverMark, naiveEnd, _commandTimeoutSeconds, cancellationToken);
+        foreach (var restart in restarts.Where(r => r.SeenUtc > propertiesMark))
+        {
+            changes.Add(new ChangeWatchChange(restart.Key, ChangeWatchRestarts.Kind, Utc(restart.DatedUtc), restart.Description));
+        }
+
         foreach (var c in ConfigChangeDiff.DiffServerConfigChanges(
                      await DarlingConfigHistoryReader.GetServerConfigSnapshotsAsync(_readSource, serverId, serverMark, cancellationToken), serverMark, naiveEnd)
                      .Where(c => c.ChangeTime > serverMark))
         {
-            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", Utc(c.ChangeTime),
-                $"server setting {c.ConfigurationName}: {c.ChangeDescription}"));
+            /* #10253: a setting whose two captures straddle a restart may have moved with it (a resize moves max server memory, a restart applies a pending
+               setting), and the capture that first shows it comes after the restart. In Change Watch it is dated at the restart and says it was found across
+               one, so the watch's windows start where the instance did. The key stays the capture's, and ConfigChangeDiff and the config change tools date it
+               at the capture as before. */
+            var across = c.PreviousCaptureTime is { } previous ? restarts.FirstOrDefault(r => r.DatedUtc > previous && r.DatedUtc <= c.ChangeTime) : null;
+            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", Utc(across?.DatedUtc ?? c.ChangeTime),
+                $"server setting {c.ConfigurationName}: {c.ChangeDescription}"
+                + (across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.DatedUtc)} UTC (first captured at {ChangeWatchRestart.Minute(c.ChangeTime)} UTC)")));
         }
 
         var databaseMark = Mark("database_config");

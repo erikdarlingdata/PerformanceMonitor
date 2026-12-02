@@ -590,6 +590,14 @@ HAVING sum(delta_execution_count) > 0";
         }
 
         await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+
+        /* #10253: a restart inside the windows this watch compares splits them across two instances, the old one with a warm plan cache and the new one with an
+           empty one, and a cold cache moves durations by itself. Nothing is compared across it, so every measure is recorded as not measured. */
+        if (await FirstRestartInWindowsAsync(connection, watch, beforeStart, afterEnd, cancellationToken) is { } restart)
+        {
+            return NotComparedAcrossRestart(watch, restart);
+        }
+
         var measures = new List<ChangeWatchMeasure>();
         var notMeasured = new List<ChangeWatchNotMeasured>();
         var notes = new List<string>();
@@ -765,6 +773,41 @@ HAVING sum(delta_execution_count) > 0";
         }
 
         return Complete(watch, measures, hadData, notes, notMeasured);
+    }
+
+    /// <summary>
+    /// #10253: the first restart of the target's instance that lies after the before window's start and no later than the after window's end, or null. It is
+    /// found from the watch's own restart changes and from the <c>server_properties</c> snapshots, so a restart that an earlier watch recorded, or that this watch
+    /// has no change for, still counts when it falls in the hour before the first change. A restart at or before the before window's start is not in the windows:
+    /// the baseline is wholly the new instance.
+    /// </summary>
+    internal async Task<DateTime?> FirstRestartInWindowsAsync(
+        NpgsqlConnection connection, ChangeWatchRow watch, DateTime beforeStart, DateTime afterEnd, CancellationToken cancellationToken)
+    {
+        var times = watch.Changes.Where(c => string.Equals(c.Kind, ChangeWatchRestarts.Kind, StringComparison.Ordinal)).Select(c => c.ChangeTimeUtc).ToList();
+        /* A restart in the window is shown by a snapshot taken at or after it, so the read reaches a day past the window's end. */
+        foreach (var restart in await ChangeWatchRestarts.ReadAsync(connection, watch.ServerId, beforeStart, afterEnd.AddDays(1), _commandTimeoutSeconds, cancellationToken))
+        {
+            times.Add(DateTime.SpecifyKind(restart.DatedUtc, DateTimeKind.Utc));
+        }
+
+        return times.Where(t => t > beforeStart && t <= afterEnd).Select(t => (DateTime?)t).Min();
+    }
+
+    /// <summary>
+    /// #10253: the result of a watch whose compared windows hold a restart. Each measure is listed under not-measured with the restart as the reason and nothing is
+    /// read or compared, so no measure moved, the watch had no data and it opens no request.
+    /// </summary>
+    internal static ChangeWatchEvaluation NotComparedAcrossRestart(ChangeWatchRow watch, DateTime restartUtc)
+    {
+        var reason = $"the SQL Server instance restarted at {ChangeWatchRestart.Minute(restartUtc)} UTC, inside the windows this watch compares, and a restart empties the plan cache, so the numbers from before and after it are not compared";
+        var notMeasured = new List<ChangeWatchNotMeasured>
+        {
+            new("total_wait_ms_per_second", reason),
+            new("avg_cpu_percent", reason),
+            new("query_avg_duration_ms", reason),
+        };
+        return Complete(watch, [], false, [], notMeasured);
     }
 
     /// <summary>The queries of the top list that could not be compared, one entry per engine pass (#6234): none of their executions are in the before window, or fewer than <see cref="MinExecutions"/> in either window.</summary>
