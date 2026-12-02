@@ -566,7 +566,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
             context.PlanRegressionOffenders!.Select(o => (o.DatabaseName, o.QueryId)).OrderBy(k => k));
     }
 
-    /// <summary>The statement as it stood before #9195: the statement text rides through every step and is read from the deduplicated rows.</summary>
+    /// <summary>
+    /// The statement as it stood before #9195: the statement text rides through every step and is read from the deduplicated rows. Its
+    /// plan_agg is keyed by plan_id and hash, as the shipped one is (#10260), and it returns the shipped statement's columns up to the
+    /// hashes, so a candidate of this read equals a candidate of the shipped read field for field.
+    /// </summary>
     private static readonly string ReferenceSql = @"
 WITH deduped AS
 (
@@ -603,7 +607,7 @@ plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) AS query_plan_hash,
+        query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
         SUM(avg_duration_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS dur_per_exec,
@@ -616,7 +620,7 @@ plan_agg AS
         END AS rows_per_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -674,7 +678,10 @@ compared AS
         l.newest_plan_id AS latest_plan_id,
         b.busiest_plan_id AS best_plan_id,
         l.rows_per_exec AS latest_rows,
-        b.rows_per_exec AS best_rows
+        b.rows_per_exec AS best_rows,
+        l.replica_role AS replica_role,
+        l.query_plan_hash AS latest_plan_hash,
+        b.query_plan_hash AS best_plan_hash
     FROM ranked AS l
     JOIN ranked AS b
       ON  b.database_name = l.database_name
@@ -699,7 +706,11 @@ SELECT
     latest_plan_id,
     best_plan_id,
     latest_rows,
-    best_rows
+    best_rows,
+    lost_cpu_us,
+    replica_role,
+    latest_plan_hash,
+    best_plan_hash
 FROM compared
 WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000

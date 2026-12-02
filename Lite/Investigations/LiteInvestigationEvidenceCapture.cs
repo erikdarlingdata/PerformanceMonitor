@@ -264,18 +264,18 @@ WITH deduped AS (
       AND first_execution_time <= $4
     GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
 ), plans AS (
-    -- The hash of the plan_id's newest row, ties on the hash (#10200; PlanIdHashPickSql): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids.
-    SELECT database_name, query_id, plan_id, " + PerformanceMonitorLite.Analysis.PlanIdHashPickSql.Expression + @" AS query_plan_hash,
+    -- One group per plan_id and plan hash (#10260): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids, and each hash is its own plan, costed on its own rows.
+    SELECT database_name, query_id, plan_id, query_plan_hash,
            SUM(execution_count) AS executions,
            CAST(SUM(avg_cpu_time_us * execution_count) AS DOUBLE) / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
            COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions
     FROM deduped
-    GROUP BY database_name, query_id, plan_id
+    GROUP BY database_name, query_id, plan_id, query_plan_hash
 ), ranked AS (
     SELECT p.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec_us ASC NULLS LAST, plan_id) AS cheapest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec_us ASC NULLS LAST, plan_id, query_plan_hash) AS cheapest,
            MAX(last_execution_time) OVER (PARTITION BY database_name, query_id) AS query_last_execution,
            SUM(window_executions) OVER (PARTITION BY database_name, query_id) AS query_window_executions
     FROM plans AS p
@@ -295,7 +295,7 @@ JOIN ranked AS g
  AND g.query_id = b.query_id
  AND g.cheapest = 1
 WHERE b.newest = 1
-  AND g.plan_id <> b.plan_id
+  AND (g.plan_id <> b.plan_id OR g.query_plan_hash IS DISTINCT FROM b.query_plan_hash)
   AND g.cpu_per_exec_us > 0
   AND b.cpu_per_exec_us >= $5 * g.cpu_per_exec_us
   -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code. Left
@@ -310,7 +310,7 @@ ORDER BY b.cpu_per_exec_us / g.cpu_per_exec_us DESC, b.database_name, b.query_id
 LIMIT $6";
 
     internal const string PlanTextSql = @"
-SELECT plan_id, query_plan_text
+SELECT plan_id, query_plan_hash, query_plan_text
 FROM v_query_store_stats
 WHERE server_id = $1
   AND database_name = $2
@@ -874,22 +874,25 @@ ORDER BY collection_time DESC";
             var database = target["database_name"]?.GetValue<string>() ?? "";
             var good = target["good_plan_id"]!.GetValue<long>();
             var bad = target["bad_plan_id"]!.GetValue<long>();
+            var goodHash = target["good_plan_hash"]?.GetValue<string>();
+            var badHash = target["bad_plan_hash"]?.GetValue<string>();
             var plans = await WithConnectionAsync(async connection =>
             {
-                var found = new Dictionary<long, string?>();
+                /* #10260: a plan is its id and its hash. One id can stand for two plans, and a pair that names the id twice must read each side's own text. */
+                var found = new Dictionary<(long PlanId, string? Hash), string?>();
                 using var command = Command(connection, PlanTextSql, serverId, database, good, bad);
                 using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                    found.TryAdd(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetString(1));
+                    found.TryAdd((Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.IsDBNull(1) ? null : reader.GetString(1)), reader.GetString(2));
                 return found;
             }, cancellationToken).ConfigureAwait(false);
-            var goodPlan = FilterXml(plans.GetValueOrDefault(good));
+            var goodPlan = FilterXml(plans.GetValueOrDefault((good, goodHash)));
             target["good_compiled"] = Compiled(goodPlan);
             /* #9873: a plan the filter withheld whole has null compiled values, as a missing plan has; the target says it was withheld. */
             if (IsWithheldWhole(goodPlan))
                 target["good_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;
             cancellationToken.ThrowIfCancellationRequested();
-            var badPlan = FilterXml(plans.GetValueOrDefault(bad));
+            var badPlan = FilterXml(plans.GetValueOrDefault((bad, badHash)));
             target["bad_compiled"] = Compiled(badPlan);
             if (IsWithheldWhole(badPlan))
                 target["bad_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;

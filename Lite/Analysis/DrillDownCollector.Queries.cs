@@ -675,18 +675,18 @@ deduped AS
 ),
 plan_agg AS
 (
-    -- Per-exec cost per plan_id, per replica. Keeping replica_role in the grain all the way down is what
+    -- Per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all the way down is what
     -- makes the wider dedup key an improvement rather than a blend: were it dropped here, both replicas'
     -- rows would survive the dedup and then be summed into one number, and primary and secondary
     -- workload would be indistinguishable in the output.
+    -- The hash is in the grain, as in the PLAN_REGRESSION fact (#10260): a plan_id can carry two hashes (Query Store renumbers its ids after a
+    -- clear, a restore or a database recreate), and each hash is its own plan, costed on its own rows. plan_dedup sums the rows that share a hash.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash, as the PLAN_REGRESSION fact picks it (#10200; PlanIdHashPickSql): a plan_id can
-        -- carry two hashes (Query Store renumbers its ids after a clear, a restore or a database recreate), and plan_dedup groups by this value.
-        " + PlanIdHashPickSql.Expression + @" AS query_plan_hash,
+        query_plan_hash,
         any_value(query_hash) AS query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
@@ -695,7 +695,7 @@ plan_agg AS
         MAX(last_execution_time) AS last_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (

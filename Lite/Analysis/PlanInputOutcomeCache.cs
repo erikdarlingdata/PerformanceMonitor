@@ -68,7 +68,12 @@ public sealed class PlanInputOutcomeCache
     /// <summary>The cache that belongs to <paramref name="duckDb"/>'s store.</summary>
     internal static PlanInputOutcomeCache For(DuckDbInitializer duckDb) => s_byStore.GetValue(duckDb, _ => new PlanInputOutcomeCache());
 
-    internal readonly record struct Key(int ServerId, string Database, long LatestPlanId, long BestPlanId);
+    /// <summary>
+    /// A pair of plans: the two plan_ids and the two plan hashes the read costed them under (#10260). The hashes are part of the key
+    /// because one plan_id can stand for two plans (Query Store renumbers its ids after a clear, a restore or a drop and recreate), so the
+    /// same two ids under another pair of hashes are another pair. Null when the read names no hash.
+    /// </summary>
+    internal readonly record struct Key(int ServerId, string Database, long LatestPlanId, long BestPlanId, string? LatestHash = null, string? BestHash = null);
 
     /// <summary>One plan whose fetch failed, on the same server and database as its pairs.</summary>
     internal readonly record struct PlanKey(int ServerId, string Database, long PlanId);
