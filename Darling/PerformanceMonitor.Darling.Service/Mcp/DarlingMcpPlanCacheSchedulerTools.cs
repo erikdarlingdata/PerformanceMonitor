@@ -141,6 +141,8 @@ public sealed class DarlingMcpPlanCacheSchedulerTools
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
             if (item == null)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", cancellationToken)
+                    /* #10212: the collector's newest run recorded a named precondition: say what to fix. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_scheduler_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No CPU scheduler snapshot in the requested time range. The scheduler collector may not have run yet, or its newest snapshot is older than hours_back.");
 
             var workerUtilizationPercent = item.MaxWorkersCount > 0

@@ -150,6 +150,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var emptyNotice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
                 /* #7167: one memory_stats row lands per cycle, so no rows means collection stopped, not quiet. A window the notice says was cut does not claim
                    to be quiet, and a server that is offline answers unavailable, as the get_pg_* reads do. */
@@ -362,6 +369,13 @@ public sealed class DarlingMcpTrendTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = McpHelpers.WithDatabase(await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken), echo);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everCollected = await DarlingTrendReader.HasAnyFileIoStatAsync(postgres, resolved.ServerId, cancellationToken);

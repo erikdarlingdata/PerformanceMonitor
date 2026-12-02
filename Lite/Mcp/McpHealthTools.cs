@@ -1546,6 +1546,13 @@ public sealed class McpHealthTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or healthy-empty message. */
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks");
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var everCollected = await dataService.HasAnyWaitingTaskSampleAsync(resolved.ServerId);
 
                 /* #6453: no row EVER stored is not "unavailable" when the collector's own newest run completed clean: the
@@ -1652,6 +1659,13 @@ public sealed class McpHealthTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the blocked-process-report collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report");
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everRan =
