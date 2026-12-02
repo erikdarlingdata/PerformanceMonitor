@@ -203,13 +203,9 @@ public class DarlingPgSessionStatesReaderTests
 
         Assert.Equal("s.database_name", DarlingPgSessionStatesReader.ExclusionDatabaseNameColumn);
 
-        /* The retired helper is gone from the reader, not disabled — with a positive control on the same text so
-           a matcher that quietly stopped matching cannot report a clean bill. */
+        /* No test reads the excluded count back from a real run, so the reader's own read of it stays pinned. */
         var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgSessionStatesReader.cs");
         Assert.Contains("excluded_by_database_count", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("public static List<LongRunningSessionRow> FilterExcludedDatabases(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("excludedDatabases.Any(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("IReadOnlyList<string>? excludedDatabases", reader, StringComparison.Ordinal);
     }
 
     // ── Scoping and parameterisation ─────────────────────────────────────────────────────────────

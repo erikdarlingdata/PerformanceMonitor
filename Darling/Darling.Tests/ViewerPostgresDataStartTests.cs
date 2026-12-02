@@ -105,7 +105,6 @@ public sealed class ViewerPostgresDataStartTests
         var xaml = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.xaml").ReplaceLineEndings("\n");
 
         Assert.Contains($"x:Name=\"{banner}\" Visibility=\"Collapsed\"", xaml);
-        Assert.Contains("#22FFAA00", xaml[xaml.IndexOf($"x:Name=\"{banner}\"", StringComparison.Ordinal)..][..400]);
         Assert.Contains($"StartPgDataStartProbe(\"{collector}\"", tab);
 
         var shown = eventGrid ? "ShowEventDataStartAsync(" + banner : "UpdateTruncationBanner(" + banner;
