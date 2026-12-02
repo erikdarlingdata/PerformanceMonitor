@@ -36,6 +36,13 @@ public partial class DuckDbFactCollector
     /// </summary>
     internal static readonly string PlanRegressionCostPairFullDedupeSql = BuildPlanRegressionCostSql(pair: true, overlapPass: false);
 
+    /// <summary>
+    /// <see cref="PlanRegressionCostPairSql"/> for a source that reads some derived files from their partials (#9994): the same rows, column
+    /// for column. It reads the plan aggregate rows of those files beside the raw path and adds them in the per-plan step. A source without
+    /// a surviving partial runs <see cref="PlanRegressionCostPairSql"/> as it is.
+    /// </summary>
+    internal static readonly string PlanRegressionCostPairPartialsSql = BuildPlanRegressionCostSql(pair: true, overlapPass: true, partials: true);
+
     /// <summary>A row's test for window 0 of <see cref="PlanRegressionCostPairSql"/>.</summary>
     private const string PairFirstWindowSql = "last_execution_time >= $4 AND collection_time <= $5";
 
@@ -54,9 +61,16 @@ public partial class DuckDbFactCollector
     /// that row is what the aggregate returns for it, so the rows are the full aggregate's, column for column. False reads every row
     /// through the aggregate.
     /// </para>
+    /// <para>
+    /// <paramref name="partials"/> (the two-window statement with the overlap pass only, #9994) reads the plan aggregate rows of the derived
+    /// files that the reader takes from their partials (<c>/*QSP*/partials</c>), beside the raw path: the per-plan step adds the two. The
+    /// reader proves, per statement, that the claimed slots of a partial appear in no row the raw path reads, so the raw path and the
+    /// partial rows are disjoint sets of the deduplicated intervals.
+    /// </para>
     /// </summary>
-    private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false)
+    private static string BuildPlanRegressionCostSql(bool pair, bool overlapPass = false, bool partials = false)
     {
+        if (partials && !(pair && overlapPass)) throw new ArgumentException("The partials statement is the two-window statement with the overlap pass.", nameof(partials));
         string Pair(string text) => pair ? text : "";
         string Overlap(string text) => pair && overlapPass ? text : "";
         const string order = PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + ", c.database_name, c.query_id, c.replica_role";
@@ -76,12 +90,123 @@ public partial class DuckDbFactCollector
         /*DB*/";
         var repeatedKey = string.Join(" AND ", intervalKey.Split(", ").Select(c => $"q.{c} IS NOT DISTINCT FROM d.{c}"));
         var newest = QueryStoreIntervalNewestSql.NewestIntervalRowSql;
+        /* #9994 partials statement. partial_rows is the plan aggregate of each derived file read from its partial, with the windows the
+           file lies wholly inside as in_w0 and in_w1. The secondary-replica and database markers sit in its text, because the reader
+           writes the partials marker after the first of them is replaced and the second is replaced after the reader runs. multi_plan
+           takes the min and max hash of the raw rows and of those rows together, per window. */
+        var partialsHead = @"WITH partial_rows AS
+(
+    -- #9994: the plan aggregates of the derived files the reader takes from their partials, one row per plan and replica.
+    SELECT p.*
+    FROM /*QSP*/partials AS p
+    WHERE true
+    /*SEC*/
+    /*DB*/
+),
+multi_plan AS
+(
+    SELECT database_name, query_id, replica_role
+    FROM
+    (
+        SELECT database_name, query_id, replica_role,
+               query_plan_hash AS min_h, query_plan_hash AS max_h,
+               " + PairFirstWindowSql + " AS in_w0, " + PairSecondWindowSql + @" AS in_w1
+        FROM /*QSS*/v_query_store_stats
+        WHERE server_id = $1
+        AND   execution_type_desc = 'Regular'
+        AND   last_execution_time >= $2
+        AND   collection_time <= $3
+        /*SEC*/
+        /*DB*/
+        UNION ALL
+        SELECT database_name, query_id, replica_role, min_h, max_h, in_w0, in_w1
+        FROM partial_rows
+    )
+    GROUP BY database_name, query_id, replica_role
+    HAVING min(min_h) FILTER (WHERE in_w0) <> max(max_h) FILTER (WHERE in_w0)
+        OR min(min_h) FILTER (WHERE in_w1) <> max(max_h) FILTER (WHERE in_w1)
+),
+";
+        /* The per-plan step of the partials statement: the raw path's aggregate and the partial rows in one form that adds up, then the
+           same columns plan_agg returns. A sum of products is an exact integer (a sum of BIGINT products), so the sum of the parts is the
+           sum of the rows. rows_per_exec is NULL when any interval has no avg_rowcount. The hash is the arg_max over (time, hash) pairs,
+           which the best of the parts' bests gives. */
+        var partialsPlanAgg = @"plan_parts AS
+(
+    -- #9994: one row per plan and window from the raw path, one row per plan and window from each partial, each in the form that adds up.
+    SELECT
+        database_name,
+        query_id,
+        plan_id,
+        replica_role,
+        win,
+        SUM(execution_count) AS s_exec,
+        SUM(avg_cpu_time_us * execution_count) AS s_cpu,
+        SUM(avg_duration_us * execution_count) AS s_dur,
+        SUM(avg_rowcount * execution_count) AS s_rows,
+        COUNT(*) AS n,
+        COUNT(avg_rowcount) AS n_rc,
+        MAX(last_execution_time) AS max_let,
+        bool_or(is_forced_plan) AS is_forced,
+        MAX(force_failure_count) AS max_fail,
+        MAX(collection_id) AS max_cid,
+        max(COALESCE(last_execution_time, '-infinity'::TIMESTAMP)) FILTER (WHERE query_plan_hash IS NOT NULL) AS pt,
+        " + PlanIdHashPickSql.Expression + @" AS ph
+    FROM deduped
+    GROUP BY win, database_name, query_id, plan_id, replica_role
+    UNION ALL
+    SELECT
+        q.database_name,
+        q.query_id,
+        q.plan_id,
+        q.replica_role,
+        v.win,
+        q.s_exec,
+        q.s_cpu,
+        q.s_dur,
+        q.s_rows,
+        q.n,
+        q.n_rc,
+        q.max_let,
+        q.is_forced,
+        q.max_fail,
+        q.max_cid,
+        q.pt,
+        q.ph
+    FROM partial_rows AS q
+    " + multiPlanJoin + @"
+    CROSS JOIN (VALUES (0), (1)) AS v(win)
+    WHERE CASE WHEN v.win = 0 THEN q.in_w0 ELSE q.in_w1 END
+),
+plan_agg AS
+(
+    SELECT
+        database_name,
+        query_id,
+        plan_id,
+        replica_role,
+        win,
+        arg_max(ph, (COALESCE(pt, '-infinity'::TIMESTAMP), ph)) AS query_plan_hash,
+        SUM(s_exec) AS execs,
+        SUM(s_cpu)::DOUBLE PRECISION / NULLIF(SUM(s_exec), 0) AS cpu_per_exec,
+        SUM(s_dur)::DOUBLE PRECISION / NULLIF(SUM(s_exec), 0) AS dur_per_exec,
+        MAX(max_let) AS last_exec,
+        bool_or(is_forced) AS is_forced_plan,
+        MAX(max_fail) AS force_failure_count,
+        MAX(max_cid) AS text_collection_id,
+        CASE WHEN SUM(n_rc) < SUM(n) THEN NULL
+             ELSE SUM(s_rows)::DOUBLE PRECISION / NULLIF(SUM(s_exec), 0)
+        END AS rows_per_exec
+    FROM plan_parts
+    GROUP BY win, database_name, query_id, plan_id, replica_role
+),
+";
         return @"
 -- #9681: a query yields a regression row only when its rows hold two distinct non-NULL plan hashes, because `compared` needs
 -- l.query_plan_hash <> b.query_plan_hash. So the per-interval dedup below, the largest share of the statement's CPU, only needs those
 -- queries' rows. A query that passes here keeps all its rows, NULL-hash rows included, so every later step sees what it saw before.
 -- min and max skip NULL, so they differ exactly when there are two non-NULL hashes.
-WITH multi_plan AS
+" + (partials ? partialsHead : @"WITH multi_plan AS
 (
     SELECT database_name, query_id, replica_role
     FROM /*QSS*/v_query_store_stats
@@ -98,7 +223,7 @@ WITH multi_plan AS
         OR min(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ") <> max(query_plan_hash) FILTER (WHERE " + PairSecondWindowSql + ")"
             : "min(query_plan_hash) <> max(query_plan_hash)") + @"
 ),
-" + Overlap(@"overlap_keys AS
+") + Overlap(@"overlap_keys AS
 (
     -- #9994: the intervals the aggregate below must collapse, found from the key columns alone: those held by more than one row of
     -- the scan (a derived file, the hot table, the pending rows or a straddling raw file each hold their own row of an interval
@@ -188,7 +313,7 @@ WITH multi_plan AS
         WHERE CASE WHEN v.win = 0 THEN g.w ELSE g.w2 END IS NOT NULL") + @"
     )
 ),
-plan_agg AS
+" + (partials ? partialsPlanAgg : @"plan_agg AS
 (
     -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
@@ -222,7 +347,7 @@ plan_agg AS
     FROM deduped
     GROUP BY " + Pair("win, ") + @"database_name, query_id, plan_id, replica_role
 ),
-plan_dedup AS
+") + @"plan_dedup AS
 (
     -- Collapse plan_ids that share a query_plan_hash (a recompile can produce an
     -- identical plan under a new plan_id); keep only plans with enough executions.
@@ -467,7 +592,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// Runs <see cref="PlanRegressionCostPairSql"/> on the caller's open connection (#9994): one scan of <paramref name="both"/>, the two
     /// windows together, that returns the rows of <paramref name="first"/> and of <paramref name="second"/>, each marked with its window.
     /// The two windows share <paramref name="context"/>'s server and secondary-replica scope. <paramref name="sql"/> is the statement to run
-    /// (a test runs <see cref="PlanRegressionCostPairFullDedupeSql"/> beside it); null is <see cref="PlanRegressionCostPairSql"/>.
+    /// (a test runs <see cref="PlanRegressionCostPairFullDedupeSql"/> beside it); null is <see cref="PlanRegressionCostPairSql"/>, or
+    /// <see cref="PlanRegressionCostPairPartialsSql"/> when <paramref name="source"/> reads some derived file from its partial (#9994).
     /// </summary>
     internal static async Task<List<WindowedPlanRegression>> ReadRankedPlanRegressionPairAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, IReadOnlyList<string>? databases,
@@ -475,8 +601,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         QueryStoreReducedSource? source = null, string? sql = null)
     {
         var rows = new List<WindowedPlanRegression>();
+        var usePartials = sql is null && source is { UsesPartials: true };
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = sql ?? PlanRegressionCostPairSql;
+        cmd.CommandText = sql ?? (usePartials ? PlanRegressionCostPairPartialsSql : PlanRegressionCostPairSql);
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
@@ -485,7 +612,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = second.ScanEnd });
         cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
-        if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
+        if (source is not null) cmd.CommandText = usePartials ? source.ApplyCost(cmd, cmd.CommandText) : source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DatabaseFilter(databases), StringComparison.Ordinal);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-cost", context.CancellationToken);
         var windowColumn = reader.FieldCount - 1;
@@ -740,6 +867,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var firstEstimatedHold = TimeSpan.Zero;
         var firstPriced = false;
         var holds = 0;
+        /* #9994: a compare's two-window read takes the derived files that have a partial from it, where the reader proves that exact. */
+        var partials = firstBatchInListHold && reducedWindows is { Count: 2 };
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -794,7 +923,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             else
             {
                 rows.AddRange(await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows,
+                    connection, duckDb, plan, context.ServerId, reducedWindows, partials,
                     async source =>
                     {
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
@@ -847,7 +976,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             rows.AddRange(reducedWindows is null
                 ? await readOne(connection, batch, null)
                 : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows,
+                    connection, duckDb, plan, context.ServerId, reducedWindows, partials,
                     source =>
                     {
                         heldBefore = Stopwatch.GetElapsedTime(heldFrom);

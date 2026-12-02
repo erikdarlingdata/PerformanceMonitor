@@ -62,12 +62,25 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _rawStraddling;
     private readonly IReadOnlyList<string> _derivedStraddling;
     private readonly IReadOnlyList<DateTime?> _fileLowestFirst;
+    private readonly PartialPlan? _partials;
     private readonly int _outsideFiles;
+
+    /// <summary>
+    /// A derived file the cost statement reads from its partial (#9994): the derived file, its partial, and the windows it lies wholly
+    /// inside (bit w of <paramref name="Inside"/> for window w). It lies wholly outside every other window.
+    /// </summary>
+    internal sealed record PartialFile(string Derived, string Partial, int Inside);
+
+    /// <summary>
+    /// How the cost statement reads the derived files when some partials survive the exclusivity check: <see cref="Survivors"/> from their
+    /// partial (their unclaimed rows from the derived file), <see cref="RawDerived"/> whole, and the files wholly outside every window not at all.
+    /// </summary>
+    internal sealed record PartialPlan(IReadOnlyList<PartialFile> Survivors, IReadOnlyList<string> RawDerived, int OutsideFiles);
 
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
         IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
-        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst, int outsideFiles)
+        IReadOnlyList<string> derivedStraddling, IReadOnlyList<DateTime?> fileLowestFirst, PartialPlan? partials, int outsideFiles)
     {
         _outsideFiles = outsideFiles;
         _windows = windows;
@@ -79,7 +92,17 @@ internal sealed class QueryStoreReducedSource
         _rawStraddling = rawStraddling;
         _derivedStraddling = derivedStraddling;
         _fileLowestFirst = fileLowestFirst;
+        _partials = partials;
     }
+
+    /// <summary>True when the cost statement reads some derived file from its partial: <see cref="ApplyCost"/> and the partials statement go together.</summary>
+    internal bool UsesPartials => _partials is { Survivors.Count: > 0 };
+
+    /// <summary>The partial plan, for a test to read what the build decided.</summary>
+    internal PartialPlan? PartialPlanForTests => _partials;
+
+    /// <summary>The marker the partials statement carries where the plan aggregate rows of the surviving partials are read.</summary>
+    internal const string PartialsMarker = "/*QSP*/partials";
 
     /// <summary>True when the hot part is the raw table (the newest table is not ready or not kept for this store).</summary>
     internal bool HotIsRaw => !_ready;
@@ -94,14 +117,29 @@ internal sealed class QueryStoreReducedSource
     /// A test seam, per async flow: what the sources built on the flow cost. <see cref="Builds"/> is the sources built,
     /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through, and
     /// <see cref="DerivedFileReads"/> the reads of every derived file: one for each place a statement reads a source that holds
-    /// derived files, and <see cref="OutsideFilesSkipped"/> the archive files a statement would have read, each counted for each
-    /// statement that reads the source, that lie wholly outside every window and so are not read.
+    /// derived files.
     /// </summary>
     internal sealed class ReadTally
     {
         internal int Builds;
         internal int KeyReads;
         internal int DerivedFileReads;
+
+        /// <summary>The exclusivity checks run (#9994): one per source built with partials that has a partial of its current name to check.</summary>
+        internal int ExclusivityChecks;
+
+        /// <summary>The partials the exclusivity checks sent to the raw read (a claimed slot is held by another source).</summary>
+        internal int PartialConflicts;
+
+        /// <summary>The partial files the cost statements read the plan aggregate of.</summary>
+        internal int PartialFileReads;
+
+        /// <summary>The derived files the cost statements read whole, and the surviving partials' derived files they read the unclaimed rows of.</summary>
+        internal int RawDerivedFileReads;
+
+        internal int UnclaimedDerivedFileReads;
+
+        /// <summary>The derived files wholly outside every window the cost statements did not read.</summary>
         internal int OutsideFilesSkipped;
     }
 
@@ -119,14 +157,24 @@ internal sealed class QueryStoreReducedSource
     /// Runs <paramref name="run"/> with a source built for <paramref name="windows"/>, inside one read transaction on
     /// <paramref name="connection"/>. The caller holds the store's read lock.
     /// </summary>
+    internal static Task<T> RunAsync<T>(
+        DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
+        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken) =>
+        RunAsync(connection, duckDb, plan, serverId, windows, partials: false, run, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RunAsync{T}(DuckDBConnection, DuckDbInitializer, ArchiveReadPlan, int, IReadOnlyList{Window}, Func{QueryStoreReducedSource, Task{T}}, CancellationToken)"/>
+    /// for the two-window cost statement (#9994): with <paramref name="partials"/> the source plans which derived files the statement reads
+    /// from their partials and proves them exclusive in the same transaction (<see cref="UsesPartials"/>, <see cref="ApplyCost"/>).
+    /// </summary>
     internal static async Task<T> RunAsync<T>(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
-        Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken)
+        bool partials, Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken)
     {
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
         {
-            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, cancellationToken);
+            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, partials, cancellationToken);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
             return result;
@@ -156,7 +204,7 @@ internal sealed class QueryStoreReducedSource
 
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
-        IReadOnlyList<Window> windows, CancellationToken cancellationToken)
+        IReadOnlyList<Window> windows, bool partials, CancellationToken cancellationToken)
     {
         var ready = await IsReadyAsync(connection, cancellationToken);
         var lowest = new DateTime?[windows.Count];
@@ -191,6 +239,8 @@ internal sealed class QueryStoreReducedSource
         var straddling = new List<string>();
         var derivedStraddling = new List<string>();
         var fileLowest = new DateTime?[windows.Count];
+        var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
+        PartialPlan? partialPlan = null;
         var outsideFiles = 0;
         if (!hotOnly)
         {
@@ -211,14 +261,13 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
-            var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
             {
                 boundsByPath[path] = await BoundsAsync(connection, path, cancellationToken);
             }
 
-            /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the
-               bounds cover every raw row of every key. Neither is read. */
+            /* A derived file wholly outside every window holds no row that any window's filter passes, and neither does its source: the bounds
+               cover every raw row of every key. Neither is read. */
             outsideFiles = derived.RemoveAll(path => windows.All(w => boundsByPath[path].AllOut(w)));
 
             /* Only a derived file whose bounds can hold a straddling key for some window is read key by key: the bounds of every
@@ -261,9 +310,140 @@ internal sealed class QueryStoreReducedSource
                     }
                 }
             }
+
+            if (partials && windows.Count == PartialWindows && derived.Count > 0)
+            {
+                partialPlan = await PlanPartialsAsync(
+                    connection, duckDb, serverId, windows, ready, derived, unmatched, derivedStraddling, boundsByPath, cancellationToken);
+            }
         }
 
-        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest, outsideFiles);
+        return new QueryStoreReducedSource(windows, ready, hotOnly, lowest, derived, unmatched, straddling, derivedStraddling, fileLowest, partialPlan, outsideFiles);
+    }
+
+    /* The partials statement reads two windows: the plan aggregate rows carry one flag for each. */
+    private const int PartialWindows = 2;
+
+    /// <summary>The partial of the derived file at <paramref name="derivedPath"/> when one exists under the name the file's current length and write time give, slashed.</summary>
+    private static string? PartialOf(string archivePath, string derivedPath)
+    {
+        var path = QueryStoreDerivedFiles.PartialPathFor(archivePath, derivedPath);
+        return path is not null && File.Exists(path) ? Slashed(path) : null;
+    }
+
+    /// <summary>
+    /// Decides which derived files the cost statement reads from their partials (#9994). Per derived file and window the file is wholly
+    /// inside (every row passes the window's filter), wholly outside (none does) or cut. A file with a straddling key or cut by any window is
+    /// read whole. A file outside every window is not read: none of its rows passes any window, so no step of the statement can see them.
+    /// A file inside at least one window and outside the rest, with a partial of its current name, is a candidate. A candidate is read from
+    /// its partial only when none of the slots its partial claims is held by anything else the statement reads (<see cref="ConflictingPartialsAsync"/>).
+    /// Null when no partial survives: the statement is then the one with no partials, over the whole source.
+    /// </summary>
+    private static async Task<PartialPlan?> PlanPartialsAsync(
+        DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, IReadOnlyList<Window> windows, bool ready,
+        IReadOnlyList<string> derived, IReadOnlyList<string> unmatched, IReadOnlyList<string> derivedStraddling,
+        Dictionary<string, DerivedBounds> boundsByPath, CancellationToken cancellationToken)
+    {
+        var straddles = new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<PartialFile>();
+        var raw = new List<string>();
+        var outside = 0;
+        foreach (var path in derived)
+        {
+            var bounds = boundsByPath[path];
+            var inside = 0;
+            var cuts = straddles.Contains(path);
+            for (var w = 0; w < windows.Count && !cuts; w++)
+            {
+                if (bounds.AllIn(windows[w])) inside |= 1 << w;
+                else if (!bounds.AllOut(windows[w])) cuts = true;
+            }
+
+            if (cuts) raw.Add(path);
+            else if (inside == 0) outside++;
+            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial, inside));
+            else raw.Add(path);
+        }
+
+        if (candidates.Count == 0) return null;
+
+        var tally = s_tally.Value;
+        if (tally is not null) Interlocked.Increment(ref tally.ExclusivityChecks);
+        var conflicting = await ConflictingPartialsAsync(connection, serverId, ready, candidates.Select(c => c.Partial).ToList(), raw, unmatched, cancellationToken);
+        var survivors = new List<PartialFile>();
+        foreach (var candidate in candidates)
+        {
+            if (conflicting.Contains(Normalized(candidate.Partial)))
+            {
+                raw.Add(candidate.Derived);
+                if (tally is not null) Interlocked.Increment(ref tally.PartialConflicts);
+            }
+            else
+            {
+                survivors.Add(candidate);
+            }
+        }
+
+        return survivors.Count == 0 ? null : new PartialPlan(survivors, raw, outside);
+    }
+
+    private static string Normalized(string path) => Slashed(Path.GetFullPath(path));
+
+    /// <summary>
+    /// The partials among <paramref name="partials"/> that claim a slot some other source holds: the exclusivity check (#9994). A slot is
+    /// (database, runtime stats interval) of the server, and a partial claims a slot only for the interval keys no other row of its own
+    /// derived file shares a slot with, so a claimed slot's keys are all in the partial's derived file. The statement reads the same rows from
+    /// somewhere else when another source holds a row of any of them: the hot newest table and the pending rows (or the hot table itself when
+    /// the newest table is not ready), every derived file read whole, every raw file with no derived file, and every slot, claimed or not, of
+    /// every other partial. The raw rows of a straddling source are keys of its derived file, so its derived file's slots hold them. A
+    /// slot with a NULL interval id is never claimed and never compared. The check is not limited to a database or a window: more
+    /// conflicts only send more files to the read that is always exact.
+    /// </summary>
+    private static async Task<HashSet<string>> ConflictingPartialsAsync(
+        DuckDBConnection connection, int serverId, bool ready, IReadOnlyList<string> partials,
+        List<string> rawDerived, IReadOnlyList<string> unmatched, CancellationToken cancellationToken)
+    {
+        const string slot = "database_name, runtime_stats_interval_id AS iid";
+        const string notNull = "runtime_stats_interval_id IS NOT NULL";
+        var held = new List<string>();
+        if (ready)
+        {
+            held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+            held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+        }
+        else
+        {
+            held.Add($"SELECT '' AS f, {slot} FROM query_store_stats WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+        }
+
+        held.Add($"SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true) WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1 AND {notNull}");
+        if (rawDerived.Count > 0)
+        {
+            held.Add($"SELECT '' AS f, {slot} FROM read_parquet({List(rawDerived)}, union_by_name=true) WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+        }
+
+        if (unmatched.Count > 0)
+        {
+            held.Add($"SELECT '' AS f, {slot} FROM {RawFiles(unmatched)} WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+        }
+
+        using var cmd = connection.CreateCommand();
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.CommandText = $@"SELECT DISTINCT c.f
+FROM (SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
+      WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed AND server_id = $1) AS c
+JOIN ({string.Join("\nUNION ALL\n", held)}) AS h
+  ON  h.database_name = c.database_name
+  AND h.iid = c.iid
+  AND h.f <> c.f";
+        var conflicting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            conflicting.Add(Normalized(reader.GetString(0)));
+        }
+
+        return conflicting;
     }
 
     /// <summary>
@@ -284,6 +464,10 @@ internal sealed class QueryStoreReducedSource
             MinFirstCt is { } firstCt && firstCt <= window.End
             && (AnyNullMaxLet || MaxMaxLet >= window.Start)
             && (AnyNullMinLet || MinMinLet < window.Start || MaxCollectionTime > window.End);
+
+        /// <summary>True when every key of the file is exact in <paramref name="window"/>: its newest row passes the window's filter, and so does every older row.</summary>
+        internal bool AllIn(Window window) =>
+            !AnyNullMinLet && MinMinLet is { } minLet && minLet >= Micro(window.Start) && MaxCollectionTime is { } collected && collected <= Micro(window.End);
 
         /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end.</summary>
         internal bool AllOut(Window window) =>
@@ -357,8 +541,56 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
     /// only its own databases' keys. The raw rows of the straddling keys are bounded by literal collection times, from the earliest
     /// straddling key's <c>first_ct</c> to the window's end, so their scans skip the rest of the table and of each file.
     /// </summary>
-    internal string Apply(DuckDBCommand cmd, string sql)
+    internal string Apply(DuckDBCommand cmd, string sql) => ApplyCore(cmd, sql, cost: false);
+
+    /// <summary>
+    /// <see cref="Apply"/> for the partials statement (#9994, <c>PlanRegressionCostPairPartialsSql</c>). The source marker is replaced by the
+    /// rows the statement reads raw: every derived file the plan reads whole, and the unclaimed rows of each surviving partial's derived
+    /// file (an anti join against the partial's claimed slots), with no file wholly outside every window, and every other branch as
+    /// <see cref="Apply"/> builds it. The partials marker is replaced by the plan aggregate rows of the surviving partials, each flagged
+    /// with the windows its file lies inside; the statement applies the secondary-replica and database filters to them. The caller uses it
+    /// only when <see cref="UsesPartials"/>.
+    /// </summary>
+    internal string ApplyCost(DuckDBCommand cmd, string sql)
     {
+        if (_partials is not { Survivors.Count: > 0 } plan) throw new InvalidOperationException("The source holds no surviving partial.");
+        var text = ApplyCore(cmd, sql, cost: true);
+        var selects = plan.Survivors
+            .GroupBy(f => f.Inside)
+            .OrderBy(g => g.Key)
+            .Select(g => $@"SELECT database_name, query_id, plan_id, replica_role,
+        {((g.Key & 1) != 0 ? "true" : "false")} AS in_w0, {((g.Key & 2) != 0 ? "true" : "false")} AS in_w1,
+        s_exec::HUGEINT AS s_exec, s_cpu::HUGEINT AS s_cpu, s_dur::HUGEINT AS s_dur, s_rows::HUGEINT AS s_rows, n, n_rc, max_let,
+        is_forced, max_fail, max_cid, pt, ph, min_h, max_h
+    FROM read_parquet({List(g.Select(f => f.Partial))}, union_by_name=true)
+    WHERE kind = {QueryStoreDerivedFiles.AggregateKind} AND server_id = $1");
+        var tally = s_tally.Value;
+        if (tally is not null)
+        {
+            for (var at = text.IndexOf(PartialsMarker, StringComparison.Ordinal); at >= 0; at = text.IndexOf(PartialsMarker, at + PartialsMarker.Length, StringComparison.Ordinal))
+            {
+                Interlocked.Add(ref tally.PartialFileReads, plan.Survivors.Count);
+            }
+        }
+
+        return text.Replace(PartialsMarker, "(\n" + string.Join("\nUNION ALL\n", selects) + "\n)", StringComparison.Ordinal);
+    }
+
+    /// <summary>How many times <paramref name="sql"/> reads the source: once for each <see cref="Marker"/>.</summary>
+    private static int StatementsOf(string sql)
+    {
+        var count = 0;
+        for (var at = sql.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = sql.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    private string ApplyCore(DuckDBCommand cmd, string sql, bool cost)
+    {
+        var plan = cost ? _partials : null;
         var branches = new List<string>();
         /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
         var needsHotStraddle = _ready;
@@ -402,7 +634,33 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
 
         if (!_hotOnly)
         {
-            if (_derived.Count > 0)
+            if (plan is not null)
+            {
+                /* #9994: the derived files the plan reads whole, and the rows of each surviving partial's derived file that no claimed slot holds
+                   (the claimed slots' rows are in the partial). A file wholly outside every window is not read. */
+                var statements = StatementsOf(sql);
+                if (plan.RawDerived.Count > 0)
+                {
+                    branches.Add($"SELECT {Columns} FROM read_parquet({List(plan.RawDerived)}, union_by_name=true) WHERE server_id = $1");
+                    if (s_tally.Value is { } t1) Interlocked.Add(ref t1.RawDerivedFileReads, plan.RawDerived.Count * statements);
+                }
+
+                foreach (var file in plan.Survivors)
+                {
+                    branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true) AS q
+    ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Partial)}')
+               WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed) AS k
+        ON  q.server_id = k.server_id AND q.database_name = k.database_name AND q.runtime_stats_interval_id = k.runtime_stats_interval_id
+    WHERE q.server_id = $1");
+                }
+
+                if (s_tally.Value is { } t2)
+                {
+                    Interlocked.Add(ref t2.UnclaimedDerivedFileReads, plan.Survivors.Count * statements);
+                    Interlocked.Add(ref t2.OutsideFilesSkipped, plan.OutsideFiles * statements);
+                }
+            }
+            else if (_derived.Count > 0)
             {
                 branches.Add($"SELECT {Columns} FROM read_parquet({List(_derived)}, union_by_name=true) WHERE server_id = $1");
             }
@@ -440,17 +698,5 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
 
         var source = "(\n" + string.Join("\nUNION ALL BY NAME\n", branches) + "\n)";
         return sql.Replace(Marker, source, StringComparison.Ordinal);
-    }
-
-    /// <summary>How many times <paramref name="sql"/> reads the source: once for each <see cref="Marker"/>.</summary>
-    private static int StatementsOf(string sql)
-    {
-        var count = 0;
-        for (var at = sql.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = sql.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }
