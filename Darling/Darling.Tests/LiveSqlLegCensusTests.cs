@@ -34,11 +34,27 @@ namespace Darling.Tests;
 [Trait("Stage", "Guard")]
 public sealed class LiveSqlLegCensusTests
 {
+    /// <summary>
+    /// The trait the leg runs, <c>Name=Value</c>, read from the one file the leg's script reads too
+    /// (<c>.github/scripts/live-sql-leg-trait.txt</c>, copied beside the test binary), so the script and this census cannot name different labels.
+    /// </summary>
+    private static (string Name, string Value) LegTrait()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "live-sql-leg-trait.txt");
+        Assert.True(
+            File.Exists(path),
+            "live-sql-leg-trait.txt was not copied beside the test binary. Darling.Tests.csproj links .github/scripts/live-sql-leg-trait.txt into Fixtures; restore that item.");
+        var text = File.ReadAllText(path).Trim();
+        var split = text.IndexOf('=', StringComparison.Ordinal);
+        Assert.True(split > 0 && split < text.Length - 1, $"live-sql-leg-trait.txt holds \"{text}\"; it takes one line, Name=Value.");
+        return (text[..split], text[(split + 1)..]);
+    }
+
     /// <summary>The trait that labels a class.</summary>
-    private const string TraitName = "LiveSql";
+    private static string TraitName => LegTrait().Name;
 
     /// <summary>The trait value of a class the leg runs.</summary>
-    private const string InLeg = "leg";
+    private static string InLeg => LegTrait().Value;
 
     /// <summary>The start of the trait value of a class the leg cannot run, followed by the reason.</summary>
     private const string CannotRunPrefix = "cannot-run: ";
@@ -61,6 +77,14 @@ public sealed class LiveSqlLegCensusTests
         };
     }
 
+    /// <summary>
+    /// A trait value is a label when it is the leg's value, or the cannot-run prefix followed by a reason of ten characters or more (a word the
+    /// reader can act on, not a placeholder).
+    /// </summary>
+    private static bool IsLabel(string label) =>
+        label == InLeg
+        || (label.StartsWith(CannotRunPrefix, StringComparison.Ordinal) && label.Length >= CannotRunPrefix.Length + 10);
+
     [Fact]
     public void TheScan_FindsTheClassesThatReadTheHost_AndTheRemediationClassIsOne()
     {
@@ -69,6 +93,33 @@ public sealed class LiveSqlLegCensusTests
         Assert.NotEmpty(readers);
         Assert.Contains(typeof(RemediationLiveSqlTests).FullName!, readers);
         Assert.DoesNotContain(typeof(LiveSqlLegCensusTests).FullName!, readers);
+        Assert.Contains(readers, name => LabelOf(s_testAssembly.GetType(name, throwOnError: true)!) == InLeg);
+    }
+
+    [Theory]
+    [InlineData("cannot-run: needs an availability group with two replicas", true)]
+    [InlineData("cannot-run: 0123456789", true)]
+    [InlineData("cannot-run: 012345678", false)]
+    [InlineData("cannot-run: short", false)]
+    [InlineData("cannot-run: ", false)]
+    [InlineData("cannot-run:needs two replicas of one group", false)]
+    [InlineData("Cannot-run: needs two replicas of one group", false)]
+    [InlineData("cannot-run", false)]
+    [InlineData("needs two replicas of one group", false)]
+    [InlineData("", false)]
+    public void TheLabelCheck_TakesACannotRunWithAReason_AndRefusesTheMalformedOnes(string label, bool accepted)
+    {
+        Assert.Equal(accepted, IsLabel(label));
+    }
+
+    [Fact]
+    public void TheLabelCheck_TakesTheLegValueTheFileNames_AndNothingThatOnlyLooksLikeIt()
+    {
+        Assert.True(IsLabel(InLeg));
+        Assert.False(IsLabel(InLeg.ToUpperInvariant()));
+        Assert.False(IsLabel(InLeg + " "));
+        Assert.False(IsLabel(InLeg + "s"));
+        Assert.False(IsLabel(InLeg[..^1]));
     }
 
     [Fact]
@@ -86,7 +137,7 @@ public sealed class LiveSqlLegCensusTests
             {
                 unlabelled.Add(name);
             }
-            else if (label != InLeg && !(label.StartsWith(CannotRunPrefix, StringComparison.Ordinal) && label.Length > CannotRunPrefix.Length + 9))
+            else if (!IsLabel(label))
             {
                 malformed.Add($"{name} carries \"{label}\"");
             }

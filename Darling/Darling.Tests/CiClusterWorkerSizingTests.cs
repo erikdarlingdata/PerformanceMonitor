@@ -117,6 +117,64 @@ public sealed class CiClusterWorkerSizingTests
         Assert.Equal("8", ParseConfAppends(mutated)["max_worker_processes"]);
     }
 
+    /// <summary>
+    /// <c>-c setting=value</c> on the <c>postgres</c> command line of a container: how the nightly live SQL leg's store (#10276) is sized, the one
+    /// throwaway cluster that <c>docker run</c> starts instead of an <c>Add-Content</c> into <c>postgresql.conf</c>.
+    /// </summary>
+    private static readonly Regex DockerSetting = new(
+        @"(?<![\w-])-c\s+(?<setting>timescaledb\.max_background_workers|max_worker_processes)=(?<value>\d+)(?!\d)",
+        RegexOptions.Compiled);
+
+    [Fact]
+    public void TheLiveSqlLegStoreContainer_SizesWorkersFromTheProductsFormula()
+    {
+        var settings = ParseDockerSettings(ReadWorkflow("nightly.yml"));
+
+        Assert.True(settings.ContainsKey("timescaledb.max_background_workers"),
+            "nightly.yml's live SQL leg no longer starts its store container with -c timescaledb.max_background_workers. "
+            + "Without it the leg's store runs on TimescaleDB's default, which the product overrides on every managed start (#1888).");
+        Assert.True(settings.ContainsKey("max_worker_processes"),
+            "nightly.yml's live SQL leg no longer starts its store container with -c max_worker_processes. "
+            + "PostgreSQL's default of 8 cannot launch the per-hypertable policy jobs (#1888).");
+
+        Assert.Equal(
+            ExpectedBackgroundWorkers.ToString(CultureInfo.InvariantCulture),
+            settings["timescaledb.max_background_workers"]);
+
+        Assert.Equal(
+            ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture),
+            settings["max_worker_processes"]);
+    }
+
+    /// <summary>The container-flag parser must read the file as well: a mutated value has to be reported, or the check above is vacuous.</summary>
+    [Fact]
+    public void ParsedDockerSettings_Comparison_FailsOnAnInjectedDrift()
+    {
+        var real = ReadWorkflow("nightly.yml");
+        var parsed = ParseDockerSettings(real);
+        Assert.NotEmpty(parsed);
+        Assert.Equal(ExpectedWorkerProcesses.ToString(CultureInfo.InvariantCulture), parsed["max_worker_processes"]);
+
+        var mutated = real.Replace(
+            $"-c max_worker_processes={ExpectedWorkerProcesses}",
+            "-c max_worker_processes=8",
+            StringComparison.Ordinal);
+        Assert.NotEqual(real, mutated);
+
+        Assert.Equal("8", ParseDockerSettings(mutated)["max_worker_processes"]);
+    }
+
+    private static Dictionary<string, string> ParseDockerSettings(string workflowText)
+    {
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (Match match in DockerSetting.Matches(workflowText))
+        {
+            settings[match.Groups["setting"].Value] = match.Groups["value"].Value;
+        }
+
+        return settings;
+    }
+
     private static Dictionary<string, string> ParseConfAppends(string workflowText)
     {
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);

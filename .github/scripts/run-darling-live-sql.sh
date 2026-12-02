@@ -25,7 +25,13 @@ set -uo pipefail
 results="${1:?results directory}"
 runner="Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll"
 left_out="Darling/Darling.Tests/obj/Release/net10.0/left-out-test-files.txt"
-leg_trait="LiveSql=leg"
+# The trait that puts a class in the leg is one line, Name=Value, in a file that LiveSqlLegCensusTests reads as well.
+leg_trait_file=".github/scripts/live-sql-leg-trait.txt"
+leg_trait="$(tr -d '\r\n' < "${leg_trait_file}" 2>/dev/null || true)"
+if [[ "${leg_trait}" != ?*=?* ]]; then
+  echo "::error file=${leg_trait_file}::${leg_trait_file} must hold the leg's trait as one line, Name=Value (for example LiveSql=leg)."
+  exit 1
+fi
 class_timeout="${LIVE_SQL_CLASS_TIMEOUT:-900}"
 class_filter="${LIVE_SQL_CLASS_FILTER:-.}"
 
