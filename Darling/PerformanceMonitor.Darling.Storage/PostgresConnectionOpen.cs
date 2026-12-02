@@ -15,11 +15,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 
-namespace PerformanceMonitor.Darling.Remediation;
+namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Opens the PostgreSQL connection of a login the service signs in as for one action (#10242): the remediation login and the hypothetical-index
-/// login. An open that fails with a transport error is opened once more inside the same connect budget.
+/// login. An open that fails with a transport error is opened once more inside the same connect budget. It lives in this assembly because both
+/// callers reference it, and the service names the remediation assembly in only two classes (#7109).
 /// <para>A sign-in that is reset before the server's last sign-in message is read loses the server's reply, and the reply can be the answer the
 /// caller reports, such as a refusal of CONNECT on a database the login may not open. Npgsql tries once more on its own (it drops GSS encryption
 /// and signs in again), so an open fails with that transport error only when both of its attempts lose the reply. The second open here covers that
