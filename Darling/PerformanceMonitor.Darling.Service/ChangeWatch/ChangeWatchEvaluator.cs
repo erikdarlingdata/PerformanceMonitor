@@ -120,7 +120,9 @@ WHERE server_id = $1
   AND coalesce(sample_time_utc, collection_time) > $2 AND coalesce(sample_time_utc, collection_time) <= $3
   AND sqlserver_cpu_utilization IS NOT NULL";
 
-    /* $4 is the query-hash list (text[]) or NULL for the top-N read; $5 the databases (text[]) or NULL; $6 the row cap. One row per (database, query
+    /* $4 is the query-hash list (text[]) or NULL for the top-N read; $5 the databases (text[]) or NULL; $6 the row cap; $7 and $8 are parallel arrays of
+       (database, query hash) pairs left out (#10246: the queries automatic plan correction acted on, empty arrays for none; a NULL database_name is never
+       left out, since an acted-on query always names its database). One row per (database, query
        hash) (#8772): a hash cached in several databases (code shared across tenant databases) runs at a different speed in each, so the databases are
        never summed into one average and none is named by max(). A NULL database_name is its own group. */
     private const string QuerySql = @"
@@ -129,10 +131,20 @@ FROM v_query_stats
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
   AND ($4::text[] IS NULL OR query_hash::text = ANY($4))
   AND ($5::text[] IS NULL OR database_name = ANY($5))
+  AND NOT EXISTS (SELECT 1 FROM unnest($7::text[], $8::text[]) AS x(d, h) WHERE x.h = query_hash::text AND x.d = database_name)
 GROUP BY query_hash::text, database_name
 HAVING sum(delta_execution_count) > 0
 ORDER BY sum(delta_elapsed_time) DESC
 LIMIT $6";
+
+    /* #10246: the plan-cache query hashes of Query Store queries. $1 server, $2 and $3 parallel arrays of database and query_id, $4/$5 the collection_time
+       bound. Query Store and the plan cache hold the same query_hash text for a query, so a query automatic plan correction acted on (named by query_id)
+       is found in the plan cache top list by its hash. */
+    private const string QueryHashSql = @"
+SELECT DISTINCT s.database_name, s.query_hash
+FROM query_store_stats AS s
+JOIN unnest($6::text[], $7::bigint[]) AS a(d, q) ON a.d = s.database_name AND a.q = s.query_id
+WHERE s.server_id = $1 AND s.collection_time >= $2 AND s.collection_time <= $3 AND s.query_hash IS NOT NULL";
 
     /* $1 server, $2 database, $3 query_id, $4/$5 the window. The same dedup the Query Store duration trend runs: an interval is snapshotted
        many times, so each interval counts at its last (cumulative) snapshot. {placement} puts an interval in the window (#6234): by its
@@ -457,12 +469,14 @@ HAVING sum(delta_execution_count) > 0";
 
     private async Task<Dictionary<PlanCacheQueryKey, (long Executions, double ElapsedUs)>> ReadQueriesAsync(
         NpgsqlConnection connection, int serverId, DateTime start, DateTime end, string[]? hashes, string[]? databases, int limit,
-        CancellationToken cancellationToken)
+        (string[] Databases, string[] Hashes) excluded, CancellationToken cancellationToken)
     {
         await using var command = Command(connection, QuerySql, serverId, start, end);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)hashes ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)databases ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter { Value = limit });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = excluded.Databases });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = excluded.Hashes });
         var rows = new Dictionary<PlanCacheQueryKey, (long, double)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -471,6 +485,57 @@ HAVING sum(delta_execution_count) > 0";
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// #10246: the Query Store queries automatic plan correction forced or unforced in a watch that ALSO holds another kind of change. Such a query moved
+    /// because a plan regressed, which is what set the correction off (its own alerts say so, #6550), so the watch's duration measure leaves it out. A watch
+    /// of only automatic changes (closed as <see cref="ChangeWatchStore.ResultAutoPlanCorrection"/> when something moved) and a watch with none returns none.
+    /// </summary>
+    internal static IReadOnlyList<(string Database, long QueryId)> AutoActedQueries(ChangeWatchRow watch)
+    {
+        var auto = watch.Changes.Where(c => string.Equals(c.PlanForcingType, ChangeWatchPlanForcing.Auto, StringComparison.Ordinal)).ToList();
+        if (auto.Count == 0 || auto.Count == watch.Changes.Count)
+        {
+            return [];
+        }
+
+        return auto.Where(c => c.DatabaseName is not null && c.QueryId is not null)
+            .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).Distinct().OrderBy(q => q.Database, StringComparer.Ordinal).ThenBy(q => q.QueryId).ToList();
+    }
+
+    /// <summary>The one line that says which queries were left out and why (#10246), capped at five names.</summary>
+    internal static string AutoActedNote(IReadOnlyList<(string Database, long QueryId)> queries)
+    {
+        const int shown = 5;
+        var names = string.Join(", ", queries.Take(shown).Select(q => $"{q.QueryId} in {q.Database}"));
+        var more = queries.Count > shown ? $" and {queries.Count - shown} more" : "";
+        return $"query_avg_duration_ms: left out {queries.Count} {(queries.Count == 1 ? "query" : "queries")} (query {names}{more}) that automatic plan correction forced or unforced in this watch, because its regression has its own alerts and is not an effect of the other changes";
+    }
+
+    /// <summary>The plan-cache (database, query hash) pairs of <paramref name="queries"/>, read from Query Store's own rows for them (#10246).</summary>
+    private async Task<(string[] Databases, string[] Hashes)> ReadQueryHashesAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<(string Database, long QueryId)> queries, DateTime start, DateTime end,
+        CancellationToken cancellationToken)
+    {
+        if (queries.Count == 0)
+        {
+            return ([], []);
+        }
+
+        await using var command = Command(connection, QueryHashSql, serverId, start.AddDays(-1), end.AddDays(1));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = queries.Select(q => q.Database).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries.Select(q => q.QueryId).ToArray() });
+        var databases = new List<string>();
+        var hashes = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            databases.Add(reader.GetString(0));
+            hashes.Add(reader.GetString(1));
+        }
+
+        return (databases.ToArray(), hashes.ToArray());
     }
 
     /// <summary>Reads the three windows of <paramref name="watch"/> and decides each measure. The after-window runs from the first change to the window's end.</summary>
@@ -521,10 +586,17 @@ HAVING sum(delta_execution_count) > 0";
         var onlyPlan = watch.Changes.Count > 0 && watch.Changes.All(c => IsQueryScopedKind(c.Kind));
         var scope = onlyPlan && planDatabases.Length > 0 ? planDatabases : null;
         var needTopQueries = true;
+        /* #10246: in a watch that mixes automatic plan correction with another change, the queries it acted on are left out of the duration measure. */
+        var autoActed = AutoActedQueries(watch);
+        if (autoActed.Count > 0)
+        {
+            notes.Add(AutoActedNote(autoActed));
+        }
+
         if (onlyPlan)
         {
             var planQueries = watch.Changes.Where(c => c.DatabaseName is not null && c.QueryId is not null)
-                .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).Distinct().ToList();
+                .Select(c => (Database: c.DatabaseName!, QueryId: c.QueryId!.Value)).Distinct().Where(q => !autoActed.Contains(q)).ToList();
             if (planQueries.Count > 0)
             {
                 needTopQueries = false;
@@ -581,8 +653,11 @@ HAVING sum(delta_execution_count) > 0";
             }
         }
 
+        var excluded = needTopQueries
+            ? await ReadQueryHashesAsync(connection, watch.ServerId, autoActed, beforeStart, afterEnd, cancellationToken)
+            : (Array.Empty<string>(), Array.Empty<string>());
         var afterQueries = needTopQueries
-            ? await ReadQueriesAsync(connection, watch.ServerId, afterStart, afterEnd, null, scope, TopQueries, cancellationToken)
+            ? await ReadQueriesAsync(connection, watch.ServerId, afterStart, afterEnd, null, scope, TopQueries, excluded, cancellationToken)
             : new Dictionary<PlanCacheQueryKey, (long Executions, double ElapsedUs)>();
         if (needTopQueries && afterQueries.Count == 0)
         {
@@ -593,8 +668,8 @@ HAVING sum(delta_execution_count) > 0";
             /* The hash list names every database a hash ran in, so the baseline reads can return more pairs than the after-window's top list (the
                hash's other databases): no row cap there, the hashes bound the read and a pair outside the top list is never looked up. */
             var hashes = afterQueries.Keys.Select(k => k.QueryHash).Distinct(StringComparer.Ordinal).ToArray();
-            var beforeQueries = await ReadQueriesAsync(connection, watch.ServerId, beforeStart, afterStart, hashes, scope, int.MaxValue, cancellationToken);
-            var weekQueries = await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, cancellationToken);
+            var beforeQueries = await ReadQueriesAsync(connection, watch.ServerId, beforeStart, afterStart, hashes, scope, int.MaxValue, excluded, cancellationToken);
+            var weekQueries = await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, excluded, cancellationToken);
             var missingBefore = 0;
             var belowFloor = 0;
             foreach (var (key, after) in afterQueries)

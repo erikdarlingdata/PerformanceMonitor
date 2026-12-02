@@ -491,6 +491,25 @@ WHERE watch_id = $1 AND state = 'evaluating' AND attempts >= $4",
     }
 
     /// <summary>
+    /// #10246: the change window (#9485) that covered EVERY change of the watch, or null. A watch is judged an hour after its last change, so its
+    /// request opens after a window's tail even when the work it names was done inside the window, and the hold that looks only at the open time
+    /// misses it. Each change is tested the way <see cref="InvestigationChangeWindows.HeldWindowIdSql"/> tests an open time (the window covers
+    /// the change's server, <c>starts_at &lt; change_time &lt;= ends_at + tail</c>, not cleared before the change). When every change has a window, the
+    /// answer is the window of the newest change; one change outside every window, or a watch with no change, answers null.
+    /// </summary>
+    public async Task<long?> WindowHoldingEveryChangeAsync(Guid watchId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+        await using var command = Command(connection, null, @"
+SELECT CASE WHEN count(*) > 0 AND bool_and(h.window_id IS NOT NULL)
+            THEN (array_agg(h.window_id ORDER BY c.change_time DESC))[1] END
+FROM config.change_watch_changes AS c
+CROSS JOIN LATERAL (SELECT " + InvestigationChangeWindows.HeldWindowIdSql("c.change_time", "c.server_id") + @" AS window_id) AS h
+WHERE c.watch_id = $1", watchId);
+        return await command.ExecuteScalarAsync(cancellationToken) is long id ? id : null;
+    }
+
+    /// <summary>
     /// True when the watch has changes and every one is an agent's plan force or unforce made while it handled a change-watch request: an
     /// <c>action_called</c> journal row of a <c>plan_force</c> or <c>plan_unforce</c> kind, by an agent, on a change-watch request of the change's server, whose
     /// target is the change's database and plan (#6239 round 3, M1: matched by plan, not by time alone, so a person's change near an agent's unrelated one still

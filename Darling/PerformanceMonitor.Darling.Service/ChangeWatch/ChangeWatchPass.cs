@@ -678,9 +678,12 @@ WHERE after.hit IS NULL";
 
                 var facts = new InvestigationAlertFacts(moved, 1, false, evaluation.DetailText, evaluation.ResultJson);
                 Exception? failure = null;
+                /* #10246: a watch is judged an hour after its last change, so the request opens after a declared change window's tail even when every
+                   change was made inside the window. The window that covered every change holds the request, as the window around its open time would. */
+                var heldWindowId = await _store.WindowHoldingEveryChangeAsync(watch.WatchId, cancellationToken);
                 var opened = await _dispatch.OpenChangeWatchAsync(
                     watch.ServerId.ToString(CultureInfo.InvariantCulture), watch.ServerName, watch.WindowEndsUtc, facts, cancellationToken,
-                    ChangeWatchStore.RequestKey(watch.WatchId), ex => failure = ex);
+                    ChangeWatchStore.RequestKey(watch.WatchId), ex => failure = ex, heldWindowId);
                 if (opened is null && failure is not null)
                 {
                     /* #6239 round 3, L6: a failed open is not "no route". The watch stays claimed; the request key makes the retry safe. */
