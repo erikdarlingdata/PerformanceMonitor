@@ -35,13 +35,19 @@ namespace Darling.Tests;
 /// must not get one.</para>
 ///
 /// <para>#9518: the blocked-process batch reads <c>blocked process threshold (s)</c> first and reads nothing of its session when
-/// the setting is 0 in use. No test here changes that server-wide setting. Each blocked-process test reads it and runs on the
-/// side it covers: the gate test where the threshold is set, the threshold-off test where it is 0.</para>
+/// the setting is 0 in use. Each blocked-process test reads it and runs on the side it covers: the gate test where the threshold
+/// is set, the threshold-off test where it is 0. The leg's server has it set, so the threshold-off test sets it to 0 for its own
+/// run with the admin pair (<c>DARLING_TEST_SQL_ADMIN_USER</c> and <c>DARLING_TEST_SQL_ADMIN_PASSWORD</c>) and puts the configured
+/// value back; without the admin pair it runs only on a server whose threshold is already 0. No other test here changes the setting.</para>
 /// </summary>
 [Trait("LiveSql", "leg")]
 public sealed class XeShredGateLiveSqlTests
 {
-    private static string? ConnectionString(string applicationName)
+    /* The main pair is the product's connection (the leg sets it to the monitoring login). The admin pair, when the run sets it, is the scaffolding's:
+       the one server setting the threshold-off test changes. */
+    private static bool AdminPairIsSet() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER"));
+
+    private static string? ConnectionString(string applicationName, bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrEmpty(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")
@@ -50,6 +56,13 @@ public sealed class XeShredGateLiveSqlTests
         }
 
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && AdminPairIsSet())
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = host,
@@ -64,7 +77,7 @@ public sealed class XeShredGateLiveSqlTests
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD") ?? string.Empty;
+            builder.Password = password ?? string.Empty;
         }
 
         return builder.ConnectionString;
@@ -123,6 +136,29 @@ public sealed class XeShredGateLiveSqlTests
         return Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
+    /// <summary>The configured values (not the values in use) of the threshold and of <c>show advanced options</c>, so a run that changes them puts them back.</summary>
+    private static async Task<(int Threshold, int ShowAdvanced)> ConfiguredValuesAsync(string adminConnectionString, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(adminConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand(
+            "SELECT CONVERT(integer, MAX(CASE WHEN c.name = N'" + BlockedProcessThresholdOffNote.SettingName + "' THEN CONVERT(integer, c.value) END)), "
+            + "CONVERT(integer, MAX(CASE WHEN c.name = N'show advanced options' THEN CONVERT(integer, c.value) END)) FROM sys.configurations AS c;",
+            connection) { CommandTimeout = 60 };
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt32(0), reader.GetInt32(1));
+    }
+
+    /// <summary>Sets <c>blocked process threshold (s)</c> and <c>show advanced options</c> and makes both take effect; the threshold is an advanced option, so the first is on while it is set.</summary>
+    private static async Task SetConfiguredValuesAsync(string adminConnectionString, int threshold, int showAdvanced, CancellationToken ct)
+        => await ExecuteAsync(
+            adminConnectionString,
+            "EXEC sp_configure N'show advanced options', 1; RECONFIGURE; "
+            + "EXEC sp_configure N'" + BlockedProcessThresholdOffNote.SettingName + "', " + threshold.ToString(CultureInfo.InvariantCulture) + "; RECONFIGURE; "
+            + "EXEC sp_configure N'show advanced options', " + showAdvanced.ToString(CultureInfo.InvariantCulture) + "; RECONFIGURE;",
+            ct);
+
     private static string CreateSql(string sessionName, string eventName)
         => "CREATE EVENT SESSION [" + sessionName + "] ON SERVER ADD EVENT " + eventName
            + " ADD TARGET package0.ring_buffer (SET max_memory = 4096)"
@@ -166,7 +202,8 @@ public sealed class XeShredGateLiveSqlTests
     /// #9518: on a server whose threshold is 0 the real batch, pointed at a session that exists and is running, reads the setting
     /// and nothing of the session. The session's counter reads 0 there, which a batch that read it would stage and gate on, so
     /// no staged state and no gate verdict is the proof it was not read. The run carries the off count and the batch still hands
-    /// the host its probe-failure result set.
+    /// the host its probe-failure result set. A server whose threshold is set (the leg's) is taken to 0 for the run with the admin
+    /// pair, and its configured threshold and <c>show advanced options</c> are put back whether the run passes or fails.
     /// </summary>
     [Fact]
     public async Task BlockedProcessBatch_ThresholdZero_ReadsNothingOfTheSession()
@@ -175,15 +212,27 @@ public sealed class XeShredGateLiveSqlTests
         Assert.SkipWhen(connectionString is null, SkipMessage);
         var ct = TestContext.Current.CancellationToken;
         var threshold = await BlockedProcessThresholdAsync(connectionString!, ct);
+        var adminConnectionString = ConnectionString("pm-9518-bpr-off-admin", admin: true);
         Assert.SkipWhen(
-            threshold != 0,
-            "Runs only where 'blocked process threshold (s)' is 0 in use. This server's is " + threshold.ToString(CultureInfo.InvariantCulture) + ".");
+            threshold != 0 && !AdminPairIsSet(),
+            "Runs where 'blocked process threshold (s)' is 0 in use, or where DARLING_TEST_SQL_ADMIN_USER is set so the test can set it to 0 for its own run. This server's is "
+            + threshold.ToString(CultureInfo.InvariantCulture) + ".");
         var sessionName = AlwaysOnXeSessions.OwnNameFor(
             LongQueryCompletionsCollector.DarlingProduct, Guid.NewGuid().ToString("N")[..8], AlwaysOnXeSessionKind.BlockedProcess);
 
+        (int Threshold, int ShowAdvanced)? changedFrom = null;
         var created = false;
         try
         {
+            if (threshold != 0)
+            {
+                /* The configured values are read first, so the finally block puts back what the server held and not what was in use. */
+                var configured = await ConfiguredValuesAsync(adminConnectionString!, ct);
+                changedFrom = configured;
+                await SetConfiguredValuesAsync(adminConnectionString!, 0, configured.ShowAdvanced, ct);
+                Assert.Equal(0, await BlockedProcessThresholdAsync(connectionString!, ct));
+            }
+
             await ExecuteAsync(connectionString!, CreateSql(sessionName, "sqlserver.blocked_process_report"), ct);
             created = true;
 
@@ -226,9 +275,19 @@ public sealed class XeShredGateLiveSqlTests
         }
         finally
         {
-            if (created)
+            try
             {
-                await ExecuteAsync(connectionString!, "DROP EVENT SESSION [" + sessionName + "] ON SERVER;", CancellationToken.None);
+                if (created)
+                {
+                    await ExecuteAsync(connectionString!, "DROP EVENT SESSION [" + sessionName + "] ON SERVER;", CancellationToken.None);
+                }
+            }
+            finally
+            {
+                if (changedFrom is { } previous)
+                {
+                    await SetConfiguredValuesAsync(adminConnectionString!, previous.Threshold, previous.ShowAdvanced, CancellationToken.None);
+                }
             }
         }
     }

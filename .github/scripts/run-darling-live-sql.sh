@@ -40,7 +40,6 @@ class_filter="${LIVE_SQL_CLASS_FILTER:-.}"
 declare -A allowed_skips=(
   [AttentionCollectorLiveSqlTests.ExistingInstallSession_ReadOnlyBatchRunsGreen]="reads the per-install attention session of a server that holds real monitoring data, and runs only in read-only mode"
   [ColumnStatsEndToEndLiveTests.MemoryOptimizedTempdbMetadata_NoError41317]="needs a server restarted with MEMORY_OPTIMIZED TEMPDB_METADATA on"
-  [XeShredGateLiveSqlTests.BlockedProcessBatch_ThresholdZero_ReadsNothingOfTheSession]="runs only where 'blocked process threshold (s)' is 0, while the leg sets it above 0 for XeTargetByAddressLiveSqlTests"
 )
 
 # The classes that still run entirely as sa, and why. Every other class runs as the monitoring login, which the product's own grant script
