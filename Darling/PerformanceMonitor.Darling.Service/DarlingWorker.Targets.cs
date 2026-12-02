@@ -1757,7 +1757,8 @@ public sealed partial class DarlingWorker
             /* #6143: pinned like every other monitoring connection. The experiment sets the database's own
                search_path only around the EXPLAIN and the hypothetical index it plans against. */
             await using var connection = PostgresTargetProvider.CreatePinnedConnection(hypotheticalIndexConnectionString);
-            await connection.OpenAsync(cancellationToken);
+            /* #10242: a sign-in that is reset loses the server's answer, so an open that fails with a transport error is opened once more. */
+            await PerformanceMonitor.Darling.Remediation.PostgresConnectionOpen.OpenAsync(connection, cancellationToken);
 
             var result = await Targets.HypotheticalIndexExperiment.RunAsync(
                 connection, statementText, request.BuildCreateIndexStatement(),

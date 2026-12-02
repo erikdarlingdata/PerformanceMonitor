@@ -1439,8 +1439,10 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
     /// <summary>
     /// A TCP relay in front of the test cluster. A connection whose first message asks for encryption (an SSLRequest or a GSSENCRequest) is reset at
-    /// once. Any other connection starts with a plain-text startup message and is relayed to the cluster. It stands for a server, or something in
-    /// front of it, that cannot set up TLS. No clock is read and nothing waits: the first eight bytes of a connection decide what happens to it.
+    /// once, for the first <c>resetFirst</c> such connections (every one of them by default) and is relayed to the cluster after that. Any other
+    /// connection starts with a plain-text startup message and is relayed to the cluster. It stands for a server, or something in front of it, that
+    /// cannot set up TLS, or that loses a sign-in. No clock is read and nothing waits: the first eight bytes of a connection and the number of the
+    /// connections before it decide what happens to it.
     /// </summary>
     private sealed class TlsResettingProxy : IDisposable
     {
@@ -1450,12 +1452,16 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         private readonly int _targetPort;
+        private readonly int _resetFirst;
+        private int _asked;
         private int _resets;
         private int _relayed;
+        private int _passed;
 
-        public TlsResettingProxy(int targetPort)
+        public TlsResettingProxy(int targetPort, int resetFirst = int.MaxValue)
         {
             _targetPort = targetPort;
+            _resetFirst = resetFirst;
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _ = Task.Run(AcceptAsync);
@@ -1468,6 +1474,9 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
         /// <summary>Connections that did not ask for encryption and were relayed to the cluster.</summary>
         public int Relayed => Volatile.Read(ref _relayed);
+
+        /// <summary>Connections that asked for encryption after the first <c>resetFirst</c> and were relayed to the cluster.</summary>
+        public int Passed => Volatile.Read(ref _passed);
 
         private async Task AcceptAsync()
         {
@@ -1505,12 +1514,20 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                     var code = (first[4] << 24) | (first[5] << 16) | (first[6] << 8) | first[7];
                     if (code is SslRequestCode or GssEncRequestCode)
                     {
-                        Interlocked.Increment(ref _resets);
-                        client.Client.LingerState = new LingerOption(true, 0);
-                        return;
+                        if (Interlocked.Increment(ref _asked) <= _resetFirst)
+                        {
+                            Interlocked.Increment(ref _resets);
+                            client.Client.LingerState = new LingerOption(true, 0);
+                            return;
+                        }
+
+                        Interlocked.Increment(ref _passed);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref _relayed);
                     }
 
-                    Interlocked.Increment(ref _relayed);
                     using var server = new TcpClient();
                     await server.ConnectAsync(IPAddress.Loopback, _targetPort, _stop.Token);
                     var upstream = server.GetStream();
@@ -1562,22 +1579,80 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         {
             var (connection, pid, id) = await c.OpenVictimAsync();
             await using var victimConnection = connection;
+            var perOpen = await ConnectionsPerOpenAsync(c, encryptMode);
             using var proxy = new TlsResettingProxy(c.Target.Port);
             await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}', port = {proxy.Port} WHERE server_id = 7", c.Ct);
 
             foreach (var dryRun in new[] { true, false })
             {
+                var resetsBefore = proxy.Resets;
                 var json = Parse(await c.Kill(id, dryRun));
                 Assert.Equal("failed", (string?)json["status"]);
                 Assert.NotEqual(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                Assert.NotEqual(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
                 Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
                 Assert.DoesNotContain("ChannelBinding", (string?)json["message"], StringComparison.Ordinal);
+                /* A sign-in that loses every connection is opened once more and then reported: exactly two opens' worth of connections, every call. */
+                Assert.Equal(2 * perOpen, proxy.Resets - resetsBefore);
             }
 
             Assert.True(proxy.Resets > 0, "the relay reset no TLS attempt, so the test did not reach the case it is for");
             Assert.Equal(0, proxy.Relayed);
+            Assert.Equal(0, proxy.Passed);
             Assert.True(await c.StillAliveAsync(pid));
             Assert.Equal(0, await c.JournalAsync("action_called"));
+        });
+    }
+
+    /// <summary>The connections one open of the remediation connection makes when every one of them is reset: the attempts Npgsql makes inside one open.</summary>
+    private static async Task<int> ConnectionsPerOpenAsync(Ctx c, string encryptMode)
+    {
+        using var measure = new TlsResettingProxy(c.Target.Port);
+        await using var probe = new NpgsqlConnection(RemediationConnection.BuildPostgresConnectionString(
+            new RemediationServer("127.0.0.1", EncryptMode: encryptMode, TrustServerCertificate: true, Port: measure.Port),
+            new RemediationLogin(c.Roles.Remediation, c.Roles.Secret)));
+        await Assert.ThrowsAsync<NpgsqlException>(() => probe.OpenAsync(c.Ct));
+        Assert.True(measure.Resets > 0, "the relay reset no TLS attempt, so the open was never lost");
+        return measure.Resets;
+    }
+
+    /// <summary>
+    /// #10242: the first open loses every connection it makes (a reset while the sign-in is still being read loses the server's answer), and the
+    /// open is made once more. The second open reaches the server, whose answer is what is reported: a refusal of CONNECT on the database, with
+    /// what to grant. Without the second open the answer stays lost and the call fails with the lost connection. The relay resets exactly the
+    /// connections of the first open and the second open's connections reach the cluster.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task ASignInWhoseFirstOpenLosesItsConnections_StillGetsTheServersRefusalOfConnect_UnderEveryEncryptionMode(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            var perOpen = await ConnectionsPerOpenAsync(c, encryptMode);
+            using var proxy = new TlsResettingProxy(c.Target.Port, resetFirst: perOpen);
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}', port = {proxy.Port} WHERE server_id = 7", c.Ct);
+            await ExecAsync(c.Admin, "REVOKE CONNECT ON DATABASE postgres FROM PUBLIC", c.Ct);
+            var refused = false;
+            try
+            {
+                var json = Parse(await c.Kill(id, dryRun: false));
+                Assert.Equal("refused", (string?)json["status"]);
+                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                Assert.Contains("GRANT CONNECT ON DATABASE postgres", (string?)json["message"], StringComparison.Ordinal);
+                Assert.Equal(perOpen, proxy.Resets);
+                Assert.True(proxy.Passed > 0, "the second open never reached the cluster");
+                Assert.Equal(0, proxy.Relayed);
+                refused = true;
+            }
+            finally
+            {
+                await c.CleanupAsync(refused, async cleanup => await ExecAsync(cleanup, "GRANT CONNECT ON DATABASE postgres TO PUBLIC", CancellationToken.None));
+            }
+
+            Assert.True(await c.StillAliveAsync(pid));
         });
     }
 

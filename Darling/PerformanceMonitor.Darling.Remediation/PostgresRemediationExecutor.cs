@@ -268,12 +268,14 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     /// Opens the remediation connection. Null means it is open. A sign-in the connection's own rules refuse
     /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is
     /// verified) and a <c>postgres</c> database the login may not open are refusals that say what to change; nothing was sent but the sign-in.
+    /// An open that fails with a transport error is opened once more (<see cref="PostgresConnectionOpen"/>), so the server's answer is read unless the
+    /// connection is lost twice.
     /// </summary>
     private static async Task<RemediationResult?> OpenAsync(NpgsqlConnection connection, string name, bool dryRun, RemediationLogin login, CancellationToken ct)
     {
         try
         {
-            await connection.OpenAsync(ct);
+            await PostgresConnectionOpen.OpenAsync(connection, ct);
 
             /* #6143: type loading is off, so this is the first statement on the connection. The sign-in sends search_path=pg_catalog,pg_temp; a
                connection pooler can drop that option without an error, and then the server's own setting for the role or database applies. The
