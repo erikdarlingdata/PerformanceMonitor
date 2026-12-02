@@ -1803,38 +1803,7 @@ AND   m.plan_id = ANY($3)";
     }
 
     /// <summary>The <c>QueryPlanHash</c> attribute of every statement element of a plan (#10260); none when the plan is missing, withheld or unreadable.</summary>
-    internal static IReadOnlyList<string> PlanXmlQueryPlanHashes(string? planXml)
-    {
-        var found = new List<string>();
-        if (string.IsNullOrWhiteSpace(planXml) || WithheldStatementMarker.IsMarker(planXml))
-            return found;
-
-        var settings = new System.Xml.XmlReaderSettings
-        {
-            DtdProcessing = System.Xml.DtdProcessing.Prohibit,
-            XmlResolver = null,
-            IgnoreWhitespace = true,
-            IgnoreComments = true,
-            ConformanceLevel = System.Xml.ConformanceLevel.Document,
-        };
-
-        try
-        {
-            using var reader = System.Xml.XmlReader.Create(new System.IO.StringReader(planXml), settings);
-            while (reader.Read())
-            {
-                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.GetAttribute("QueryPlanHash") is { Length: > 0 } hash)
-                    found.Add(hash);
-            }
-        }
-        // A parse of a string, with no store call and no pass token: nothing here is an abandonment, and the filter takes only the XML fault.
-        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, System.Threading.CancellationToken.None) && ex is System.Xml.XmlException)
-        {
-            return new List<string>();
-        }
-
-        return found;
-    }
+    internal static IReadOnlyList<string> PlanXmlQueryPlanHashes(string? planXml) => PlanXmlQueryPlanHashReader.Read(planXml);
 
     public const string ProcedureStatsSql = @"
 SELECT
