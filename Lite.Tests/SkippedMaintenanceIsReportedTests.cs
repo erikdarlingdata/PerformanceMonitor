@@ -7,10 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace Lite.Tests;
@@ -29,10 +32,10 @@ namespace Lite.Tests;
 /// the alert permanently, so the failure this maintenance prevents is itself invisible. Its absence has to be
 /// visible instead.</para>
 ///
-/// <para><b>Pinned at the source</b>, because the alternative is a live DuckDB store plus real write-lock
-/// contention from another thread, and the assertion is about which lines exist on which path rather than about
-/// a computed value. The one behavioural property that is easy to break — that the READ still runs after a
-/// skipped maintenance block — is pinned here too, because my first attempt at this broke exactly that.</para>
+/// <para><b>Two kinds of test.</b> The Warn-on-skip and Info-on-recovery levels are pinned at the source, because the line's
+/// level has no other reader here (the lock-timeout log tests check the skip line's text and count, not its level). The property
+/// that is easy to break, that the READ still runs after a skipped maintenance block, runs against a real DuckDB store with the
+/// lock held.</para>
 /// </summary>
 public sealed class SkippedMaintenanceIsReportedTests
 {
@@ -50,62 +53,90 @@ public sealed class SkippedMaintenanceIsReportedTests
     {
         var source = ReadDatabaseStatesSource();
 
-        Assert.Contains("_lastMaintenanceSkipped", source, StringComparison.Ordinal);
         Assert.Contains("AppLogger.Warn(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
         Assert.Contains("AppLogger.Info(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
-        Assert.Contains("running again after one or more skipped", source, StringComparison.Ordinal);
 
         /* Not Error — see the summary. */
         Assert.DoesNotContain("AppLogger.Error(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// The message has to name the consequence, not just the event. "Skipped maintenance" means nothing to
-    /// whoever reads the log; "baselines are not being seeded or healed while this persists" is what tells them
-    /// whether to care, and naming #2189/#2203 is what lets them find out why it matters.
-    /// </summary>
-    [Fact]
-    public void TheWarningNamesTheConsequenceAndNotJustTheEvent()
-    {
-        var source = ReadDatabaseStatesSource();
-
-        Assert.Contains("Baselines are not being ", source, StringComparison.Ordinal);
-        Assert.Contains("#2189/#2203", source, StringComparison.Ordinal);
-        /* And that the read still happened, so the reader is not left wondering whether the numbers are stale. */
-        Assert.Contains("deviations are still read", source, StringComparison.Ordinal);
-        /* And that one occurrence is not a fault, so nobody escalates the expected case. */
-        Assert.Contains("Expected ", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// THE BEHAVIOURAL PROPERTY: a skipped maintenance block must NOT skip the deviation read.
     ///
-    /// <para>The whole design rests on it — the method's comment says the read "still runs under its read lock
-    /// exactly as before", and swallowing the read instead would report every database as recovered and clear
-    /// the alert memory for all of them. It is one stray <c>return</c> away at all times, and my first cut of
-    /// this change added exactly that <c>return</c> in the catch. So: the catch sets a flag and falls through,
-    /// and there is no <c>return</c> between it and the check that returns the sweep's own result.</para>
+    /// <para>The whole design rests on it: swallowing the read instead would report every database as recovered and clear the
+    /// alert memory for all of them. The store holds one database that deviates in both of its snapshots. Another thread holds
+    /// a read lock, so the sweep's write lock times out and the maintenance is skipped, and the sweep must still return that
+    /// deviation (a null return, or an empty list, is the failure).</para>
     /// </summary>
     [Fact]
-    public void ASkippedMaintenanceBlockStillRunsTheDeviationRead()
+    public async Task ASkippedMaintenanceBlockStillRunsTheDeviationRead()
     {
-        var source = ReadDatabaseStatesSource().Replace("\r\n", "\n");
+        const int serverId = 10277;
+        var dir = Path.Combine(Path.GetTempPath(), "LiteTests_10277_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var duckDb = new DuckDbInitializer(Path.Combine(dir, "test.duckdb"));
+        try
+        {
+            await duckDb.InitializeFromTemplateAsync();
+            var t1 = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
+            var t2 = t1.AddMinutes(1);
+            using (var readLock = duckDb.AcquireReadLock())
+            using (var connection = duckDb.CreateConnection())
+            {
+                await connection.OpenAsync(TestContext.Current.CancellationToken);
+                var id = 0;
+                foreach (var (when, db, state) in new[] { (t1, "DbA", "OFFLINE"), (t1, "DbB", "ONLINE"), (t2, "DbA", "OFFLINE"), (t2, "DbB", "ONLINE") })
+                {
+                    using var insert = connection.CreateCommand();
+                    insert.CommandText = $"INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ({++id}, TIMESTAMP '{when:yyyy-MM-dd HH:mm:ss}', {serverId}, 'S', '{db}', {id}, '{state}', false)";
+                    await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+                }
 
-        /* With or without a variable: #5650 binds it (catch (TimeoutException ex)) to name the lock holder, and the pin is about the clause, not the identifier. */
-        var catchMatch = Regex.Match(source, @"catch \(TimeoutException(?: \w+)?\)");
-        var catchIndex = catchMatch.Success ? catchMatch.Index : -1;
-        Assert.True(catchIndex > 0, "the best-effort maintenance catch must still exist");
-        var judgedIndex = source.IndexOf("if (judged)", catchIndex, StringComparison.Ordinal);
-        var readIndex = source.IndexOf("using var connection = await OpenConnectionAsync();", StringComparison.Ordinal);
+                foreach (var db in new[] { "DbA", "DbB" })
+                {
+                    using var baseline = connection.CreateCommand();
+                    baseline.CommandText = $"INSERT INTO config_database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at) VALUES ({serverId}, '{db}', 'ONLINE', false, TIMESTAMP '{t2:yyyy-MM-dd HH:mm:ss}')";
+                    await baseline.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+                }
+            }
 
-        Assert.True(judgedIndex > catchIndex, "the sweep's own result is returned only when the sweep ran");
-        Assert.True(readIndex > judgedIndex, "the deviation read must follow the maintenance block");
+            /* A short write-lock budget, so the held read makes the maintenance skip after 100 ms instead of five seconds. */
+            var service = new LocalDataService(duckDb, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+            var held = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var holder = new Thread(() =>
+            {
+                using (duckDb.AcquireReadLock())
+                {
+                    held.Set();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                }
+            })
+            { IsBackground = true };
+            holder.Start();
 
-        /* The catch records and falls through rather than returning. The one return after it is guarded by
-           "judged", which only a sweep that ran sets. */
-        var between = source[catchIndex..judgedIndex];
-        Assert.Contains("maintenanceSkipped = true;", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("return ", between);
+            List<DatabaseStateInfo>? deviations;
+            try
+            {
+                Assert.True(held.Wait(TimeSpan.FromSeconds(10)), "the read never took the lock");
+                deviations = await service.GetDatabaseStateDeviationsAsync(serverId);
+            }
+            finally
+            {
+                release.Set();
+                holder.Join(TimeSpan.FromSeconds(10));
+            }
+
+            Assert.NotNull(deviations);
+            var deviation = Assert.Single(deviations);
+            Assert.Equal("DbA", deviation.DatabaseName);
+            Assert.Equal("OFFLINE", deviation.StateDesc);
+        }
+        finally
+        {
+            duckDb.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     private static string ReadDatabaseStatesSource([CallerFilePath] string thisFile = "")

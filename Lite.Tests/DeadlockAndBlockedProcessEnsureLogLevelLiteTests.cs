@@ -493,6 +493,8 @@ public sealed class DeadlockAndBlockedProcessEnsureLogLevelLiteTests : IDisposab
             await FailingOnPremCycleAsync(rig, session);
             lines.AddRange(Lines(rig.Server));
             Assert.Equal(1, Count(lines, "ERROR", RefusalLine(session)));
+            /* The failure is one line in all: no second line at Warning or above, whatever its text, from the ensure or anything under it. */
+            Assert.Equal(1, lines.Count(line => line.Contains("ERROR", StringComparison.Ordinal) || line.Contains("WARN", StringComparison.Ordinal)));
 
             await FailingOnPremCycleAsync(rig, session);
             await FailingOnPremCycleAsync(rig, session);
