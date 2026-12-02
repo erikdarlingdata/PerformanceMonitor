@@ -119,7 +119,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         var ct = TestContext.Current.CancellationToken;
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var table = "tempdb.dbo.pm7083_t_" + suffix;
-        var proc = "tempdb.dbo.pm7083_p_" + suffix;
+        var proc = "dbo.pm7083_p_" + suffix;
         var tableCreated = false;
         var procCreated = false;
 
@@ -137,7 +137,9 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             await RunAsync(blocker, "CREATE TABLE " + table + " (id integer NOT NULL PRIMARY KEY, v integer NOT NULL); INSERT " + table + " (id, v) VALUES (1, 0);", ct);
             tableCreated = true;
 
-            /* The procedure takes the lock, then spends its time on a WAITFOR: that WAITFOR is the statement the blocker is running. */
+            /* The procedure takes the lock, then spends its time on a WAITFOR: that WAITFOR is the statement the blocker is running.
+               CREATE PROCEDURE takes no database prefix, so the blocker's session moves to tempdb first and the procedure is named by schema only. */
+            await RunAsync(blocker, "USE tempdb;", ct);
             await RunAsync(
                 blocker,
                 "CREATE PROCEDURE " + proc + " AS BEGIN SET NOCOUNT ON; BEGIN TRANSACTION; UPDATE " + table
@@ -147,7 +149,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
 
             var blockerSpid = await SpidAsync(blocker, ct);
             var waiterSpid = await SpidAsync(waiter, ct);
-            running = RunAsync(blocker, "EXEC " + proc + ";", ct);
+            running = RunAsync(blocker, "EXEC tempdb." + proc + ";", ct);
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
             waiting = RunAsync(waiter, "SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
 
@@ -196,13 +198,15 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             await waiter.OpenAsync(ct);
             await observer.OpenAsync(ct);
 
+            /* Both session ids are read before the batch under test: a later SELECT @@SPID on the blocker would become its last batch. */
+            var blockerSpid = await SpidAsync(blocker, ct);
+            var waiterSpid = await SpidAsync(waiter, ct);
+
             await RunAsync(blocker, "CREATE TABLE " + table + " (id integer NOT NULL PRIMARY KEY, v integer NOT NULL); INSERT " + table + " (id, v) VALUES (1, 0);", ct);
             tableCreated = true;
 
             /* The blocker ends its batch with the transaction still open: a sleeping session, no request, no offsets. */
             await RunAsync(blocker, "BEGIN TRANSACTION; UPDATE " + table + " SET v = 1 WHERE id = 1;", ct);
-            var blockerSpid = await SpidAsync(blocker, ct);
-            var waiterSpid = await SpidAsync(waiter, ct);
             waiting = RunAsync(waiter, "SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
 
             var row = await WaitForPairAsync(observer, blockerSpid, waiterSpid, waiting, ct);
@@ -264,6 +268,8 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         await cleanup.OpenAsync(CancellationToken.None);
         if (procCreated && proc is not null)
         {
+            /* DROP PROCEDURE, like CREATE PROCEDURE, takes the schema-qualified name in the database it runs in. */
+            await RunAsync(cleanup, "USE tempdb;", CancellationToken.None);
             await RunAsync(cleanup, "DROP PROCEDURE IF EXISTS " + proc + ";", CancellationToken.None);
         }
 

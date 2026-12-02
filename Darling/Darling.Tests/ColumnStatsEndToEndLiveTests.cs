@@ -577,16 +577,18 @@ WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND s.has_filter = 0 AND ISNU
                 {
                     var source = new SqlColumnStatsSource(r.Runner);
                     await using var connection = await source.OpenAsync(r.Server, null, r.Ct);
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
                     var (rows, errors) = await connection.ReadStatisticsAsync(r.Database, ids, headerHasPersistedSamplePercent: true, r.Ct);
-                    clock.Stop();
 
                     Assert.Empty(rows);
                     Assert.Equal(ids.Count, errors.Count);
                     Assert.All(errors, e => Assert.Equal(1222, e.Number));
-                    /* LOCK_TIMEOUT is 5 seconds: one wait for the table (about 5 s), not one per statistic (about 25 s). The upper bound
-                       leaves room for a loaded box. */
-                    Assert.InRange(clock.Elapsed.TotalSeconds, 4.5, 15.0);
+                    /* One wait for the table, not one per statistic: the first statistic ends in the lock timeout error, and the batch does not try the
+                       table's other statistics, it records each as not tried. A batch that waited once per statistic would leave every error a timeout. */
+                    var waited = errors.Where(e => !e.Message.StartsWith("Not tried:", StringComparison.Ordinal)).ToList();
+                    var notTried = errors.Where(e => e.Message.StartsWith("Not tried:", StringComparison.Ordinal)).ToList();
+                    Assert.Single(waited);
+                    Assert.Equal(ids[0], (waited[0].ObjectId, waited[0].StatsId));
+                    Assert.Equal(ids.Count - 1, notTried.Count);
                 }
                 finally
                 {

@@ -315,7 +315,9 @@ DROP TABLE #text_fetch;";
         var reference = new CollectorQuery(GatedOld(textSeparately), query.Parameters);
         var expected = await RunAsync(database, reference, ct);
 
-        AssertFixtureIsRich(expected, _scratch.QueryTextIds);
+        var replicasEnumerated = Convert.ToInt64(
+            (await RunAsync(database, new CollectorQuery("SELECT COUNT_BIG(*) FROM sys.query_store_replicas;"), ct)).Rows[0][0], CultureInfo.InvariantCulture) > 0;
+        AssertFixtureIsRich(expected, _scratch.QueryTextIds, replicasEnumerated);
         AssertSame(expected, actual, "last_execution_time");
         return expected;
     }
@@ -323,7 +325,7 @@ DROP TABLE #text_fetch;";
     private static string GatedOld(bool textSeparately) => OldPayload(textSeparately);
 
     /// <summary>The comparison proves nothing on an empty or thin result, so the fixture must hold what the join keys differ on.</summary>
-    private static void AssertFixtureIsRich(Result expected, IReadOnlyDictionary<long, long> queryTextIds)
+    private static void AssertFixtureIsRich(Result expected, IReadOnlyDictionary<long, long> queryTextIds, bool replicasEnumerated)
     {
         var intervals = Array.IndexOf(expected.Columns, "runtime_stats_interval_id");
         var plans = Array.IndexOf(expected.Columns, "plan_id");
@@ -338,7 +340,18 @@ DROP TABLE #text_fetch;";
         Assert.True(expected.Rows.GroupBy(r => Cell(r[queries])).Any(g => g.Select(r => Cell(r[plans])).Distinct().Count() >= 2), "a query with two plans");
         Assert.Contains(expected.Rows, r => Equals(r[forced], true));
         Assert.Contains(expected.Rows, r => Cell(r[module]) != "Adhoc" && Cell(r[module]) != "Unknown");
-        Assert.All(expected.Rows, r => Assert.NotNull(r[replica]));
+        /* replica_role is the name sys.query_store_replicas gives the row's replica group. A standalone SQL Server 2022 enumerates no replicas, so the LEFT JOIN
+           the collector keeps leaves replica_role NULL on every row, while an availability group, a 2025 standalone and Azure SQL Database enumerate their roles
+           and name one on every row. The reference statement and the collector read the same view, so the comparison holds either way. */
+        if (replicasEnumerated)
+        {
+            Assert.All(expected.Rows, r => Assert.NotNull(r[replica]));
+        }
+        else
+        {
+            Assert.All(expected.Rows, r => Assert.Null(r[replica]));
+        }
+
         Assert.All(expected.Rows, r => Assert.NotNull(r[start]));
         AssertTextIdsDifferFromQueryIds(expected.Rows.Select(r => Convert.ToInt64(r[queries], CultureInfo.InvariantCulture)), queryTextIds);
     }
