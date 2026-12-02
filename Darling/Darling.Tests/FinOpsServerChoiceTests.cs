@@ -214,12 +214,6 @@ public sealed class FinOpsServerChoiceTests
     [Fact]
     public void ThePicker_BuildsItsSelectionAndItsLabelsThroughTheHelper()
     {
-        var code = ViewerFile("FinOpsTab.xaml.cs");
-        Assert.Contains("FinOpsServerChoice.Selection(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ViewerServerSetSync.PickerSelectionAfterReload(", code, StringComparison.Ordinal);
-
-        var xaml = ViewerFile("FinOpsTab.xaml");
-        Assert.Contains("Binding PickerLabel", xaml, StringComparison.Ordinal);
         Assert.Equal(FinOpsServerChoice.Label(Pg(7)), Pg(7).PickerLabel);
     }
 

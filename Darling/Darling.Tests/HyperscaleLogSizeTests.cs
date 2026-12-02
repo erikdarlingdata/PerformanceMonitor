@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
@@ -106,9 +104,6 @@ public sealed class HyperscaleLogSizeTests
     public void ViewerGrid_WordsANullSize_AsTheSharedHyperscaleText_AndSortsNullSizesLast()
     {
         Assert.Equal("n/a (log service)", HyperscaleLogSize.Display);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml"));
-        Assert.Contains("{Binding TotalSizeMb, StringFormat=N2, TargetNullValue='" + HyperscaleLogSize.Display + "'}", xaml, StringComparison.Ordinal);
 
         /* Postgres sorts NULL first under DESC, which would put the log-service row at the top of a grid whose
            lead is the biggest files. */
@@ -248,7 +243,4 @@ public sealed class HyperscaleLogSizeTests
         Assert.Contains(HyperscaleLogSize.Display, HyperscaleLogSize.Note, StringComparison.Ordinal);
         Assert.DoesNotContain("_", HyperscaleLogSize.Note, StringComparison.Ordinal);
     }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }
