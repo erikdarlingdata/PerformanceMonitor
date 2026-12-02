@@ -19,6 +19,7 @@ using Darling.Tests;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using Xunit;
+using Xunit.v3;
 
 namespace PerformanceMonitorLite.Tests;
 
@@ -38,9 +39,25 @@ namespace PerformanceMonitorLite.Tests;
 /// every call site passing <see cref="CancellationToken.None"/> while LOOKING threaded. So the pin is on
 /// the CALL, not the signature — a no-argument <c>ExecuteReaderAsync()</c> is what goes red, and no
 /// default can hide it. The Darling twin is <c>AnalysisPassTokenThreadingTests</c> in Darling.Tests.</para>
+///
+/// <para>The class runs alone (<c>Lite.Tests.StoreLockRendezvousCollection</c>): one of its tests holds the process-wide write lock for as
+/// long as it takes to abandon a reader's wait, and every class that reads through that one lock queues behind it while it does.</para>
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class AnalysisPassTokenThreadingTests
 {
+    /// <summary>
+    /// The runner's own record of this test's collection says it runs alone (no attribute is read), so the class cannot leave
+    /// <see cref="global::Lite.Tests.StoreLockRendezvousCollection"/> without this failing, whatever else stays in the collection.
+    /// </summary>
+    [Fact]
+    public void TheClass_RunsInACollectionThatRunsAlone()
+    {
+        var test = Assert.IsAssignableFrom<IXunitTest>(TestContext.Current.Test);
+
+        Assert.True(test.TestCase.TestCollection.DisableParallelization, "the class runs beside other classes: its write-lock hold delays every reader of the process");
+    }
+
     /// <summary>
     /// The no-argument overloads, plus the read lock. Each has a token-taking sibling, so the empty
     /// parentheses are the whole tell. <c>AcquireReadLock()</c> belongs on this list and not on a list
@@ -331,11 +348,10 @@ public sealed class AnalysisPassTokenThreadingTests
     /// fires before <c>AcquireReadLock</c> is even called, so cancelling on it alone would usually race
     /// ahead of the read-lock attempt and catch nothing but an already-cancelled first check, never a
     /// genuine abandonment. So the test also spins on the lock's own <c>WaitingReadCount</c> — but
-    /// Lite.Tests runs its test classes in parallel, with no <c>[Collection]</c> serializing them, and
-    /// roughly twenty other analysis test files call <c>AcquireReadLock</c> on this same static
-    /// <c>s_dbLock</c>, so one of THEIR readers can tick that count positive while this test's own reader
-    /// has not even reached <c>AcquireReadLock</c> yet. <c>WaitingReadCount</c> alone cannot tell this
-    /// test's reader apart from someone else's, so the spin also captures this reader's own
+    /// that count is one for the whole process and says nothing of whose reader it counts: it turns positive
+    /// while this test's own reader has not even reached <c>AcquireReadLock</c> yet if any reader waits on
+    /// this same static <c>s_dbLock</c>. <c>WaitingReadCount</c> alone cannot tell this
+    /// test's reader apart from another's, so the spin also captures this reader's own
     /// <see cref="Thread"/> and waits for IT to enter <see cref="ThreadState.WaitSleepJoin"/> — a state it
     /// can only reach after making its own check (real or regressed) and blocking inside
     /// <c>TryEnterReadLock</c> or <c>EnterReadLock</c>. Only once both are true does the test call
@@ -365,8 +381,7 @@ public sealed class AnalysisPassTokenThreadingTests
         try
         {
             /* Generous: a hang backstop, not a timing budget. s_dbLock is one static field shared by
-               every DuckDbInitializer in the process, so a parallel run of the rest of the suite can
-               legitimately queue this writer behind another test's own hold of the same lock. */
+               every DuckDbInitializer in the process, so this writer queues behind any hold of the same lock. */
             Assert.True(writerHasIt.Wait(TimeSpan.FromSeconds(30)), "the writer never took the lock");
 
             Thread? readerThread = null;
@@ -388,11 +403,10 @@ public sealed class AnalysisPassTokenThreadingTests
                that call and throw out of the loop's very first ThrowIfCancellationRequested() check,
                which passes even for a "check once, then block uncancellably" regression that never
                truly abandons a wait. Spinning on the lock's own WaitingReadCount alone does not close
-               that gap either: Lite.Tests runs its test classes in parallel with no [Collection] to
-               serialize them, s_dbLock is one static field roughly twenty analysis test files across the
-               suite call AcquireReadLock on, and any one of THEIR readers can tick WaitingReadCount to 1
-               while this test's own reader is still sitting on a ThreadPool queue and has not made its
-               own check yet. Cancelling on that count alone can land before this test's reader ever
+               that gap either: s_dbLock is one static field every reader in the process takes, so any
+               reader can tick WaitingReadCount to 1 while this test's own reader is still sitting on a
+               ThreadPool queue and has not made its own check yet. Cancelling on that count alone can land
+               before this test's reader ever
                checks its token — which a "check once, then block" regression survives anyway, since
                ThrowIfCancellationRequested() sees an already-cancelled token on its one and only look.
                So the spin also waits for THIS reader's own captured Thread to enter
