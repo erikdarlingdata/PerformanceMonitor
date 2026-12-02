@@ -157,8 +157,7 @@ public sealed class IdentityCapacityGrantPreconditionLiveTests
             var message = root.GetProperty("message").GetString()!;
             Assert.Contains("GRANT VIEW ANY DEFINITION", message, StringComparison.Ordinal);
             Assert.Contains("GRANT VIEW DEFINITION", message, StringComparison.Ordinal);
-            Assert.Contains("Sales", message, StringComparison.Ordinal);
-            Assert.Contains("Hr", message, StringComparison.Ordinal);
+            Assert.True(message.Contains("Sales", StringComparison.Ordinal) && message.Contains("Hr", StringComparison.Ordinal), message);
             bodySucceeded = true;
         }
         finally
