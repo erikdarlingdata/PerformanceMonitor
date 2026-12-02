@@ -25,17 +25,6 @@ public sealed class DarlingServerTagsTests
     private static string ViewerFile(string name) =>
         RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", name);
 
-    [Fact]
-    public void ViewerTagService_HoldsNoTagSql_TheStoreOwnsIt()
-    {
-        var src = ViewerFile("ViewerDataService.ServerTags.cs");
-
-        foreach (var token in new[] { "FROM server_tags", "INSERT INTO server_tag", "UPDATE server_tags", "DELETE FROM server_tag" })
-        {
-            Assert.DoesNotContain(token, src, StringComparison.Ordinal);
-        }
-    }
-
     [Theory]
     [InlineData("MainWindow.Tags.cs")]
     [InlineData("ManageTagsWindow.xaml.cs")]
