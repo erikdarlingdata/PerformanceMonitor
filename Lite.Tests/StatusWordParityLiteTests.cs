@@ -72,6 +72,7 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
     private Task<string> CallAsync(ParityTool tool, string server)
     {
         tool.Args.TryGetValue("database_name", out var database);
+        tool.Args.TryGetValue("counter_name", out var counter);
         var d = _dataService;
         var m = _serverManager;
 
@@ -103,6 +104,21 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
             "get_latch_stats" => McpLatchSpinlockTools.GetLatchStats(d, m, server),
             "get_lock_wait_trend" => McpBlockingTools.GetLockWaitTrend(d, m, server),
             "get_memory_trend" => McpMemoryTools.GetMemoryTrend(d, m, server),
+            "get_resource_use_by_tag" => McpQueryTagUsageTools.GetResourceUseByTag(d, m, server),
+            "get_perfmon_trend" => McpPerfmonTools.GetPerfmonTrend(d, m, counter!, server),
+            "get_plan_cache_bloat" => McpPlanCacheSchedulerTools.GetPlanCacheBloat(d, m, server),
+            "get_spinlock_stats" => McpLatchSpinlockTools.GetSpinlockStats(d, m, server),
+            "get_top_procedures_by_cpu" => McpQueryTools.GetTopProceduresByCpu(d, m, server),
+            "get_top_queries_by_cpu" => McpQueryTools.GetTopQueriesByCpu(d, m, server),
+            "get_wait_stats" => McpWaitTools.GetWaitStats(d, m, server),
+            "get_wait_types" => McpWaitTools.GetWaitTypes(d, m, server),
+            "get_blocking_trend" => McpBlockingTools.GetBlockingTrend(d, m, server),
+            "get_cpu_by_database" => McpWhoDroveItTools.GetCpuByDatabase(d, m, server),
+            "get_database_config" => McpConfigTools.GetDatabaseConfig(d, m, server),
+            "get_database_config_changes" => McpConfigHistoryTools.GetDatabaseConfigChanges(d, m, server),
+            "get_database_scoped_config" => McpConfigTools.GetDatabaseScopedConfig(d, m, server),
+            "get_database_sizes" => McpServerInfoTools.GetDatabaseSizes(d, m, server),
+            "get_deadlock_detail" => McpBlockingTools.GetDeadlockDetail(d, m, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }
