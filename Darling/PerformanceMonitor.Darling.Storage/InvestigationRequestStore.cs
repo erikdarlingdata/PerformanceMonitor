@@ -208,7 +208,7 @@ INSERT INTO config.investigation_requests
     (request_id, route_id, server_id, server_name, family, first_metric, first_dedup_key, story_path_hash,
      first_alert_at, last_alert_at, window_until, opened_at, expires_at, lease_minutes, autonomy_level, max_severity, trigger_kind, held_window_id)
 VALUES ($1, $2, $3, COALESCE((SELECT COALESCE(sv.display_name, sv.server_name) FROM collect.servers AS sv WHERE sv.server_id = $3), $4), $5, $6, $7, $8, $9, $9, $9 + " + GroupingWindowSql + @", $10, $10 + make_interval(mins => $11), $12,
-        " + StampLevelSql(6, 13) + ", $14, $15, " + InvestigationChangeWindows.HeldWindowIdSql("$10", "$3") + @")
+         " + StampLevelSql(6, 13) + ", $14, $15, COALESCE(" + InvestigationChangeWindows.HeldWindowIdSql("$10", "$3") + @", $16::bigint))
 RETURNING held_window_id";
 
     internal const string AlertRowsSql = @"
@@ -864,7 +864,8 @@ ON CONFLICT (once_key) WHERE once_key IS NOT NULL DO NOTHING";
         await using (var open = Command(connection, transaction, OpenSql,
             P(requestId), P(alert.RouteId), P(alert.ServerId), P(alert.ServerName), P(alert.Family), P(alert.MetricName),
             PNullable(keys.FirstOrDefault()), PNullable(alert.StoryPathHash), P(alertTime), P(now), P(alert.ExpiryMinutes),
-            P(alert.LeaseMinutes), P((short)alert.AutonomyLevel), P(severity), P(alert.TriggerKind)))
+            P(alert.LeaseMinutes), P((short)alert.AutonomyLevel), P(severity), P(alert.TriggerKind),
+            new NpgsqlParameter<long?> { TypedValue = alert.HeldWindowId, NpgsqlDbType = NpgsqlDbType.Bigint }))
         {
             /* #9485: the INSERT says which window held the request, so the caller knows not to wake the long-poll for it. */
             held = await open.ExecuteScalarAsync(cancellationToken) is long;

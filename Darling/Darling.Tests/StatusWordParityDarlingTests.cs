@@ -205,9 +205,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     {
         tool.Args.TryGetValue("database_name", out var database);
         tool.Args.TryGetValue("counter_name", out var counter);
+        tool.Args.TryGetValue("wait_type", out var waitType);
 
         return tool.Name switch
         {
+            "audit_config" => DarlingMcpTools.AuditConfig(new PerformanceMonitor.Darling.Analysis.DarlingAnalysisService(postgres).WithNoStageBudgets(), postgres, server),
+            "get_pvs_stats" => DarlingMcpPvsTools.GetPvsStats(postgres, server),
+            "get_query_pileups" => DarlingMcpWhoDroveItTools.GetQueryPileups(postgres, server),
+            "get_load_by_caller" => DarlingMcpWhoDroveItTools.GetLoadByCaller(postgres, server),
+            "get_trace_flags" => DarlingMcpConfigTools.GetTraceFlags(postgres, server),
+            "get_active_queries" => DarlingMcpSessionTools.GetActiveQueries(postgres, server),
             "get_file_io_stats" => DarlingMcpDataTools.GetFileIoStats(postgres, server),
             "get_memory_clerks" => DarlingMcpDataTools.GetMemoryClerks(postgres, server),
             "get_memory_grants" => DarlingMcpMemoryGrantTools.GetMemoryGrants(postgres, server),
@@ -231,6 +238,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             "get_index_usage" => DarlingMcpObjectStatsTools.GetIndexUsage(postgres, server, database_name: database),
             "get_table_index_sizes" => DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, server, database_name: database),
             "get_current_waits_trend" => DarlingMcpDataTools.GetCurrentWaitsTrend(postgres, server),
+            "get_waiting_tasks" => DarlingMcpSessionTools.GetWaitingTasks(postgres, server),
             "get_query_heatmap" => DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, server),
             "get_object_locking" => DarlingMcpObjectStatsTools.GetObjectLocking(postgres, server, database_name: database),
             "get_query_store_duration_trend" => DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, server),
@@ -256,9 +264,21 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             "get_cpu_by_database" => DarlingMcpWhoDroveItTools.GetCpuByDatabase(postgres, server),
             "get_database_config" => DarlingMcpConfigTools.GetDatabaseConfig(postgres, server),
             "get_database_config_changes" => DarlingMcpConfigHistoryTools.GetDatabaseConfigChanges(postgres, server),
+            "get_server_config_changes" => DarlingMcpConfigHistoryTools.GetServerConfigChanges(postgres, server),
+            "get_trace_flag_changes" => DarlingMcpConfigHistoryTools.GetTraceFlagChanges(postgres, server),
             "get_database_scoped_config" => DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, server),
             "get_database_sizes" => DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, server),
             "get_deadlock_detail" => DarlingMcpBlockingTools.GetDeadlockDetail(postgres, server),
+            "get_deadlock_trend" => DarlingMcpBlockingTools.GetDeadlockTrend(postgres, server),
+            "get_wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, waitType!, server),
+            "get_health_parser_cpu_tasks" => DarlingMcpHealthParserTools.GetCPUTasks(postgres, server),
+            "get_health_parser_io_issues" => DarlingMcpHealthParserTools.GetIOIssues(postgres, server),
+            "get_health_parser_memory_broker" => DarlingMcpHealthParserTools.GetMemoryBroker(postgres, server),
+            "get_health_parser_memory_conditions" => DarlingMcpHealthParserTools.GetMemoryConditions(postgres, server),
+            "get_health_parser_memory_node_oom" => DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, server),
+            "get_health_parser_scheduler_issues" => DarlingMcpHealthParserTools.GetSchedulerIssues(postgres, server),
+            "get_health_parser_severe_errors" => DarlingMcpHealthParserTools.GetSevereErrors(postgres, server),
+            "get_health_parser_system_health" => DarlingMcpHealthParserTools.GetSystemHealth(postgres, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }

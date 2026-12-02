@@ -60,6 +60,7 @@ internal static class StatusWordParity
     private static readonly IReadOnlyDictionary<string, string> NoArgs = new Dictionary<string, string>();
     private static readonly IReadOnlyDictionary<string, string> DatabaseArgs = new Dictionary<string, string> { ["database_name"] = "ParityDb" };
     private static readonly IReadOnlyDictionary<string, string> CounterArgs = new Dictionary<string, string> { ["counter_name"] = "Batch Requests/sec" };
+    private static readonly IReadOnlyDictionary<string, string> WaitTypeArgs = new Dictionary<string, string> { ["wait_type"] = "CXPACKET" };
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
@@ -68,6 +69,18 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
+        /* #10204 fourth batch, part D: audit_config, whose no-data answer used the word no_config_data on both products until it joined the vocabulary. Its
+           healthy-store state holds no config rows either, so a clean last run is still `unavailable`, as it is for get_server_config. */
+        new("audit_config", "server_config", NoArgs),
+
+        /* #10204 fourth batch, part B. Left out: get_alert_history (reads the alert log, which no collector writes), get_daily_summary, get_daily_summary_range and
+           get_server_summary (each rolls up the newest rows of every collector and the collection log, not one collector's state). */
+        new("get_pvs_stats", "pvs_stats", NoArgs),
+        new("get_query_pileups", "query_snapshots", NoArgs),
+        new("get_load_by_caller", "query_snapshots", NoArgs),
+        new("get_trace_flags", "trace_flags", NoArgs),
+        new("get_active_queries", "query_snapshots", NoArgs),
+
         /* #10204 third batch, part B: 11 more shared reads whose empty answer reads collector state. */
         new("get_file_io_stats", "file_io_stats", NoArgs),
         new("get_memory_clerks", "memory_clerks", NoArgs),
@@ -95,6 +108,7 @@ internal static class StatusWordParity
 
         /* #10204 second batch: the next 15 shared reads whose empty answer depends on collector state. */
         new("get_current_waits_trend", "waiting_tasks", NoArgs),
+        new("get_waiting_tasks", "waiting_tasks", NoArgs),
         new("get_query_heatmap", "query_stats", NoArgs),
         new("get_object_locking", "index_object_stats", DatabaseArgs),
         new("get_query_store_duration_trend", "query_store", NoArgs),
@@ -122,10 +136,36 @@ internal static class StatusWordParity
         new("get_cpu_by_database", "query_stats", NoArgs),
         new("get_database_config", "database_config", NoArgs),
         new("get_database_config_changes", "database_config", NoArgs),
+        new("get_server_config_changes", "server_config", NoArgs),
+        new("get_trace_flag_changes", "trace_flags", NoArgs),
         new("get_database_scoped_config", "database_scoped_config", NoArgs),
         new("get_database_sizes", "database_size_stats", NoArgs),
         new("get_deadlock_detail", "deadlocks", NoArgs),
+
+        /* #10204 fourth batch, part A. */
+        new("get_deadlock_trend", "deadlocks", NoArgs),
+        new("get_wait_trend", "wait_stats", WaitTypeArgs),
+
+        /* #10204 fourth batch, part C: the eight system_health parser reads part A left out. Their healthy state is the one a healthy pass leaves (see StoredRows). */
+        new("get_health_parser_cpu_tasks", SystemHealthCollector, NoArgs),
+        new("get_health_parser_io_issues", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_broker", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_conditions", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_node_oom", SystemHealthCollector, NoArgs),
+        new("get_health_parser_scheduler_issues", SystemHealthCollector, NoArgs),
+        new("get_health_parser_severe_errors", SystemHealthCollector, NoArgs),
+        new("get_health_parser_system_health", SystemHealthCollector, NoArgs),
     ];
+
+    /// <summary>The collector the system_health parser reads serve their miss path from.</summary>
+    private const string SystemHealthCollector = "system_health_events";
+
+    /// <summary>
+    /// The note a healthy system_health_events pass leaves (#6453): <c>event_file_events=N</c> when the pass read the live session through its
+    /// event_file target to the end, N the rows it stored, 0 included. A SUCCESS run with no note is one the per-pass cap stopped, which the
+    /// readers do not take for a true negative, so the healthy state carries this note for that one collector and no other.
+    /// </summary>
+    private const string HealthySystemHealthNote = "event_file_events=0";
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
     public static string ServerName(ParityState state) => "parity-" + state.ToString().ToLowerInvariant();
@@ -143,7 +183,7 @@ internal static class StatusWordParity
 
         return Tools.Select(t => t.Collector).Distinct(StringComparer.Ordinal)
             .Select(collector => state == ParityState.LastRunSucceeded
-                ? new ParityLogRow(collector, "SUCCESS", null)
+                ? new ParityLogRow(collector, "SUCCESS", collector == SystemHealthCollector ? HealthySystemHealthNote : null)
                 : new ParityLogRow(collector, "PERMISSIONS", $"The server principal is not able to access the database \"msdb\" under the current security context ({collector})."))
             .ToArray();
     }
@@ -183,6 +223,12 @@ internal static class StatusWordParity
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
+        ["audit_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_pvs_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_pileups"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_load_by_caller"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_trace_flags"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_active_queries"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_file_io_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_clerks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_grants"] = ["unavailable", "unavailable", "precondition", "unavailable"],
@@ -194,18 +240,19 @@ internal static class StatusWordParity
         ["get_resource_semaphore"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_server_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
         ["get_session_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
-        ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
+        ["get_deadlocks"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_blocked_process_xml"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_client_timeouts"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_default_trace_events"] = ["empty", "empty", "precondition", "not_collected"],
+        ["get_default_trace_events"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_long_query_completions"] = ["not_collected", "empty", "precondition", "not_collected"],
         ["get_query_store_top"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_running_jobs"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_tempdb_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_object_usage"] = ["empty", "empty", "precondition", "empty"],
+        ["get_object_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_index_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_table_index_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_current_waits_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_waiting_tasks"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_heatmap"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_object_locking"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_store_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
@@ -228,12 +275,24 @@ internal static class StatusWordParity
         ["get_wait_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_wait_types"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_blocking_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_cpu_by_database"] = ["empty", "empty", "precondition", "empty"],
+        ["get_cpu_by_database"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_database_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_database_config_changes"] = ["empty", "empty", "precondition", "empty"],
+        ["get_database_config_changes"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_server_config_changes"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_trace_flag_changes"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_deadlock_detail"] = ["empty", "empty", "precondition", "empty"],
+        ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_deadlock_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_health_parser_cpu_tasks"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_io_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_broker"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_conditions"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_node_oom"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_scheduler_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_severe_errors"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_system_health"] = ["unavailable", "empty", "precondition", "not_collected"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>

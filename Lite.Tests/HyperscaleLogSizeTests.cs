@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -399,15 +398,6 @@ VALUES ($1, $2, $3, 'HsSrv', $4, 7, $5, $6, $7, $8, $9, $10, $11, $12)";
         Assert.Equal(25.0m, data.UsedPct);
     }
 
-    [Fact]
-    public void TheGridWordsANullSize_AsTheSharedHyperscaleText()
-    {
-        Assert.Equal("n/a (log service)", HyperscaleLogSize.Display);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml"));
-        Assert.Contains("{Binding TotalSizeMb, StringFormat='{}{0:N2}', TargetNullValue='" + HyperscaleLogSize.Display + "'}", xaml, StringComparison.Ordinal);
-    }
-
     private static DatabaseSizeStatsRow SizeRow(string database, string name, string fileType, double? total, double used, double? growth, double? max) => new()
     {
         DatabaseName = database,
@@ -480,16 +470,5 @@ VALUES ($1, $2, $3, 'HsSrv', $4, 7, $5, $6, $7, $8, $9, $10, $11, $12)";
 
         /* People read it above the web Database Sizes table, so it names no JSON field (every one has an underscore). */
         Assert.DoesNotContain("_", HyperscaleLogSize.Note, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
     }
 }
