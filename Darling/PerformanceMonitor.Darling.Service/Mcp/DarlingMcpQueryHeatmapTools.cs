@@ -298,16 +298,24 @@ public sealed class DarlingMcpQueryHeatmapTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
         McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
     {
+        /* #10212: the engine gate first (permanent outranks fixable). Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         var (hasAny, hasInWindow) = await DarlingQueryHeatmapReader.GetCoverageAsync(postgres, serverId, start, end, cancellationToken);
+
+        /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
+           is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
+           asked before the window notice, the healthy-empty message and the unavailable text. Lite's twin. */
+        if (!(hasAny && hasInWindow) && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
 
         if (!hasAny)
         {
-            var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken);
-            if (gated != null)
-            {
-                return gated;
-            }
-
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(

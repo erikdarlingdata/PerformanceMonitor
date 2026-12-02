@@ -723,6 +723,13 @@ public sealed class McpBlockingTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats");
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyWaitStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",

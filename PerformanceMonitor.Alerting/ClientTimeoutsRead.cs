@@ -114,6 +114,22 @@ public static class ClientTimeoutsRead
         return (new DateTime(boundary.Ticks - (boundary.Ticks % 10), boundary.Kind), ceiling);
     }
 
+    /// <summary>
+    /// #10212: true when the collector's newest successful run in the window is inside the freshness rule <see cref="AttentionEvaluator.ReadSpan"/> applies,
+    /// so a window that is <see cref="ClientTimeoutsKind.NotObserved"/> only because it holds fewer than two runs can still be answered from the newest
+    /// run's own outcome. A stale newest run is false: a collector that stopped is not a healthy run with nothing to report.
+    /// </summary>
+    public static bool NewestRunIsFresh(AttentionWindow window, DateTime windowEnd)
+    {
+        if (window.RunTimes.Count == 0)
+        {
+            return false;
+        }
+
+        var runs = window.RunTimes.Distinct().OrderByDescending(t => t).ToList();
+        return runs[0] >= windowEnd.AddMinutes(-RunnableQueueEvaluator.FallbackWindowOfTimes(runs));
+    }
+
     /// <summary>The <c>unavailable</c> sentence: the collector has no recent successful run in the window.</summary>
     public static string UnavailableMessage(string serverName, AttentionWindow window, DateTime windowEnd, int hoursBack)
     {

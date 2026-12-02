@@ -169,6 +169,10 @@ public sealed class DarlingMcpDataTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
                 if (gated != null) return gated;
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
+                if (precondition != null) return precondition;
+
                 /* #7010: the empty answer carries the window floor under hints; the samples window on collection_time, the probe's column. */
                 var emptyNotice = await TableNoticeAsync(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, emptyAnswer: true, cancellationToken);
                 return McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints());
@@ -4009,6 +4013,13 @@ ORDER BY server_name";
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or healthy-empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "waiting_tasks", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var everCollected = await DarlingDataReader.HasAnyWaitingTaskSampleAsync(postgres, resolved.ServerId, cancellationToken);
                 /* #7010: the empty answers carry the window floor under hints, and a cut window does not claim an all-clear. waiting_tasks is
                    the probe's table (both series window on collection_time). */
@@ -4126,6 +4137,15 @@ ORDER BY server_name";
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the blocked-process-report collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
+                    /* get_blocking_stats also reads the deadlocks collector, so its newest run is asked second. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everRan =

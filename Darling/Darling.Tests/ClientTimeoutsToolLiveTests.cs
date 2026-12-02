@@ -57,8 +57,9 @@ public sealed class ClientTimeoutsToolLiveTests
     private const int PagingId = -9600101;
     private const int BigRunId = -9600102;
     private const int MatchedBudgetId = -9884101;
+    private const int OneRunWithCountId = -10212101;
 
-    private static readonly int[] AllIds = { QuietId, BusyId, StaleId, PostgresTargetId, CutId, AsOfEdgeId, OneRunId, LeakId, TieId, MissingSessionId, DurationFloorId, MatchedCallsId, ShortCallsId, NearMissId, MetadataCallsId, NoCallsId, TwoCallsId, BudgetId, SmallStoreId, PagingId, BigRunId, MatchedBudgetId };
+    private static readonly int[] AllIds = { QuietId, BusyId, StaleId, PostgresTargetId, CutId, AsOfEdgeId, OneRunId, LeakId, TieId, MissingSessionId, DurationFloorId, MatchedCallsId, ShortCallsId, NearMissId, MetadataCallsId, NoCallsId, TwoCallsId, BudgetId, SmallStoreId, PagingId, BigRunId, MatchedBudgetId, OneRunWithCountId };
 
     private static string Name(int id) => "ct-live" + (-id).ToString(CultureInfo.InvariantCulture);
 
@@ -487,8 +488,13 @@ public sealed class ClientTimeoutsToolLiveTests
         });
     }
 
+    /// <summary>
+    /// #10212: one fresh successful run cannot be spanned into a count, but the collector's newest run succeeded and the window holds no row, so the
+    /// answer is a true negative (<c>empty</c>) and no count is claimed. The stale collector above keeps <c>unavailable</c>: its newest run is outside
+    /// the freshness window, which is a collector that stopped.
+    /// </summary>
     [Fact]
-    public async Task ASingleRun_CannotBeSpanned_AndIsUnavailable()
+    public async Task ASingleFreshRun_CannotBeSpanned_AndIsEmptyWithNoCount()
     {
         await RunAsync(async (postgres, connection, ct) =>
         {
@@ -498,6 +504,28 @@ public sealed class ClientTimeoutsToolLiveTests
 
             var json = await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, Name(OneRunId), 1, cancellationToken: ct);
 
+            Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+            Assert.DoesNotContain("client_timeouts", json, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #10212, review: the healthy-empty arm holds only for a window with no count rows. One fresh successful run that STORED a count row measured
+    /// something a single run cannot span, so calling it a true negative would hide the timeouts it counted. It keeps <c>unavailable</c>.
+    /// </summary>
+    [Fact]
+    public async Task ASingleFreshRun_ThatStoredACountRow_IsNotEmpty()
+    {
+        await RunAsync(async (postgres, connection, ct) =>
+        {
+            var now = Now();
+            await RegisterAsync(connection, OneRunWithCountId, "sqlserver", ct);
+            var runs = await SeedRunsAsync(connection, OneRunWithCountId, now.AddSeconds(-20), 1, TimeSpan.FromMinutes(1), ct);
+            await RowAsync(connection, OneRunWithCountId, runs[0].AddSeconds(2), "count", 4, null, null, null, null, ct);
+
+            var json = await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, Name(OneRunWithCountId), 1, cancellationToken: ct);
+
+            Assert.NotEqual("empty", DarlingMcpTestData.StatusOf(json));
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(json));
         });
     }

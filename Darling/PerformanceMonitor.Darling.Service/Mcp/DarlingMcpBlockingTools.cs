@@ -1176,6 +1176,13 @@ public sealed class DarlingMcpBlockingTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadAsync(
                     () => DarlingMcpWindowNotice.Probe(postgres, "wait_stats", resolved.ServerName, start, end, cancellationToken),
