@@ -80,6 +80,26 @@ public static class DarlingModuleMap
     /// It bounds the first refresh on a store with no watermark, and a refresh after a long stall.</summary>
     public static readonly TimeSpan MaxLookback = TimeSpan.FromDays(2);
 
+    /// <summary>The minutes in <see cref="LastSeenWidth"/>, kept as text so one number is both the SQL interval
+    /// (<see cref="LastSeenWidthSql"/>) and the <see cref="TimeSpan"/>.</summary>
+    private const string LastSeenWidthMinutesText = "60";
+
+    /// <summary><see cref="LastSeenWidth"/> as the SQL interval literal the refresh and the module CTE share.</summary>
+    internal const string LastSeenWidthSql = "interval '" + LastSeenWidthMinutesText + " minutes'";
+
+    /// <summary>
+    /// W: how far a stored <c>last_seen</c> may trail the newest <c>procedure_stats</c> time seen for its handle. A refresh
+    /// rewrites a handle whose names match the stored row only when the new <c>collection_time</c> is more than W past the stored
+    /// <c>last_seen</c>, so a handle that is active in every refresh is stamped once per W (plus one refresh) instead of once per
+    /// refresh. Every other change writes at once: a row that is new, a name that differs, or a stored row with no stamp.
+    /// W is four refresh widths (the recent refresh runs every 15 minutes), and it is also the margin each reader of
+    /// <c>last_seen</c> widens its bound by: the module CTE reads a map row when <c>last_seen &gt;= window start - W</c>, so a
+    /// handle seen inside the window never drops out for a stamp that has not caught up. A wider W writes less and widens that
+    /// band at the window start, in which a handle last seen before the window reads its module name where the window-wide
+    /// ranking reads '(ad hoc)'.
+    /// </summary>
+    public static readonly TimeSpan LastSeenWidth = TimeSpan.FromMinutes(int.Parse(LastSeenWidthMinutesText, System.Globalization.CultureInfo.InvariantCulture));
+
     /// <summary>The select list of the <c>src</c> CTE both refreshes read (#5583): the identity and names a handle was
     /// seen under, and the newest time it was seen under exactly those names.</summary>
     private const string SourceColumns = "server_name, sql_handle, database_name, schema_name, object_name, max(collection_time) AS collection_time";
@@ -122,25 +142,26 @@ public static class DarlingModuleMap
     /// on the conflict key, so concurrent refreshes take these row locks in the same relative order and the
     /// unordered-batch-upsert deadlock (#1801) cannot form here. Checked, not assumed -- do not drop or
     /// reorder it on the belief that it is only about picking the latest row. The outer <c>ORDER BY</c> on the
-    /// same key keeps that order once the <c>NOT EXISTS</c> filter wraps the DISTINCT ON.</para>
+    /// same key keeps that order once the stored-row filter wraps the DISTINCT ON.</para>
     ///
-    /// <para>A row whose values are unchanged is not written (#5824). Each refresh re-reads a slack behind the
-    /// watermark (10 minutes on the 15-minute refresh, <see cref="DailyRepairSlack"/> on the daily), so most handles it reads are already
-    /// in the map with the same names and the same <c>last_seen</c>. The update arm used to rewrite them anyway
-    /// (<c>&gt;=</c> lets an equal <c>last_seen</c> through): a new row version and WAL for every handle in the
-    /// window, about 9 MB per 20,000 unchanged handles on a test store. Two guards stop it. The <c>NOT EXISTS</c>
-    /// drops a handle whose newest row matches the map before the insert tries it, so it takes no row lock either
-    /// (an <c>ON CONFLICT ... WHERE</c> that rejects a row still locks it, and after a checkpoint each locked page
-    /// is a full-page image: 2.6 MB for the same 20,000 handles with only the second guard). The
-    /// <c>IS DISTINCT FROM</c> on the update arm is the second guard, for a row a concurrent refresh wrote between
-    /// the filter's read and the insert. With both, a refresh over unchanged rows wrote about 300 bytes (the
-    /// watermark row). The comparison stays <c>&gt;=</c>, not <c>&gt;</c>: with both guards an equal
-    /// <c>last_seen</c> writes only when a name differs, which keeps the map's contents exactly what the old
-    /// statement left, where a strict <c>&gt;</c> would stop a name change stamped at the same time.</para>
+    /// <para>A handle is written only when the map needs it (#5824, #10228). Each refresh re-reads a slack behind the
+    /// watermark (10 minutes on the 15-minute refresh, <see cref="DailyRepairSlack"/> on the daily), and every handle that
+    /// is active in the window has a newer <c>collection_time</c> than the stored <c>last_seen</c> on every refresh. A
+    /// handle is written when no row is stored, when the stored row has no <c>last_seen</c>, or when its newest time is not
+    /// behind the stored one and either a name differs or it is more than <see cref="LastSeenWidth"/> past the stored
+    /// <c>last_seen</c>. A same-name handle inside that width keeps its row untouched (the same ctid and xmin), and a newest
+    /// time behind the stored one never writes (a stale run cannot regress a fresher row). The comparison stays
+    /// <c>&gt;=</c> for a name change, so one stamped at the same time as the stored row still lands.</para>
     ///
-    /// <para>The statement returns one row: the number of map rows written (inserted, or updated because a value
-    /// changed; an unchanged row is not counted) and the watermark after the statement (null when <c>src</c> was
-    /// empty).</para>
+    /// <para>The filter runs before the insert, in the <c>SELECT</c> that feeds it: the stored row is probed per handle
+    /// through the primary key, and the <c>OFFSET 0</c> keeps that probe a lateral subquery the planner cannot flatten into a
+    /// join it might run as a scan of the whole map. An <c>ON CONFLICT ... WHERE</c> that rejects a row still locks it, and
+    /// after a checkpoint each locked page is a full-page image, so the update arm keeps the same two tests only for a row a
+    /// concurrent refresh wrote between the filter's read and the insert.</para>
+    ///
+    /// <para>The statement returns one row: the number of map rows written (inserted, or updated; a handle that was read and
+    /// left alone is not counted), the watermark after the statement (null when <c>src</c> was empty), and the number of
+    /// distinct handles <c>src</c> held, so a caller can show handles read and rows written apart.</para>
     /// </summary>
     private const string UpsertAndAdvanceTail = @"up AS (
     INSERT INTO collect.module_map (server_name, sql_handle, database_name, schema_name, object_name, last_seen)
@@ -151,14 +172,19 @@ public static class DarlingModuleMap
         FROM src
         ORDER BY server_name, sql_handle, collection_time DESC
     ) AS n
-    WHERE NOT EXISTS (
-        SELECT 1
+    LEFT JOIN LATERAL (
+        SELECT true AS stored, m.database_name, m.schema_name, m.object_name, m.last_seen
         FROM collect.module_map AS m
         WHERE m.server_name = n.server_name
           AND m.sql_handle = n.sql_handle
-          AND (m.database_name, m.schema_name, m.object_name, m.last_seen)
-              IS NOT DISTINCT FROM (n.database_name, n.schema_name, n.object_name, n.collection_time)
-    )
+        OFFSET 0
+    ) AS cur ON true
+    WHERE cur.stored IS NULL
+       OR cur.last_seen IS NULL
+       OR (n.collection_time >= cur.last_seen
+           AND ((cur.database_name, cur.schema_name, cur.object_name)
+                    IS DISTINCT FROM (n.database_name, n.schema_name, n.object_name)
+                OR n.collection_time > cur.last_seen + " + LastSeenWidthSql + @"))
     ORDER BY n.server_name, n.sql_handle
     ON CONFLICT (server_name, sql_handle) DO UPDATE SET
         database_name = EXCLUDED.database_name,
@@ -166,8 +192,10 @@ public static class DarlingModuleMap
         object_name = EXCLUDED.object_name,
         last_seen = EXCLUDED.last_seen
     WHERE (module_map.last_seen IS NULL OR EXCLUDED.last_seen >= module_map.last_seen)
-      AND (module_map.database_name, module_map.schema_name, module_map.object_name, module_map.last_seen)
-          IS DISTINCT FROM (EXCLUDED.database_name, EXCLUDED.schema_name, EXCLUDED.object_name, EXCLUDED.last_seen)
+      AND ((module_map.database_name, module_map.schema_name, module_map.object_name)
+               IS DISTINCT FROM (EXCLUDED.database_name, EXCLUDED.schema_name, EXCLUDED.object_name)
+           OR module_map.last_seen IS NULL
+           OR EXCLUDED.last_seen > module_map.last_seen + " + LastSeenWidthSql + @")
     RETURNING 1
 ),
 st AS (
@@ -180,7 +208,8 @@ st AS (
         refreshed_at = EXCLUDED.refreshed_at
     RETURNING refreshed_through
 )
-SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
+SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st),
+       (SELECT count(*) FROM (SELECT DISTINCT server_name, sql_handle FROM src) AS handles_read)::integer";
 
     /// <summary>
     /// The full refresh (#5519: no longer the daily one when a watermark exists; see <see cref="DarlingModuleMap.RefreshAsync"/>),
@@ -340,8 +369,8 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
         try
         {
             using var command = new NpgsqlCommand(RefreshSql, connection) { CommandTimeout = SetupTimeoutSeconds };
-            var (rows, _) = await ReadRefreshResultAsync(command, cancellationToken);
-            logger?.LogInformation("module_map: wrote {Rows} new or changed sql_handle→module attribution(s) from recent procedure_stats (an unchanged one is not rewritten).", rows);
+            var (rows, _, handlesRead) = await ReadRefreshResultAsync(command, cancellationToken);
+            logger?.LogInformation("module_map: read {Handles} sql_handle(s) from recent procedure_stats and wrote {Rows} new or changed sql_handle→module attribution(s) (a handle whose names match and whose last_seen is within {Width} is left alone).", handlesRead, rows, LastSeenWidth);
             return rows;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -404,10 +433,10 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
 
             using var command = new NpgsqlCommand(RefreshSinceSql, connection) { CommandTimeout = SetupTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = since });
-            var (rows, watermark) = await ReadRefreshResultAsync(command, cancellationToken);
+            var (rows, watermark, handlesRead) = await ReadRefreshResultAsync(command, cancellationToken);
             logger?.LogInformation(
-                "{Label}: wrote {Rows} new or changed sql_handle→module attribution(s) from procedure_stats since {Since:yyyy-MM-dd HH:mm:ss} (an unchanged one is not rewritten); watermark now {Watermark}.",
-                label, rows, since, watermark?.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "unchanged (nothing read)");
+                "{Label}: read {Handles} sql_handle(s) from procedure_stats since {Since:yyyy-MM-dd HH:mm:ss} and wrote {Rows} new or changed sql_handle→module attribution(s) (a handle whose names match and whose last_seen is within {Width} is left alone); watermark now {Watermark}.",
+                label, handlesRead, since, rows, LastSeenWidth, watermark?.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "unchanged (nothing read)");
             return rows;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -485,15 +514,16 @@ SELECT (SELECT count(*) FROM up)::integer, (SELECT refreshed_through FROM st)";
         }
     }
 
-    private static async Task<(int Rows, DateTime? Watermark)> ReadRefreshResultAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    /// <summary>The refresh statement's one row: the map rows written, the watermark after it, and the distinct handles it read.</summary>
+    private static async Task<(int Rows, DateTime? Watermark, int HandlesRead)> ReadRefreshResultAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
-            return (0, null);
+            return (0, null, 0);
         }
 
-        return (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1));
+        return (reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.GetInt32(2));
     }
 }
 
