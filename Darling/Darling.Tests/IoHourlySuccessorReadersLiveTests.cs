@@ -10,12 +10,15 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
@@ -363,7 +366,266 @@ public sealed class IoHourlySuccessorReadersLiveTests
             Assert.Equal(viaInterval.Points, viaIo.Points);
         });
 
+    /* ─────────────────────────── the FinOps top consumers ─────────────────────────── */
+
+    /// <summary>The oracle seed's SeedDb1 holds three rows of three executions in every seeded hour (the zero-interval row is in SeedDb2).</summary>
+    private const long FirstHourExecutionsOfSeedDb1 = 9;
+
+    [Fact]
+    public Task FinOpsTopConsumers_StartingBeforeBothFloors_ReadTheIoHourly_AndEqualTheIntervalHourlysRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var viaIo = await ReadConsumersAsync(scratch, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView} ", viaIo.Sql, StringComparison.Ordinal);
+            Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView} ", viaIo.Sql, StringComparison.Ordinal);
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadConsumersAsync(scratch, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView} ", viaInterval.Sql, StringComparison.Ordinal);
+            Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, viaInterval.Sql, StringComparison.Ordinal);
+            Assert.True(viaInterval.Rows.Count >= 3, "the seed holds two oracle databases and the survivor's, or the comparison proves nothing");
+            Assert.Equal(viaInterval.Rows, viaIo.Rows);
+        });
+
+    [Fact]
+    public Task FinOpsTopConsumers_WhereOnlyTheIoHourlyHoldsTheFirstHour_ReadTheIoHourly_WhileItsSampleCountChildIsCold() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(
+                connection, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            /* The consumers read the interval columns the io hourly carries and never its sample-count child, so a cold child does not keep them off it. */
+            var cold = await MeasureCoverageAsync(scratch, ct);
+            Assert.DoesNotContain(IoHourlySampleCounts.QueryStatsView, cold.IoChildFloors.Keys);
+
+            var viaIo = await ReadConsumersAsync(scratch, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView} ", viaIo.Sql, StringComparison.Ordinal);
+            var seedDb1 = Assert.Single(viaIo.Rows, r => r.Database == "SeedDb1");
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadConsumersAsync(scratch, ct);
+            Assert.Equal(seedDb1.Executions - FirstHourExecutionsOfSeedDb1, Assert.Single(viaInterval.Rows, r => r.Database == "SeedDb1").Executions);
+        });
+
+    [Fact]
+    public Task FinOpsTopConsumers_WhereTheIoHourlyIsAnHourShortOfTheIntervalHourly_ReadTheIntervalHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            /* The survivor's database is in the interval hourly's last hour alone: the io hourly stops an hour short of it. */
+            var lagging = await ReadConsumersAsync(scratch, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView} ", lagging.Sql, StringComparison.Ordinal);
+            Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, lagging.Sql, StringComparison.Ordinal);
+            Assert.Contains(lagging.Rows, r => r.Database == TopRankingLiveTests.Db);
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadConsumersAsync(scratch, ct);
+            Assert.Equal(viaInterval.Rows, lagging.Rows);
+        });
+
+    /* ─────────────────────────── the get_query_trend tool ─────────────────────────── */
+
+    private const string TrendQueryHash = "0xQHA";
+    private const string TrendDatabase = "SeedDb1";
+
+    [Fact]
+    public Task QueryTrendTool_StartingBeforeBothFloors_ReadsTheIoHourly_AndThePointsEqualTheIntervalHourlys() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var viaIo = await ReadQueryTrendToolAsync(scratch, TrendQueryHash, TrendDatabase, ct);
+            Assert.Equal("hourly", viaIo.GetProperty("source").GetString());
+            Assert.True(viaIo.GetProperty("trend").GetArrayLength() >= IoRollupOracleSeed.Hours, "one point a seeded hour, or the comparison proves nothing");
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadQueryTrendToolAsync(scratch, TrendQueryHash, TrendDatabase, ct);
+            Assert.Equal("hourly", viaInterval.GetProperty("source").GetString());
+            Assert.Equal(viaInterval.GetProperty("effective_start").GetString(), viaIo.GetProperty("effective_start").GetString());
+            Assert.Equal(viaInterval.GetProperty("trend").GetRawText(), viaIo.GetProperty("trend").GetRawText());
+        });
+
+    [Fact]
+    public Task QueryTrendTool_WhereOnlyTheIoHourlyHoldsTheFirstHour_ReadsTheIoHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(
+                connection, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var viaIo = (await ReadQueryTrendToolAsync(scratch, TrendQueryHash, TrendDatabase, ct)).GetProperty("trend").EnumerateArray().ToArray();
+            Assert.StartsWith(Stamp(WindowStart), viaIo[0].GetProperty("collection_time").GetString(), StringComparison.Ordinal);
+            Assert.Equal(FirstHourExecutionsOfGroupA, viaIo[0].GetProperty("execution_count").GetInt64());
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = (await ReadQueryTrendToolAsync(scratch, TrendQueryHash, TrendDatabase, ct)).GetProperty("trend").EnumerateArray().ToArray();
+            Assert.StartsWith(Stamp(WindowStart.AddHours(1)), viaInterval[0].GetProperty("collection_time").GetString(), StringComparison.Ordinal);
+            Assert.Equal(viaIo.Length - 1, viaInterval.Length);
+        });
+
+    [Fact]
+    public Task QueryTrendTool_WhereTheIoHourlyIsAnHourShortOfTheIntervalHourly_ReadsTheIntervalHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowEnd.AddHours(1), ct);
+
+            /* The survivor's one point is in the interval hourly's last hour, which the io hourly lacks, and no raw row is left to stand in for it. */
+            var lagging = await ReadQueryTrendToolAsync(scratch, TopRankingLiveTests.QueryHash("QSURV"), TopRankingLiveTests.Db, ct);
+            var point = Assert.Single(lagging.GetProperty("trend").EnumerateArray());
+            Assert.Equal(1L, point.GetProperty("execution_count").GetInt64());
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadQueryTrendToolAsync(scratch, TopRankingLiveTests.QueryHash("QSURV"), TopRankingLiveTests.Db, ct);
+            Assert.Equal(viaInterval.GetProperty("trend").GetRawText(), lagging.GetProperty("trend").GetRawText());
+        });
+
+    /* ─────────────────────────── the get_query_fleet_summary tool ─────────────────────────── */
+
+    [Fact]
+    public Task FleetSummaryTool_StartingBeforeBothFloors_ReadsTheIoHourly_AndTheRowEqualsTheIntervalHourlys() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var viaIo = await ReadFleetSummaryAsync(scratch, TrendQueryHash, ct);
+            Assert.Equal("hourly", viaIo.GetProperty("source").GetString());
+            var ioRow = FleetRowFor(viaIo, TrendDatabase);
+            Assert.True(ioRow.GetProperty("execution_count").GetInt64() > 0, "the seed ran the statement, or the comparison proves nothing");
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadFleetSummaryAsync(scratch, TrendQueryHash, ct);
+            Assert.Equal("hourly", viaInterval.GetProperty("source").GetString());
+            Assert.Equal(FleetRowFor(viaInterval, TrendDatabase).GetRawText(), ioRow.GetRawText());
+        });
+
+    [Fact]
+    public Task FleetSummaryTool_WhereOnlyTheIoHourlyHoldsTheFirstHour_ReadsTheIoHourly_WhileItsSampleCountChildIsCold() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(
+                connection, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            /* The statement reads the interval columns the io hourly carries and never its sample-count child, so a cold child does not keep it off the io hourly. */
+            var cold = await MeasureCoverageAsync(scratch, ct);
+            Assert.DoesNotContain(IoHourlySampleCounts.QueryStatsView, cold.IoChildFloors.Keys);
+
+            var viaIo = FleetRowFor(await ReadFleetSummaryAsync(scratch, TrendQueryHash, ct), TrendDatabase);
+            Assert.StartsWith(Stamp(WindowStart), viaIo.GetProperty("first_hour").GetString(), StringComparison.Ordinal);
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = FleetRowFor(await ReadFleetSummaryAsync(scratch, TrendQueryHash, ct), TrendDatabase);
+            Assert.StartsWith(Stamp(WindowStart.AddHours(1)), viaInterval.GetProperty("first_hour").GetString(), StringComparison.Ordinal);
+            Assert.Equal(
+                viaIo.GetProperty("execution_count").GetInt64() - FirstHourExecutionsOfGroupA,
+                viaInterval.GetProperty("execution_count").GetInt64());
+        });
+
+    [Fact]
+    public Task FleetSummaryTool_WhereTheIoHourlyIsAnHourShortOfTheIntervalHourly_ReadsTheIntervalHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowEnd.AddHours(1), ct);
+
+            /* The survivor is in the interval hourly's last hour, which the io hourly lacks, and no raw row is left to stand in for it. */
+            var survivor = TopRankingLiveTests.QueryHash("QSURV");
+            var lagging = FleetRowFor(await ReadFleetSummaryAsync(scratch, survivor, ct), TopRankingLiveTests.Db);
+            Assert.Equal(1L, lagging.GetProperty("execution_count").GetInt64());
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = FleetRowFor(await ReadFleetSummaryAsync(scratch, survivor, ct), TopRankingLiveTests.Db);
+            Assert.Equal(viaInterval.GetRawText(), lagging.GetRawText());
+        });
+
     /* ─────────────────────────── reads ─────────────────────────── */
+
+    private sealed record Consumer(string? Database, decimal CpuTimeMs, long Executions);
+
+    /// <summary>The hourly statement the FinOps top consumers build for a window that starts before both floors, and the rows it returns.</summary>
+    private static async Task<(string Sql, IReadOnlyList<Consumer> Rows)> ReadConsumersAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+        var sql = DarlingFinOpsDatabaseResourcesReader.TopResourceConsumersSqlFor(RetentionTier.Hourly, coverage, BeforeBothFloors);
+        await using var command = source.CreateCommand(sql);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(BeforeBothFloors, DateTimeKind.Unspecified) });
+
+        var rows = new List<Consumer>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(new Consumer(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture),
+                reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture)));
+        }
+
+        return (sql, rows);
+    }
+
+    private static string Stamp(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+
+    /// <summary><c>get_query_trend</c> for 168 hours ending at the window's end, on a fresh data source, in whole-hour points.</summary>
+    private static async Task<JsonElement> ReadQueryTrendToolAsync(ScratchPostgres scratch, string queryHash, string database, CancellationToken ct)
+    {
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var json = await DarlingMcpTrendTools.GetQueryTrend(
+            source, queryHash, database, ServerName, 168, Stamp(WindowEnd) + "Z", 60, TrendBudget.Mcp(TrendBuckets.QueryTrendMaxPoints), null, ct);
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.False(root.TryGetProperty("error", out _), json);
+        Assert.True(root.TryGetProperty("trend", out _), json);
+        return root;
+    }
+
+    /// <summary><c>get_query_fleet_summary</c> for 168 hours ending at the window's end, on a fresh data source.</summary>
+    private static async Task<JsonElement> ReadFleetSummaryAsync(ScratchPostgres scratch, string queryHash, CancellationToken ct)
+    {
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var json = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(source, queryHash, 168, Stamp(WindowEnd) + "Z", 50, null, ct);
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.TryGetProperty("servers", out _), json);
+        return root;
+    }
+
+    /// <summary>The plan-cache entry of <paramref name="database"/> in a fleet summary reply.</summary>
+    private static JsonElement FleetRowFor(JsonElement reply, string database) =>
+        reply.GetProperty("servers").EnumerateArray().Single(r =>
+            r.GetProperty("database_name").GetString() == database && r.GetProperty("source").GetString() == "plan_cache");
 
     private static async Task<DarlingDataReader.TopQueriesReadResult> ReadQueriesAsync(ScratchPostgres scratch, TopRanking ranking, CancellationToken ct)
     {

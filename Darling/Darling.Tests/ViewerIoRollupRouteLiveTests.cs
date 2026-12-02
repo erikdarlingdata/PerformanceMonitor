@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -256,6 +257,82 @@ public sealed class ViewerIoRollupRouteLiveTests
             Assert.Equal(30L, procedure.TotalExecutions);
             AssertReadsBlank(procedure);
         });
+
+    /// <summary>
+    /// #10226: the Query Duration chart reads the io hourly where the interval hourly alone serves the window and the io hourly reaches it, so the points are the interval
+    /// hourly's: the io hourly's text is built by the trend builder and the interval hourly's is the pinned constant, and the two answer the same rows.
+    /// </summary>
+    [Fact]
+    public Task QueryDurationTrend_ReadsTheIoHourly_AndThePointsEqualTheIntervalHourlys() =>
+        WithTwoHoursAsync(async (scratch, connection, windowEnd, ct) =>
+        {
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, windowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, windowEnd.AddHours(1), ct);
+            await PurgeRawAsync(connection, windowEnd, ct);
+
+            var viaIo = await ReadDurationTrendAsync(scratch, ct);
+            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
+            Assert.Equal(2, viaIo.Points.Count);
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadDurationTrendAsync(scratch, ct);
+            Assert.Equal(RetentionTier.Hourly, viaInterval.Tier);
+            Assert.Equal(viaInterval.EffectiveStartUtc, viaIo.EffectiveStartUtc);
+            Assert.Equal(viaInterval.Truncated, viaIo.Truncated);
+            Assert.Equal(
+                viaInterval.Points.Select(p => (p.CollectionTime, p.Value, p.ExecutionCount)).ToArray(),
+                viaIo.Points.Select(p => (p.CollectionTime, p.Value, p.ExecutionCount)).ToArray());
+        });
+
+    /// <summary>Only the io hourly holds the first hour, so the points show which relation the chart read: both hours from the io hourly, the second alone from the interval hourly.</summary>
+    [Fact]
+    public Task QueryDurationTrend_WhereOnlyTheIoHourlyHoldsTheFirstHour_ReadsTheIoHourly() =>
+        WithTwoHoursAsync(async (scratch, connection, windowEnd, ct) =>
+        {
+            var firstBucket = WindowStart.AddHours(1);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, firstBucket.AddHours(1), windowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, windowEnd.AddHours(1), ct);
+            await PurgeRawAsync(connection, windowEnd, ct);
+
+            var viaIo = await ReadDurationTrendAsync(scratch, ct);
+            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
+            Assert.Equal(new[] { firstBucket, firstBucket.AddHours(1) }, viaIo.Points.Select(p => p.CollectionTime).ToArray());
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadDurationTrendAsync(scratch, ct);
+            Assert.Equal(new[] { firstBucket.AddHours(1) }, viaInterval.Points.Select(p => p.CollectionTime).ToArray());
+        });
+
+    /// <summary>The io hourly's refresh runs after the interval hourly's, so between the two its ceiling is an hour short: the chart then reads the interval hourly, which holds the second hour.</summary>
+    [Fact]
+    public Task QueryDurationTrend_WhereTheIoHourlysCeilingIsAnHourShort_ReadsTheIntervalHourly() =>
+        WithTwoHoursAsync(async (scratch, connection, windowEnd, ct) =>
+        {
+            var firstBucket = WindowStart.AddHours(1);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, windowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, firstBucket.AddHours(1), ct);
+            await PurgeRawAsync(connection, windowEnd, ct);
+
+            var lagging = await ReadDurationTrendAsync(scratch, ct);
+            Assert.Equal(RetentionTier.Hourly, lagging.Tier);
+            Assert.Equal(new[] { firstBucket, firstBucket.AddHours(1) }, lagging.Points.Select(p => p.CollectionTime).ToArray());
+        });
+
+    /// <summary>The Query Duration chart's series over the window, from a fresh viewer (the rollup probe is cached per instance), on a clock that puts the window past the raw tier.</summary>
+    private static async Task<QueryTrendSeries> ReadDurationTrendAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        return await viewer.GetQueryDurationTrendAsync(
+            ServerId, WindowStart, WindowStart.AddHours(4), databaseNames: null, nowUtc: WindowStart.AddDays(30), cancellationToken: ct);
+    }
+
+    private static async Task DropViewAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    {
+        await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
+        await drop.ExecuteNonQueryAsync(ct);
+    }
 
     /// <summary>Mints a scratch TimescaleDB store with the continuous aggregates, plants one query and one procedure in each of two hours (10 and 20 executions, buckets 01:00 and 02:00) and runs the body on it.</summary>
     private static async Task WithTwoHoursAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, CancellationToken, Task> body)

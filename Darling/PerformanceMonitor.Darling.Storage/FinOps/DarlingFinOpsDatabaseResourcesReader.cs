@@ -151,7 +151,9 @@ public static class DarlingFinOpsDatabaseResourcesReader
                 TopResourceConsumersSql,
                 ConsumerCteRaw,
                 ConsumerCteForCagg(tier == RetentionTier.Hourly
-                    ? coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", windowStartUtc, RollupCoverage.StitchTier.Hourly)
+                    /* #10226: the io hourly where the interval hourly alone serves the window and the io view reaches it (RollupCoverage.IoServedHourlyFor);
+                       it holds the interval hourly's buckets, query_hash grain and the three sums this CTE reads. */
+                    ? coverage.StitchedRelationSql(coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, windowStartUtc), "f", windowStartUtc, RollupCoverage.StitchTier.Hourly)
                     : coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", windowStartUtc, RollupCoverage.StitchTier.Daily)),
                 "top consumers");
 
