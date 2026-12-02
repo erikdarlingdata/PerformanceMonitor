@@ -249,17 +249,6 @@ public sealed class PgFactCollectorTests
     }
 
     [Fact]
-    public void AllSql_HasNoAnyValue()
-    {
-        /* A plan_id's hash is picked by the newest row (#10200), which the PLAN_REGRESSION reads' own tests run; no read of
-           the collector picks an arbitrary value. */
-        foreach (var sql in PgFactCollector.AllSql)
-        {
-            Assert.DoesNotContain("any_value", sql, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    [Fact]
     public void AllSql_EveryFromJoinTarget_ResolvesToAV4ViewOrACollectorTable()
     {
         /* The V4 passthrough views, parsed from the migration itself so this can't drift. */

@@ -420,9 +420,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
        DuckDB's arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
        the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. The time is to_char(..., 'YYYYMMDDHH24MISSUS'),
        a fixed-width digit string that sorts as the time does ('' for a NULL time, below every date), and the hash carries COLLATE "C", which
-       sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate keeps plan_agg a HashAggregate with
-       no output order: an ordered array_agg would make it a sort plus GroupAggregate, and that known order lets the planner run the two candidate
-       lookups as a merge join over the whole CTE. The raw and interval table reads aggregate in two levels: the inner level sums the intervals
+       sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate adds no sort keyed on the pick: an
+       ordered array_agg would make plan_agg a sort on the time and hash plus a GroupAggregate, and that known order lets the planner run the two
+       candidate lookups as a merge join over the whole CTE. The daily and interval table reads' plan_agg is a HashAggregate with no output order,
+       and the raw read's may stream over the plan-key order its deduped CTE already has. The raw and interval table reads aggregate in two levels: the inner level sums the intervals
        of one plan_id and hash with plain aggregates, and the outer level recombines them per plan_id and runs the pick over those rows, so the
        pick runs once per plan_id and hash, not once per interval row (the max over text[] costs far more per row than a sum). The daily read's
        plan_agg input is already one row per plan_id and hash per built day or live group, so it has the outer level only. Every source column is
@@ -532,7 +533,8 @@ plan_agg AS
         -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
         -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
         -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run. The pick is a plain max over
-        -- (time text, hash), so plan_agg is a HashAggregate (the block comment above PlanRegressionSql says why not an ordered aggregate).
+        -- (time text, hash), so plan_agg adds no sort keyed on the pick: it hashes, or streams over the order deduped's own ordered
+        -- aggregates leave on the plan key (the block comment above PlanRegressionSql says why not an ordered aggregate).
         -- A hash group's time is the newest last_execution_time of its rows. A group with a NULL hash still adds its sums to the plan_id.
         (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
