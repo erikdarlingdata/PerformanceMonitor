@@ -630,6 +630,81 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     });
 
     /// <summary>
+    /// A window that starts one microsecond below a whole hour (a slice whose floor is that hour) has no start edge, so the plan's raw ranges start empty. With the hour
+    /// excluded (it is not built) the excluded hour is the first raw range and nothing precedes it to merge with; with no hour excluded the end edge is the only range.
+    /// Either way the plan lists the ranges it reads, and the read answers the whole-window read.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AWindowOneTickBelowAnHour_HasNoStartEdge_WithOrWithoutItsFirstHourExcluded(bool firstHourExcluded) => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(4);
+        var start = a.AddHours(-4).AddTicks(-10);
+        await SeedGridAsync(connection, a.AddHours(-6), a.AddMinutes(55), hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-6), a.AddHours(1), Hours(a.AddHours(-6), 7).Where(h => !firstHourExcluded || h != a.AddHours(-4)), ct);
+
+        var plan = await PlanAsync(connection, start, end, ct);
+        Assert.NotNull(plan);
+        var endEdge = (a.AddTicks(-10), end);
+        if (firstHourExcluded)
+        {
+            Assert.Equal(new[] { a.AddHours(-4) }, plan!.Excluded.ToArray());
+            Assert.Equal(new[] { (a.AddHours(-4).AddTicks(-10), a.AddHours(-3).AddTicks(-10)), endEdge }, plan.RawRanges.ToArray());
+        }
+        else
+        {
+            Assert.Empty(plan!.Excluded);
+            Assert.Equal(new[] { endEdge }, plan.RawRanges.ToArray());
+        }
+
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, bound: true, ct);
+        Assert.Equal(firstHourExcluded ? 3 : 4, read.BuiltHours);
+        Assert.Equal(firstHourExcluded ? 2 : 1, read.RawReads);
+        Assert.Equal(
+            (await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, bound: false, ct)).Rows, read.Rows);
+    });
+
+    /// <summary>
+    /// A step reads one snapshot. A hook run after the step's plan commits what a collector batch and the hourly build commit beside a read: a late raw row in a built
+    /// hour (the most-executed row of its cell, under a hash the hour has not seen) and the build of that hour again, which puts the row in the hour's cells. The read
+    /// answers the store as its plan saw it, the whole-window read taken before the change, and a read made after the change answers the changed cell.
+    /// </summary>
+    [Fact]
+    public Task AStep_ReadsOneSnapshot_AChangeCommittedAfterItsPlanIsNotSeen() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(40);
+        var start = end.AddHours(-6);
+        var changedHour = a.AddHours(-3);
+        await SeedGridAsync(connection, a.AddHours(-6), a.AddMinutes(55), hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-6), a.AddHours(1), Hours(a.AddHours(-6), 7), ct);
+        var before = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, bound: false, ct);
+        Assert.DoesNotContain(before.Rows, c => c.TopQueryHash == "0xHMLATE");
+
+        var changes = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterPlan: async () =>
+        {
+            changes++;
+            await PlantAsync(connection, changedHour.AddMinutes(12), "Alpha", "0xHMLATE", 999, 5, "SELECT late arrival", null, ct);
+            await QueryStatsLedgerSeed.RecountAsync(connection, changedHour, changedHour.AddHours(1), ct);
+            await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, changedHour, Unspecified(DateTime.UtcNow), ct);
+        });
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, boundTheRead: true, hooks, ct);
+        Assert.Equal(1, changes);
+        Assert.Equal(1, read.Statements);
+        Assert.Equal(5, read.BuiltHours);
+        Assert.Equal(before.Rows, read.Rows);
+
+        var after = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, bound: true, ct);
+        Assert.Contains(after.Rows, c => c.TopQueryHash == "0xHMLATE");
+        Assert.NotEqual(before.Rows, after.Rows);
+        Assert.Equal(
+            (await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 100_000, 80, bound: false, ct)).Rows, after.Rows);
+    });
+
+    /// <summary>
     /// The MCP returns the top statement's whole text, judged before the cut (#5320). A cell whose 120-character start is no secret but whose statement holds one
     /// past it answers the placeholder, from the raw rows and from a built hour. A statement of exactly 120 characters is whole, a longer one is cut to the call's
     /// preview and says so, one in the text dimension is read whole, and a cell whose rows are gone answers an empty text and never its cut start.

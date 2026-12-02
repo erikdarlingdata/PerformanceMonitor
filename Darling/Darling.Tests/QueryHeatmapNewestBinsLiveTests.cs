@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -350,15 +351,55 @@ public sealed class QueryHeatmapNewestBinsLiveTests
     }, TestContext.Current.CancellationToken);
 
     /// <summary>
-    /// A window the slices cannot fill is read whole once the next slice would span half of it. 80 cells sit in the newest 20 bins of a 168-hour window at 5-minute
-    /// bins (2,017 bins touched) and the cap is 101, the tool's default: the slices are 15, 30, 60, 120, 240, 480 and 960 bins, and the next, 1,920, spans more than
-    /// half the window, so the window is read whole as the 8th statement. Reading the 1,920-bin slice first would be a 9th statement over 1,920 more bins.
-    /// The reply is the whole-window reply.
+    /// A window the slices cannot fill is read whole once two slices in a row add no cell. 80 cells sit in the newest 20 bins of a 168-hour window at 5-minute bins (2,017 bins
+    /// touched) and the cap is 101, the tool's default: the slices are 15 bins (56 cells), 30 (80 cells), 60 (80) and 120 (80), the last two add no cell, so the window is read
+    /// whole as the 5th statement, where the half-window rule alone would read 240, 480 and 960 bins first (8 statements). The reply is the whole-window reply.
     /// </summary>
     [Fact]
-    public Task AWindowTheSlicesCannotFill_IsReadWhole_OnceTheNextSliceSpansHalfOfIt() => RunAsync(async (store, end, ct) =>
+    public Task AWindowTheSlicesCannotFill_IsReadWhole_AfterTwoSlicesThatAddNoCell() => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddMinutes(-100), end, Bin, hashes: 8, "Alpha", ct);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var start = end.AddHours(-168);
+
+        var slices = new List<int>();
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterShortSlice: statements =>
+        {
+            slices.Add(statements);
+            return Task.CompletedTask;
+        });
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: true, hooks, ct);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, slices);
+        Assert.Equal(5, read.Statements);
+        Assert.Equal(start, read.ReadFromUtc);
+        Assert.Equal(80, read.Rows.Count);
+
+        var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: false, ct);
+        Assert.Equal(1, oracle.Statements);
+        Assert.Equal(oracle.Rows, read.Rows);
+        Assert.Equal(
+            await ToolAsync(pg, end, 168, Bin, 100, DatabaseFilter.One(null), bound: false, ct),
+            await ToolAsync(pg, end, 168, Bin, 100, DatabaseFilter.One(null), bound: true, ct));
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// A slice that adds a cell does not count against the read. The newest 14 bins hold 56 cells and one more cell sits in each of the next six slices, 100, 200, 400, 800,
+    /// 1,600 and 3,200 minutes back: the slices are 15, 30, 60, 120, 240, 480 and 960 bins, each with one cell more than the one before, and the next, 1,920 bins, spans more than
+    /// half of the 2,017 bins the window touches, so the window is read whole as the 8th statement. The reply is the whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task AWindowTheSlicesCannotFill_IsReadWhole_OnceTheNextSliceSpansHalfOfIt_WhereEverySliceAddsACell() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddMinutes(-70), end, Bin, hashes: 8, "Alpha", ct);
+        foreach (var minutesBack in new[] { 100, 200, 400, 800, 1600, 3200 })
+        {
+            await SeedAsync(store.Connection, end.AddMinutes(-minutesBack), end.AddMinutes(-minutesBack + Bin), Bin, hashes: 1, "Alpha", ct);
+        }
+
         var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
         await using var _ = pg;
         var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
@@ -368,7 +409,7 @@ public sealed class QueryHeatmapNewestBinsLiveTests
             pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, ct);
         Assert.Equal(8, read.Statements);
         Assert.Equal(start, read.ReadFromUtc);
-        Assert.Equal(80, read.Rows.Count);
+        Assert.Equal(62, read.Rows.Count);
 
         var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
             pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: false, ct);
@@ -389,6 +430,22 @@ public sealed class QueryHeatmapNewestBinsLiveTests
     {
         var end = new DateTime(2026, 11, 27, 13, 0, 0, DateTimeKind.Unspecified);
         Assert.Equal(expected, DarlingQueryHeatmapReader.SliceSpansHalfTheWindow(end.AddHours(-168), end, Bin, bins));
+    }
+
+    /// <summary>
+    /// A window that holds no more bins than three first slices is read whole, and one bin more is read by slices. A cap of 41 makes the first slice 6 bins, so a window that
+    /// touches 18 bins is read whole and one that touches 19 bins is sliced.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(18, false)]
+    [InlineData(19, true)]
+    [InlineData(20, true)]
+    public void AWindowOfThreeFirstSlices_IsReadWhole_AndOneBinMoreIsSliced(int windowBins, bool sliced)
+    {
+        var end = new DateTime(2026, 11, 27, 13, 0, 0, DateTimeKind.Unspecified);
+        Assert.Equal(6, DarlingQueryHeatmapReader.FirstSliceBins(41));
+        Assert.Equal(sliced, DarlingQueryHeatmapReader.SliceBeforeTheWhole(end.AddMinutes(-Bin * (windowBins - 1)), end, Bin, 41));
     }
 
     /// <summary>
@@ -426,6 +483,13 @@ public sealed class QueryHeatmapNewestBinsLiveTests
             await ToolAsync(pg, windowEnd, 48, bin, 20, DatabaseFilter.One(null), bound: true, ct));
     }, TestContext.Current.CancellationToken);
 
+    private static async Task AssertNoOpenTransactionAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var open = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'", connection);
+        Assert.Equal(0L, (long)(await open.ExecuteScalarAsync(ct))!);
+    }
+
     /// <summary>
     /// A cancel between two slices stops the read: it propagates as an <see cref="OperationCanceledException"/> before the next slice opens a connection, and no
     /// session of the store is left idle in a transaction. The cancel comes from the hook the reader calls after a slice that answered too few cells.
@@ -439,21 +503,69 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var slicesRead = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterShortSlice: statements =>
+        {
+            slicesRead = statements;
+            cancel.Cancel();
+            return Task.CompletedTask;
+        });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, boundTheRead: true,
-            afterShortSlice: read =>
-            {
-                slicesRead = read;
-                cancel.Cancel();
-                return Task.CompletedTask;
-            },
-            cancel.Token));
+            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, boundTheRead: true, hooks, cancel.Token));
         Assert.Equal(1, slicesRead);
+        await AssertNoOpenTransactionAsync(store.Connection, ct);
+    }, TestContext.Current.CancellationToken);
 
-        await using var open = new NpgsqlCommand(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'", store.Connection);
-        Assert.Equal(0L, (long)(await open.ExecuteScalarAsync(ct))!);
+    /// <summary>
+    /// A cancel inside a slice, after the step opened its transaction and before its raw statement runs, stops the read with an <see cref="OperationCanceledException"/> and
+    /// leaves no session of the store idle in a transaction. The step is the first slice, so it is the only one the hook sees.
+    /// </summary>
+    [Fact]
+    public Task ACancelInsideASlice_PropagatesOperationCanceled_AndLeavesNoOpenTransaction() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var steps = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterPlan: () =>
+        {
+            steps++;
+            cancel.Cancel();
+            return Task.CompletedTask;
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, boundTheRead: true, hooks, cancel.Token));
+        Assert.Equal(1, steps);
+        await AssertNoOpenTransactionAsync(store.Connection, ct);
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// A cancel inside the whole-text lookup, after the step read its cells and before the lookup statement runs, stops the read with an
+    /// <see cref="OperationCanceledException"/> and leaves no session of the store idle in a transaction. The statements run past a preview, so the answering slice runs the lookup.
+    /// </summary>
+    [Fact]
+    public Task ACancelInsideTheWholeTextLookup_PropagatesOperationCanceled_AndLeavesNoOpenTransaction() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct, textPad: 200);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lookups = 0;
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(BeforeLookup: () =>
+        {
+            lookups++;
+            cancel.Cancel();
+            return Task.CompletedTask;
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, boundTheRead: true, hooks, cancel.Token));
+        Assert.Equal(1, lookups);
+        await AssertNoOpenTransactionAsync(store.Connection, ct);
     }, TestContext.Current.CancellationToken);
 
     /// <summary>The hourly rollup route at 60-minute bins: every bin filled with four cells, a first slice of 3 bins holds 12 cells, and twice those bins hold the cap, so it widens once to 6 bins, and the reply is the whole-window reply.</summary>
