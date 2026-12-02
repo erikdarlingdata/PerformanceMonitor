@@ -185,6 +185,21 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
+    /// #10204: the answer of a read that found nothing from a PostgreSQL target's own collector (one that runs on every PostgreSQL engine, so
+    /// there is no engine gate to ask): the <c>precondition</c> envelope when the collector's newest run recorded a named skip, else
+    /// <c>unavailable</c> with <paramref name="unavailableMessage"/>. Nothing found there is never an all-clear.
+    /// </summary>
+    public static async Task<string> StatusOrUnavailableAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string unavailableMessage,
+        CancellationToken cancellationToken = default) =>
+        await StatusAsync(postgres, serverId, serverName, collectorName, cancellationToken)
+            ?? McpHelpers.Status("unavailable", unavailableMessage);
+
+    /// <summary>
     /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this
     /// server, as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked AFTER the engine gate, the named skip
     /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
