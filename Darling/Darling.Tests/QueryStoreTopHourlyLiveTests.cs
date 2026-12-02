@@ -174,7 +174,9 @@ CREATE TRIGGER trg_fail_9280 BEFORE INSERT ON collect.query_store_top_hourly FOR
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_failures WHERE hour = TIMESTAMP '{At(hour)}'", ct));
             Assert.Equal(rows + 1, await ComposeStampLiveSupport.CountAsync(connection, stamp, ct));
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND built_seq IS DISTINCT FROM late_seq", ct));
-            Assert.True(await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND top_built_seq IS NOT DISTINCT FROM late_seq", ct) == 0);
+            /* Only server 1's pair was stale, so only its top rows were attempted: its top_built_seq is NULL, and the other servers' pairs keep the top rows they have and a valid top_built_seq. */
+            Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND top_built_seq IS DISTINCT FROM late_seq", ct));
+            Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour = TIMESTAMP '{At(hour)}' AND server_id = 1 AND top_built_seq IS NULL", ct));
             /* The savepoint took the failed delete and insert back: the hour still holds its old top rows, without the late row, and the NULL ledger value says not to trust them. */
             Assert.Equal(0, await ComposeStampLiveSupport.CountAsync(connection, $"SELECT count(*) FROM collect.query_store_top_hourly WHERE hour = TIMESTAMP '{At(hour)}' AND query_hash = 'hashX'", ct));
 
