@@ -96,11 +96,11 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.Equal(QueryStoreIntervalLatest.PlainTableFloorSql, QueryStoreIntervalFloorWarmUp.FloorSql(IntervalFloorTable.Latest));
 
         var lockTimeout = "\"SET lock_timeout = \" + lockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture)";
-        /* The WAL flush and its ROLLBACK (#10258) touch no table, so this pin leaves them out. That the warm-up flushes is asserted
+        /* The WAL flush, its group close and its ROLLBACK (#10258) touch no table, so this pin leaves them out. That the warm-up flushes is asserted
            from what it does: the "flushed the WAL" line in the live tests below. */
         var commands = Regex.Matches(code, @"new NpgsqlCommand\(\s*([^,]+),", RegexOptions.Singleline)
             .Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
-            .Where(command => command != "FlushWalSql" && command != "\"ROLLBACK\"")
+            .Where(command => command != "FlushWalSql" && command != "CloseGroupSql" && command != "\"ROLLBACK\"")
             .ToArray();
         Assert.Equal(
             new[] { lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
@@ -479,6 +479,113 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
             {
                 await ExecuteAsync(cleanup, EmitMessageGrantSql, cleanupCt);
+                await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the warm-up closes the drain's commit-log group (32 consecutive transaction ids) before it flushes the WAL, so no
+    /// other session's asynchronous commit can take an id in that group after the flush and raise the group's LSN again. The test
+    /// spends ids in autocommit until the next id starts a group, so the "drain" (a DELETE in its own transaction) lands first in
+    /// its group, then runs the real <see cref="QueryStoreIntervalFloorWarmUp.FlushWalAsync"/> and reads the next id the counter
+    /// will hand out. That id is in a later group than the drain's. The counter only moves forward, so other sessions on the
+    /// cluster cannot make this fail with the fix, and with the group close removed the counter stays in the drain's group.
+    /// </summary>
+    [Fact]
+    public async Task TheWalFlush_FirstClosesTheCommitLogGroupTheDrainSitsIn()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var log = new CapturingTestLogger();
+            await ExecuteAsync(connection, "CREATE TABLE group_probe (id int); INSERT INTO group_probe VALUES (1)", ct);
+
+            /* The next id the counter hands out is xmax of a fresh snapshot (a read, it takes no id). Spend ids, one autocommit
+               transaction each, until that id is the first of a group. */
+            long next;
+            var spent = 0;
+            while ((next = await NextTransactionIdAsync(connection, ct)) % 32 != 0)
+            {
+                Assert.True(++spent <= 64, $"the transaction id counter never reached the start of a group (next id {next})");
+                await using var take = new NpgsqlCommand("SELECT pg_catalog.pg_current_xact_id()::pg_catalog.text::pg_catalog.int8", connection);
+                await take.ExecuteScalarAsync(ct);
+            }
+
+            long deleter;
+            await using (var transaction = await connection.BeginTransactionAsync(ct))
+            {
+                await using (var delete = new NpgsqlCommand("DELETE FROM group_probe", connection, transaction))
+                {
+                    await delete.ExecuteNonQueryAsync(ct);
+                }
+
+                await using var read = new NpgsqlCommand("SELECT pg_catalog.pg_current_xact_id()::pg_catalog.text::pg_catalog.int8", connection, transaction);
+                deleter = (long)(await read.ExecuteScalarAsync(ct))!;
+                await transaction.CommitAsync(ct);
+            }
+
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(postgres, log, ct);
+            var after = await NextTransactionIdAsync(connection, ct);
+
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
+            Assert.True(
+                after / 32 > deleter / 32,
+                $"the warm-up left the transaction id counter (next id {after}) in the deleter's commit-log group (deleter id {deleter}), so another session's asynchronous commit can still raise that group's LSN after the flush; {log.Joined}");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the group close is only an optimisation too. When the role has no USAGE on plpgsql the DO is refused (42501), and
+    /// the warm-up logs exactly one warning for it (the group one) and still flushes the WAL: the success line is present. The
+    /// scratch database has USAGE on plpgsql revoked from PUBLIC (the catalog is per database, so no other class sees it) and the
+    /// warm-up runs as an ordinary role. The role's later commands do not need plpgsql: the flush is plain SQL.
+    /// </summary>
+    [Fact]
+    public async Task AFailedGroupClose_IsLoggedOnce_AndTheWalFlushStillRuns()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = WideTable;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await ExecuteAsync(connection, "REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC", ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
+            var log = new CapturingTestLogger();
+            QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(roleSource, log, ct);
+
+            Assert.Equal(1, log.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("commit-log group", log.Joined, StringComparison.Ordinal);
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, "GRANT USAGE ON LANGUAGE plpgsql TO PUBLIC", cleanupCt);
                 await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
             });
         }
@@ -926,6 +1033,14 @@ FROM generate_series(1, $2) AS g;";
     /// <summary>Drops <paramref name="role"/>'s grants in this database and the role itself, when it was created.</summary>
     private static string DropRoleSql(string role) =>
         $"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN DROP OWNED BY {role}; DROP ROLE {role}; END IF; END $$";
+
+    /// <summary>The next transaction id the cluster will hand out: <c>xmax</c> of a fresh snapshot. A read, it takes no id.</summary>
+    private static async Task<long> NextTransactionIdAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::pg_catalog.text::pg_catalog.int8", connection);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     private static async Task<string> WalInsertLsnAsync(NpgsqlConnection connection, CancellationToken ct)
     {

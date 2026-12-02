@@ -115,6 +115,14 @@ internal static class QueryStoreIntervalFloorWarmUp
     private const string FlushWalSql =
         "BEGIN; SET LOCAL synchronous_commit = local; SELECT pg_catalog.pg_logical_emit_message(true, 'darling-warmup', ''); COMMIT";
 
+    /// <summary>
+    /// #10258: spends transaction ids until the counter has passed the commit-log group (32 consecutive ids) the drain's last
+    /// transaction sits in. Sent as its own command right before <see cref="FlushWalSql"/>, never in one batch with it: a batch
+    /// runs in one implicit transaction block, where a COMMIT inside a DO is refused. See <see cref="FlushWalAsync"/>.
+    /// </summary>
+    private const string CloseGroupSql =
+        "DO $$ DECLARE spent bigint; BEGIN LOOP spent := pg_catalog.pg_current_xact_id()::text::bigint; COMMIT; EXIT WHEN spent % 32 = 31; END LOOP; END $$";
+
     /// <summary>PostgreSQL's <c>lock_not_available</c> SQLSTATE, what <c>lock_timeout</c> raises.</summary>
     private const string LockNotAvailable = "55P03";
 
@@ -166,15 +174,29 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// #10258: makes every commit written so far durable, once, before the warm-up's first read. An index scan marks an entry
-    /// dead only when the deleter's row has its XMAX_COMMITTED hint bit, and PostgreSQL withholds that hint while the commit-log
-    /// group of the deleter's transaction id (32 consecutive ids) holds an asynchronous commit whose WAL is not flushed. The
-    /// retention pass writes its SUCCESS run-record with synchronous_commit off (<c>DarlingObservability.InsertCollectionLogSql</c>)
-    /// right after the drain's last batch, so on a quiet store the two share a group and the warm-up's first read, a millisecond
-    /// later, marks nothing until the WAL writer flushes (200 ms by default). This is a performance fix: it changes no row and
-    /// no result.
+    /// #10258: closes the drain's commit-log group and then makes every commit written so far durable, once, before the warm-up's
+    /// first read. An index scan marks an entry dead only when the deleter's row has its XMAX_COMMITTED hint bit, and PostgreSQL
+    /// withholds that hint while the commit-log group of the deleter's transaction id (32 consecutive ids) holds an asynchronous
+    /// commit whose WAL is not flushed. The retention pass writes its SUCCESS run-record with synchronous_commit off
+    /// (<c>DarlingObservability.InsertCollectionLogSql</c>) right after the drain's last batch, so on a quiet store the two share a
+    /// group and the warm-up's first read, a millisecond later, marks nothing until the WAL writer flushes (200 ms by default). This
+    /// is a performance fix: it changes no row and no result.
     ///
-    /// <para>One round trip, no version check: a short transaction with <c>synchronous_commit = local</c> that writes one WAL record
+    /// <para><b>The group close.</b> A flush alone is not enough while other sessions are committing: the collectors commit
+    /// asynchronously all day, and an asynchronous commit that takes an id in the drain's group AFTER the flush raises the group's LSN
+    /// again, so the hint is withheld again. Measured at about 20 asynchronous inserts a second from another session with
+    /// <c>fsync = on</c>: the head's first read still walked the dead entries in 10 of 30 runs (up to 130 ms, 654,669 buffers) with the
+    /// flush alone, and in 0 of 30 (at most 1.5 ms) when the group was closed first. So <see cref="CloseGroupSql"/> spends ids until the
+    /// counter is past the current group, and the flush follows: no new id can land in the drain's group after that. It is one
+    /// round trip for 1 to 32 ids (a DO block that takes an id and commits, in a loop). A transaction that only takes an id writes no
+    /// WAL before its commit record, so PostgreSQL commits it asynchronously whatever <c>synchronous_commit</c> says: there is no
+    /// fsync per id, and the flush that follows covers all of them. It needs <c>pg_current_xact_id</c> (PostgreSQL 13), a COMMIT
+    /// inside a DO (PostgreSQL 11) and USAGE on plpgsql.</para>
+    ///
+    /// <para><b>The window that remains.</b> A transaction that took an id in the drain's group before the close, and commits
+    /// asynchronously after the flush, still raises the group's LSN. Its id is already spent, so nothing here can stop it.</para>
+    ///
+    /// <para><b>The flush.</b> One round trip, no version check: a short transaction with <c>synchronous_commit = local</c> that writes one WAL record
     /// (a transactional <c>pg_logical_emit_message</c>) and commits, which waits for the flush of everything before its commit
     /// record. The record is what makes the commit synchronous: PostgreSQL treats a transaction that wrote no WAL before its commit
     /// record as an asynchronous commit whatever <c>synchronous_commit</c> says, so one that only takes a transaction id
@@ -184,26 +206,30 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// <para><b>Why <c>local</c>, and why a short timeout.</b> The hint bit needs only the local flush (its check is against the
     /// local flushed LSN). <c>on</c> would also wait for the synchronous standbys when the store sets
     /// <c>synchronous_standby_names</c>, and with that standby down the COMMIT would block until the command timeout, holding the
-    /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. The command also has its own
+    /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. Each command has its own
     /// <see cref="FlushTimeoutSeconds"/>-second timeout instead of the default 30 s.</para>
     ///
     /// <para><b>Time bound.</b> Opening the connection waits for the pool for at most the connection string's <c>Timeout</c> (15 s
-    /// by default). The statement then waits at most <see cref="FlushTimeoutSeconds"/> seconds, and after a command timeout Npgsql
-    /// waits up to the connection string's <c>Cancellation Timeout</c> (2 s by default) for the server's answer to its cancel
-    /// request before it breaks the connection. A failure or cancel then adds one <c>ROLLBACK</c> with the same two bounds. The
-    /// elapsed time the success line logs starts after the connection is open, so it is the flush and nothing else.</para>
+    /// by default). The two commands, the group close and the flush, then wait at most <see cref="FlushTimeoutSeconds"/> seconds
+    /// each, and after a command timeout Npgsql waits up to the connection string's <c>Cancellation Timeout</c> (2 s by default) for
+    /// the server's answer to its cancel request before it breaks the connection. A flush failure or cancel then adds one
+    /// <c>ROLLBACK</c> with the same two bounds. The elapsed time the success line logs starts after the connection is open, so it
+    /// is the group close and the flush and nothing else.</para>
     ///
-    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. The first failure of
+    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. A failed group close (for
+    /// example SQLSTATE 42501 when the role has no USAGE on plpgsql) is logged and the flush still runs. The first failure of
     /// each kind in a process is a warning and later ones of that kind are debug lines, because a failure that never goes away
     /// (the role may not run <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the
     /// process, while a transient first failure (a pool blip, the timeout) must not use up the warning a later permanent one
-    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name. Npgsql sends the
-    /// statements of <see cref="FlushWalSql"/> as one batch with one Sync, not as a simple query: after a failed statement it
-    /// skips the rest, including the <c>COMMIT</c>, and the connection is left in an aborted transaction block. The failure and
-    /// cancellation arms therefore send an explicit <c>ROLLBACK</c> before the connection goes back to the pool, as
-    /// <c>PgTableTuning</c> does after a failed guarded statement. It is belt and braces: the pool's reset on return also rolls an
-    /// open block back, and the explicit one keeps the cleanup from depending on that reset. A success logs its elapsed time at
-    /// the level of the warm-up's "warmed" line, so a field re-time can see that it ran and what it cost.</para>
+    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name, and the
+    /// group close's kinds are prefixed <c>group:</c> so they never use up the flush's. A failed autocommit DO ends its implicit
+    /// transaction, so the group close needs no <c>ROLLBACK</c>. Npgsql sends the statements of <see cref="FlushWalSql"/> as one
+    /// batch with one Sync, not as a simple query: after a failed statement it skips the rest, including the <c>COMMIT</c>, and the
+    /// connection is left in an aborted transaction block. The flush's failure and cancellation arms therefore send an explicit
+    /// <c>ROLLBACK</c> before the connection goes back to the pool, as <c>PgTableTuning</c> does after a failed guarded statement.
+    /// It is belt and braces: the pool's reset on return also rolls an open block back, and the explicit one keeps the cleanup from
+    /// depending on that reset. A success logs its elapsed time at the level of the warm-up's "warmed" line, so a field re-time can
+    /// see that it ran and what it cost. A cancel during the group close skips the flush.</para>
     ///
     /// <para>Internal only so the standby live test can run the real method against its own cluster.</para>
     /// </summary>
@@ -214,6 +240,18 @@ internal static class QueryStoreIntervalFloorWarmUp
         {
             connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
             var elapsed = Stopwatch.StartNew();
+            try
+            {
+                await using var closeGroup = new NpgsqlCommand(CloseGroupSql, connection) { CommandTimeout = FlushTimeoutSeconds };
+                await closeGroup.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                /* Only the fix is lost: the flush below still helps on a quiet store. The failed autocommit DO has ended its
+                   implicit transaction, so the connection needs no ROLLBACK. */
+                LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message, group: true);
+            }
+
             await using var flush = new NpgsqlCommand(FlushWalSql, connection) { CommandTimeout = FlushTimeoutSeconds };
             await flush.ExecuteNonQueryAsync(cancellationToken);
             logger?.LogInformation(
@@ -268,10 +306,34 @@ internal static class QueryStoreIntervalFloorWarmUp
     private static string FlushFailureKind(Exception ex) =>
         ex is PostgresException postgresException ? postgresException.SqlState : ex.GetType().Name;
 
-    /// <summary>The first flush failure of each kind in a process is a warning, later ones of that kind a debug line.</summary>
-    private static void LogFlushFailure(ILogger? logger, Exception ex, string failure)
+    /// <summary>
+    /// The first failure of each kind in a process is a warning, later ones of that kind a debug line. A failed group close
+    /// (<paramref name="group"/>) has its own kinds, prefixed <c>group:</c>, and its own message: the WAL flush still runs after it.
+    /// </summary>
+    private static void LogFlushFailure(ILogger? logger, Exception ex, string failure, bool group = false)
     {
-        if (_flushFailureKindsWarned.TryAdd(FlushFailureKind(ex), 0))
+        var kind = (group ? "group:" : string.Empty) + FlushFailureKind(ex);
+        var first = _flushFailureKindsWarned.TryAdd(kind, 0);
+        if (group)
+        {
+            if (first)
+            {
+                logger?.LogWarning(
+                    "Interval floor warm-up could not close the drain's commit-log group before its WAL flush, so a commit that other sessions "
+                    + "make into that group may leave a drain commit unmarked (the WAL flush still runs, and later failures of this kind in this process are logged at debug): {Failure}",
+                    failure);
+            }
+            else
+            {
+                logger?.LogDebug(
+                    "Interval floor warm-up could not close the drain's commit-log group before its WAL flush (the WAL flush still runs): {Failure}",
+                    failure);
+            }
+
+            return;
+        }
+
+        if (first)
         {
             logger?.LogWarning(
                 "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked "
