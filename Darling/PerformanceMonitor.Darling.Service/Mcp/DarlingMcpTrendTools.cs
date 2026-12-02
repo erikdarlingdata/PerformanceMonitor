@@ -682,6 +682,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
+                   message. Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken) is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, databases.Describe())!;
+                }
+
                 /* The raw probe reads the BASE query_stats table because the raw trend does — v_query_stats
                    is the payload-resolving view on a V38+ store, and probing a different relation from the
                    one the read walks is how an existence probe ends up reporting the wrong branch. On the
@@ -785,6 +792,13 @@ public sealed class DarlingMcpTrendTools
                 if (gated != null)
                 {
                     return WithProcedureEcho(gated, procedureName);
+                }
+
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
+                   message. Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken) is { } precondition)
+                {
+                    return WithProcedureEcho(McpHelpers.WithDatabase(precondition, databases.Describe())!, procedureName);
                 }
 
                 return WithProcedureEcho(await EmptyRoutedTrendAsync(
@@ -1397,13 +1411,6 @@ public sealed class DarlingMcpTrendTools
         DateTime startUtc, DateTime windowEndUtc, DarlingTrendReader.DurationTrendRoute route,
         string what, string collectorName, string checkThis, BucketChoice bucket, DatabaseFilter databases, CancellationToken cancellationToken)
     {
-        /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
-           message. Lite's twin does the same. */
-        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, collectorName, cancellationToken) is { } precondition)
-        {
-            return McpHelpers.WithDatabase(precondition, databases.Describe())!;
-        }
-
         var disclosure = DescribeEmptyRoute(route, startUtc, windowEndUtc, bucket);
         /* #7010: the raw route's empty answer judged its own coverage from the table's oldest row, and an empty table has none, so it said
            covered over a window before the data. The shared probe (the collector's runs, the server's first collection) answers for it. */

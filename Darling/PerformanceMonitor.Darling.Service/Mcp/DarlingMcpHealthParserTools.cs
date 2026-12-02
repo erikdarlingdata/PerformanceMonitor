@@ -801,7 +801,7 @@ public sealed class DarlingMcpHealthParserTools
                 return await EmptyAsync(
                     postgres, new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now),
                     hours_back, SystemHealthParser.WaitInfoEvent,
-                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", logger, cancellationToken);
+                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", logger, cancellationToken, healthyWhenNoNote: true);
             }
 
             var collected = new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now);
@@ -931,14 +931,19 @@ public sealed class DarlingMcpHealthParserTools
     /// </summary>
     private static async Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        ILogger? logger = null, CancellationToken cancellationToken = default, bool healthyWhenNoNote = false)
     {
         /* CollectAsync resolved as_of inside its own async frame, so the anchor InTheLast reads did not come back to this one: an
            as_of read said "in the last 168 hours" about a window that ended earlier. Set it again here, from what the read used. */
         if (c.AsOfNamed) McpHelpers.AnchorAsOf(c.WindowEnd);
 
-        /* #10212: the system_health collector's newest run recorded a named skip (a stopped session, a refused grant): that is the answer,
-           asked before any rung and any window notice. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (a stopped session, a
+           refused grant) is the answer, asked before any rung and any window notice. Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } notCollected)
+        {
+            return notCollected;
+        }
+
         if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
         {
             return precondition;
@@ -998,11 +1003,6 @@ public sealed class DarlingMcpHealthParserTools
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
-        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } notCollected)
-        {
-            return notCollected;
-        }
-
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
            event_file target (no ring buffer fallback, no truncation): a running session was read to the end and held no
            events. That is a true negative. Every other newest run (a ring buffer read, a fallback, no run) keeps the
@@ -1018,9 +1018,12 @@ public sealed class DarlingMcpHealthParserTools
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }
 
-        /* #10212: system_health_events can finish a run with nothing to store, so a newest run that SUCCEEDED with no note (a ring buffer read
-           records one, so a possibly dead session never gets here) is a true negative: empty. Lite's twin. */
-        if (await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken) is { } healthyEmpty)
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
+           SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
+           notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Lite's twin. */
+        if (healthyWhenNoNote
+            && string.IsNullOrWhiteSpace(runNote)
+            && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken) is { } healthyEmpty)
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",

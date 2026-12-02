@@ -369,8 +369,13 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, DateTime baselineStart, int hours_back,
         DatabaseFilter databases, McpWindowNotice notice, DarlingQueryStoreRegressionReader.RegressionSpans? tableSpans, DateTime? rawDataStart, bool replay, CancellationToken cancellationToken)
     {
-        /* #10212: the collector's newest run recorded a named skip (Query Store off, a refused grant): that is the answer, asked before any
-           window notice or healthy-empty message. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (Query Store off, a refused
+           grant) is the answer, asked before any window notice or healthy-empty message. Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
         {
             return precondition;
@@ -401,12 +406,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             }
 
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
-            return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_store", cancellationToken)
-                ?? (await DarlingRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(postgres, serverId, serverName, databases, cancellationToken)
+            return (await DarlingRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(postgres, serverId, serverName, databases, cancellationToken)
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {end:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
                 /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
                    negative: empty, as get_query_store_top answers it. Lite's twin. */
-                ?? (await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", cancellationToken)
+                ?? (!replay && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", cancellationToken)
                     is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
                 ?? McpHelpers.Status(
                     "unavailable",

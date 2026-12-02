@@ -298,8 +298,13 @@ public sealed class DarlingMcpQueryHeatmapTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
         McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
     {
-        /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before any window notice or healthy-empty
-           message. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip is the answer, asked before
+           any window notice or healthy-empty message. Lite's twin does the same. */
+        if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
+        {
+            return engineGap;
+        }
+
         if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
         {
             return precondition;
@@ -309,12 +314,6 @@ public sealed class DarlingMcpQueryHeatmapTools
 
         if (!hasAny)
         {
-            var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken);
-            if (gated != null)
-            {
-                return gated;
-            }
-
             /* #6453: nothing ever stored, but the query_stats collector's newest run completed clean: the plan cache had
                nothing to read, which collection health calls HEALTHY, so this is a true negative and not "unavailable". */
             var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(

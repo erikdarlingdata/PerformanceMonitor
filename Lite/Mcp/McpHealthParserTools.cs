@@ -607,7 +607,7 @@ public sealed class McpHealthParserTools
                 */
                 return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, await EmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, hours_back, windowEnd, SystemHealthParser.WaitInfoEvent,
                     $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)",
-                    capturedInWindow: captured, lastCapturedAt), windowEnd.AddHours(-hours_back));
+                    capturedInWindow: captured, lastCapturedAt, healthyWhenNoNote: true), windowEnd.AddHours(-hours_back));
             }
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
@@ -684,10 +684,16 @@ public sealed class McpHealthParserTools
     /// </summary>
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
-        string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null)
+        string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null,
+        bool healthyWhenNoNote = false)
     {
-        /* #10212: the system_health collector's newest run recorded a named skip (a stopped session, a refused grant): that is the answer,
-           asked before any rung and any window notice. Darling's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (a stopped session, a
+           refused grant) is the answer, asked before any rung and any window notice. Darling's twin does the same. */
+        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, awsRdsKind: AwsRdsKind.None) is { } notCollected)
+        {
+            return notCollected;
+        }
+
         if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
         {
             return precondition;
@@ -748,11 +754,6 @@ public sealed class McpHealthParserTools
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }
 
-        if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, awsRdsKind: AwsRdsKind.None) is { } notCollected)
-        {
-            return notCollected;
-        }
-
         /* #6453: nothing of any type ever, but the collector's newest run is SUCCESS and read the live session through its
            event_file target (no ring buffer fallback, no truncation): a running session was read to the end and held no
            events. That is a true negative. Every other newest run (a ring buffer read, a fallback, no run) keeps the
@@ -767,9 +768,12 @@ public sealed class McpHealthParserTools
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }
 
-        /* #10212: system_health_events can finish a run with nothing to store, so a newest run that SUCCEEDED with no note (a ring buffer read
-           records one, so a possibly dead session never gets here) is a true negative: empty. Darling's twin. */
-        if (await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
+        /* #10212: get_health_parser_significant_waits only. system_health_events can finish a run with nothing to store, so a newest run that
+           SUCCEEDED and left no note at all is a true negative: empty. A run that left a note (event_file_fallback and the other ring buffer
+           notes) is not taken for one above, because the ring buffer path also records SUCCESS for a dead session. Darling's twin. */
+        if (healthyWhenNoNote
+            && string.IsNullOrWhiteSpace(runNote)
+            && await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
         {
             return WitnessStatus(
                 "empty",
