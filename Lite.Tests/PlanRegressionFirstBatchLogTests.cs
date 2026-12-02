@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
@@ -81,5 +82,35 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
         Assert.Contains("estimated hold ", line, StringComparison.Ordinal);
         Assert.Contains("actual hold ", line, StringComparison.Ordinal);
         Assert.DoesNotContain("ratio", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #9994: a window of a compare takes its failures from the compare's one read of both windows and runs no statement for them, so
+    /// its own line says it waited for that read, never that it read failures itself with a read lock wait of its own. Each window
+    /// logs a line of its own. The test reads which words the line carries, never how long anything took.
+    /// </summary>
+    [Fact]
+    public async Task AWindowHandedTheComparesFailures_SaysItWaitedForThatRead_AndNotThatItReadThemItself()
+    {
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+        var anchor = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        await collector.CollectFactsForBothAsync(Window(anchor.AddHours(-24)), Window(anchor), pairCostReads: true);
+
+        /* Not vacuous: the one read of both windows ran and no window read its own. */
+        Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
+
+        var lines = AppLogger.DrainBufferedLines()
+            .Where(l => l.Contains("Plan regression read took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal))
+            .ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, line =>
+        {
+            Assert.Contains("failures taken from the compare's one read of both windows for 0 rows (waited ", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("failures read ", line, StringComparison.Ordinal);
+        });
     }
 }

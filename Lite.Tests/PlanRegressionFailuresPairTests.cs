@@ -451,6 +451,29 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>
+    /// A failures read that faults hands each window its own read at once, not when the cost read ends. The cost read is held, with
+    /// no lock held, until both windows have started their own failures reads, so a failures read that left the windows waiting for
+    /// the cost read to end would keep the cost read held: the wait ends on its guard and the test fails on it.
+    /// </summary>
+    [Fact]
+    public async Task AFailuresReadThatFaults_HandsEachWindowItsOwnReadBeforeTheCostReadEnds()
+    {
+        await SeedTheCompareAsync();
+
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        collector.InPlanRegressionFailuresPairHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        var ownReadsStartedInFlight = false;
+        collector.ComparePairReadInFlightForTests = () =>
+            ownReadsStartedInFlight = System.Threading.SpinWait.SpinUntil(() => collector.PlanRegressionFailureOwnReadsForTests >= 2, HangGuard);
+
+        await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
+
+        Assert.True(ownReadsStartedInFlight, "the windows were not handed their own failures reads while the cost read was still in flight");
+        Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(2, collector.PlanRegressionFailureOwnReadsForTests);
+    }
+
+    /// <summary>
     /// A keep that holds one of the two windows makes the two-window read return false and read nothing: no failures read is made
     /// beside it, and each window reads its own, with the facts its own read gives.
     /// </summary>
@@ -501,6 +524,32 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.True(thrown is OperationCanceledException, $"the compare {(thrown is null ? "returned its facts" : "threw " + thrown.GetType().Name)} under a fired pass token");
         Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
         Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
+    }
+
+    /// <summary>
+    /// A two-window cost read with no failures read beside it, whose pass token fires in the pair seam, ends with the abandonment and
+    /// never returns false. With nothing beside it the wait on the failures read has nothing to throw, so the filter on the cost
+    /// read's catch is what lets the abandonment through.
+    /// </summary>
+    [Fact]
+    public async Task ACostReadWithNoFailuresReadBesideIt_WhoseTokenFiresInThePairSeam_EndsWithTheAbandonment_NeverReturnsFalse()
+    {
+        await SeedTheCompareAsync();
+
+        using var pass = new System.Threading.CancellationTokenSource();
+        var (first, second) = WindowsUnder(pass.Token);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        collector.ComparePairReadInFlightForTests = () =>
+        {
+            pass.Cancel();
+            pass.Token.ThrowIfCancellationRequested();
+        };
+
+        var call = collector.ReadPlanRegressionCostForBothAsync(first, second);
+        var thrown = await Record.ExceptionAsync(() => call);
+
+        Assert.True(thrown is OperationCanceledException, $"the call {(thrown is null ? "returned " + await call : "threw " + thrown.GetType().Name)} under a fired pass token");
+        Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
     }
 
     /// <summary>One interval of one query and outcome, one snapshot. Its first execution is 30 minutes before its last.</summary>

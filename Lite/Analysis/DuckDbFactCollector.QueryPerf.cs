@@ -421,6 +421,13 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
 
         /// <summary>#9994: on a compare's two-window read, how the first hold priced its batch and how long it took. Null when the read priced no batch.</summary>
         public FirstBatchPricing? FirstBatch;
+
+        /// <summary>
+        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for
+        /// that read. The pass ran no statement for them, so <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero.
+        /// Null on a read the pass made itself.
+        /// </summary>
+        public TimeSpan? WaitedForCompareFailures;
     }
 
     /// <summary>
@@ -468,9 +475,21 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         AppLogger.Info("DuckDbFactCollector",
             string.Create(CultureInfo.InvariantCulture,
                 $"Plan regression read took {Ms(total)} ms for {context.ServerName} (server {context.ServerId}): archive read plan {Ms(archivePlan)} ms, " +
-                $"failures read {Ms(failures.Statement)} ms for {failures.Rows} rows (read lock wait {Ms(failures.Wait)} ms), " +
+                $"{DescribeFailuresRead(failures)}, " +
                 $"cost read {Ms(cost.Statement)} ms for {cost.Rows} candidates{DescribeCostRead(cost)} (read lock wait {Ms(cost.Wait)} ms), " +
                 $"longest single read lock hold {Ms(longestHold)} ms, plan check {Ms(verify)} ms with {planFetches} plan fetches{profiles.Describe()}"));
+    }
+
+    /// <summary>
+    /// #9994: the slow line's account of the failures read. A window whose failures came from the compare's one read of both windows
+    /// ran no statement for them, so the line says it waited for that read and leaves the read's own time to the compare's line.
+    /// </summary>
+    internal static string DescribeFailuresRead(PlanRegressionStatementTime failures)
+    {
+        static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        return failures.WaitedForCompareFailures is { } waited
+            ? string.Create(CultureInfo.InvariantCulture, $"failures taken from the compare's one read of both windows for {failures.Rows} rows (waited {Ms(waited)} ms for it)")
+            : string.Create(CultureInfo.InvariantCulture, $"failures read {Ms(failures.Statement)} ms for {failures.Rows} rows (read lock wait {Ms(failures.Wait)} ms)");
     }
 
     /// <summary>#9888: the reply's sentence for a cost read that found no candidate: the statement still scanned the window, and that is its time.</summary>
@@ -527,7 +546,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             if (handed is not null)
             {
                 failures = handed.Value.Rows;
-                failuresRead.Statement = handed.Value.Waited;
+                failuresRead.WaitedForCompareFailures = handed.Value.Waited;
                 failuresRead.Rows = failures.Count;
             }
 
