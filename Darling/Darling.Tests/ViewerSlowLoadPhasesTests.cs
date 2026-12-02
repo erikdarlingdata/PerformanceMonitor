@@ -595,6 +595,89 @@ public sealed class ViewerSlowLoadPhasesTests
     }
 
     [Fact]
+    public void ASlowClock_NamesTheIdleWaitItBooked()
+    {
+        /* #10111: the stretch after the render pass, until the dispatcher has no work left, is its own step. */
+        string? line = null;
+        RunThemed(async () =>
+        {
+            var window = new Window { Width = 100, Height = 100 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var timer = SlowClock();
+                await timer.SettleIdleAsync(window.Dispatcher);
+                line = timer.Finish("Anything");
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Contains("render to idle", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ALoadOfAnInnerTab_NamesTheIdleStep_AndStampsBeforeWaitingForIt()
+    {
+        /* #10111: every inner tab's line carries the step, so Top Queries, Top Procedures and Query Store can be compared. The stamp is written
+           before the wait for idle, so it waits no longer than it did: when it lands the clock holds the layout pass but not yet the idle step. */
+        string? line = null;
+        string[]? stepsAtStamp = null;
+        string[]? stepsAtEnd = null;
+        RunThemed(async () =>
+        {
+            var tab = new ViewerServerTab(
+                new ViewerDataService(FailsAtOnceStore()),
+                new DarlingServer(1, "idle-step", "idle-step", true, null));
+            tab.CpuReadsOverride = new ViewerServerTab.CpuTabReads(
+                async (_, _) =>
+                {
+                    await Task.Yield();
+                    return new List<CpuUtilizationSample>();
+                },
+                async (_, _) =>
+                {
+                    await Task.Yield();
+                    return new List<CpuSchedulerTrendPoint>();
+                },
+                async (_, _) =>
+                {
+                    await Task.Yield();
+                    return null;
+                });
+            tab.SlowLoadSink = text => line = text;
+            var timer = new ViewerLoadTimer(0);
+            tab.StatusChanged += text =>
+            {
+                if (text.Contains("refreshed", StringComparison.Ordinal))
+                {
+                    stepsAtStamp = timer.StepNames.ToArray();
+                }
+            };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                await tab.LoadInnerTabAsync(InnerTabIndexOf(tab, "CPU"), timer);
+                stepsAtEnd = timer.StepNames.ToArray();
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.NotNull(line);
+        Assert.Contains("render to idle", line, StringComparison.Ordinal);
+        Assert.NotNull(stepsAtStamp);
+        Assert.Contains("layout and render", stepsAtStamp);
+        Assert.DoesNotContain("render to idle", stepsAtStamp);
+        Assert.Contains("render to idle", stepsAtEnd!);
+    }
+
+    [Fact]
     public void JobHistory_ALoad_BooksTheGridRead_AndEachChoicesRead_OnItsOwn()
     {
         var port = FreePort();
