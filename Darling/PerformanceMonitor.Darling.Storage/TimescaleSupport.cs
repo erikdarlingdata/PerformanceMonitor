@@ -12449,7 +12449,19 @@ LEFT JOIN LATERAL (
         /// <summary>#5808: views whose floor measure failed, keyed by view: the identity it failed on, how many times in a
         /// row, when the next try is due (<see cref="RollupFloorRetryDelay"/>), and whether the repeat was logged.</summary>
         public readonly Dictionary<string, RollupFloorFailure> Failing = new(StringComparer.Ordinal);
+
+        /// <summary>#10239: each legacy daily's newest bucket that holds a row, keyed by view (see <see cref="ReadLegacyDailyLastBucketsAsync"/>).</summary>
+        public readonly Dictionary<string, LegacyLastBucketEntry> LastBuckets = new(StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// #10239: one legacy daily's measured newest bucket and what it was measured against: the materialization hypertable and
+    /// database (a dropped and re-created aggregate or database is a new identity) and the aggregate's materialization ceiling
+    /// at the measure (a refresh moves it, so a legacy that took a new day is measured again). <see cref="LastBucket"/> is null
+    /// when the measure failed, which is retried after <see cref="RollupFloorRetryDelay"/> of one failure.
+    /// </summary>
+    internal readonly record struct LegacyLastBucketEntry(
+        string? MaterializationHypertable, long DatabaseOid, DateTime? Ceiling, DateTime? LastBucket, DateTime MeasuredAtUtc);
 
     /// <summary>#5808: one view's run of failed floor measures (see <see cref="RollupFloorCache.Failing"/>).</summary>
     internal readonly record struct RollupFloorFailure(RollupChunkIdentity Identity, int Count, DateTime RetryAt, bool Warned);
@@ -13103,11 +13115,108 @@ LEFT JOIN LATERAL (
             }
         }
 
+        var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
+
         return new RollupCoverage(floors, rawOldest, availability, ceilings)
         {
             FloorsPending = floorsPending,
             PendingViews = cold.Select(job => job.View).ToArray(),
+            LastBuckets = lastBuckets,
         };
+    }
+
+    /// <summary>
+    /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
+    /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
+    /// hand a day to a legacy that ends before it. Only a legacy that has a floor beside a successor daily that exists is read,
+    /// because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
+    /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
+    /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
+    /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
+    /// <see cref="RollupFloorRetryDelay"/> of one failure. A caller that reads the floors of <paramref name="inlineViews"/> only
+    /// does not measure a view outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and
+    /// serves what is cached.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadLegacyDailyLastBucketsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupAvailability availability,
+        Dictionary<string, DateTime> floors,
+        Dictionary<string, DateTime> ceilings,
+        Dictionary<string, RollupChunkIdentity>? chunksNow,
+        long databaseOid,
+        IReadOnlyCollection<string>? inlineViews,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var (legacyDaily, successorDaily, _) in SupersededDailyRollups)
+        {
+            if (!availability.Has(legacyDaily) || !availability.Has(successorDaily) || !floors.ContainsKey(legacyDaily))
+            {
+                continue;
+            }
+
+            string? hypertable = null;
+            var oid = databaseOid;
+            if (chunksNow is not null && chunksNow.TryGetValue(legacyDaily, out var identity))
+            {
+                hypertable = identity.MaterializationHypertable;
+                oid = identity.DatabaseOid;
+            }
+
+            DateTime? ceiling = ceilings.TryGetValue(legacyDaily, out var ceilingValue) ? ceilingValue : null;
+            LegacyLastBucketEntry entry;
+            bool held;
+            lock (cache.Lock)
+            {
+                held = cache.LastBuckets.TryGetValue(legacyDaily, out entry);
+            }
+
+            var current = held
+                && (chunksNow is null
+                    || (string.Equals(entry.MaterializationHypertable, hypertable, StringComparison.Ordinal)
+                        && entry.DatabaseOid == oid
+                        && entry.Ceiling == ceiling))
+                && (entry.LastBucket is not null || now - entry.MeasuredAtUtc < RollupFloorRetryDelay(1));
+            if (!current)
+            {
+                if (chunksNow is null || (inlineViews is not null && !inlineViews.Contains(legacyDaily)))
+                {
+                    if (held && entry.LastBucket is DateTime stale)
+                    {
+                        lastBuckets[legacyDaily] = stale;
+                    }
+
+                    continue;
+                }
+
+                DateTime? measured = null;
+                try
+                {
+                    await using var command = dataSource.CreateCommand($"SELECT max(bucket) FROM collect.{legacyDaily}");
+                    command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                    measured = await command.ExecuteScalarAsync(cancellationToken) is DateTime bucket ? bucket : null;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _ = ex;
+                }
+
+                entry = new LegacyLastBucketEntry(hypertable, oid, ceiling, measured, now);
+                lock (cache.Lock)
+                {
+                    cache.LastBuckets[legacyDaily] = entry;
+                }
+            }
+
+            if (entry.LastBucket is DateTime last)
+            {
+                lastBuckets[legacyDaily] = last;
+            }
+        }
+
+        return lastBuckets;
     }
 
     /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
@@ -19460,6 +19569,44 @@ public sealed class RollupCoverage
         _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
 
     /// <summary>
+    /// #10239: the newest bucket each LEGACY daily of <see cref="TimescaleSupport.SupersededDailyRollups"/> holds a row for,
+    /// measured in the coverage probe (<see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>)
+    /// and cached with the floors. A legacy daily stopped taking new days at the #3653 freeze, so this value does not move once
+    /// measured. A view that was not measured (empty, absent, or a probe that could not read it) is absent, and
+    /// <see cref="LastBucketOf"/> answers null: "the legacy end is unknown". <see cref="DailyStitchBoundary"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> LastBuckets { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>#10239: <paramref name="caggView"/>'s newest bucket that holds a row (see <see cref="LastBuckets"/>), or null when unknown.</summary>
+    public DateTime? LastBucketOf(string caggView) =>
+        LastBuckets.TryGetValue(caggView, out var last) ? last : null;
+
+    /// <summary>
+    /// #10239: THE DAILY STITCH BOUNDARY, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c>, where <c>D</c> is the successor daily's
+    /// floor, <c>E = ceilDay(successor hourly floor)</c> and <c>L</c> is the legacy daily's newest day
+    /// (<paramref name="legacyLastBucket"/>, unknown reads as <c>D</c>: the legacy holds the first day). One function behind
+    /// <see cref="StitchedRelationSql"/> and <see cref="StitchFloor"/>, so the two cannot disagree on the arithmetic.
+    ///
+    /// <para>Days below <c>F_d</c> read from the legacy daily and days at or after it from the successor daily. The legacy supplies
+    /// the days below <c>D</c> (the successor daily lacks them) and at most day <c>D</c> itself, the successor's first day, which is
+    /// partial when the successor hourly's first bucket sat mid-day and stays on the legacy side while the legacy holds it. It never
+    /// supplies a day after <c>D</c>, so the boundary cannot pass the legacy's last day. <c>E</c> is the only input that moves, because the
+    /// successor hourly's retention drops its oldest buckets, and it is capped at <c>D + 1 day</c>: an unrolled store keeps
+    /// <c>E</c> exactly (<c>E</c> is <c>D</c> or <c>D + 1 day</c> there), and a rolled store holds <c>D + 1 day</c> at every
+    /// roll depth instead of following <c>E</c> into the days the frozen legacy lacks. A legacy that ends before <c>D</c> (<c>L &lt; D</c>)
+    /// gives <c>D</c>: the successor daily's first day reads from the successor daily instead of coming back empty.</para>
+    /// </summary>
+    internal static DateTime DailyStitchBoundary(DateTime successorDailyFloor, DateTime successorHourlyFloor, DateTime? legacyLastBucket)
+    {
+        var ceilDay = successorHourlyFloor == successorHourlyFloor.Date ? successorHourlyFloor : successorHourlyFloor.Date.AddDays(1);
+        var firstDayEnd = successorDailyFloor.AddDays(1);
+        var legacyEnd = legacyLastBucket is DateTime last ? last.Date.AddDays(1) : firstDayEnd;
+        var cap = firstDayEnd < legacyEnd ? firstDayEnd : legacyEnd;
+        var reach = ceilDay < cap ? ceilDay : cap;
+        return successorDailyFloor > reach ? successorDailyFloor : reach;
+    }
+
+    /// <summary>
     /// #5808: true when at least one present rollup has no floor measured against its current identity, so the
     /// background drain is still measuring it. Either it has none (the drain held it when the probe ran, or its
     /// measure failed): it answers a null floor from <see cref="FloorOf"/>, which routes as a null floor always has (to
@@ -19803,10 +19950,12 @@ public sealed class RollupCoverage
     /// once, for any F between the successor's true floor and the legacy's frozen ceiling — a cached probe
     /// that is slightly stale is still safe.</para>
     ///
-    /// <para><b>The daily boundary</b> is <c>F_d = max(FloorOf(successorDaily), ceilDay(FloorOf(successorHourly)))</c>:
-    /// the later of the successor daily's own floor and the first WHOLE day after the successor hourly's first
-    /// bucket. Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
-    /// the split, so the daily stitch never reports a partial day as if it were whole. If the successor daily
+    /// <para><b>The daily boundary</b> is <see cref="DailyStitchBoundary"/>, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c> with
+    /// <c>D</c> the successor daily's floor, <c>E = ceilDay(FloorOf(successorHourly))</c> and <c>L</c> the legacy daily's newest day
+    /// (<see cref="LastBucketOf"/>). Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
+    /// the split, so the daily stitch never reports a partial day as if it were whole. The boundary never passes <c>D + 1 day</c>:
+    /// the successor hourly's retention drops its oldest buckets, <c>E</c> moves with it, and a boundary that followed <c>E</c> past the
+    /// frozen legacy's last day would read days from the side that lacks them (#10239). If the successor daily
     /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
     /// inert until both exist, which is exactly LB's job.</para>
     ///
@@ -19892,9 +20041,7 @@ public sealed class RollupCoverage
                 return legacyOnly;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         if (boundary <= windowStartUtc)
@@ -19983,9 +20130,7 @@ public sealed class RollupCoverage
                 return null;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         return boundary <= windowStartUtc ? null : boundary;
