@@ -84,7 +84,7 @@ public sealed class QueryStoreClutterLivePostgresTests
         try
         {
             GiveTheFleetReferenceItsWholeBar();
-            json =await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, PrimaryName, hours_back: 24, include_fleet_median: true, as_of: asOf);
+            json = await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, PrimaryName, hours_back: 24, include_fleet_median: true, as_of: asOf);
         }
         finally
         {
