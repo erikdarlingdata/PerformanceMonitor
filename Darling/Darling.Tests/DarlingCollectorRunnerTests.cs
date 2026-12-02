@@ -274,8 +274,7 @@ public sealed class DarlingCollectorRunnerTests
         }
 
         var runtime = await DarlingServerConnector.ConnectAsync(config, null, ct);
-        await CleanServerRowsAsync(dataSource, "query_store_stats", runtime.ServerId, ct);
-        await CleanServerRowsAsync(dataSource, QueryStorePlanMap.TableName, runtime.ServerId, ct);
+        await ResetQueryStoreStateAsync(dataSource, runtime.ServerId, ct);
 
         var bodySucceeded = false;
         try
@@ -294,10 +293,10 @@ public sealed class DarlingCollectorRunnerTests
             Assert.False(string.IsNullOrEmpty(planXml), "flag-on capture should store at least one non-empty Query Store plan, reachable through the plan map and the plan dimension");
             Assert.Equal("ShowPlanXML", XDocument.Parse(planXml!).Root!.Name.LocalName);
 
-            /* Flag OFF (Lite parity): reset the facts AND the server's map rows (the map is keyed apart from the facts and
-               would keep answering), re-collect the same window, no fact row reaches a plan. */
-            await CleanServerRowsAsync(dataSource, "query_store_stats", runtime.ServerId, ct);
-            await CleanServerRowsAsync(dataSource, QueryStorePlanMap.TableName, runtime.ServerId, ct);
+            /* Flag OFF (Lite parity): reset the facts AND the rest of the server's Query Store state (the plan map keeps
+               answering, and the watermark rows keep the next pass from reading the window again), re-collect the same
+               window, no fact row reaches a plan. */
+            await ResetQueryStoreStateAsync(dataSource, runtime.ServerId, ct);
             var offRunner = new DarlingCollectorRunner(dataSource, new CollectorDeltaCalculator(), null, capturePlans: () => false);
             var off = await offRunner.RunAsync(QueryStoreCollector.Instance, runtime, ct);
             Assert.True(off.Rows > 0, "the same window should re-collect after the reset");
@@ -314,10 +313,7 @@ public sealed class DarlingCollectorRunnerTests
                LiveStoreCleanup supplies both, and its explicit SET search_path is a third thing the data
                source's own connections never did (#1902). */
             await LiveStoreCleanup.RunAsync(pg!, bodySucceeded, async (cleanup, cleanupCt) =>
-            {
-                await CleanServerRowsAsync(cleanup, "query_store_stats", runtime.ServerId, cleanupCt);
-                await CleanServerRowsAsync(cleanup, QueryStorePlanMap.TableName, runtime.ServerId, cleanupCt);
-            });
+                await ResetQueryStoreStateAsync(cleanup, runtime.ServerId, cleanupCt));
         }
     }
 
@@ -734,6 +730,30 @@ LIMIT 1", connection);
         using var command = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = $1", connection);
         command.Parameters.AddWithValue(serverId);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /* What a server's Query Store collection leaves behind, every table keyed by server_id: the facts, the plan map their plans
+       resolve through, and the per-database watermark rows (#5684) that decide where the next pass starts reading. A reset that
+       leaves one of them starves or answers the next pass, so the three go together. */
+    private static readonly string[] QueryStoreServerTables =
+    {
+        "query_store_stats",
+        QueryStorePlanMap.TableName,
+        "collect.query_store_watermarks",
+    };
+
+    private static async Task ResetQueryStoreStateAsync(NpgsqlDataSource dataSource, int serverId, CancellationToken ct)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        await ResetQueryStoreStateAsync(connection, serverId, ct);
+    }
+
+    private static async Task ResetQueryStoreStateAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
+    {
+        foreach (var table in QueryStoreServerTables)
+        {
+            await CleanServerRowsAsync(connection, table, serverId, ct);
+        }
     }
 
     /* A Query Store fact row reaches its plan through (server_id, database_name, plan_id) in the plan map, whose digest keys

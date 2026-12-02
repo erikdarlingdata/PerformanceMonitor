@@ -1654,9 +1654,16 @@ jobs:
   # and not a `services:` entry, because a service container's environment is fixed before the first step runs and cannot take a password
   # a step generates. Both containers are published on loopback only. The store is the Linux TimescaleDB the Darling Linux tests use.
   #
-  # Report-only (continue-on-error) until the classes it runs are green: it is NOT in publish's needs, for the same reason as the web UI smoke
-  # above, and a red class is a finding to read. The run script names the one-test skips it accepts (allowed_skips) and fails the leg on any
-  # other skip, on a class that fails, and on a class that runs no test.
+  # Report-only (continue-on-error) and NOT in publish's needs, for the same reason as the web UI smoke above: a red class is a finding to
+  # read. The flag comes off when one run of this job on a GitHub-hosted runner (a workflow_dispatch) is green, meaning every class passes,
+  # the only skips are the ones allowed_skips names, and the artifact holds no password. It comes off in the same change that adds the job
+  # to publish's needs: a job-level continue-on-error reports success to a needs consumer, so a need added while the flag is still set
+  # gates nothing. The run script names the one-test skips it accepts (allowed_skips) and fails the leg on any other skip, on a class that
+  # fails, and on a class that runs no test.
+  #
+  # What a green leg proves: the SQL the collectors send is correct on a real SQL Server 2022. It does not prove the product's monitoring
+  # login holds enough permission, because the live classes connect as sa and not as the login MonitoringGrantScript makes. The store is a
+  # trust-authentication superuser here, where an install owns its store as a plain role.
   darling-live-sql:
     name: Darling live SQL Server tests
     needs: check
@@ -1664,9 +1671,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     continue-on-error: true
+    # Both images are pinned by digest, the way pr.yml pins ACTIONLINT_IMAGE. Each reference keeps the tag its digest came from: the SQL
+    # Server digest is 2022-latest as pulled on 2026-12-02 (16.0.4325.4, image created 2026-11-05), the TimescaleDB digest is 2.32.1-pg17
+    # (image created 2026-11-19). To move one, pull the new tag, read its repo digest with `docker image inspect`, and replace the digest.
+    # check-runtime-currency.ps1 reads the four store pins it names and not this file, so the store pin here moves with them by hand.
     env:
-      STORE_IMAGE: timescale/timescaledb:2.32.1-pg17
-      SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest
+      STORE_IMAGE: timescale/timescaledb:2.32.1-pg17@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c
+      SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f
 
     steps:
       - uses: actions/checkout@v7
@@ -1720,20 +1731,24 @@ jobs:
             -c "CREATE DATABASE darlingtest" -c "CREATE DATABASE probe"
 
       # The login is `sa`. The password has the character classes SQL Server asks for, is masked before the first use, and reaches the
-      # container through a file (a command line is visible to every process on the runner) and the later steps through the job environment.
+      # container through a file (a command line is visible to every process on the runner). It leaves this step as a step output. The two
+      # steps that need it, the test run and the scrub of the results, name it in their own env:. It is not written to GITHUB_ENV, which
+      # would hand it to every later step.
       # darling_live_sql_seed is the user database QueryStatsInlinePlanRankLiveSqlTests runs its statements in: it skips on a server with none.
       # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter, so
       # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5. The one XeShredGateLiveSqlTests test that runs only
       # at 0 skips (allowed_skips in the run script).
       - name: Start SQL Server 2022 (a container, with a password generated for this run)
+        id: sqlserver
         timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
           password="Pm1-$(openssl rand -hex 16)-Zz"
           echo "::add-mask::${password}"
-          echo "DARLING_TEST_SQL_PASSWORD=${password}" >> "${GITHUB_ENV}"
+          echo "password=${password}" >> "${GITHUB_OUTPUT}"
           envfile="${RUNNER_TEMP}/darling-live-sql.env"
+          trap 'rm -f "${envfile}"' EXIT
           ( umask 077; printf 'ACCEPT_EULA=Y\nMSSQL_SA_PASSWORD=%s\n' "${password}" > "${envfile}" )
           docker run -d --name darling-live-sql --env-file "${envfile}" -p 127.0.0.1:1433:1433 "${SQL_IMAGE}"
           rm -f "${envfile}"
@@ -1765,17 +1780,11 @@ jobs:
             docker logs darling-live-sql 2>&1 | tail -n 40
             exit 1
           fi
-
-      # DarlingCollectorRunnerTests' Query Store plan test collects what Query Store holds and skips when it holds nothing, which is
-      # what a new server's seed database does. Query Store is switched on in it explicitly with capture mode ALL (the default AUTO can
-      # leave a cheap statement out), a table is filled, one statement runs three times, and the flush to disk makes the plan and its
-      # runtime stats readable at once, so the test runs on every leg and is not in allowed_skips.
-      - name: Seed Query Store activity in the seed database
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          set -euo pipefail
-          SQLCMDPASSWORD="${DARLING_TEST_SQL_PASSWORD}" docker exec -e SQLCMDPASSWORD darling-live-sql /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost -U sa -b \
+          # DarlingCollectorRunnerTests' Query Store plan test collects what Query Store holds and skips when it holds nothing, which is
+          # what a new server's seed database does. Query Store is switched on in it explicitly with capture mode ALL (the default AUTO can
+          # leave a cheap statement out), a table is filled, one statement runs three times, and the flush to disk makes the plan and its
+          # runtime stats readable at once, so the test runs on every leg and is not in allowed_skips.
+          SQLCMDPASSWORD="${password}" docker exec -e SQLCMDPASSWORD darling-live-sql /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost -U sa -b \
             -Q "ALTER DATABASE darling_live_sql_seed SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL); USE darling_live_sql_seed; IF OBJECT_ID(N'dbo.qs_seed') IS NULL BEGIN CREATE TABLE dbo.qs_seed (id int NOT NULL PRIMARY KEY, v int NOT NULL); INSERT dbo.qs_seed (id, v) SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), 1 FROM sys.all_columns; END; DECLARE @i int = 0; WHILE @i < 3 BEGIN SELECT COUNT_BIG(*) FROM dbo.qs_seed WHERE v = 1; SET @i += 1; END; EXEC sp_query_store_flush_db;" >/dev/null
 
       # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
@@ -1791,25 +1800,25 @@ jobs:
         env:
           DARLING_TEST_SQL: localhost
           DARLING_TEST_SQL_USER: sa
+          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.password }}
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
         run: bash .github/scripts/run-darling-live-sql.sh "${RUNNER_TEMP}/darling-live-sql"
 
-      # Test output can quote a connection string. The password is masked in the log, and not in an artifact, so it is removed from the files first.
-      - name: Remove the password from the results
+      # Test output can quote a connection string and a container log can quote what a server was given. The password is masked in the job log
+      # and not in an artifact, so the container logs are saved into the results first and the password is removed from every file of the
+      # results second: the upload below ships only files that have been through the scrub.
+      - name: Save the container logs and remove the password from the results
         if: always()
         shell: bash
-        run: |
-          if [ -d "${RUNNER_TEMP}/darling-live-sql" ] && [ -n "${DARLING_TEST_SQL_PASSWORD:-}" ]; then
-            find "${RUNNER_TEMP}/darling-live-sql" -type f -exec sed -i "s|${DARLING_TEST_SQL_PASSWORD}|***|g" {} +
-          fi
-
-      - name: Save the container logs
-        if: always()
-        shell: bash
+        env:
+          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.password }}
         run: |
           mkdir -p "${RUNNER_TEMP}/darling-live-sql"
           docker logs darling-live-sql > "${RUNNER_TEMP}/darling-live-sql/sqlserver.log" 2>&1 || true
           docker logs darling-test-store > "${RUNNER_TEMP}/darling-live-sql/store.log" 2>&1 || true
+          if [ -n "${DARLING_TEST_SQL_PASSWORD:-}" ]; then
+            find "${RUNNER_TEMP}/darling-live-sql" -type f -exec sed -i "s|${DARLING_TEST_SQL_PASSWORD}|***|g" {} +
+          fi
 
       - name: Upload the results
         if: always()
@@ -1819,6 +1828,12 @@ jobs:
           path: ${{ runner.temp }}/darling-live-sql
           if-no-files-found: warn
           retention-days: 7
+
+      # The two named containers go whether or not the steps before this one passed.
+      - name: Remove the containers
+        if: always()
+        shell: bash
+        run: docker rm -f darling-live-sql darling-test-store || true
 
   # #8017: the Darling Helm chart (darling-helm.yml, the same workflow a pull request touching the chart runs): lint, render
   # and schema checks, then installs of both store modes on a kind cluster. Gated like the other jobs here and NOT in
