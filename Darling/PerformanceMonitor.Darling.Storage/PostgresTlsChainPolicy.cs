@@ -26,22 +26,30 @@ namespace PerformanceMonitor.Darling.Storage;
 /// an address that never answers holds the handshake until the connect budget ends. For Prefer and Require the fetch
 /// decides nothing, because Npgsql's validation callback for those modes returns true whatever the chain says.</para>
 ///
-/// <para><b>What the callback sets.</b> Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/>, and
-/// only for a handshake whose validation callback accepts a chain with every policy error. That is Npgsql's choice for
-/// Prefer, for Require and for the Require retry that Allow makes, and it is the only way a chain failure cannot end the
-/// open. The policy has downloads off and no revocation check, so the build fetches nothing. A handshake whose validation
-/// callback checks the chain (VerifyCA and VerifyFull, with or without a root certificate) keeps SslStream's own policy
-/// and Npgsql's own revocation mode, so a verifying open verifies exactly as it does without this class.</para>
+/// <para><b>What the callback sets.</b> Only <see cref="SslClientAuthenticationOptions.CertificateChainPolicy"/>. For a
+/// handshake whose validation callback accepts a chain with every policy error (Npgsql's choice for Prefer, for Require and
+/// for the Require retry that Allow makes, the only way a chain failure cannot end the open) the policy has downloads off and
+/// no revocation check, so the build fetches nothing. A verifying handshake (VerifyCA and VerifyFull) keeps SslStream's own
+/// policy, with downloads and the operator's Check Certificate Revocation as they are, because a download can be the one
+/// thing that completes the chain. When Npgsql validates against one configured root certificate, the policy also names that
+/// root as the only trusted root (custom root trust), so SslStream's first chain build runs against the root Npgsql validates
+/// with and not against this machine's stores, where a private root is untrusted and the build waits on the platform's
+/// retrieval timeout. Npgsql's validation then builds the chain again with the same root, so the open ends as it does without
+/// this class. A verifying handshake with no configured root (the system trust path) keeps SslStream's policy untouched: no
+/// retrieval bound rejects nothing that passes and also prevents the stall, and turning downloads off would reject chains that
+/// need one.</para>
 ///
-/// <para><b>How the mode is read.</b> The callback asks the validation callback Npgsql installed for this very handshake,
-/// the one that already folds in the connection string, every later edit of it, the root certificate settings Npgsql reads
-/// from its environment and the Require retry after Allow. Nothing here parses the connection string, so the policy cannot
-/// disagree with the mode the handshake runs in. A validation callback that throws, or that is missing, counts as one
-/// that verifies and leaves the options untouched.</para>
+/// <para><b>How the mode and the root are read.</b> The callback asks the validation callback Npgsql installed for this very
+/// handshake, the one that already folds in the connection string, every later edit of it, the root certificate settings Npgsql
+/// reads from its environment and the Require retry after Allow. Nothing here parses the connection string, so the policy cannot
+/// disagree with the mode the handshake runs in. The root is read the same way (see <see cref="ConfiguredRoot"/>). A validation
+/// callback that throws, or that is missing, counts as one that verifies, and a root that cannot be read, or that is not exactly
+/// one certificate, counts as no root: the options stay as Npgsql built them.</para>
 ///
-/// <para><b>What it never sets.</b> The validation callback (Npgsql throws for a verifying mode that changes it), the
-/// revocation check mode (it carries the operator's Check Certificate Revocation), and the trust store, trust mode, extra
-/// store, application policy and verification flags (Npgsql's root validation and SslStream own them).</para>
+/// <para><b>What it never sets.</b> The validation callback (Npgsql throws for a verifying mode that changes it), downloads or
+/// the retrieval timeout for a verifying handshake, the revocation flag, the extra store, the application policy and the
+/// verification flags (SslStream and Npgsql's root validation own them). Its revocation mode is copied from the options, so it
+/// carries the operator's Check Certificate Revocation.</para>
 /// </summary>
 public static class PostgresTlsChainPolicy
 {
@@ -77,23 +85,92 @@ public static class PostgresTlsChainPolicy
 
     /// <summary>
     /// Sets a fresh chain policy with downloads off and no revocation check when Npgsql's validation callback for this
-    /// handshake accepts any chain. Otherwise leaves <paramref name="options"/> as Npgsql built it. A new policy per
-    /// handshake, because SslStream adds the server's certificates to the policy it is handed and disposes them after the
-    /// validation.
+    /// handshake accepts any chain, and a fresh policy that trusts only the configured root (revocation mode and everything
+    /// else as in the options) when that callback validates against exactly one root certificate. Otherwise leaves
+    /// <paramref name="options"/> as Npgsql built it. A new policy per handshake, because SslStream adds the server's
+    /// certificates to the policy it is handed and disposes them after the validation.
     /// </summary>
     internal static void ApplyChainPolicy(SslClientAuthenticationOptions options)
     {
-        if (!AcceptsEveryChain(options))
+        var validation = options.RemoteCertificateValidationCallback;
+        if (validation is null)
         {
             return;
         }
 
-        options.CertificateChainPolicy = new X509ChainPolicy
+        if (AcceptsEveryChain(validation, options))
         {
-            DisableCertificateDownloads = true,
-            RevocationMode = X509RevocationMode.NoCheck,
+            options.CertificateChainPolicy = new X509ChainPolicy
+            {
+                DisableCertificateDownloads = true,
+                RevocationMode = X509RevocationMode.NoCheck,
+            };
+            return;
+        }
+
+        /* A verifying handshake keeps SslStream's own policy unless Npgsql validates against a root certificate it was given. */
+        if (options.CertificateChainPolicy is not null || ConfiguredRoot(validation, options) is not { } root)
+        {
+            return;
+        }
+
+        var policy = new X509ChainPolicy
+        {
+            TrustMode = X509ChainTrustMode.CustomRootTrust,
+            RevocationMode = options.CertificateRevocationCheckMode,
         };
+        policy.CustomTrustStore.Add(root);
+        options.CertificateChainPolicy = policy;
     }
+
+    /// <summary>
+    /// The one root certificate Npgsql validates this handshake against, or null when there is none or it cannot be known for
+    /// certain. Npgsql chooses the root itself when it builds the validation callback: the data source's root certificate callback,
+    /// then the connection string's Root Certificate, then PGSSLROOTCERT, then the default root.crt, and it loads the file inside
+    /// the callback (NpgsqlConnector.cs, v11.0.0, 1138-1143 and 1869-1908). This calls that callback with a scratch chain and a
+    /// throwaway certificate, with downloads off and no revocation check, and reads back the roots it put in the scratch chain's
+    /// custom trust store. The choice and the load are Npgsql's, so a root set after the builder was created, an environment root, a
+    /// default root and a path that changed since the build are all read as the handshake will read them. A callback that checks the
+    /// chain without a root leaves the store empty. An unreadable file makes the callback throw, and a file with several certificates
+    /// leaves several in the store, and both count as doubt.
+    /// </summary>
+    private static X509Certificate2? ConfiguredRoot(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options)
+    {
+        try
+        {
+            using var scratch = new X509Chain();
+            scratch.ChainPolicy.DisableCertificateDownloads = true;
+            scratch.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            _ = validation(options, ProbeCertificate.Value, scratch, SslPolicyErrors.None);
+            var loaded = scratch.ChainPolicy.CustomTrustStore;
+            try
+            {
+                return loaded.Count == 1 && scratch.ChainPolicy.TrustMode == X509ChainTrustMode.CustomRootTrust
+                    ? X509CertificateLoader.LoadCertificate(loaded[0].RawData)
+                    : null;
+            }
+            finally
+            {
+                foreach (var certificate in loaded)
+                {
+                    certificate.Dispose();
+                }
+            }
+        }
+        catch (System.Exception ex) when (ex is not System.OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A self-signed certificate with no private key and no address to fetch, handed to Npgsql's root validation so it reads its root.</summary>
+    private static readonly System.Lazy<X509Certificate2> ProbeCertificate = new(() =>
+    {
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=chain policy probe", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+        using var created = request.CreateSelfSigned(System.DateTimeOffset.UtcNow.AddDays(-1), System.DateTimeOffset.UtcNow.AddDays(1));
+        return X509CertificateLoader.LoadCertificate(created.RawData);
+    });
 
     /// <summary>
     /// Whether the validation callback Npgsql put in <paramref name="options"/> accepts a handshake with no certificate and
@@ -101,14 +178,8 @@ public static class PostgresTlsChainPolicy
     /// false for any error, and its root-certificate callback answers false without a certificate and a chain. Any other
     /// answer, an exception included, is read as a verifying open.
     /// </summary>
-    private static bool AcceptsEveryChain(SslClientAuthenticationOptions options)
+    private static bool AcceptsEveryChain(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options)
     {
-        var validation = options.RemoteCertificateValidationCallback;
-        if (validation is null)
-        {
-            return false;
-        }
-
         try
         {
             return validation(options, null, null, EveryPolicyError);
