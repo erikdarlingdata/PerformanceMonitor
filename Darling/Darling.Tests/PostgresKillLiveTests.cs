@@ -1607,10 +1607,11 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
     }
 
     /// <summary>
-    /// #10242: under Prefer or Allow, Npgsql opens the sign-in again without TLS after any failure of the first attempt, and channel binding exists only
-    /// on TLS, so that second attempt can only end in Npgsql's own channel binding refusal. The refusal then replaces the error of the first attempt:
-    /// a wrong password or a database the login may not open is reported as a server that is not strong enough. No pair of the two settings may
-    /// produce a TLS mode that falls back to plain text.
+    /// #10242: under Prefer or Allow, Npgsql opens the sign-in again without TLS after any failure of a TLS attempt that comes before the server's
+    /// last sign-in message is read, and channel binding exists only on TLS, so that second attempt can only end in Npgsql's own channel binding
+    /// refusal. The refusal then replaces the error of the TLS attempts: a wrong password is reported as a server that is not strong enough every
+    /// time, and a database the login may not open is reported so whenever a TLS attempt loses the server's answer to a reset (the server's own
+    /// answer to a CONNECT refusal is read outside the retry). No pair of the two settings may produce a TLS mode that falls back to plain text.
     /// </summary>
     [Theory]
     [InlineData("Optional", true)]
@@ -1641,6 +1642,8 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
     [InlineData("The operation has timed out", false, false)]
     [InlineData("SSL connection requested. No SSL enabled connection from this host is configured.", true, false)]
     [InlineData("Couldn't connect because ChannelBinding is set to Require but the server doesn't support SCRAM-SHA-256-PLUS", true, false)]
+    /* Npgsql could not compute the binding on its own side (no certificate, or a signature algorithm it has no hash for): not a rule of the server's. */
+    [InlineData("Unable to bind to SCRAM-SHA-256-PLUS, check logs for more information", false, false)]
     public void AClientSideSignInRuleRefusal_IsToldApartFromOtherConnectionFailures(string message, bool withCause, bool expected)
     {
         var ex = withCause ? new NpgsqlException(message, new IOException("cause")) : new NpgsqlException(message);

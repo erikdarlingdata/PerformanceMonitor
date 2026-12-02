@@ -34,8 +34,9 @@ internal static class HypotheticalIndexLogin
     /// <summary>What the check's sign-in needs from the server, and what to change when the server does not offer it. The rule the remediation login follows.</summary>
     public const string SignInRule =
         "The hypothetical-index login signs in with SCRAM-SHA-256 only (set password_encryption = 'scram-sha-256', set the login's password again, "
-        + "and give it a scram-sha-256 line in pg_hba.conf). Unless the server entry verifies the server's certificate in full (encryption not "
-        + "Optional and Trust server certificate off), it also needs SCRAM channel binding, which needs TLS turned on at the server (ssl = on).";
+        + "and give it a scram-sha-256 line in pg_hba.conf). It always signs in over TLS, so TLS must be turned on at the server (ssl = on): "
+        + "channel binding needs TLS, and so does a certificate verified in full. Unless the server entry verifies the server's certificate in full "
+        + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
     /// Npgsql's own refusals of a sign-in the connection string rules out (#6170): the server asked for a method other than SCRAM-SHA-256
@@ -51,13 +52,14 @@ internal static class HypotheticalIndexLogin
             || ex.Message.Contains("No SSL enabled connection", StringComparison.Ordinal));
 
     /// <summary>
-    /// The TLS mode of the check's sign-in: the monitoring connection's, except that Prefer becomes Require. The check requires SCRAM channel binding
-    /// unless the certificate is verified in full, and channel binding exists only on TLS. <see cref="SslMode.Prefer"/> would open the sign-in again
-    /// without TLS after any failure of the TLS attempt, that second attempt can only end in the channel binding refusal, and the refusal would then
-    /// replace the reason the first attempt failed (#10242).
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except that every mode weaker than Require (Disable, Allow and Prefer)
+    /// becomes Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
+    /// and both channel binding and a verified certificate exist only on TLS. Disable never negotiates TLS, and Allow and
+    /// <see cref="SslMode.Prefer"/> sign in without TLS on one of their attempts, which can only end in the channel binding refusal. Under Prefer
+    /// that refusal replaces the reason the TLS attempts failed (#10242).
     /// </summary>
     public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
-        monitoringSslMode == SslMode.Prefer ? SslMode.Require : monitoringSslMode;
+        monitoringSslMode is SslMode.Disable or SslMode.Allow or SslMode.Prefer ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
     /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see
@@ -107,6 +109,7 @@ internal static class HypotheticalIndexLogin
         }
 
         var monitoring = new NpgsqlConnectionStringBuilder(monitoringConnectionString);
+        var sslMode = CheckSslMode(monitoring.SslMode);
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = monitoring.Host,
@@ -121,9 +124,9 @@ internal static class HypotheticalIndexLogin
             Pooling = false,
             /* The monitoring connection's startup options, which carry the search_path pin CreatePinnedConnection checks. */
             Options = monitoring.Options,
-            SslMode = CheckSslMode(monitoring.SslMode),
+            SslMode = sslMode,
             RequireAuth = "ScramSHA256",
-            ChannelBinding = monitoring.SslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require,
+            ChannelBinding = sslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require,
         };
         if (monitoring.Port > 0)
         {
