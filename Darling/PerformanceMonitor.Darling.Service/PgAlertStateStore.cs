@@ -211,26 +211,38 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
     /// Makes the stored set of unannounced pairs exactly <paramref name="pairs"/> (#7295, #7188): a pair that is not in it any
     /// more, because its reports left the hour, is forgotten, and an empty set clears them all. Without that, a restart would
     /// put a dropped pair back and lower the count watermark for a pair nothing can announce. The new rows are written first,
-    /// so a stop between the two statements can leave an extra pair but never lose a waiting one.
+    /// so a stop between the two statements can leave an extra pair but never lose a waiting one. A name that is in
+    /// <paramref name="pairs"/> more than once is one pair.
     /// </summary>
     public async Task ReplaceUnannouncedPairsAsync(string serverKey, IReadOnlyCollection<string> pairs)
     {
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
+            /* A name that is in the collection twice is one pair: one statement over both copies reaches the same primary key twice, which
+               PostgreSQL refuses ("cannot affect row a second time") for a row that is absent or whose stamp is stale, and the failure would
+               skip the forget statement below. Ordinal is the key's own comparison: the metric_name column is text with no collation of its
+               own, so the database's deterministic collation compares byte for byte and two names that differ only in case are two rows. */
+            var distinct = new HashSet<string>(StringComparer.Ordinal);
             var names = new List<string>(pairs.Count);
             foreach (var pair in pairs)
             {
-                names.Add(UnannouncedPairMetricPrefix + pair);
+                var name = UnannouncedPairMetricPrefix + pair;
+                if (distinct.Add(name))
+                {
+                    names.Add(name);
+                }
             }
 
-            /* One statement for every pair, not one per pair: the pairs are already the set the caller wants, and a pair whose row
-               is current is filtered out before the INSERT (see UpsertUnannouncedPairsSql). */
-            if (names.Count > 0)
+            var nameArray = names.ToArray();
+
+            /* One statement for every pair, not one per pair, and a pair whose row is current is filtered out before the INSERT
+               (see UpsertUnannouncedPairsSql). */
+            if (nameArray.Length > 0)
             {
                 using var command = new NpgsqlCommand(UpsertUnannouncedPairsSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(ParseServerKey(serverKey));
-                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = names.ToArray() });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = nameArray });
                 command.Parameters.AddWithValue(NaiveUtcNow());
                 await command.ExecuteNonQueryAsync();
             }
@@ -242,7 +254,7 @@ AND   starts_with(metric_name, $2)
 AND   metric_name <> ALL($3)", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             forget.Parameters.AddWithValue(ParseServerKey(serverKey));
             forget.Parameters.AddWithValue(UnannouncedPairMetricPrefix);
-            forget.Parameters.AddWithValue(names.ToArray());
+            forget.Parameters.AddWithValue(nameArray);
             await forget.ExecuteNonQueryAsync();
         }
         catch (Exception ex)

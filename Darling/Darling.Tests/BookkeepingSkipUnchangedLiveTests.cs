@@ -415,6 +415,120 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
         AssertNewVersion(stale[metric], (await WatermarkRowsAsync(source, ct))[metric]);
     }
 
+    /* ---------------- unannounced pairs: a name that is in the set twice ---------------- */
+
+    /// <summary>Records every insert and update of <c>config_edge_trigger_watermarks</c> as <c>OP name</c>, so "written once" is a count of
+    /// writes and not an inference from the row that is left.</summary>
+    private static async Task InstallWatermarkWriteProbeAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await ExecAsync(source, "CREATE TABLE public.watermark_write_probe (metric_name text NOT NULL, op text NOT NULL)", ct);
+        await ExecAsync(source,
+            "CREATE FUNCTION public.watermark_write_probe_fn() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN "
+            + "INSERT INTO public.watermark_write_probe VALUES (NEW.metric_name, TG_OP); RETURN NEW; END $f$", ct);
+        await ExecAsync(source,
+            "CREATE TRIGGER watermark_write_probe AFTER INSERT OR UPDATE ON config_edge_trigger_watermarks "
+            + "FOR EACH ROW EXECUTE FUNCTION public.watermark_write_probe_fn()", ct);
+    }
+
+    private static async Task<string[]> WatermarkWritesAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("SELECT op || ' ' || metric_name FROM public.watermark_write_probe");
+        var writes = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            writes.Add(reader.GetString(0));
+        }
+
+        writes.Sort(StringComparer.Ordinal);
+        return writes.ToArray();
+    }
+
+    /// <summary>
+    /// The set handed to <c>ReplaceUnannouncedPairsAsync</c> is a collection, so a name can be in it twice. The pairs are written by one
+    /// INSERT ... ON CONFLICT DO UPDATE over all of them, and PostgreSQL refuses a statement whose rows reach the same key twice ("cannot
+    /// affect row a second time"). The store logs that and returns, so the forget statement after it never runs. A duplicate whose row is
+    /// absent is inserted once and the pair that left the set is forgotten in the same call.
+    /// </summary>
+    [Fact]
+    public async Task UnannouncedPairs_NameTwiceInTheSet_RowAbsent_IsInsertedOnce_AndTheForgetStatementStillRuns()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live bookkeeping test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new PgAlertStateStore(source);
+        var prefix = PgAlertStateStore.UnannouncedPairMetricPrefix;
+
+        /* An earlier call left one pair that the next set drops and one that stays. */
+        await store.ReplaceUnannouncedPairsAsync(AlertServerKey, ["gone", "stays"]);
+        var before = await WatermarkRowsAsync(source, ct);
+        Assert.Equal(new[] { prefix + "gone", prefix + "stays" }, before.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray());
+        await InstallWatermarkWriteProbeAsync(source, ct);
+
+        await store.ReplaceUnannouncedPairsAsync(AlertServerKey, ["dup", "stays", "dup"]);
+
+        var after = await WatermarkRowsAsync(source, ct);
+        Assert.Equal(new[] { prefix + "dup", prefix + "stays" }, after.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray());
+        Assert.Contains("|1|-|", after[prefix + "dup"], StringComparison.Ordinal);
+        AssertSameVersion(before[prefix + "stays"], after[prefix + "stays"]);
+        Assert.Equal(new[] { "INSERT " + prefix + "dup" }, await WatermarkWritesAsync(source, ct));
+    }
+
+    /// <summary>The same duplicate with the row stale: both copies pass the stamp filter, so the row is stamped once and the pair that left
+    /// the set is forgotten.</summary>
+    [Fact]
+    public async Task UnannouncedPairs_NameTwiceInTheSet_RowStale_IsStampedOnce_AndTheForgetStatementStillRuns()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live bookkeeping test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new PgAlertStateStore(source);
+        var prefix = PgAlertStateStore.UnannouncedPairMetricPrefix;
+        var serverId = int.Parse(AlertServerKey, CultureInfo.InvariantCulture);
+        var stampSql = $"SELECT updated_at FROM config_edge_trigger_watermarks WHERE server_id = {serverId} AND metric_name = '{prefix}dup'";
+
+        await store.ReplaceUnannouncedPairsAsync(AlertServerKey, ["dup", "gone"]);
+        await AgeAsync(source, "config_edge_trigger_watermarks", $"server_id = {serverId}", PastWidth, ct);
+        var stale = await WatermarkRowsAsync(source, ct);
+        var staleStamp = (DateTime)(await ReadScalarAsync(source, stampSql, ct))!;
+        await InstallWatermarkWriteProbeAsync(source, ct);
+
+        await store.ReplaceUnannouncedPairsAsync(AlertServerKey, ["dup", "dup"]);
+
+        var after = await WatermarkRowsAsync(source, ct);
+        Assert.Equal(new[] { prefix + "dup" }, after.Keys.ToArray());
+        AssertNewVersion(stale[prefix + "dup"], after[prefix + "dup"]);
+        var refreshedStamp = (DateTime)(await ReadScalarAsync(source, stampSql, ct))!;
+        Assert.True(refreshedStamp > staleStamp.AddSeconds(PgAlertStateStore.StampRefreshSeconds),
+            $"the stamp moved from {staleStamp:o} to {refreshedStamp:o}, more than the {PgAlertStateStore.StampRefreshSeconds} second width");
+        Assert.Equal(new[] { "UPDATE " + prefix + "dup" }, await WatermarkWritesAsync(source, ct));
+    }
+
+    /// <summary>
+    /// The names are made distinct with <see cref="StringComparer.Ordinal"/>, which keeps them apart the way the key does: the primary key is
+    /// <c>(server_id, metric_name)</c> over a <c>text</c> column with no collation of its own, so the database's deterministic collation
+    /// compares byte for byte and two names that differ only in case are two rows. A repeat of one of them is still one write.
+    /// </summary>
+    [Fact]
+    public async Task UnannouncedPairs_RepeatedNameCollapses_ButNamesThatDifferOnlyInCaseStayTwoRows()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live bookkeeping test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var store = new PgAlertStateStore(source);
+        var prefix = PgAlertStateStore.UnannouncedPairMetricPrefix;
+        await InstallWatermarkWriteProbeAsync(source, ct);
+
+        await store.ReplaceUnannouncedPairsAsync(AlertServerKey, ["Case_Pair", "case_pair", "Case_Pair"]);
+
+        var rows = await WatermarkRowsAsync(source, ct);
+        Assert.Equal(new[] { prefix + "Case_Pair", prefix + "case_pair" }, rows.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "INSERT " + prefix + "Case_Pair", "INSERT " + prefix + "case_pair" }, await WatermarkWritesAsync(source, ct));
+    }
+
     /* ---------------- query_stats summary and procedure totals ---------------- */
 
     private static Task PlantQueryStatsAsync(NpgsqlDataSource source, CancellationToken ct, string database, long elapsed) =>
