@@ -447,6 +447,34 @@ VALUES ($1, $2, $3, $4, $5, $6, 60, $7::bigint, $8::bigint, $9::bigint, $10::big
     });
 
     /// <summary>
+    /// A window of no more bins than the first two slices together is read whole at once, in one statement: a cap of 41 reads 6 bins and then 12, so a window of 17 bins
+    /// is read whole (a slice and its widening would read as many bins), and a window of 25 bins is still read by slices (6, then 12 bins). Each reply is the
+    /// whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task AWindowOfNoMoreThanTheFirstTwoSlices_IsReadWhole_InOneStatement() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(4);
+        await SeedGridAsync(connection, a.AddHours(-3), a, hashes: 4, ct);
+
+        var shortStart = a.AddMinutes(-80);
+        var whole = await ReadAsync(pg, HeatmapMetric.Duration, shortStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: true, ct);
+        Assert.Equal(1, whole.Statements);
+        Assert.Equal(shortStart, whole.ReadFromUtc);
+        Assert.Equal(41, whole.Rows.Count);
+        Assert.Equal(
+            (await ReadAsync(pg, HeatmapMetric.Duration, shortStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: false, ct)).Rows, whole.Rows);
+
+        var longStart = a.AddMinutes(-120);
+        var sliced = await ReadAsync(pg, HeatmapMetric.Duration, longStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: true, ct);
+        Assert.Equal(2, sliced.Statements);
+        Assert.Equal(a.AddMinutes(-55), sliced.ReadFromUtc);
+        Assert.Equal(41, sliced.Rows.Count);
+        Assert.Equal(
+            (await ReadAsync(pg, HeatmapMetric.Duration, longStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: false, ct)).Rows, sliced.Rows);
+    });
+
+    /// <summary>
     /// The MCP returns the top statement's whole text, judged before the cut (#5320). A cell whose 120-character start is no secret but whose statement holds one
     /// past it answers the placeholder, from the raw rows and from a built hour. A statement of exactly 120 characters is whole, a longer one is cut to the call's
     /// preview and says so, one in the text dimension is read whole, and a cell whose rows are gone answers an empty text and never its cut start.

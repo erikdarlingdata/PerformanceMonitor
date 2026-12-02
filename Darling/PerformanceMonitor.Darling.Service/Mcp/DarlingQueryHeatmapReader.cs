@@ -382,6 +382,14 @@ internal static class DarlingQueryHeatmapReader
     internal static int FirstSliceBins(int limit) => Math.Max(1, (int)(((long)Math.Max(limit, 1) + BucketCount - 1) / BucketCount));
 
     /// <summary>
+    /// #10243: whether the read goes by slices at all. A slice that answers too few cells is read again over twice the bins, so a read that widens once has
+    /// read three times <see cref="FirstSliceBins"/> bins. A window that holds no more bins than that, the one <see cref="NewestBinsFloor"/> answers null
+    /// for, is read whole at once, which costs no more than the slices would.
+    /// </summary>
+    internal static bool SliceBeforeTheWhole(DateTime startUtc, DateTime endUtc, int bucketMinutes, int limit)
+        => NewestBinsFloor(startUtc, endUtc, bucketMinutes, (int)Math.Min(3L * FirstSliceBins(limit), int.MaxValue)) is not null;
+
+    /// <summary>
     /// #9965: the start of the newest <paramref name="bins"/> bins, on the same <c>date_bin</c> origin the read bins on, or null when the window
     /// starts inside them (then the read is the whole window). The cap keeps the newest cells and every cell is built from the rows of its own bin,
     /// so the cells of bins at or after this boundary are the same whether the read starts here or at the window start. The read's start is
@@ -629,7 +637,8 @@ internal static class DarlingQueryHeatmapReader
     /// <paramref name="limit"/> cells holds exactly the first <paramref name="limit"/> cells of the whole-window read. #10243: the first slice is the
     /// fewest bins that can answer <paramref name="limit"/> cells (<see cref="FirstSliceBins"/>), and a shorter slice (empty bins, a database filter, a
     /// metric that is null on some rows, a quiet server) is read again over twice the bins, step by step, until a slice answers enough or the slice would
-    /// start inside the window, which is read whole.</para>
+    /// start inside the window, which is read whole. A window of no more bins than the first two slices together is read whole at once
+    /// (<see cref="SliceBeforeTheWhole"/>).</para>
     /// <para>#10243: a raw read at 5-minute bins takes the whole hours the hourly cell table holds from it, and reads raw only the edges and the hours it
     /// does not hold whole (<see cref="ReadRawStepAsync"/>). <paramref name="boundTheRead"/> false reads the whole window at once from the raw rows
     /// alone, which is the oracle the tests compare the bounded read to.</para>
@@ -649,7 +658,7 @@ internal static class DarlingQueryHeatmapReader
         var source = plan is null ? SourceRaw : SourceHourlyRollup;
         var statements = 0;
 
-        if (boundTheRead)
+        if (boundTheRead && SliceBeforeTheWhole(startUtc, endUtc, bucketMinutes, limit))
         {
             for (var bins = FirstSliceBins(limit); NewestBinsFloor(startUtc, endUtc, bucketMinutes, bins) is DateTime boundary; bins = bins > int.MaxValue / 2 ? int.MaxValue : bins * 2)
             {
