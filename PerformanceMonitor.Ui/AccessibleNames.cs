@@ -13,6 +13,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -368,16 +369,21 @@ public static class AccessibleNames
         foreach (var column in grid.Columns.Where(c => c.Visibility == Visibility.Visible).OrderBy(c => c.DisplayIndex))
         {
             var content = column.GetCellContent(row);
+            string? text;
 
             if (content is null)
             {
-                continue;
+                /* #10111: a column the grid has not realized for this row (column virtualization, or cells not generated yet) is read
+                   from the row's item, so the name is the same wherever the grid is scrolled. Its throwaway text blocks are not watched. */
+                text = UnrealizedCellText(column, row);
             }
-
-            var own = new List<TextBlock>();
-            IsBlank(content, own);
-            leaves.AddRange(own);
-            var text = own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+            else
+            {
+                var own = new List<TextBlock>();
+                IsBlank(content, own);
+                leaves.AddRange(own);
+                text = own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+            }
 
             if (string.IsNullOrEmpty(text))
             {
@@ -403,6 +409,38 @@ public static class AccessibleNames
         {
             ClearAuto(row);
         }
+    }
+
+    /// <summary>
+    /// The text the cell of <paramref name="column"/> in <paramref name="row"/> would show, built from the row's item: a text column's
+    /// own binding (its string format and converter included) on a probe text block, or a template column's cell template loaded on its own.
+    /// Other column types show no text in a cell, so they give none here either.
+    /// </summary>
+    internal static string? UnrealizedCellText(DataGridColumn column, DataGridRow row)
+    {
+        var item = row.Item;
+
+        if (item is null || ReferenceEquals(item, CollectionView.NewItemPlaceholder))
+        {
+            return null;
+        }
+
+        if (column is DataGridTextColumn { Binding: { } binding })
+        {
+            var probe = new TextBlock { DataContext = item, Language = row.Language };
+            BindingOperations.SetBinding(probe, TextBlock.TextProperty, binding);
+            return probe.Text?.Trim();
+        }
+
+        if (column is DataGridTemplateColumn { CellTemplate: { } template } && template.LoadContent() is FrameworkElement root)
+        {
+            root.DataContext = item;
+            var own = new List<TextBlock>();
+            IsBlank(root, own);
+            return own.Select(t => t.Text?.Trim()).FirstOrDefault(t => !string.IsNullOrEmpty(t));
+        }
+
+        return null;
     }
 
     /// <summary>Longest part of a row name. A query text column would otherwise put the whole statement in the name, and a screen reader reads it again at every focus.</summary>
