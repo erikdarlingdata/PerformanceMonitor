@@ -459,6 +459,9 @@ public sealed class PlanRegressionInputsLiveTests
     /// <item>607: no text hash and no map hash: the check keeps its own verdict: dropped.</item>
     /// <item>608: each text carries the compared hash and the map hash moved: the text decides: dropped.</item>
     /// <item>609: both sides are one plan_id (it carries both hashes): the pair is not compared, kept, unverified, though its one stored plan is readable.</item>
+    /// <item>610, 611: two queries hold the same two plan_ids under different hashes (the ids were renumbered). The stored plans carry 610's
+    /// hashes: 610 is dropped and 611 is kept, unverified. The pass's outcome cache is keyed by both hashes, so the second query does not take the
+    /// first one's verdict for the same two ids.</item>
     /// </list>
     /// </summary>
     [Fact]
@@ -523,6 +526,21 @@ public sealed class PlanRegressionInputsLiveTests
                 await InsertStatsAsync(connection, HashServerId, 609, 6091, "0xLH609", 600_000, periodEnd, periodStart, periodEnd, false, ct);
                 await InsertTextAsync(connection, HashServerId, 609, Text, periodEnd, ct);
                 await InsertPlanAsync(connection, 6091, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, HashServerId);
+
+                /* 610 and 611: Query Store renumbered its ids, so two queries of the database hold the same two plan_ids, each under its own pair of
+                   hashes. The plans stored under the ids carry query 610's hashes: its compare is of the stored plans (dropped) and query 611's is
+                   not (kept, unverified), whichever of the two the check meets first. */
+                foreach (var q in new long[] { 610, 611 })
+                {
+                    await InsertStatsAsync(connection, HashServerId, q, 6101, "0xBH" + q, 200_000, best, periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, HashServerId, q, 6102, "0xLH" + q, 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, HashServerId, q, Text, periodEnd, ct);
+                }
+
+                await InsertPlanAsync(connection, 6101, WithPlanHash(PlanFor(Text, "(201)", StatsEarly), "0xBH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
+                await InsertPlanAsync(connection, 6102, WithPlanHash(PlanFor(Text, "(1)", StatsEarly), "0xLH610"), gz: true, periodEnd, ct,
+                    HashServerId, overrideMapHash: true);
             }
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
@@ -530,9 +548,10 @@ public sealed class PlanRegressionInputsLiveTests
             var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
                 .Single(f => f.Key == "PLAN_REGRESSION");
 
-            var kept = cases.Where(c => !c.Dropped).Select(c => c.Query).Append(609L).OrderBy(q => q).ToList();
+            var kept = cases.Where(c => !c.Dropped).Select(c => c.Query).Append(609L).Append(611L).OrderBy(q => q).ToList();
+            var dropped = cases.Count(c => c.Dropped) + 1;
             Assert.Equal(kept, pass.PlanRegressionOffenders!.Select(o => o.QueryId).OrderBy(q => q));
-            Assert.Equal(cases.Count(c => c.Dropped), fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(dropped, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(kept.Count, fact.Metadata["inputs_unverified_count"]);
 
             bodySucceeded = true;

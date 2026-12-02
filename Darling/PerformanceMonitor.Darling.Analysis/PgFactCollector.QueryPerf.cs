@@ -1058,9 +1058,9 @@ latest_plan AS
     -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. A plan_id that no other
     -- hash group holds comes first (#10260), then the group's newest-run plan stands for the latest group and its most-executed plan
     -- for the best group; ties break on plan_id so the pick is the same on every read. #8570: picked here, from the plan_agg rows
-    -- of the 100 candidates at most. It was an ordered array_agg inside plan_dedup, which sorted and ran a per-group tuplesort for
-    -- every hash group of the window (113,000 on a busy primary) to keep 100. A candidate is one row per (database, query,
-    -- replica), so DISTINCT ON with the same ORDER BY returns the plan_id the aggregate returned, NULLs first on a DESC sort in both.
+    -- of the 100 candidates at most, and not by an ordered array_agg inside plan_dedup, which would sort and run a per-group
+    -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, replica), so one
+    -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec sorts first on a DESC order.
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c

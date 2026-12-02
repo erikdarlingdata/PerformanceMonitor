@@ -172,6 +172,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// <item>700: the newest group of the query has no query_plan_hash (5,000 executions at 5,000 us). A NULL hash is not a plan to compare,
     /// so the compare is of the two hashes that exist.</item>
     /// <item>710: the cheapest group of the query has no query_plan_hash (3,000 executions at 10 us), left out the same way.</item>
+    /// <item>720: the best hash ran under plans 7201 (most executions, which also has an interval with no hash) and 7203. A group with no hash is
+    /// not a second plan of plan 7201, so plan 7201 is not shared and the most executed plan, 7201, is the best plan.</item>
     /// </list>
     /// </summary>
     [Fact]
@@ -195,6 +197,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
             (1, 520, 5201, "0xP52C", 600, 100), (7, 520, 5202, "0xP52D", 20000, 1000), (9, 520, 5201, "0xP52D", 20000, 1000),
             (1, 700, 7001, "0xP7A", 600, 100), (7, 700, 7002, "0xP7B", 40000, 1000), (9, 700, 7003, null, 5000, 5000),
             (1, 710, 7101, "0xP71A", 600, 100), (8, 710, 7102, "0xP71B", 40000, 1000), (3, 710, 7103, null, 3000, 10),
+            (1, 720, 7201, "0xP72A", 600, 100), (4, 720, 7201, null, 100, 100), (2, 720, 7203, "0xP72A", 300, 100), (8, 720, 7202, "0xP72B", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -212,7 +215,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
             "510|1000|100|5101|5102|0xP51D|0xP51C",
             "520|1000|100|5202|5201|0xP52D|0xP52C",
             "700|1000|100|7002|7001|0xP7B|0xP7A",
-            "710|1000|100|7102|7101|0xP71B|0xP71A");
+            "710|1000|100|7102|7101|0xP71B|0xP71A",
+            "720|1000|100|7202|7201|0xP72B|0xP72A");
         Assert.Equal(expected, Summarize(raw));
         Assert.Equal(expected, Summarize(table));
         Assert.Equal(expected, Summarize(daily));
@@ -232,7 +236,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// <summary>
     /// #10260: the drill-down names the best plan's force target only when one plan_id names that plan alone, on each of its three routes (the
     /// raw slice, the interval table and the per-day totals). Each query is a regression from a cheap best hash to an expensive latest hash.
-    /// Each row below is <c>query|best_plan_id|forceable|withheld reason|shared</c>.
+    /// Each row below is <c>query|best_plan_id|forceable|withheld reason|shared|best hash</c>.
     /// <list type="bullet">
     /// <item>11: the best hash ran under plan 1101 alone, and plan 1101 also carries the latest hash ({1101}/{1101}): no plan_id names the best
     /// plan by itself, so none is offered and the reason is plan_id_reused.</item>
@@ -240,8 +244,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// <item>13: the best hash ran under plan 1309 early and plan 1305 later (an older generation of ids, then a newer one, the ids
     /// renumbered from the start): the id of the newest row, 1305, and not the highest id.</item>
     /// <item>14: the best hash ran under plan 1401 alone, but the plan map holds another hash for plan 1401 now: none is offered, plan_hash_moved.</item>
-    /// <item>15: the best hash ran under plan 1501, whose map hash is the same in another case, and an interval of plan 1501 has no hash, which
-    /// does not make its id shared: plan 1501.</item>
+    /// <item>15: the best hash ran under plan 1501, whose map hash is the same in another case, and an interval of plan 1501 has no hash (and is
+    /// the cheapest of the query), which neither makes its id shared nor is a plan to compare: plan 1501.</item>
     /// <item>16: the best hash ran under plan 1601, which has no plan map row: plan 1601.</item>
     /// </list>
     /// </summary>
@@ -268,7 +272,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
             (1, 12, 1201, "0xB12", 300, 100), (2, 12, 1202, "0xB12", 300, 100), (8, 12, 1201, "0xL12", 40000, 1000),
             (1, 13, 1309, "0xB13", 300, 100), (3, 13, 1305, "0xB13", 300, 100), (8, 13, 1307, "0xL13", 40000, 1000),
             (1, 14, 1401, "0xB14", 600, 100), (8, 14, 1402, "0xL14", 40000, 1000),
-            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1501, null, 100, 100), (8, 15, 1502, "0xL15", 40000, 1000),
+            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1501, null, 100, 10), (8, 15, 1502, "0xL15", 40000, 1000),
             (1, 16, 1601, "0xB16", 600, 100), (8, 16, 1602, "0xL16", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
@@ -291,15 +295,15 @@ public sealed class PlanIdWithTwoHashesLiveTests
         var second = await DrillDownRowsAsync(postgres, route, [14, 15, 16], ct);
         Assert.Equal(
             string.Join("\n",
-                "11|0|False|plan_id_reused|True",
-                "12|1202|True||True",
-                "13|1305|True||False"),
+                "11|0|False|plan_id_reused|True|0xB11",
+                "12|1202|True||True|0xB12",
+                "13|1305|True||False|0xB13"),
             first);
         Assert.Equal(
             string.Join("\n",
-                "14|0|False|plan_hash_moved|False",
-                "15|1501|True||False",
-                "16|1601|True||False"),
+                "14|0|False|plan_hash_moved|False|0xB14",
+                "15|1501|True||False|0xB15",
+                "16|1601|True||False|0xB16"),
             second);
     }
 
@@ -337,7 +341,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
                 r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
                 r.GetProperty("best_plan_forceable").GetBoolean(),
                 r.GetProperty("best_plan_withheld_reason").GetString(),
-                r.GetProperty("best_plan_id_shared").GetBoolean())));
+                r.GetProperty("best_plan_id_shared").GetBoolean(),
+                r.GetProperty("best_plan_hash").GetString())));
     }
 
     private static Task InsertMapAsync(NpgsqlConnection connection, long planId, string planHash, CancellationToken ct) =>
