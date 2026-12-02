@@ -444,13 +444,21 @@ ORDER BY h.bucket;";
         }
 
         /* The raw ranges, in order: the start edge, each run of excluded hours, the end edge. A range's After is one microsecond below its first
-           instant and its Through one microsecond below its end, so (After, Through] is [first, end). Ranges that touch are one range. */
-        var ranges = new List<(DateTime After, DateTime Through)> { (startUtc, midStart.AddTicks(-MicrosecondTicks)) };
+           instant and its Through one microsecond below its end, so (After, Through] is [first, end). Ranges that touch are one range. A range with
+           After >= Through holds no instant and is never read: a window that starts one microsecond below an hour (a slice whose floor is that hour)
+           has no start edge. The end edge always holds the instant midEnd at least, so the list is never empty. */
+        var ranges = new List<(DateTime After, DateTime Through)>();
+        var firstThrough = midStart.AddTicks(-MicrosecondTicks);
+        if (startUtc < firstThrough)
+        {
+            ranges.Add((startUtc, firstThrough));
+        }
+
         foreach (var hour in excluded)
         {
             var after = hour.AddTicks(-MicrosecondTicks);
             var through = hour.AddHours(1).AddTicks(-MicrosecondTicks);
-            if (ranges[^1].Through == after)
+            if (ranges.Count > 0 && ranges[^1].Through == after)
             {
                 ranges[^1] = (ranges[^1].After, through);
             }
@@ -461,7 +469,7 @@ ORDER BY h.bucket;";
         }
 
         var lastAfter = midEnd.AddTicks(-MicrosecondTicks);
-        if (ranges[^1].Through == lastAfter)
+        if (ranges.Count > 0 && ranges[^1].Through == lastAfter)
         {
             ranges[^1] = (ranges[^1].After, endUtc);
         }

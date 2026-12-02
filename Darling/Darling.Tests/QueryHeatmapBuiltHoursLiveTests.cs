@@ -594,6 +594,42 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     });
 
     /// <summary>
+    /// A slice whose floor sits on an hour starts one microsecond below that hour, which leaves no start edge: its first raw range would be (hour - 1 microsecond,
+    /// hour - 1 microsecond], a statement over no instant. A cap of 169 reads 25 bins, back to two hours before the newest bin, over two built hours: the plan's raw
+    /// ranges are the end edge alone and the slice runs one raw statement, where a window that starts inside an hour keeps both edges. The reply is the whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task ASliceFlooredOnTheHour_RunsNoRawStatementForAnEmptyStartEdge() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(4);
+        await SeedGridAsync(connection, a.AddHours(-6), a, hashes: 24, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-6), a.AddHours(1), Hours(a.AddHours(-6), 7), ct);
+
+        var onTheHour = await PlanAsync(connection, a.AddHours(-2).AddTicks(-10), end, ct);
+        Assert.NotNull(onTheHour);
+        var endEdge = Assert.Single(onTheHour!.RawRanges);
+        Assert.Equal(a.AddTicks(-10), endEdge.After);
+        Assert.Equal(end, endEdge.Through);
+
+        var insideAnHour = await PlanAsync(connection, a.AddHours(-3).AddMinutes(20), end, ct);
+        Assert.NotNull(insideAnHour);
+        Assert.Equal(2, insideAnHour!.RawRanges.Count);
+
+        var start = end.AddHours(-12);
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 169, 80, bound: true, ct);
+        Assert.Equal(1, read.Statements);
+        Assert.Equal(a.AddHours(-2), read.ReadFromUtc);
+        Assert.Equal(2, read.BuiltHours);
+        Assert.Equal(1, read.RawReads);
+        Assert.Equal(169, read.Rows.Count);
+        Assert.Equal(
+            (await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 169, 80, bound: false, ct)).Rows, read.Rows);
+        Assert.Equal(
+            await ToolAsync(pg, end, 12, Bin, 168, DatabaseFilter.One(null), bound: false, ct),
+            await ToolAsync(pg, end, 12, Bin, 168, DatabaseFilter.One(null), bound: true, ct));
+    });
+
+    /// <summary>
     /// The MCP returns the top statement's whole text, judged before the cut (#5320). A cell whose 120-character start is no secret but whose statement holds one
     /// past it answers the placeholder, from the raw rows and from a built hour. A statement of exactly 120 characters is whole, a longer one is cut to the call's
     /// preview and says so, one in the text dimension is read whole, and a cell whose rows are gone answers an empty text and never its cut start.

@@ -380,8 +380,10 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>What one heat map read answered: the cells, and the source that served them (<see cref="SourceRaw"/> or
     /// <see cref="SourceHourlyRollup"/>) with the span the rollup served. <c>Statements</c> counts the reads the answer took: one for each slice
     /// of the newest bins, widened by the density the last one found (<see cref="FirstSliceBins"/>, <see cref="NextSliceBins"/>), and the whole window when no slice answered enough cells.
-    /// <c>BuiltHours</c> is the whole hours of the answering read that came from the hourly cell table (#9993) and not from the raw rows.</summary>
-    internal sealed record HeatmapRead(List<HeatmapCellRow> Rows, string Source, HeatmapRollupPlan? Rollup, DateTime ReadFromUtc = default, int Statements = 1, int BuiltHours = 0);
+    /// <c>BuiltHours</c> is the whole hours of the answering read that came from the hourly cell table (#9993) and not from the raw rows. <c>RawReads</c> and
+    /// <c>Lookups</c> count, over every step of the call, the raw range statements and the whole-text lookup statements the reader ran.</summary>
+    internal sealed record HeatmapRead(
+        List<HeatmapCellRow> Rows, string Source, HeatmapRollupPlan? Rollup, DateTime ReadFromUtc = default, int Statements = 1, int BuiltHours = 0, int RawReads = 0, int Lookups = 0);
 
     private static readonly DateTime Epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -420,6 +422,18 @@ internal static class DarlingQueryHeatmapReader
     /// </summary>
     internal static bool SliceBeforeTheWhole(DateTime startUtc, DateTime endUtc, int bucketMinutes, int limit)
         => NewestBinsFloor(startUtc, endUtc, bucketMinutes, (int)Math.Min(3L * FirstSliceBins(limit), int.MaxValue)) is not null;
+
+    /// <summary>
+    /// #10243: whether a slice of <paramref name="bins"/> bins spans half the bins the window touches or more. Slices nest, each one reading the bins of the
+    /// last again, so a read that cannot fill the cap pays every slice and then the whole window. Once the next slice is half the window, the slices left
+    /// before the window's start cost about as much as the whole read does, so the read goes to the whole window instead of paying them.
+    /// </summary>
+    internal static bool SliceSpansHalfTheWindow(DateTime startUtc, DateTime endUtc, int bucketMinutes, int bins)
+    {
+        var width = TimeSpan.FromMinutes(Math.Max(bucketMinutes, 1)).Ticks;
+        var windowBins = (endUtc - Epoch).Ticks / width - (startUtc - Epoch).Ticks / width + 1;
+        return 2L * bins >= windowBins;
+    }
 
     /// <summary>
     /// #9965: the start of the newest <paramref name="bins"/> bins, on the same <c>date_bin</c> origin the read bins on, or null when the window
@@ -669,8 +683,9 @@ internal static class DarlingQueryHeatmapReader
     /// <paramref name="limit"/> cells holds exactly the first <paramref name="limit"/> cells of the whole-window read. #10243: the first slice is the
     /// fewest bins that can answer <paramref name="limit"/> cells (<see cref="FirstSliceBins"/>), and a shorter slice (empty bins, a database filter, a
     /// metric that is null on some rows, a quiet server) is read again over the bins its own density says the cap needs (<see cref="NextSliceBins"/>, at
-    /// least twice the bins), until a slice answers enough or the slice would start inside the window, which is read whole. A window of no more bins than
-    /// three first slices is read whole at once (<see cref="SliceBeforeTheWhole"/>).</para>
+    /// least twice the bins), until a slice answers enough, or the next slice would span half the window or more (<see cref="SliceSpansHalfTheWindow"/>),
+    /// or would start inside the window; the window is then read whole. A slice that is dropped for being short runs no whole-text lookup. A window of no more
+    /// bins than three first slices is read whole at once (<see cref="SliceBeforeTheWhole"/>).</para>
     /// <para>#10243: a raw read at 5-minute bins takes the whole hours the hourly cell table holds from it, and reads raw only the edges and the hours it
     /// does not hold whole (<see cref="ReadRawStepAsync"/>). <paramref name="boundTheRead"/> false reads the whole window at once from the raw rows
     /// alone, which is the oracle the tests compare the bounded read to.</para>
@@ -682,47 +697,74 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary><see cref="GetQueryHeatmapRoutedAsync(NpgsqlDataSource, RollupCoverage, int, HeatmapMetric, DateTime, DateTime, DatabaseFilter, int, int, int, CancellationToken)"/>
     /// with the choice of reading the whole window at once (<paramref name="boundTheRead"/> false), which is the oracle the tests compare the bounded read to.</summary>
-    internal static async Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
+    internal static Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, CancellationToken cancellationToken)
+        => GetQueryHeatmapRoutedAsync(postgres, coverage, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, boundTheRead, afterShortSlice: null, cancellationToken);
+
+    /// <summary>The bounded or whole read, with <paramref name="afterShortSlice"/> called with the slices read so far after each slice that answered too few cells,
+    /// before the next one is read (a test hook: a test cancels the read between two slices from it).</summary>
+    internal static async Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, Func<int, Task>? afterShortSlice, CancellationToken cancellationToken)
     {
         var plan = PlanRollup(coverage, metric, bucketMinutes, startUtc, endUtc);
         var source = plan is null ? SourceRaw : SourceHourlyRollup;
         var statements = 0;
+        var rawReads = 0;
+        var lookups = 0;
 
         if (boundTheRead && SliceBeforeTheWhole(startUtc, endUtc, bucketMinutes, limit))
         {
             var bins = FirstSliceBins(limit);
             while (NewestBinsFloor(startUtc, endUtc, bucketMinutes, bins) is DateTime boundary)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var sliceStart = boundary.AddTicks(-MicrosecondTicks);
                 var slicePlan = plan is not null && plan.FromUtc < boundary ? plan with { FromUtc = boundary } : plan;
-                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, cancellationToken);
+                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, fullStepsOnly: true, cancellationToken);
                 statements++;
-                if (slice.Rows.Count >= limit)
+                rawReads += slice.RawReads;
+                lookups += slice.Lookups;
+                if (slice.Cells >= limit)
                 {
-                    return new HeatmapRead(slice.Rows, source, plan, boundary, statements, slice.BuiltHours);
+                    return new HeatmapRead(slice.Rows, source, plan, boundary, statements, slice.BuiltHours, rawReads, lookups);
                 }
 
-                bins = NextSliceBins(bins, slice.Rows.Count, limit);
+                if (afterShortSlice is not null)
+                {
+                    await afterShortSlice(statements);
+                }
+
+                bins = NextSliceBins(bins, slice.Cells, limit);
+                if (SliceSpansHalfTheWindow(startUtc, endUtc, bucketMinutes, bins))
+                {
+                    break;
+                }
             }
         }
 
-        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, cancellationToken);
-        return new HeatmapRead(whole.Rows, source, plan, startUtc, statements + 1, whole.BuiltHours);
+        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, fullStepsOnly: false, cancellationToken);
+        return new HeatmapRead(whole.Rows, source, plan, startUtc, statements + 1, whole.BuiltHours, rawReads + whole.RawReads, lookups + whole.Lookups);
     }
 
-    /// <summary>The cells one read answered, and the whole hours of it that came from the hourly cell table.</summary>
-    private sealed record StepRead(List<HeatmapCellRow> Rows, int BuiltHours);
+    /// <summary>
+    /// The cells one read answered: <c>Cells</c> is how many, and <c>Rows</c> holds them with their whole text (empty for a step that was told to skip the
+    /// text of a short answer, see <c>fullStepsOnly</c> of <see cref="ReadRawStepAsync"/>). <c>BuiltHours</c> is the whole hours of it that came from the
+    /// hourly cell table. <c>RawReads</c> and <c>Lookups</c> count the raw range statements and the whole-text lookup statements the step ran.
+    /// </summary>
+    private sealed record StepRead(List<HeatmapCellRow> Rows, int Cells, int BuiltHours, int RawReads, int Lookups);
 
-    /// <summary>Runs the raw read, or the rollup statement when <paramref name="plan"/> is set, over (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>].</summary>
+    /// <summary>Runs the raw read, or the rollup statement when <paramref name="plan"/> is set, over (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>].
+    /// <paramref name="fullStepsOnly"/> is true for a slice: a slice that answers fewer than <paramref name="limit"/> cells is read again over a wider window, so only
+    /// its count of cells is used and the whole-text lookup is skipped.</summary>
     private static async Task<StepRead> RunAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
-        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, CancellationToken cancellationToken)
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, bool fullStepsOnly, CancellationToken cancellationToken)
     {
         if (plan is null)
         {
-            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, cancellationToken);
+            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, cancellationToken);
         }
 
         var rows = new List<HeatmapCellRow>();
@@ -741,7 +783,7 @@ internal static class DarlingQueryHeatmapReader
             rows.Add(ReadCell(reader, previewLength));
         }
 
-        return new StepRead(rows, 0);
+        return new StepRead(rows, rows.Count, 0, 0, 0);
     }
 
     /// <summary>One cell row of the rollup statement, in the column order the statements return. The statement text comes back WHOLE.</summary>
@@ -781,11 +823,12 @@ internal static class DarlingQueryHeatmapReader
     /// databases has no set in the table and reads raw. The plan, the table read, each raw range and the text lookup run on one repeatable-read
     /// transaction, so a build or a late row between them cannot change what the plan answered. Each source answers its newest <paramref name="limit"/>
     /// cells, which holds the newest <paramref name="limit"/> of their union, and the cap is applied to the union before any whole text is read.
-    /// <paramref name="useBuiltHours"/> false reads raw alone.
+    /// <paramref name="useBuiltHours"/> false reads raw alone. <paramref name="fullStepsOnly"/> true is a slice that the caller reads again over a wider
+    /// window when it answers fewer than <paramref name="limit"/> cells: such a step returns its count of cells and no rows, and runs no whole-text lookup.
     /// </summary>
     private static async Task<StepRead> ReadRawStepAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
-        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool useBuiltHours, CancellationToken cancellationToken)
+        DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool useBuiltHours, bool fullStepsOnly, CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
@@ -797,9 +840,11 @@ internal static class DarlingQueryHeatmapReader
         }
 
         var cells = new List<RawCell>();
+        var rawReads = 0;
         var rawSql = BuildQueryHeatmapSql(metric);
         foreach (var (after, through) in built?.RawRanges ?? new[] { (readFromUtc, endUtc) })
         {
+            rawReads++;
             await using var command = new NpgsqlCommand(rawSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
             DarlingMcpReadParameters.AddWindow(command, serverId, after, through);
             command.Parameters.Add(databases.Parameter());
@@ -831,18 +876,24 @@ internal static class DarlingQueryHeatmapReader
         }
 
         var kept = cells.OrderByDescending(c => c.TimeBin).ThenBy(c => c.BucketIndex).Take(limit).ToList();
-        var rows = await CompleteTextsAsync(connection, transaction, serverId, metric, databases, bucketMinutes, readFromUtc, endUtc, previewLength, kept, cancellationToken);
+        if (fullStepsOnly && kept.Count < limit)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new StepRead(new List<HeatmapCellRow>(), kept.Count, builtHours, rawReads, 0);
+        }
+
+        var (rows, lookups) = await CompleteTextsAsync(connection, transaction, serverId, metric, databases, bucketMinutes, readFromUtc, endUtc, previewLength, kept, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new StepRead(rows, builtHours);
+        return new StepRead(rows, rows.Count, builtHours, rawReads, lookups);
     }
 
     /// <summary>
     /// #10243: the cells with the whole text the statement filter judges (#5320). A preview shorter than <see cref="QueryHeatmapHourly.PreviewWidth"/>
     /// characters is the whole text. A preview of that width may be a cut and is completed by <see cref="BuildWholeTextSql"/>, one lookup for the kept
     /// cells that need it, over the read's own window (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>], the one the cells were counted in. A cell no row
-    /// answers has an empty text, never its cut preview, which would be judged as if it were whole.
+    /// answers has an empty text, never its cut preview, which would be judged as if it were whole. Returns the rows and the lookup statements run (0 or 1).
     /// </summary>
-    private static async Task<List<HeatmapCellRow>> CompleteTextsAsync(
+    private static async Task<(List<HeatmapCellRow> Rows, int Lookups)> CompleteTextsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, HeatmapMetric metric, DatabaseFilter databases, int bucketMinutes,
         DateTime readFromUtc, DateTime endUtc, int previewLength, List<RawCell> kept, CancellationToken cancellationToken)
     {
@@ -869,7 +920,7 @@ internal static class DarlingQueryHeatmapReader
             }
         }
 
-        return kept.Select((c, i) => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", whole[i], previewLength)).ToList();
+        return (kept.Select((c, i) => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", whole[i], previewLength)).ToList(), cut.Count > 0 ? 1 : 0);
     }
 
     /// <summary>Runs <see cref="BuildQueryHeatmapSql"/> over the raw rows alone. Rows come back newest bin first. Judges
@@ -878,7 +929,7 @@ internal static class DarlingQueryHeatmapReader
     public static async Task<List<HeatmapCellRow>> GetQueryHeatmapAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, CancellationToken cancellationToken = default)
-        => (await ReadRawStepAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours: false, cancellationToken)).Rows;
+        => (await ReadRawStepAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours: false, fullStepsOnly: false, cancellationToken)).Rows;
 
     /// <summary>Runs <see cref="HeatmapCoverageSql"/>.</summary>
     public static async Task<(bool HasAny, bool HasInWindow)> GetCoverageAsync(
