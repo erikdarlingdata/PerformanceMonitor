@@ -251,7 +251,7 @@ public sealed class ChangeWatchRestartLiveTests
             if (withSnapshots)
             {
                 await PropertiesAsync(h.Connection, firstCapture, firstCapture.AddDays(-3), 65_536, 8, 0, ct);
-                await PropertiesAsync(h.Connection, secondCapture, firstCapture.AddDays(-3), 131_072, 16, 0, ct);
+                await PropertiesAsync(h.Connection, secondCapture, firstCapture.AddDays(-3), 65_536, 8, 0, ct);
             }
 
             var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
