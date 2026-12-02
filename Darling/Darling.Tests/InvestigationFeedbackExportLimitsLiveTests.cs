@@ -111,6 +111,10 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = null;
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
+
+            /* The route gives the gate back after it deletes the work file, so a free gate means no file is left, for the folder check
+               here and the folder delete below. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
         }, gate, admission);
 
@@ -131,21 +135,21 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             var feedback = new InvestigationFeedbackStore(owner, 30);
             await feedback.RecordAsync(new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
-            /* A send. */
+            /* A send. The route gives the gate back after it deletes the work file, so each folder check below waits for a free gate
+               first, and the next send finds the gate free. */
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* A failure after the file exists: the route answers 500. A gate still held answers 429, which is also not 200, so the status
-               is what shows the export got past the gate and failed. */
-            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+            /* A failure after the file exists: the route answers 500. A gate still held answers 429, so the 500 is what shows the export
+               got past the gate and failed. */
             gate.BeforeSend = () => throw new IOException("the connection went bad");
             var failed = await Send("GET", "/api/investigation-export", null, null);
-            Assert.NotEqual(200, failed.Status);
             Assert.Equal(500, failed.Status);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
             /* A client that goes away while the file is being sent. */
-            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = () =>
             {
                 lifetime!.Abort();
@@ -182,11 +186,11 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await feedback.RecordAsync(new InvestigationFeedbackSubmission(risky, "wrong", null, null, "note", "dana"), ct);
             var refused = await Send("GET", "/api/investigation-export", null, null);
             Assert.DoesNotContain(Credential, Encoding.UTF8.GetString(refused.Raw), StringComparison.Ordinal);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
             /* And the gate was given back each time: the next export is not told busy. */
             Assert.NotEqual(429, refused.Status);
-            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
