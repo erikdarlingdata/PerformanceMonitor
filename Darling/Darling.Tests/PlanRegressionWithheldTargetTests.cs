@@ -68,6 +68,79 @@ public sealed class PlanRegressionWithheldTargetTests
         return row;
     }
 
+    /// <summary>The forcing state of each named (query_id, plan_id) target of the finding's database: the plan is already forced by hand, which blocks a force.</summary>
+    private static Dictionary<ForcePlanTargetKey, ForcePlanTargetState> AlreadyForcedStates(params (long QueryId, long PlanId)[] targets)
+    {
+        var observed = new DateTime(2026, 7, 1, 11, 0, 0, DateTimeKind.Utc);
+        var states = new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer);
+        foreach (var (queryId, planId) in targets)
+        {
+            states[new ForcePlanTargetKey("MyDb", queryId, planId)] = new ForcePlanTargetState(
+                PlanIsForced: true,
+                PlanForcingType: "MANUAL",
+                ForceFailureCount: null,
+                LastForceFailureReason: null,
+                PlanObservedAtUtc: observed,
+                OtherForcedPlanId: null,
+                OtherForcedPlanForcingType: null,
+                OtherForcedPlanObservedAtUtc: null,
+                ApcState: null,
+                ApcStateReason: null,
+                ApcRegressedPlanId: null,
+                ApcLastGoodPlanId: null,
+                ApcLastGoodPlanForcingType: null,
+                ApcLastGoodPlanIsForced: null,
+                ApcLastGoodPlanForceFailureReason: null,
+                ApcExecuteActionInitiatedBy: null,
+                ApcObservedAtUtc: null,
+                ForceLastGoodPlanActualState: null,
+                EnablementObservedAtUtc: null);
+        }
+
+        return states;
+    }
+
+    private static string HeadLine(string text) => text[..text.IndexOf(Environment.NewLine, StringComparison.Ordinal)];
+
+    [Fact]
+    public void ACardOfWithheldAndStateBlockedRows_OpensWithALineThatSaysBothAndOffersNoStatement()
+    {
+        /* Query 1's best plan has no force target, and the store's state blocks query 2's: no row is eligible, and neither pure line is true. */
+        var finding = PlanRegressionFinding(
+            Row(1, 0, null, FactRemediation.PlanIdReused),
+            Row(2, 22, null));
+
+        var text = FactRemediation.GenerateForFinding(finding, AlreadyForcedStates((2, 22)))!;
+
+        Assert.StartsWith(FactRemediation.NoForceTargetMixed, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoEligibleForceTarget, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoForceTargetWithheld, text, StringComparison.Ordinal);
+        var head = HeadLine(text);
+        Assert.Contains("no plan_id names the best plan by itself", head, StringComparison.Ordinal);
+        Assert.Contains("forcing state blocks the others", head, StringComparison.Ordinal);
+        Assert.DoesNotContain(';', head);
+        Assert.DoesNotContain('—', head);
+
+        /* Each query keeps its own lines under the head line: the withheld row its reason, the blocked row its blocker. */
+        Assert.Contains("query_id = 1, no plan_id is offered as a force", text, StringComparison.Ordinal);
+        Assert.Contains("already_forced", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(ForceStatement, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("USE [", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACardOfStateBlockedRowsAlone_OpensWithTheStateLine_AndNotAWithheldOne()
+    {
+        var finding = PlanRegressionFinding(Row(2, 22, null), Row(3, 33, null));
+
+        var text = FactRemediation.GenerateForFinding(finding, AlreadyForcedStates((2, 22), (3, 33)))!;
+
+        Assert.StartsWith(FactRemediation.NoEligibleForceTarget, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoForceTargetWithheld, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoForceTargetMixed, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(ForceStatement, text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AWithheldPrimaryRow_KeepsItsQuerysSlot_SoASecondaryRowCannotPutAStatementOnThePrimary()
     {
@@ -134,6 +207,7 @@ public sealed class PlanRegressionWithheldTargetTests
         /* A card with a forceable row opens with no line about withheld rows. */
         Assert.DoesNotContain(FactRemediation.NoForceTargetWithheld, text, StringComparison.Ordinal);
         Assert.DoesNotContain(FactRemediation.NoEligibleForceTarget, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoForceTargetMixed, text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -149,6 +223,7 @@ public sealed class PlanRegressionWithheldTargetTests
         var text = FactRemediation.GenerateForFinding(finding)!;
         Assert.StartsWith(FactRemediation.NoForceTargetWithheld, text, StringComparison.Ordinal);
         Assert.DoesNotContain(FactRemediation.NoEligibleForceTarget, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(FactRemediation.NoForceTargetMixed, text, StringComparison.Ordinal);
         Assert.DoesNotContain(ForceStatement, text, StringComparison.Ordinal);
         Assert.DoesNotContain("USE [", text, StringComparison.Ordinal);
     }

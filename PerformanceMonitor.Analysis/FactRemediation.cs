@@ -714,8 +714,11 @@ public static class FactRemediation
         var body = sb.ToString().TrimEnd();
         if (eligible == 0)
         {
-            /* The state-blocked line is true only when a state blocked a target; a card of withheld rows alone says its own. */
-            body = (withheldRows == emitted ? NoForceTargetWithheld : NoEligibleForceTarget) + Environment.NewLine + Environment.NewLine + body;
+            /* The head line says only what holds: withheld rows alone, state-blocked rows alone, or both kinds on one card. */
+            var head = withheldRows == emitted ? NoForceTargetWithheld
+                : withheldRows == 0 ? NoEligibleForceTarget
+                : NoForceTargetMixed;
+            body = head + Environment.NewLine + Environment.NewLine + body;
         }
 
         return WithStateNotRead(body, states, stateUnavailableReason);
@@ -730,6 +733,11 @@ public static class FactRemediation
     /// carries no force statement at all.</summary>
     public const string NoForceTargetWithheld =
         "-- No force statement is offered: no plan_id names the best plan of any query below by itself.";
+
+    /// <summary>The line a force-plan remediation opens with when some queries' best plans have no force target (#10260) and the store's
+    /// forcing state blocks the others: the text then carries no force statement at all, and each query's own lines name its reason.</summary>
+    public const string NoForceTargetMixed =
+        "-- No force statement is offered: for some queries below no plan_id names the best plan by itself, and the store's forcing state blocks the others.";
 
     /// <summary>How a force-plan remediation says the store's forcing state does not stand behind a
     /// statement (#8542): one comment line that starts with this. It opens the text when the state could
