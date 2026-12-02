@@ -894,7 +894,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FR
         {
             await SeedAsync(connection, ct, baseNow.AddMinutes(-40), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
-            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-30), null);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW SERVER STATE permission was denied.");
 
             var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));

@@ -735,7 +735,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
-            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-30), null);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
 
             var clear = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, cancellationToken: ct));
@@ -758,7 +758,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, asOf.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, asOf.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, asOf.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
-            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-30), null);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
             var asOfText = asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
 

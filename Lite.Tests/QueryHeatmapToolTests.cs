@@ -143,7 +143,7 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
         var baseNow = Truncate(DateTime.UtcNow);
         await SeedAsync(baseNow.AddMinutes(-40), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
         await SeedAsync(baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
-        await SeedCollectionLogAsync("query_stats", "SUCCESS", baseNow.AddMinutes(-30));
+        await SeedCollectionLogAsync("query_stats", "SUCCESS", baseNow.AddMinutes(-2));
         await SeedCollectionLogAsync("query_stats", "PERMISSIONS", baseNow.AddMinutes(-1));
 
         var idle = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
