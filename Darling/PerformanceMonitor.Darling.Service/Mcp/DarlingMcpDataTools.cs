@@ -435,6 +435,7 @@ public sealed class DarlingMcpDataTools
             var stats = await DarlingDataReader.GetLatestMemoryStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (stats == null)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No memory stats available.");
 
             /* ONE edition for the whole answer: the REGISTRY's (servers.sql_engine_edition), read once through the reader every
@@ -543,6 +544,7 @@ public sealed class DarlingMcpDataTools
                     because on a live SQL Server it cannot be: the DMV always has clerks.
                 */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
@@ -610,7 +612,9 @@ public sealed class DarlingMcpDataTools
                 }
 
                 return McpHelpers.WithDatabase(
-                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken),
+                           await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken)
+                           /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
+                           ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "file_io_stats", cancellationToken),
                            databases.Describe())
                     ?? McpHelpers.StatusForDatabase("unavailable", "No file I/O stats available.", databases.Describe());
             }
@@ -731,6 +735,7 @@ public sealed class DarlingMcpDataTools
             var snapshot = await DarlingDataReader.GetLatestPerfmonStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", "No perfmon stats available.");
 
             /* #7903: the whole name first, ignoring case; a substring match only when no name equals the filter, so one

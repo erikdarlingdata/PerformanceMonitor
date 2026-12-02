@@ -401,6 +401,7 @@ public sealed class DarlingMcpConfigHistoryTools
             var snapshot = await DarlingConfigHistoryReader.GetLatestQueryStoreHealthAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_health", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_health", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         QueryStoreSnapshotStaleness.NoCaptureMessage(

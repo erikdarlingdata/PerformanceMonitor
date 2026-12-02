@@ -28,6 +28,7 @@ public sealed class McpPerfmonTools
             if (rows.Count == 0)
             {
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats", awsRdsKind: AwsRdsKind.None)
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats")
                     ?? McpHelpers.Status("unavailable", "No perfmon stats available.");
             }
 

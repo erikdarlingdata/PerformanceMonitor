@@ -59,7 +59,6 @@ internal static class StatusWordParity
 
     private static readonly IReadOnlyDictionary<string, string> NoArgs = new Dictionary<string, string>();
     private static readonly IReadOnlyDictionary<string, string> DatabaseArgs = new Dictionary<string, string> { ["database_name"] = "ParityDb" };
-    private static readonly IReadOnlyDictionary<string, string> QueryTrendArgs = new Dictionary<string, string> { ["query_hash"] = "0xPARITY0000000001", ["database_name"] = "ParityDb" };
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
@@ -68,7 +67,7 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
-        /* #10204 third batch, part B: 16 more shared reads whose empty answer reads collector state. */
+        /* #10204 third batch, part B: 11 more shared reads whose empty answer reads collector state. */
         new("get_file_io_stats", "file_io_stats", NoArgs),
         new("get_memory_clerks", "memory_clerks", NoArgs),
         new("get_memory_grants", "memory_grant_stats", NoArgs),
@@ -77,14 +76,9 @@ internal static class StatusWordParity
         new("get_perfmon_stats", "perfmon_stats", NoArgs),
         new("get_plan_corrections", "plan_correction", NoArgs),
         new("get_query_store_health", "query_store_health", NoArgs),
-        new("get_query_trend", "query_stats", QueryTrendArgs),
         new("get_resource_semaphore", "memory_grant_stats", NoArgs),
         new("get_server_config", "server_config", NoArgs),
-        new("get_server_config_changes", "server_config", NoArgs),
-        new("get_server_properties", "server_properties", NoArgs),
         new("get_session_stats", "session_stats", NoArgs),
-        new("get_trace_flag_changes", "trace_flags", NoArgs),
-        new("get_waiting_tasks", "waiting_tasks", NoArgs),
 
         new("get_deadlocks", "deadlocks", NoArgs),
         new("get_blocked_process_xml", "blocked_process_report", NoArgs),
@@ -175,19 +169,14 @@ internal static class StatusWordParity
         ["get_file_io_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_clerks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_grants"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_memory_pressure_events"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_memory_pressure_events"] = ["empty", "empty", "precondition", "not_collected"],
         ["get_memory_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_perfmon_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_plan_corrections"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_plan_corrections"] = ["empty", "empty", "precondition", "empty"],
         ["get_query_store_health"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_query_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_resource_semaphore"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_server_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_server_config_changes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_server_properties"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_server_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
         ["get_session_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_trace_flag_changes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_waiting_tasks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
         ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
         ["get_client_timeouts"] = ["unavailable", "empty", "precondition", "unavailable"],

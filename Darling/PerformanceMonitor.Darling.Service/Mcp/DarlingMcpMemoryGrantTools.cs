@@ -64,6 +64,8 @@ public sealed class DarlingMcpMemoryGrantTools
     {
         var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, "memory_grant_stats", cancellationToken);
         if (notCollected is not null) return notCollected;
+        /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, displayName, "memory_grant_stats", cancellationToken) is { } precondition) return precondition;
 
         var notice = await NoticeAsync(postgres, serverName, start, end, emptyAnswer: true, cancellationToken);
         return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable", "No memory grant data available.", notice.AsHints()), notice);
@@ -371,6 +373,12 @@ public sealed class DarlingMcpMemoryGrantTools
                 if (notCollected is not null)
                 {
                     return notCollected;
+                }
+
+                /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", cancellationToken) is { } precondition)
+                {
+                    return precondition;
                 }
             }
 

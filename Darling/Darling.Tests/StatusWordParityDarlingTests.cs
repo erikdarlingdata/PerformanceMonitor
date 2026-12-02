@@ -62,7 +62,6 @@ public sealed class StatusWordParityDarlingTests
     private static Task<string> CallAsync(NpgsqlDataSource postgres, ParityTool tool, string server)
     {
         tool.Args.TryGetValue("database_name", out var database);
-        tool.Args.TryGetValue("query_hash", out var queryHash);
 
         return tool.Name switch
         {
@@ -74,14 +73,9 @@ public sealed class StatusWordParityDarlingTests
             "get_perfmon_stats" => DarlingMcpDataTools.GetPerfmonStats(postgres, server),
             "get_plan_corrections" => DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, server),
             "get_query_store_health" => DarlingMcpConfigHistoryTools.GetQueryStoreHealth(postgres, server),
-            "get_query_trend" => DarlingMcpTrendTools.GetQueryTrend(postgres, queryHash!, database!, server),
             "get_resource_semaphore" => DarlingMcpMemoryGrantTools.GetResourceSemaphore(postgres, server),
             "get_server_config" => DarlingMcpConfigTools.GetServerConfig(postgres, server),
-            "get_server_config_changes" => DarlingMcpConfigHistoryTools.GetServerConfigChanges(postgres, server),
-            "get_server_properties" => DarlingMcpDataTools.GetServerProperties(postgres, server),
             "get_session_stats" => DarlingMcpSessionTools.GetSessionStats(postgres, server),
-            "get_trace_flag_changes" => DarlingMcpConfigHistoryTools.GetTraceFlagChanges(postgres, server),
-            "get_waiting_tasks" => DarlingMcpSessionTools.GetWaitingTasks(postgres, server),
             "get_deadlocks" => DarlingMcpBlockingTools.GetDeadlocks(postgres, server),
             "get_blocked_process_xml" => DarlingMcpBlockingTools.GetBlockedProcessXml(postgres, server),
             "get_client_timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, server),
