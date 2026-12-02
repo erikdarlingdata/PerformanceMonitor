@@ -85,7 +85,7 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
             "get_memory_stats" => McpMemoryTools.GetMemoryStats(d, m, server),
             "get_perfmon_stats" => McpPerfmonTools.GetPerfmonStats(d, m, server),
             "get_plan_corrections" => McpPlanCorrectionTools.GetPlanCorrections(d, m, server),
-            "get_query_store_health" => McpConfigTools.GetQueryStoreHealth(d, m, server),
+            "get_query_store_health" => McpConfigTools.GetQueryStoreHealth(d, m, new McpCollectorRunTimes(null, m), server),
             "get_query_trend" => McpQueryTools.GetQueryTrend(d, m, queryHash!, database!, server),
             "get_resource_semaphore" => McpMemoryTools.GetResourceSemaphore(d, m, server),
             "get_server_config" => McpConfigTools.GetServerConfig(d, m, server),
