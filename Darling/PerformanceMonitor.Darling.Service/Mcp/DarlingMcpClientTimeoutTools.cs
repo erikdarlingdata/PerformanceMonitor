@@ -83,10 +83,12 @@ public sealed class DarlingMcpClientTimeoutTools
                     return precondition;
                 }
 
-                /* #10212: the attention collector reads Extended Events and can succeed with zero events, and a quiet run writes no row. A fresh newest
-                   run that succeeded is a true negative (empty), with the quiet answer's window notice. A stale newest run is a collector that stopped,
-                   and keeps unavailable. Lite's twin does the same. */
-                if (ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
+                /* #10212: the attention collector reads Extended Events and can succeed with zero events. A fresh newest run that succeeded, in a
+                   window that holds no count rows at all, is a true negative (empty), with the quiet answer's window notice. A window that holds count
+                   rows has measured something a single run cannot span, so it is not a true negative and keeps unavailable. A stale newest run is a
+                   collector that stopped, and keeps unavailable. Lite's twin does the same. */
+                if (window.Counts.Count == 0
+                    && ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
                     && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", cancellationToken) is { } healthyEmpty)
                 {
