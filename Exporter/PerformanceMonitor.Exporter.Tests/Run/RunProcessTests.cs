@@ -72,17 +72,30 @@ public class RunProcessTests
     [Fact]
     public async Task R19_the_free_memory_check_runs_every_nth_tick_not_every_tick()
     {
+        // The child sleeps far longer than the test needs, and the memory callback ends it: call 1 is the start check, call 2 is the first
+        // periodic check (the 4th tick) and call 3 (the 8th tick) reports a host below the floor, so the runner kills the child. Nothing here
+        // counts how many 50 ms ticks fit in a stretch of wall time, so a host that runs the ticks late (a busy thread pool, a slow child
+        // start) only makes the test take longer. A runner that checked on every tick would put calls 2 and 3 one tick after the one before,
+        // under the 300 ms bound that 4 ticks of 100 ms guarantee with slack, and a late tick can only lengthen a gap.
         using var r = new RunRoot();
-        var calls = 0;
         var checkTimes = new List<long>();
         var clock = Stopwatch.StartNew();
-        var memory = new FakeHostMemory(() => { calls++; lock (checkTimes) { checkTimes.Add(clock.ElapsedMilliseconds); } return 50000; });
-        var result = await Runner(new MemoryGuardSettings { MinFreeMb = 1000 }, memory, new ChildRunnerTiming(TimeSpan.FromMilliseconds(50), 4))
-            .RunAsync(Call(r, "--tc-sleep-ms", "1000"), CancellationToken.None);
-        // ~20 ticks in 1 s: one start check plus about 5 periodic checks, never ~20.
-        Assert.True(calls is >= 2 and <= 12,
-            $"free-memory checks {calls} (expected 2 to 12), which is {Math.Max(0, calls - 1) * 4} or more 50 ms ticks; NotStarted '{result.NotStarted}', ExitCode {result.ExitCode}, Aborted {result.Aborted}, "
-            + $"ElapsedSeconds {result.ElapsedSeconds:N2}, test wall {clock.Elapsed.TotalSeconds:N2} s, check times in ms [{string.Join(",", checkTimes)}]");
+        var memory = new FakeHostMemory(() =>
+        {
+            lock (checkTimes)
+            {
+                checkTimes.Add(clock.ElapsedMilliseconds);
+                return checkTimes.Count < 3 ? 50000 : 100;
+            }
+        });
+        var result = await Runner(new MemoryGuardSettings { MinFreeMb = 1000 }, memory, new ChildRunnerTiming(TimeSpan.FromMilliseconds(100), 4))
+            .RunAsync(Call(r, "--tc-sleep-ms", "60000"), CancellationToken.None);
+        var seen = $"NotStarted '{result.NotStarted}', ExitCode {result.ExitCode}, Aborted {result.Aborted}, ElapsedSeconds {result.ElapsedSeconds:N2}, "
+            + $"free-memory check times in ms [{string.Join(",", checkTimes)}]";
+        Assert.True(result.Aborted, seen);
+        Assert.True(checkTimes.Count == 3, seen);
+        Assert.True(checkTimes[1] - checkTimes[0] >= 300, seen);
+        Assert.True(checkTimes[2] - checkTimes[1] >= 300, seen);
     }
 
     [Fact]
