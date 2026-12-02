@@ -743,7 +743,8 @@ public sealed class DarlingMcpCustomAlertTools
         [Description("Comma-separated server names (at most 10 are replayed). Omitted: the servers the rule is in scope for.")] string? servers = null,
         [Description("The span to replay, in hours ending at as_of. Default 24; more than 168 (7 days) is refused.")] double? hours = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ILogger? logger = null)
     {
         try
         {
@@ -882,9 +883,10 @@ public sealed class DarlingMcpCustomAlertTools
                 unregisteredByServer[target.ServerId] =
                     await ComposeServerScope.FindUnregisteredAsync(postgres, new[] { target.StorageName }, cancellationToken)
                     ?? Array.Empty<string>();
-                /* #10279: the storage name's registry ids, once per server for every step of its replay. */
+                /* #10279: the storage name's registry ids, once per server for every step of its replay. A faulted lookup is logged and
+                   answers null, and each step then resolves its own ids in its own transaction. */
                 serverIdsByServer[target.ServerId] =
-                    await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken);
+                    await ComposeServerScope.ResolveServerIdsAsync(postgres, new[] { target.StorageName }, cancellationToken, logger);
             }
 
             // Every step is the evaluator's own scalar seam as of that step, on this least-privilege mcp pool, never the owner's.

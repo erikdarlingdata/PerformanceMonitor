@@ -405,6 +405,64 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.Equal(1, lookups);
     }
 
+    /// <summary>#10279: a fault in the id lookup the snapshot makes abandons the snapshot. The panel opens a fresh connection and reads raw, and
+    /// that statement resolves its own ids in its own transaction (a second lookup), so the run still answers, and with the rows the hourly route
+    /// gives on a clean run. The fault is injected before the first lookup's statement runs, so it is the same on every run.</summary>
+    [Fact]
+    public async Task AFaultedIdLookupOnTheSnapshot_AbandonsIt_AndThePanelReadsRawToTheRowsTheHourlyRouteGives()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        var clean = await RunAsync(store, PanelByDatabase, ServerA);
+        Assert.True(clean.Error is null, $"compose run failed: {clean.Error}");
+        AssertHybridTaken(clean.Payload!);
+
+        var lookups = 0;
+        ComposePanelRunner.BeforeServerIdsLookup.Value = token =>
+            Interlocked.Increment(ref lookups) == 1 ? throw new InvalidOperationException("injected id lookup fault") : Task.CompletedTask;
+        ComposeRunOutcome faulted;
+        try
+        {
+            faulted = await RunAsync(store, PanelByDatabase, ServerA);
+        }
+        finally
+        {
+            ComposePanelRunner.BeforeServerIdsLookup.Value = null;
+        }
+
+        Assert.True(faulted.Error is null, $"compose run failed: {faulted.Error}");
+        Assert.DoesNotContain("_interval_hourly", (string)faulted.Payload!["sql"]!, StringComparison.Ordinal);
+        Assert.Equal(2, lookups);
+        Assert.Equal(hybridRows(clean.Payload!), hybridRows(faulted.Payload!));
+    }
+
+    /// <summary>#10279: the count guard of a scoped run on the snapshot counts the rows the panel statement reads, so it takes the resolved ids (its
+    /// <c>$3</c> is an <c>int[]</c>) and not the names (a <c>text[]</c>). The count is the guard statements Npgsql ran on the scratch database in
+    /// each form, taken with a control command first so a renamed driver tag reads as a failure and not as a silent zero.</summary>
+    [Fact]
+    public async Task AScopedRunOnTheSnapshot_RunsItsCountGuardOverTheResolvedIds_NotTheNames()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+
+        using (var control = new NpgsqlCommandCounter(store.DatabaseName, "hourly_edges_guard_control"))
+        {
+            await using var probe = new NpgsqlCommand("SELECT 1 AS hourly_edges_guard_control", store.Connection);
+            await probe.ExecuteScalarAsync(store.Ct);
+            Assert.True(control.Count == 1,
+                $"The Npgsql activity listener counted {control.Count} control commands on '{store.DatabaseName}' instead of 1, so it cannot see the database name or the command text.");
+        }
+
+        using var byIds = new NpgsqlCommandCounter(store.DatabaseName, "$3::int[] IS NULL OR");
+        using var byNames = new NpgsqlCommandCounter(store.DatabaseName, "$3::text[] IS NULL OR");
+        var outcome = await RunAsync(store, PanelByDatabase, ServerA);
+        Assert.True(outcome.Error is null, $"compose run failed: {outcome.Error}");
+        AssertHybridTaken(outcome.Payload!);
+        Assert.True(byIds.Count == 1, $"A scoped run on the snapshot ran {byIds.Count} count guards over the resolved ids; it runs one.");
+        Assert.True(byNames.Count == 0, $"A scoped run on the snapshot ran {byNames.Count} count guards over the names; it runs none.");
+    }
+
     [Fact]
     public void ThisClass_ReadsNoWallClock_AndNeverWaits()
     {
@@ -683,6 +741,7 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
 
         public NpgsqlConnection Connection { get; }
         public NpgsqlDataSource DataSource { get; }
+        public string DatabaseName => _scratch.DatabaseName;
         public DateTime Anchor { get; }
         public Layout Layout { get; }
         public CancellationToken Ct { get; }

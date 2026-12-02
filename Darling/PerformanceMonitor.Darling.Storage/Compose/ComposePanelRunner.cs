@@ -639,7 +639,9 @@ internal static class ComposePanelRunner
             /* Event-annotation overlays (design D5): one bounded, catalog-only event query per requested
                source, on the SAME window + server scope, under the same statement_timeout. Additive —
                {sql, rows} are unchanged; a panel that requests no annotations returns an empty array. */
-            var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, cancellationToken);
+            /* #10279: the annotation reads and the server-clock read take the ids the panel read just resolved (or took from the snapshot),
+               so a run resolves its scoped names once however many annotation sources it carries. */
+            var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, cancellationToken, compiled!.ServerIdsParameter?.Value as int[]);
             var payload = new JsonObject { ["sql"] = compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
             /* Partial window, and says so (#1665): when the route landed on a tier whose retention cannot
                reach the window's start on a retention-active store, tell the caller instead of quietly
@@ -1258,13 +1260,16 @@ internal static class ComposePanelRunner
         return watermark;
     }
 
-    /// <summary>Opens a transaction on a composed panel's own connection and makes it read only before any statement runs, the way the
-    /// hourly-edges snapshot does. The pool this reads on holds write grants, so a compiled statement that tried to change anything is
-    /// refused by the store here (SQLSTATE 25006) instead of relying on the SQL the compiler writes. The caller disposes it (a rollback).</summary>
+    /// <summary>Opens a REPEATABLE READ transaction on a composed panel's own connection and makes it read only before any statement runs, the
+    /// way the hourly-edges snapshot does. The isolation level rides the BEGIN, so it costs no statement of its own. Every statement of the
+    /// transaction reads one snapshot: a statement that follows the registry id lookup (<see cref="ResolveServerIdsAsync"/>) reads the
+    /// registry and the facts as the lookup read them. The pool this reads on holds write grants, so a compiled statement that tried to
+    /// change anything is refused by the store here (SQLSTATE 25006) instead of relying on the SQL the compiler writes. The caller disposes
+    /// it (a rollback).</summary>
     internal static async Task<NpgsqlTransaction> BeginComposeReadOnlyTransactionAsync(
         NpgsqlConnection connection, System.Threading.CancellationToken cancellationToken)
     {
-        var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         try
         {
             await ExecuteSnapshotStatementAsync(connection, HourlyEdgesReadOnlySql, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
@@ -1298,7 +1303,10 @@ internal static class ComposePanelRunner
     /// store at the rung is a real fault and takes the normal path below: one Warning. The guard's <c>$3</c> is bound
     /// from <see cref="ComposeSourceRouter.NormalizeServerScope"/> alone, and the verdict carries that same scope, so a verdict
     /// proven for one scope never serves another. The guard proves the rollup over the scope the panel read takes: by server id, plus
-    /// <c>$4</c> (<paramref name="unregisteredServers"/>, the names the registry does not hold) when the run has any (#5525). A failed guard is undone to its savepoint so the transaction stays usable
+    /// <c>$4</c> (<paramref name="unregisteredServers"/>, the names the registry does not hold) when the run has any (#5525).
+    /// <paramref name="resolvedServerIds"/> (#10279) is the registry ids of the scoped names, resolved in this transaction ahead of the guard: the guard
+    /// binds them as its <c>$3</c> (an <c>int[]</c>) on every side, and the panel statement binds the same array, so the guard counts exactly the rows
+    /// the read takes. Null for a fleet scope, or for a caller that resolved nothing, and the guard then scopes by the names. A failed guard is undone to its savepoint so the transaction stays usable
     /// for the raw panel statement. If that undo itself fails, the failure is rethrown and the snapshot is abandoned.
     /// </summary>
     internal static async Task<ComposeHourlyEdgesVerdict?> ResolveHourlyEdgesVerdictAsync(
@@ -1585,6 +1593,11 @@ FROM prior");
     /// runs its own test starts.</summary>
     internal static readonly System.Threading.AsyncLocal<Func<System.Threading.CancellationToken, Task>?> BeforeServerIdsLookup = new();
 
+    /// <summary>#10279 test seam: awaited on the calling async flow right after the id lookup has read its rows and before the statement that
+    /// follows it runs, so a test commits a change on another connection in exactly that gap. Unset in the product. An AsyncLocal, so a hook
+    /// is seen only by the runs its own test starts.</summary>
+    internal static readonly System.Threading.AsyncLocal<Func<System.Threading.CancellationToken, Task>?> AfterServerIdsLookup = new();
+
     /// <summary>
     /// #10279: the registry ids of <paramref name="names"/> (<see cref="ServerScopeSql.ResolveIdsSql"/>, one small read of
     /// <c>collect.servers</c>), on the caller's connection and in its open transaction. A name two registry rows carry resolves to both
@@ -1609,10 +1622,17 @@ FROM prior");
             Value = names.Distinct(StringComparer.Ordinal).ToArray(),
         });
         var ids = new List<int>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            ids.Add(reader.GetInt32(0));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetInt32(0));
+            }
+        }
+
+        if (AfterServerIdsLookup.Value is { } after)
+        {
+            await after(cancellationToken);
         }
 
         return ids.ToArray();
@@ -1649,14 +1669,22 @@ FROM prior");
     /// caller's try/catch exactly like the measure query's (a runaway overlay fails the run with a clear 400,
     /// rather than silently dropping markers the caller can't tell are missing).</summary>
     private static async Task<JsonArray> RunAnnotationsAsync(
-        NpgsqlDataSource postgres, PanelPlan plan, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, PanelPlan plan, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken,
+        IReadOnlyList<int>? resolvedServerIds)
     {
         var annotations = new JsonArray();
         var serverClocks = plan.Annotations.Any(a => a.Frame == AnnotationClockFrame.ServerLocal)
-            ? await ReadServerClocksAsync(postgres, runContext, clientDeadlineSeconds, cancellationToken)
+            ? await ReadServerClocksAsync(postgres, runContext, clientDeadlineSeconds, cancellationToken, resolvedServerIds)
             : ComposeCompiler.NoServerClocks;
         foreach (var (source, compiled) in ComposeCompiler.CompileAnnotations(plan, runContext, serverClocks))
         {
+            /* #10279: the ids the run's panel read resolved; a statement without an ids parameter, or a run that holds none, is left alone and
+               resolves its own in RunComposedQueryAsync. */
+            if (resolvedServerIds is not null)
+            {
+                BindServerIds(compiled, resolvedServerIds);
+            }
+
             var events = await RunComposedQueryAsync(postgres, compiled, clientDeadlineSeconds, cancellationToken);
             annotations.Add(new JsonObject { ["source"] = source, ["events"] = events });
         }
@@ -1666,11 +1694,18 @@ FROM prior");
 
     /// <summary>Each panel server's clock, read before a server-local annotation query so that query can place
     /// every marker by the offset in force on its own date (#4821). Same pool and same timeout as the
-    /// annotation queries; a failure surfaces through the caller's try/catch the same way.</summary>
+    /// annotation queries; a failure surfaces through the caller's try/catch the same way. <paramref name="resolvedServerIds"/> is the
+    /// array the run's panel read already resolved (#10279); with it the read binds that array, and without it the read resolves its own.</summary>
     internal static async Task<IReadOnlyDictionary<string, PerformanceMonitor.Analysis.Baselines.ServerClock>> ReadServerClocksAsync(
-        NpgsqlDataSource postgres, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken,
+        IReadOnlyList<int>? resolvedServerIds = null)
     {
         var compiled = ComposeCompiler.CompileServerClockRead(runContext);
+        if (resolvedServerIds is not null)
+        {
+            BindServerIds(compiled, resolvedServerIds);
+        }
+
         await using var connection = await OpenComposeConnectionAsync(postgres, cancellationToken);
         await using var transaction = await BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, transaction);

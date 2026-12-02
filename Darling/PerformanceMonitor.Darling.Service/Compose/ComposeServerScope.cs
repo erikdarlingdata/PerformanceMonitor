@@ -203,7 +203,7 @@ ORDER BY server_name";
     /// #10279: the registry ids of <paramref name="servers"/>, read once in a read only transaction on a connection of its own (the
     /// transaction every compose read runs in), for a caller that evaluates several statements over the same scope: one server's rules in
     /// a sweep, the steps of a backtest. The caller binds the answer to each statement (<see cref="ComposePanelRunner.BindServerIds"/>), so
-    /// the lookup costs one round trip set per server and not one per statement. Null when the lookup faulted: each statement then
+    /// the lookup is made once per server and not once per statement. Null when the lookup faulted: each statement then
     /// resolves its own ids in its own transaction. A cancelled run is not a fault and propagates. A registry change between this read
     /// and a statement is the same gap as <see cref="FindUnregisteredAsync"/>'s, and the next sweep is right.
     /// </summary>

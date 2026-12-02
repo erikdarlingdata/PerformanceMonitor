@@ -138,7 +138,7 @@ public sealed class ComposeResolvedServerIdsTests
         }
     }
 
-    /// <summary>The default is the text every compile had before: the registry sub-select, and no ids parameter for the runner to bind.</summary>
+    /// <summary>The default compile is the registry sub-select, with no ids parameter for the runner to bind.</summary>
     [Fact]
     public void WithoutTheFlag_EveryEmitter_KeepsTheRegistrySubSelect_AndBindsNoIds()
     {
@@ -601,9 +601,9 @@ VALUES ($1, $2, $3, $4, $2, 'process1', 'SELECT 1', '<deadlock />')", connection
         }
     }
 
-    /// <summary>#10279 minor 4: the id lookup is a statement of the run, so the driver's client timeout on it is the statement's timeout (the
+    /// <summary>#10279: the id lookup is a statement of the run, so the driver's client timeout on it is the statement's timeout (the
     /// marker the run's caller maps to its timed-out answer), on the panel read and on the clock read alike. A held lookup is a hook that
-    /// fails it with the timeout the driver raises, so no clock decides the outcome; any other driver fault is left as it was.</summary>
+    /// fails it with the timeout the driver raises, so no clock decides the outcome; any other driver fault surfaces unchanged.</summary>
     [Fact]
     public async Task AClientTimeoutOnTheIdLookup_IsTheStatementsTimeout_OnThePanelReadAndTheClockRead()
     {
@@ -631,6 +631,50 @@ VALUES ($1, $2, $3, $4, $2, 'process1', 'SELECT 1', '<deadlock />')", connection
         finally
         {
             ComposePanelRunner.BeforeServerIdsLookup.Value = null;
+        }
+    }
+
+    /// <summary>#10279: the id lookup and the statement that follows it read one snapshot (the owned transaction is REPEATABLE READ). A hook that
+    /// runs between them, on another connection, renames the scoped server and commits a wait recorded under it; the read answers as of the
+    /// lookup, so the wait is not in its rows, and the rows the lookup's snapshot held are.</summary>
+    [Fact]
+    public async Task TheIdLookupAndTheStatementThatFollowsIt_ReadOneSnapshot_ARenameAndARowCommittedBetweenThemAreNotSeen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, end) = Skip(out var cs);
+        await using var _ = connection;
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, end, ct);
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var panel = Readers([NameA], null, end, resolve: true).First().Compiled;
+
+            ComposePanelRunner.AfterServerIdsLookup.Value = async token =>
+            {
+                await using var other = new NpgsqlConnection(cs);
+                await other.OpenAsync(token);
+                await InsertAsync(other, end.AddHours(-1), IdA, NameA, "SNAPSHOTWAIT", 5, token);
+                await using var rename = new NpgsqlCommand("UPDATE collect.servers SET server_name = $2 WHERE server_id = $1", other);
+                rename.Parameters.AddWithValue(IdA);
+                rename.Parameters.AddWithValue(NameA + "-renamed-between");
+                await rename.ExecuteNonQueryAsync(token);
+            };
+
+            var rows = await RowsAsync(source, panel, ct);
+
+            Assert.True(rows.Count > 0, "the read returned no rows, so there is nothing to compare");
+            Assert.Contains(rows, row => row.Contains("CXPACKET", StringComparison.Ordinal));
+            Assert.DoesNotContain(rows, row => row.Contains("SNAPSHOTWAIT", StringComparison.Ordinal));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            ComposePanelRunner.AfterServerIdsLookup.Value = null;
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await CleanAsync(cleanup, cleanupCt));
         }
     }
 

@@ -22,8 +22,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10279 minor 7, live: one custom-alert sweep of one server resolves the server's registry ids once and every rule of that server reuses
-/// the array, where each rule's read used to resolve its own. The count is the registry lookups (<see cref="ServerScopeSql.ResolveIdsSql"/>)
+/// #10279, live: one custom-alert sweep of one server resolves the server's registry ids once and every rule of that server reuses
+/// the array instead of resolving its own. The count is the registry lookups (<see cref="ServerScopeSql.ResolveIdsSql"/>)
 /// Npgsql ran on a scratch database during the sweep, taken with a control command first so a renamed driver tag reads as a failure and not
 /// as a silent zero. Every rule is evaluated (each fires), so a count of one is not a sweep that read nothing.
 /// </summary>
@@ -88,12 +88,16 @@ public sealed class CustomAlertSweepServerIdsLookupLiveTests
             await register.ExecuteNonQueryAsync(ct);
         }
 
+        /* The evaluator windows each rule from the host clock, so the sample is placed from the host clock too: a store clock a few seconds
+           apart from the host's does not move it out of the quarter-hour window. */
+        var sampleTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         await using (var seed = dataSource.CreateCommand(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, (now() AT TIME ZONE 'UTC'), $2, $3, (now() AT TIME ZONE 'UTC'), 30, 0)"))
+VALUES ($1, $2, $3, $4, $2, 30, 0)"))
         {
-            seed.Parameters.Add(new NpgsqlParameter<long> { TypedValue = DateTime.UtcNow.Ticks });
+            seed.Parameters.Add(new NpgsqlParameter<long> { TypedValue = sampleTime.Ticks });
+            seed.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = sampleTime });
             seed.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
             seed.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Storage });
             await seed.ExecuteNonQueryAsync(ct);

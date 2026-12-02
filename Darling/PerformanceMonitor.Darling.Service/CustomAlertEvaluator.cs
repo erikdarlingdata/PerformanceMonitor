@@ -592,9 +592,9 @@ public sealed class CustomAlertEvaluator
             return null;
         }
 
-        /* A sweep and a backtest resolve the ids once per server and pass them (resolvedServerIds), so a rule's read costs what it cost
-           before ids: one autocommit statement, or the folded statement's own transaction. A caller that passes none (the evaluate-now
-           tool) has its ids resolved ahead of the read, in the read's own read only transaction. */
+        /* A sweep and a backtest resolve the ids once per server and pass them (resolvedServerIds), so a rule's read is one autocommit
+           statement, or the folded statement's own transaction. A caller that passes none (the evaluate-now tool) has its ids resolved
+           ahead of the read, in the read's own read only transaction. */
         if (resolvedServerIds is not null)
         {
             ComposePanelRunner.BindServerIds(compiled, resolvedServerIds);
