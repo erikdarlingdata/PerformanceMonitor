@@ -269,16 +269,19 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>
     /// #10243: the whole statement text of cells whose 120-character preview may be a cut, for the cells a capped read keeps. $1 server_id, $2 bin width
     /// in minutes, $3 database filter (text[] or NULL), $4 the cells' bins (timestamp[]), $5 their magnitude buckets (integer[]), $6 their hashes (text[],
-    /// NULL for a NULL hash), $7 their previews (text[]). One row for each cell, in order: its ordinal (from 1) and its whole text, NULL when no row
-    /// answers.
+    /// NULL for a NULL hash), $7 their previews (text[]), $8 the read's window start (exclusive) and $9 its end (inclusive). One row for each cell, in order:
+    /// its ordinal (from 1) and its whole text, NULL when no row answers.
     /// <para>The text is the text of the cell's own top row. The row is one of the cell's rows: the same server, hash (a NULL hash matches only NULL
-    /// hashes, so each arm names the index it reads), bin, magnitude bucket and database filter as the cell's statement, whose first 120 characters of
+    /// hashes, so each arm names the index it reads), bin, window, magnitude bucket and database filter as the cell's statement, whose first 120 characters of
     /// <c>COALESCE(query_text, dimension text)</c> are the cell's preview. Of those the row the cell's array holds answers. The array is
     /// <c>MAX(ARRAY[count bytes, hash, inline preview, digest])</c> and compares its elements in that order, a NULL element above any other, so the lookup orders by the
     /// count, then the rows with no inline text first (their text is in the dimension, and a NULL preview is the larger element), then the larger digest with a NULL
     /// digest first (an inline row has none), then the larger whole text under the <c>C</c> collation. The array has no element for that last key. It separates inline
     /// rows of one hash that tie on the count and share their first 120 characters but differ after them, so one text answers whatever plan the statement takes.
     /// The text column carries that collation, so the order over the two arms (one answers, by whether the hash is NULL) compares bytes as each arm's does.
+    /// The window is the read's own, <c>(readFromUtc, endUtc]</c>: the cell statement counts only the rows inside it, so a bin the window cuts (the window's start
+    /// and end are not on the bin grid) has a lookup that reads the same rows. A built hour and every raw range a plan leaves start and stop on a bin edge, so the
+    /// window cuts a bin only at its own two ends and is every cell's own window.
     /// A probe is one range of <c>idx_query_stats_server_hash_time</c> over the cell's own bin, so it reads the
     /// few rows one hash has in five minutes, not the hash's whole history.</para>
     /// </summary>
@@ -293,6 +296,8 @@ internal static class DarlingQueryHeatmapReader
                     AND   q.server_id = $1
                     AND   q.collection_time >= t.time_bin
                     AND   q.collection_time < t.time_bin + ($2::integer * INTERVAL '1 minute')
+                    AND   q.collection_time > $8
+                    AND   q.collection_time <= $9
                     AND   ($3::text[] IS NULL OR q.database_name = ANY($3))
                     AND   q.delta_execution_count > 0
                     AND   {metricExpr} IS NOT NULL
@@ -801,7 +806,7 @@ internal static class DarlingQueryHeatmapReader
         }
 
         var kept = cells.OrderByDescending(c => c.TimeBin).ThenBy(c => c.BucketIndex).Take(limit).ToList();
-        var rows = await CompleteTextsAsync(connection, transaction, serverId, metric, databases, bucketMinutes, previewLength, kept, cancellationToken);
+        var rows = await CompleteTextsAsync(connection, transaction, serverId, metric, databases, bucketMinutes, readFromUtc, endUtc, previewLength, kept, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new StepRead(rows, builtHours);
     }
@@ -809,11 +814,12 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>
     /// #10243: the cells with the whole text the statement filter judges (#5320). A preview shorter than <see cref="QueryHeatmapHourly.PreviewWidth"/>
     /// characters is the whole text. A preview of that width may be a cut and is completed by <see cref="BuildWholeTextSql"/>, one lookup for the kept
-    /// cells that need it. A cell no row answers has an empty text, never its cut preview, which would be judged as if it were whole.
+    /// cells that need it, over the read's own window (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>], the one the cells were counted in. A cell no row
+    /// answers has an empty text, never its cut preview, which would be judged as if it were whole.
     /// </summary>
     private static async Task<List<HeatmapCellRow>> CompleteTextsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, HeatmapMetric metric, DatabaseFilter databases, int bucketMinutes,
-        int previewLength, List<RawCell> kept, CancellationToken cancellationToken)
+        DateTime readFromUtc, DateTime endUtc, int previewLength, List<RawCell> kept, CancellationToken cancellationToken)
     {
         var whole = kept.Select(c => c.Preview ?? "").ToArray();
         var cut = Enumerable.Range(0, kept.Count).Where(i => kept[i].Preview is { Length: >= QueryHeatmapHourly.PreviewWidth }).ToList();
@@ -828,6 +834,8 @@ internal static class DarlingQueryHeatmapReader
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = cut.Select(i => kept[i].BucketIndex).ToArray() });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = cut.Select(i => kept[i].Hash).ToArray() });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = cut.Select(i => kept[i].Preview).ToArray() });
+            DarlingMcpReadParameters.AddTimestamp(command, readFromUtc);
+            DarlingMcpReadParameters.AddTimestamp(command, endUtc);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))

@@ -665,4 +665,242 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         Assert.All(gone.Rows.Where(c => c.TopQueryHash == "0xTXT-GONE"), cell => Assert.Equal("", cell.TopQueryText));
         Assert.Equal(2, gone.Rows.Count(c => c.TopQueryHash == "0xTXT-GONE"));
     });
+
+    /// <summary>
+    /// A window whose start and end are off the 5-minute grid cuts the two bins it starts and ends in, and the whole-text lookup reads only the rows the cell counted. At each
+    /// edge one hash has two rows in the bin that share their first 120 characters and differ after them: the row outside the window has the larger count, the row inside the
+    /// smaller. The cell counts the inside row, so the cell's whole text is that row's, from the raw rows alone and from a read that takes two whole hours from the hourly cell
+    /// table, and equal to the text of the window's most-executed row read straight from the table. The tool's reply is the same for both reads. A lookup bounded by the bin alone
+    /// answers the outside row's text. The bins of the two built hours lie wholly inside the window.
+    /// </summary>
+    [Fact]
+    public Task AWindowOffTheBinGrid_CompletesTheTextOfTheRowsInsideIt_AtBothEdges() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var h = a.AddHours(-4);
+        var end = h.AddHours(3).AddMinutes(7);
+        var start = end.AddHours(-3);
+        var prefix = new string('e', 120);
+
+        /* Start edge: the bin of h + 5 minutes holds a row at h + 6 (before the window's start at h + 7) and one at h + 8. End edge: the bin of h + 3 hours 5 minutes holds one
+           at h + 3 hours 6 minutes and one at h + 3 hours 8 minutes (after the window's end at h + 3 hours 7 minutes). The row outside the window has the larger count. */
+        await PlantAsync(connection, h.AddMinutes(6), "Alpha", "0xEDGE-S", 10, 5, prefix + " start outside", null, ct);
+        await PlantAsync(connection, h.AddMinutes(8), "Alpha", "0xEDGE-S", 5, 5, prefix + " start inside", null, ct);
+        await PlantAsync(connection, h.AddHours(3).AddMinutes(6), "Alpha", "0xEDGE-E", 5, 5, prefix + " end inside", null, ct);
+        await PlantAsync(connection, h.AddHours(3).AddMinutes(8), "Alpha", "0xEDGE-E", 10, 5, prefix + " end outside", null, ct);
+
+        /* The two whole hours between the edges, built. */
+        await PlantAsync(connection, h.AddHours(1).AddMinutes(11), "Alpha", "0xEDGE-M", 7, 5, prefix + " middle", null, ct);
+        await PlantAsync(connection, h.AddHours(2).AddMinutes(11), "Alpha", "0xEDGE-M", 7, 5, prefix + " middle", null, ct);
+        await LedgerAndBuildAsync(connection, h, h.AddHours(4), Hours(h.AddHours(1), 2), ct);
+
+        foreach (var hash in new[] { "0xEDGE-S", "0xEDGE-E" })
+        {
+            Assert.Equal(prefix + (hash == "0xEDGE-S" ? " start inside" : " end inside"), await TextOfTheMostExecutedRowAsync(connection, hash, start, end, ct));
+        }
+
+        var oracle = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: false, ct);
+        var bounded = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: true, ct);
+        Assert.Equal(0, oracle.BuiltHours);
+        Assert.Equal(2, bounded.BuiltHours);
+        Assert.Equal(oracle.Rows, bounded.Rows);
+
+        var cells = oracle.Rows.OrderBy(c => c.TimeBucket).ToList();
+        Assert.Equal(new[] { h.AddMinutes(5), h.AddHours(1).AddMinutes(10), h.AddHours(2).AddMinutes(10), h.AddHours(3).AddMinutes(5) }, cells.Select(c => c.TimeBucket));
+        Assert.Equal(new[] { "0xEDGE-S", "0xEDGE-M", "0xEDGE-M", "0xEDGE-E" }, cells.Select(c => c.TopQueryHash));
+        Assert.Equal(new[] { prefix + " start inside", prefix + " middle", prefix + " middle", prefix + " end inside" }, cells.Select(c => c.TopQueryText));
+        Assert.All(cells, cell => Assert.Equal(1L, cell.QueryCount));
+
+        Assert.Equal(
+            await ToolAsync(pg, end, 3, Bin, 100, DatabaseFilter.One(null), bound: false, ct),
+            await ToolAsync(pg, end, 3, Bin, 100, DatabaseFilter.One(null), bound: true, ct));
+    });
+
+    /// <summary>
+    /// One hash with several rows in a 5-minute bin that tie on the execution count and share their first 120 characters. The lookup picks the row the cell's array keeps: a row
+    /// with no inline text before an inline one, then the larger digest (<c>0x02</c> above <c>0x01</c>), and among inline rows the one with no digest before one that has a digest. From
+    /// the raw rows and from the built hours alike, whichever row was written first.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RowsOfOneHashTyingOnTheCount_AreOrderedByTheNullInlineTextThenTheDigest_ForRawRowsAndBuiltHours(bool built) => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var h = a.AddHours(-4);
+        var prefix = new string('d', 120);
+        var digestOne = new byte[32];
+        digestOne[0] = 1;
+        var digestTwo = new byte[32];
+        digestTwo[0] = 2;
+        var digestThree = new byte[32];
+        digestThree[0] = 3;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO query_text_dim (digest, query_text, last_seen) VALUES ($1, $2, $3), ($4, $5, $3), ($6, $7, $3)",
+            digestOne, prefix + " dimension one", h, digestTwo, prefix + " dimension two", digestThree, prefix + " dimension three");
+
+        for (var hour = 0; hour < 2; hour++)
+        {
+            var at = h.AddHours(hour);
+
+            /* Minute 21: an inline row, and two rows in the text dimension, written in opposite orders in the two hours. Minute 31: two inline rows, one with a digest. */
+            var first = hour == 0;
+            var tied = new (string? Text, byte[]? Digest)[] { (prefix + " inline", null), (null, digestTwo), (null, digestOne) };
+            var digested = new (string? Text, byte[]? Digest)[] { (prefix + " plain", null), (prefix + " with digest", digestThree) };
+            if (!first)
+            {
+                Array.Reverse(tied);
+                Array.Reverse(digested);
+            }
+
+            for (var i = 0; i < tied.Length; i++)
+            {
+                await PlantAsync(connection, at.AddMinutes(21 + i), "Alpha", "0xDIG-T", 10, 5, tied[i].Text, tied[i].Digest, ct);
+            }
+
+            for (var i = 0; i < digested.Length; i++)
+            {
+                await PlantAsync(connection, at.AddMinutes(31 + i), "Alpha", "0xDIG-N", 10, 5, digested[i].Text, digested[i].Digest, ct);
+            }
+
+            /* The premise: the cell's array keeps the dimension row with the larger digest, and among the inline rows the one with no digest. */
+            await using var probe = new NpgsqlCommand(@"
+SELECT (SELECT (MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]))[4]
+        FROM query_stats WHERE server_id = $1 AND query_hash = '0xDIG-T' AND collection_time >= $2 AND collection_time < $2 + INTERVAL '1 hour'),
+       (SELECT (MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(LEFT(query_text, 120), 'UTF8'), query_text_digest]))[4] IS NULL
+        FROM query_stats WHERE server_id = $1 AND query_hash = '0xDIG-N' AND collection_time >= $2 AND collection_time < $2 + INTERVAL '1 hour')", connection);
+            probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
+            probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(at) });
+            await using var kept = await probe.ExecuteReaderAsync(ct);
+            Assert.True(await kept.ReadAsync(ct));
+            Assert.Equal(digestTwo, kept.GetFieldValue<byte[]>(0));
+            Assert.True(kept.GetBoolean(1));
+        }
+
+        await LedgerAndBuildAsync(connection, h, h.AddHours(2), Hours(h, 2), ct);
+        var start = h.AddMinutes(-30);
+        var end = h.AddHours(2).AddMinutes(30);
+
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: built, ct);
+        Assert.Equal(built ? 2 : 0, read.BuiltHours);
+        Assert.Equal(4, read.Rows.Count);
+        Assert.Equal(2, read.Rows.Count(c => c.TopQueryHash == "0xDIG-T" && c.TopQueryText == prefix + " dimension two"));
+        Assert.Equal(2, read.Rows.Count(c => c.TopQueryHash == "0xDIG-N" && c.TopQueryText == prefix + " plain"));
+    });
+
+    /// <summary>The text of the most-executed row of <paramref name="hash"/> inside (<paramref name="start"/>, <paramref name="end"/>], read straight from the table.</summary>
+    private static async Task<string?> TextOfTheMostExecutedRowAsync(NpgsqlConnection connection, string hash, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT query_text FROM query_stats WHERE server_id = $1 AND query_hash = $2 AND collection_time > $3 AND collection_time <= $4 ORDER BY delta_execution_count DESC LIMIT 1", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = hash });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(start) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(end) });
+        return (string?)await command.ExecuteScalarAsync(ct);
+    }
+
+    /// <summary>
+    /// A row with a zero execution delta and a row with a negative one sit in the bin of a positive row of the same hash, with the same first 120 characters and a different
+    /// tail. Neither is a row of the cell, so the cell's whole text is the positive row's, from the raw rows and from the built hours.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ARowWithAZeroOrNegativeDelta_NeverAnswersTheCellsText_ForRawRowsAndBuiltHours(bool built) => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var h = a.AddHours(-4);
+        var prefix = new string('n', 120);
+        for (var hour = 0; hour < 2; hour++)
+        {
+            var at = h.AddHours(hour);
+            await PlantAsync(connection, at.AddMinutes(21), "Alpha", "0xDELTA", 3, 5, prefix + " positive", null, ct);
+            await PlantAsync(connection, at.AddMinutes(22), "Alpha", "0xDELTA", 0, 5, prefix + " zero", null, ct);
+            await PlantAsync(connection, at.AddMinutes(23), "Alpha", "0xDELTA", -5, 5, prefix + " negative", null, ct);
+        }
+
+        await LedgerAndBuildAsync(connection, h, h.AddHours(2), Hours(h, 2), ct);
+        var start = h.AddMinutes(-30);
+        var end = h.AddHours(2).AddMinutes(30);
+
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: built, ct);
+        Assert.Equal(built ? 2 : 0, read.BuiltHours);
+        Assert.Equal(2, read.Rows.Count);
+        Assert.All(read.Rows, cell =>
+        {
+            Assert.Equal(1L, cell.QueryCount);
+            Assert.Equal("0xDELTA", cell.TopQueryHash);
+            Assert.Equal(prefix + " positive", cell.TopQueryText);
+        });
+    });
+
+    /// <summary>
+    /// A filter of two databases has no set in the hourly cell table, so it reads the raw rows alone even where a filter of one database takes built hours from the table. At a cap
+    /// that the first slice cannot answer it widens the slice, and its answer is the whole-window raw read's, texts included.
+    /// </summary>
+    [Fact]
+    public Task AFilterOfTwoDatabases_IsReadRawBySlices_AndAnswersTheWholeWindowRows() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(4);
+        var start = end.AddHours(-6);
+        await SeedGridAsync(connection, a.AddHours(-3), a, hashes: 4, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-3), a, Hours(a.AddHours(-3), 3), ct);
+        var both = DatabaseFilter.Of(new[] { "Alpha", "Beta" });
+
+        /* A cap of 41 and a first slice of 6 bins over four cells a bin: the slice answers too few cells, so the read widens over the raw rows. */
+        var sliced = await ReadAsync(pg, HeatmapMetric.Duration, start, end, both, Bin, 41, 100_000, bound: true, ct);
+        Assert.True(sliced.Statements >= 2, $"statements {sliced.Statements}");
+        Assert.Equal(0, sliced.BuiltHours);
+        Assert.Equal(41, sliced.Rows.Count);
+        Assert.Equal((await ReadAsync(pg, HeatmapMetric.Duration, start, end, both, Bin, 41, 100_000, bound: false, ct)).Rows, sliced.Rows);
+
+        /* The whole window holds three built hours: a filter of two databases still reads none of them, and a filter of one takes them from the table. */
+        var twoDatabases = await ReadAsync(pg, HeatmapMetric.Duration, start, end, both, Bin, 1000, 100_000, bound: true, ct);
+        var oneDatabase = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One("Alpha"), Bin, 1000, 100_000, bound: true, ct);
+        Assert.Equal(0, twoDatabases.BuiltHours);
+        Assert.True(oneDatabase.BuiltHours > 0, $"built hours {oneDatabase.BuiltHours}");
+        Assert.Equal((await ReadAsync(pg, HeatmapMetric.Duration, start, end, both, Bin, 1000, 100_000, bound: false, ct)).Rows, twoDatabases.Rows);
+        Assert.Contains(twoDatabases.Rows, cell => cell.TopQueryText.Length > QueryHeatmapHourly.PreviewWidth);
+    });
+
+    private const string HashTimeIndex = "idx_query_stats_server_hash_time";
+
+    private static async Task<bool> IndexExistsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'collect' AND tablename = 'query_stats' AND indexname = $1)", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = HashTimeIndex });
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// The whole-text lookup probes <c>idx_query_stats_server_hash_time</c>, which the service's tuning pass creates and the migrations do not. With the index and without it the
+    /// lookup answers the same cells and the same whole texts, from the raw rows and from the built hours.
+    /// </summary>
+    [Fact]
+    public Task TheWholeTextLookup_AnswersTheSame_WithAndWithoutTheHashTimeIndex() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var end = a.AddMinutes(4);
+        var start = end.AddHours(-6);
+        await SeedGridAsync(connection, a.AddHours(-3), a, hashes: 10, ct);
+        await LedgerAndBuildAsync(connection, a.AddHours(-3), a, Hours(a.AddHours(-3), 3), ct);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, $"CREATE INDEX IF NOT EXISTS {HashTimeIndex} ON collect.query_stats (server_id, query_hash, collection_time DESC)");
+        Assert.True(await IndexExistsAsync(connection, ct));
+        var indexed = new List<DarlingQueryHeatmapReader.HeatmapRead>();
+        foreach (var bound in new[] { false, true })
+        {
+            indexed.Add(await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound, ct));
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP INDEX IF EXISTS collect.{HashTimeIndex}");
+        Assert.False(await IndexExistsAsync(connection, ct));
+        foreach (var (bound, i) in new[] { false, true }.Select((b, i) => (b, i)))
+        {
+            var bare = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound, ct);
+            Assert.Equal(indexed[i].Rows, bare.Rows);
+            Assert.Equal(indexed[i].BuiltHours, bare.BuiltHours);
+        }
+
+        Assert.Equal(0, indexed[0].BuiltHours);
+        Assert.True(indexed[1].BuiltHours > 0);
+        Assert.Contains(indexed[1].Rows, cell => cell.TopQueryText.Length > QueryHeatmapHourly.PreviewWidth);
+        Assert.All(indexed[1].Rows, cell => Assert.Equal(ExpectedText(cell.TopQueryHash), cell.TopQueryText));
+    });
 }
