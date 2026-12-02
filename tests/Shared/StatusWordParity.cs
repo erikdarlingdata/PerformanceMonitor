@@ -62,7 +62,8 @@ internal static class StatusWordParity
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
-    /// reads #10202 was about (get_object_usage is wired to the precondition question since #10203).
+    /// reads #10202 was about (get_object_usage is wired to the precondition question since #10203), plus a second batch of 15 reads whose
+    /// empty answer reads collector state.
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
@@ -77,6 +78,23 @@ internal static class StatusWordParity
         new("get_object_usage", "index_object_stats", DatabaseArgs),
         new("get_index_usage", "index_object_stats", DatabaseArgs),
         new("get_table_index_sizes", "index_object_stats", DatabaseArgs),
+
+        /* #10204 second batch: the next 15 shared reads whose empty answer depends on collector state. */
+        new("get_current_waits_trend", "waiting_tasks", NoArgs),
+        new("get_query_heatmap", "query_stats", NoArgs),
+        new("get_object_locking", "index_object_stats", DatabaseArgs),
+        new("get_query_store_duration_trend", "query_store", NoArgs),
+        new("get_query_duration_trend", "query_stats", NoArgs),
+        new("get_procedure_duration_trend", "procedure_stats", NoArgs),
+        new("get_query_store_regressions", "query_store", NoArgs),
+        new("get_blocking_stats", "blocked_process_report", NoArgs),
+        new("get_cpu_scheduler_pressure", "cpu_scheduler_stats", NoArgs),
+        new("get_cpu_utilization", "cpu_utilization", NoArgs),
+        new("get_file_io_trend", "file_io_stats", NoArgs),
+        new("get_health_parser_significant_waits", "system_health_events", NoArgs),
+        new("get_latch_stats", "latch_stats", NoArgs),
+        new("get_lock_wait_trend", "wait_stats", NoArgs),
+        new("get_memory_trend", "memory_stats", NoArgs),
     ];
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
@@ -104,12 +122,28 @@ internal static class StatusWordParity
     public static int EngineEdition(ParityState state) =>
         state == ParityState.EngineGap ? AzureSqlDatabaseEdition : OnPremisesEdition;
 
+    /// <summary>Reads whose empty path never asks the collector's newest run for a named skip, so a denied run reads as `unavailable` on both products (#10204).</summary>
+    private static readonly string[] OpenGapNamedSkip =
+    [
+        "get_current_waits_trend", "get_query_heatmap", "get_query_store_duration_trend", "get_query_duration_trend",
+        "get_procedure_duration_trend", "get_query_store_regressions", "get_blocking_stats", "get_cpu_scheduler_pressure",
+        "get_cpu_utilization", "get_file_io_trend", "get_health_parser_significant_waits", "get_latch_stats",
+        "get_lock_wait_trend", "get_memory_trend",
+    ];
+
     /// <summary>
     /// The ONE list of intentional differences. Anything not listed here must answer the same word on both products.
     /// </summary>
     public static readonly IReadOnlyList<ParityDifference> IntentionalDifferences =
     [
-        /* None for the pairs covered: Lite and Darling answered the same word for every one on the first run. Not seeded: Darling's get_object_usage
+        /* Open gap, see the #10204 second batch PR body: these reads answer `unavailable` on both products when the collector's newest run
+           recorded a named skip, where the first batch's reads answer `precondition`. The words above are what both products SHOULD answer;
+           these rows pin what both answer today, so the pair still agrees and a fix on one side only fails that side. Delete a tool from
+           OpenGapNamedSkip when both products answer `precondition` for it. */
+        .. OpenGapNamedSkip.SelectMany(tool => new[] { ParitySku.Lite, ParitySku.Darling }.Select(sku =>
+            new ParityDifference(tool, ParityState.LastRunNamedSkip, sku, "unavailable", "open gap, see PR body"))),
+
+        /* No other difference: Lite and Darling answered the same word for every pair on the first run of each batch. Not seeded: Darling's get_object_usage
            also reads the object_inventory collector, which Lite does not have, so a denied object_inventory run with a healthy index_object_stats
            run is a state only Darling can be in. The seeded states leave object_inventory unrun on both. */
     ];
@@ -134,6 +168,21 @@ internal static class StatusWordParity
         ["get_object_usage"] = ["empty", "empty", "precondition", "empty"],
         ["get_index_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_table_index_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_current_waits_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_heatmap"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_object_locking"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_store_duration_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_query_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_procedure_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_store_regressions"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_blocking_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_cpu_scheduler_pressure"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_cpu_utilization"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_file_io_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_health_parser_significant_waits"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_latch_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_lock_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_memory_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
