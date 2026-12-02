@@ -329,6 +329,94 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
         }
     }
 
+    /* One hour of hash rows on the given day: the rows land in that day's partition through the parent. */
+    private static string HashRowsSql(DateTime day, int rows) =>
+        "INSERT INTO collect.query_store_hash_hourly (hour, wide_rows, mem_max, server_id, query_hash, ec_sum, cpu_wsum, dur_wsum, reads_wsum, writes_wsum) "
+        + $"SELECT TIMESTAMP '{day:yyyy-MM-dd} 01:00:00', 12, 4096, 1, 'hash' || k, 1, 1, 1, 1, 1 FROM generate_series(1, {rows}) AS k";
+
+    [Fact]
+    public async Task TheDailyStep_AnalyzesADayPartitionThatChanged_NotOneThatDidNot_AndRefreshesTheParentOnceADay()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = DateTime.UtcNow;
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var table = QueryStoreRollupPartitions.All.Single(t => t.Name == "query_store_hash_hourly");
+            var interval = table.AsIntervalTable(RetentionDays);
+            var changedDay = QueryStoreRollupPartitions.ArmBound(clock);
+            var untouchedDay = changedDay.AddDays(1);
+            var changed = table.DayPartition(changedDay);
+            var untouched = table.DayPartition(untouchedDay);
+
+            /* The first pass promotes the table, the second one creates its day partitions from the armed bound on (the first pass leaves the legacy
+               table to hold the clock). One ANALYZE of the parent then leaves every partition and the parent analyzed, with no change counted since. */
+            await QueryStoreRollupPartitions.MaintainAsync(connection, [table], clock, dropFloor: null, RetentionDays, log, validate: true, ct);
+            await QueryStoreRollupPartitions.MaintainAsync(connection, [table], clock.AddDays(QueryStoreRollupPartitions.ArmDays), dropFloor: null, RetentionDays, log, validate: true, ct);
+            await ExecAsync(connection, HashRowsSql(changedDay, 20), ct);
+            await ExecAsync(connection, HashRowsSql(untouchedDay, 20), ct);
+
+            /* The session's own change counts reach the statistics system before the ANALYZE, which resets them: a count that arrives after it would
+               read as a change since. */
+            await FlushStatsAsync(connection, ct);
+            await ExecAsync(connection, $"ANALYZE {table.Parent}", ct);
+            await FlushStatsAsync(connection, ct);
+            var parentBefore = await LastAnalyzeAsync(connection, table.Parent, ct);
+            var changedBefore = await LastAnalyzeAsync(connection, changed, ct);
+            var untouchedBefore = await LastAnalyzeAsync(connection, untouched, ct);
+            Assert.NotEqual("never", changedBefore);
+            Assert.NotEqual("never", untouchedBefore);
+
+            /* A late write into one partition, an hour later: the background pass's analyze step (the fourth result of a one-table pass, after the first
+               analyze, convert and create ahead) analyzes that partition and nothing else, and the parent is not due. */
+            await ExecAsync(connection, HashRowsSql(changedDay, 1), ct);
+            await FlushStatsAsync(connection, ct);
+            var pass = await QueryStoreRollupPartitions.MaintainAsync(connection, [table], clock.AddHours(1), dropFloor: null, RetentionDays, log, validate: true, ct);
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(6, pass.Count);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, pass[3].Outcome);
+            Assert.Equal(1, pass[3].Count);
+            Assert.NotEqual(changedBefore, await LastAnalyzeAsync(connection, changed, ct));
+            Assert.Equal(untouchedBefore, await LastAnalyzeAsync(connection, untouched, ct));
+            Assert.Equal(parentBefore, await LastAnalyzeAsync(connection, table.Parent, ct));
+
+            /* Nothing changed since: the step has nothing to do. */
+            var quiet = await QueryStoreRollupPartitions.MaintainAsync(connection, [table], clock.AddHours(1), dropFloor: null, RetentionDays, log, validate: true, ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, quiet[3].Outcome);
+            Assert.Equal(untouchedBefore, await LastAnalyzeAsync(connection, untouched, ct));
+
+            /* Two days on the parent is due: its statistics are refreshed. */
+            var due = await QueryStoreIntervalPartitions.AnalyzeRollupIfDueAsync(connection, interval, clock.AddDays(2), log, ct);
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, due.Outcome);
+            Assert.NotEqual(parentBefore, await LastAnalyzeAsync(connection, table.Parent, ct));
+            Assert.True(await InheritedStatisticsRowsAsync(connection, table, ct) > 0);
+
+            /* The partition that holds the clock is the hourly step's: with the clock in the first partition, a change there is left alone and one in
+               the next partition is analyzed. */
+            await ExecAsync(connection, HashRowsSql(changedDay, 1), ct);
+            await ExecAsync(connection, HashRowsSql(untouchedDay, 1), ct);
+            await FlushStatsAsync(connection, ct);
+            var changedAt = await LastAnalyzeAsync(connection, changed, ct);
+            var untouchedAt = await LastAnalyzeAsync(connection, untouched, ct);
+            var held = await QueryStoreIntervalPartitions.AnalyzeChangedLeavesAsync(connection, interval, changedDay.AddHours(1), log, ct);
+            await FlushStatsAsync(connection, ct);
+            Assert.Equal(1, held);
+            Assert.Equal(changedAt, await LastAnalyzeAsync(connection, changed, ct));
+            Assert.NotEqual(untouchedAt, await LastAnalyzeAsync(connection, untouched, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static async Task<long> InheritedStatisticsRowsAsync(NpgsqlConnection connection, QueryStoreRollupPartitions.RollupTable table, CancellationToken ct) =>
         long.Parse(
             await TextAsync(connection, $"SELECT count(*) FROM pg_stats WHERE schemaname = 'collect' AND tablename = '{table.Name}' AND inherited", ct),

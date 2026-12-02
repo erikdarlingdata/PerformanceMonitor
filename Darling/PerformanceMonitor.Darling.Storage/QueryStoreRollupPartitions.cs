@@ -1114,7 +1114,8 @@ SELECT
     /// at <paramref name="dropFloor"/> (no drop step when it is null: the hourly clutter, heatmap and host groups drop in their own prune, after
     /// the ledger rows of the expired hours are removed), and, on
     /// the background pass (<paramref name="validate"/> true), the interval tables' upkeep steps (#5571, #5594, #7353): the parent's daily
-    /// ANALYZE and the hourly <c>VACUUM (ANALYZE)</c> of the day partition that holds <paramref name="utcNow"/> (an ANALYZE sets no all-visible
+    /// ANALYZE, the ANALYZE of each day partition that changed since its own last ANALYZE
+    /// (<see cref="QueryStoreIntervalPartitions.AnalyzeRollupIfDueAsync"/>), and the hourly <c>VACUUM (ANALYZE)</c> of the day partition that holds <paramref name="utcNow"/> (an ANALYZE sets no all-visible
     /// bit, so an index-only scan of an insert-only partition would fetch every row's heap page until a VACUUM ran, and the vacuum runs outside a
     /// transaction block, <see cref="QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync"/>), followed by one more vacuum of the day that
     /// closed for the rows of its last hour (<see cref="QueryStoreIntervalPartitions.VacuumClosedPartitionAsync"/>). Autovacuum never analyzes a
@@ -1193,7 +1194,7 @@ SELECT
                         async () =>
                         {
                             await AtAsync("analyze", cancellationToken).ConfigureAwait(false);
-                            return FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
+                            return FromInterval(await QueryStoreIntervalPartitions.AnalyzeRollupIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
                         },
                         logger).ConfigureAwait(false));
                     results.Add(await TryStepAsync(

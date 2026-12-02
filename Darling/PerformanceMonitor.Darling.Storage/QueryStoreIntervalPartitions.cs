@@ -1224,6 +1224,123 @@ SELECT COALESCE
             : new StepResult(StepOutcome.NothingToDo, "analyzed within the last day");
     }
 
+    /* The day partitions of the parent $1 that hold changes since their last ANALYZE, by hand or by autovacuum, as quoted names, except the
+       partition $2 that holds the clock, which the hourly step analyzes. The statistics system counts every insert, update and delete since
+       then, so a partition that nothing has written to since its last ANALYZE reads 0 and is left alone. */
+    internal const string ChangedLeavesSql = @"
+SELECT format('%I.%I', n.nspname, c.relname)
+FROM pg_inherits AS i
+JOIN pg_class AS c ON c.oid = i.inhrelid
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+JOIN pg_stat_user_tables AS s ON s.relid = c.oid
+WHERE i.inhparent = to_regclass($1)
+AND   c.relkind = 'r'
+AND   c.oid IS DISTINCT FROM to_regclass($2)
+AND   s.n_mod_since_analyze > 0
+ORDER BY c.relname;";
+
+    /// <summary>
+    /// The statistics step of a rollup table's background pass (#10222): the parent's ANALYZE once a day, as <see cref="AnalyzeIfDueAsync"/> has it,
+    /// and the ANALYZE of each day partition that changed since its own last ANALYZE (<see cref="ChangedLeavesSql"/>). The rows of a closed day
+    /// never change, so a partition nothing was written to is not read again. The hourly steps cover the partition that holds the clock, and this
+    /// one covers a late write into an older partition on the pass after it, without waiting for the daily rule. From PostgreSQL 18 the parent's
+    /// statement is <c>ANALYZE ONLY</c> and leaves the partitions alone, so the changed ones are analyzed after it. Before 18 the parent's ANALYZE
+    /// recurses into every partition, so the changed ones are analyzed only on a pass where it did not run. Each partition keeps the guards of
+    /// the hourly step: a lock wait below half of <c>deadlock_timeout</c>, no lock request while a vacuum or an analyze works on it, and no
+    /// ANALYZE by a role that may not run it. Not promoted is <see cref="StepOutcome.NotReady"/>.
+    /// </summary>
+    public static async Task<StepResult> AnalyzeRollupIfDueAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+    {
+        var state = await ReadStateAsync(connection, table, cancellationToken).ConfigureAwait(false);
+        if (!state.Promoted)
+        {
+            return new StepResult(StepOutcome.NotReady, $"{table.Parent} is not promoted yet");
+        }
+
+        StepResult? parent = null;
+        if (await IsAnalyzeDueAsync(connection, table, utcNow, cancellationToken).ConfigureAwait(false))
+        {
+            parent = await AnalyzeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false);
+        }
+
+        var recursed = parent is { Outcome: StepOutcome.Done } && connection.PostgreSqlVersion.Major < AnalyzeOnlyMajorVersion;
+        var leaves = recursed ? 0 : await AnalyzeChangedLeavesAsync(connection, table, utcNow, logger, cancellationToken).ConfigureAwait(false);
+        if (parent is { } ran)
+        {
+            return ran.Outcome == StepOutcome.Done ? ran with { Count = leaves } : ran;
+        }
+
+        return leaves > 0
+            ? new StepResult(StepOutcome.Done, $"analyzed {leaves} changed day partition(s) of {table.Parent}", leaves)
+            : new StepResult(StepOutcome.NothingToDo, "analyzed within the last day");
+    }
+
+    /* Each changed day partition of the parent is analyzed in a transaction of its own under the lock timeout of the hourly step. A partition that
+       is busy, held, or not the service role's to analyze is left for the next pass. Returns how many were analyzed. */
+    internal static async Task<int> AnalyzeChangedLeavesAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+    {
+        var deadlockMs = await QueryStoreIntervalBrin.ReadDeadlockTimeoutMsAsync(connection, cancellationToken).ConfigureAwait(false);
+        var lockMs = QueryStoreIntervalBrin.SummarizeLockTimeoutMs(deadlockMs);
+        if (lockMs == 0)
+        {
+            return 0;
+        }
+
+        var changed = new List<string>();
+        await using (var read = Command(connection, ChangedLeavesSql, ShortTimeoutSeconds))
+        {
+            AddText(read, table.Parent);
+            AddText(read, table.DayPartition(DayStart(utcNow)));
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                changed.Add(reader.GetString(0));
+            }
+        }
+
+        var analyzed = 0;
+        foreach (var leaf in changed)
+        {
+            bool allowed;
+            await using (var command = Command(connection, CanAnalyzeSql, ShortTimeoutSeconds))
+            {
+                AddText(command, leaf);
+                allowed = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            }
+
+            bool busy;
+            await using (var check = Command(connection, PartitionBusySql, ShortTimeoutSeconds))
+            {
+                AddText(check, leaf);
+                busy = await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            }
+
+            if (!allowed || busy)
+            {
+                continue;
+            }
+
+            try
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, $"SET LOCAL lock_timeout = '{lockMs}ms';", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, $"ANALYZE {leaf};", AnalyzeTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                analyzed++;
+            }
+            catch (PostgresException ex) when (IsLockContention(ex))
+            {
+                logger.LogInformation(
+                    "Query Store interval table {Table}: analyzing the changed day partition {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
+                    table.Parent, leaf, LockReason(ex), lockMs, deadlockMs);
+            }
+        }
+
+        return analyzed;
+    }
+
     /* Whether the parent was last analyzed more than AnalyzeEvery before utcNow, or never. */
     private static async Task<bool> IsAnalyzeDueAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, CancellationToken cancellationToken)
