@@ -1315,13 +1315,13 @@ internal static class ComposePanelRunner
                the rollup is a continuous aggregate and the ensure sweep has created it, so its presence is read in the same snapshot, and a store
                without it compiles the plain form. */
             var withSampleCounts = false;
-            /* #10226: the guard proves the relation the panel's middle hours read, which is the candidate's. The sample-count child is a hierarchy over
-               the interval hourly, so it is read only when that is the relation named; the io hourly is proven from its own rows. */
-            var intervalRollup = string.Equals(candidate.SuccessorView, IntervalRollupCountGuard.IntervalViewFor(candidate.SourceTable), StringComparison.Ordinal);
-            if (schemaVersion >= IntervalHourlySampleCounts.Version && intervalRollup)
+            /* #10226: the guard proves the relation the panel's middle hours read, which is the candidate's, and reads that relation's own child: the
+               interval hourly's from V323, the io hourly's from V330. The io hourly is a separate materialization, so the interval child proves nothing
+               about it. A store below the child's rung, or without the child, compiles the plain form over the same relation. */
+            if (schemaVersion >= IntervalRollupCountGuard.SampleCountRungVersionFor(candidate.SourceTable, candidate.SuccessorView))
             {
                 await using var countProbe = new NpgsqlCommand(SampleCountViewProbeSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
-                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable) });
+                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable, candidate.SuccessorView) });
                 withSampleCounts = await countProbe.ExecuteScalarAsync(cancellationToken) is true;
             }
 

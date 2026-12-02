@@ -4186,6 +4186,13 @@ END $$;";
         /* V329 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
            rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
         new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
+        /* V330 (#10226): the hourly sample-count hierarchical continuous aggregates over query_stats_io_hourly and procedure_stats_io_hourly,
+           collect.query_stats_io_hour_counts and collect.procedure_stats_io_hour_counts, one row per server and hour, read by the hour ledger guard when the
+           compose raw edges route's middle hours read the io hourly (V323's children are the interval hourlies'). Each is created WITH NO DATA, catalog-only,
+           and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh store whose parents the service creates after the ladder,
+           gets nothing here, and the ensure sweep creates them after their parents. No rows move. The refresh policy fills them. An older build never reads
+           them, and its ensure sweep leaves them with the policy and retention this build gave them. */
+        new Migration(IoHourlySampleCounts.Version, "io-hourly-sample-counts", IoHourlySampleCounts.MigrationSql),
     };
 
     /// <summary>

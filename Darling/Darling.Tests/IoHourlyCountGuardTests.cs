@@ -14,8 +14,8 @@ namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>
 /// #10226: the hourly count guard proves the relation the hourly-raw-edges route reads, the interval hourly or its io hourly sibling and no other.
-/// The statement over the interval hourly is the one the guard has always run, byte for byte, and the io hourly is proven from its own rows in the
-/// plain form, because the sample-count child is a hierarchy over the interval hourly. Pure, no database.
+/// The statement over the interval hourly is the one the guard has always run, byte for byte, and the io hourly is proven from its own rows: the plain
+/// form sums them, and the child form reads the io hourly's own sample-count child (V330), never the interval hourly's. Pure, no database.
 /// </summary>
 public sealed class IoHourlyCountGuardTests
 {
@@ -68,11 +68,43 @@ public sealed class IoHourlyCountGuardTests
 
     [Theory]
     [MemberData(nameof(Sources))]
-    public void TheSampleCountChild_NeverStandsInForTheIoHourly(string source, string interval, string io)
+    public void TheIoHourly_ReadsItsOwnSampleCountChild_AndNeverTheIntervalHourlys(string source, string interval, string io)
     {
-        _ = interval;
+        var ioChild = IoHourlySampleCounts.ChildOf(io)!;
+        var intervalChild = IntervalHourlySampleCounts.ChildOf(interval)!;
+        Assert.NotEqual(intervalChild, ioChild);
+        Assert.Equal(ioChild, IntervalRollupCountGuard.SampleCountViewFor(source, io));
+        Assert.Equal(intervalChild, IntervalRollupCountGuard.SampleCountViewFor(source, interval));
 
-        Assert.Throws<ArgumentException>(() => IntervalRollupCountGuard.SqlFor(source, withUnregisteredServers: false, withSampleCounts: true, io));
+        foreach (var unregistered in new[] { false, true })
+        {
+            var sql = IntervalRollupCountGuard.SqlFor(source, unregistered, withSampleCounts: true, io);
+
+            /* The child supplies the hours it holds current: it is read as a relation, its watermark and its invalidation log are looked up under its own
+               name, and the parent whose threshold and log bound the mark is the io hourly. The interval hourly and its child appear nowhere. */
+            Assert.Contains($"FROM collect.{ioChild}", sql, StringComparison.Ordinal);
+            Assert.Contains($"user_view_name = '{ioChild}'", sql, StringComparison.Ordinal);
+            Assert.Contains($"p.user_view_name = '{io}'", sql, StringComparison.Ordinal);
+            Assert.Contains($"FROM collect.{io}", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain(interval, sql, StringComparison.Ordinal);
+            Assert.DoesNotContain(intervalChild, sql, StringComparison.Ordinal);
+
+            /* The interval hourly's child form is the V323 statement over the interval names, and it names no io relation. */
+            var intervalSql = IntervalRollupCountGuard.SqlFor(source, unregistered, withSampleCounts: true, interval);
+            Assert.DoesNotContain("io_hour", intervalSql, StringComparison.Ordinal);
+            Assert.Equal(
+                intervalSql.Replace(intervalChild, ioChild, StringComparison.Ordinal).Replace(interval, io, StringComparison.Ordinal),
+                sql);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Sources))]
+    public void EachRelationsSampleCountChildHasItsOwnRung(string source, string interval, string io)
+    {
+        Assert.Equal(IntervalHourlySampleCounts.Version, IntervalRollupCountGuard.SampleCountRungVersionFor(source, interval));
+        Assert.Equal(IoHourlySampleCounts.Version, IntervalRollupCountGuard.SampleCountRungVersionFor(source, io));
+        Assert.Throws<ArgumentException>(() => IntervalRollupCountGuard.SampleCountViewFor(source, TimescaleSupport.QueryStatsHourlyView));
     }
 
     [Theory]

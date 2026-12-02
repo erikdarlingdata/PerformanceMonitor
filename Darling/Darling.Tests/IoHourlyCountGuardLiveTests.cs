@@ -88,11 +88,98 @@ public sealed class IoHourlyCountGuardLiveTests
             Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct));
         });
 
-    private static async Task<long> GuardAsync(NpgsqlConnection connection, Source source, string? viewOverride, CancellationToken ct)
+    [Fact]
+    public Task QueryStats_TheIoChildForm_PassesOnCurrentCounts_AndTripsWhereTheIoHourlyIsOneRowBehind() => IoChildFormAsync(QueryStats);
+
+    [Fact]
+    public Task ProcedureStats_TheIoChildForm_PassesOnCurrentCounts_AndTripsWhereTheIoHourlyIsOneRowBehind() => IoChildFormAsync(ProcedureStats);
+
+    [Fact]
+    public Task QueryStats_TheIoChildForm_ReadsTheIoChild_NotTheIoHourlysRows() => IoChildFormReadsTheChildAsync(QueryStats);
+
+    [Fact]
+    public Task ProcedureStats_TheIoChildForm_ReadsTheIoChild_NotTheIoHourlysRows() => IoChildFormReadsTheChildAsync(ProcedureStats);
+
+    /// <summary>
+    /// The child form over the io hourly proves the io hourly through its own child: it passes when the ledger, the io hourly and the child agree, trips on the
+    /// pair the io hourly is one row behind (the interval hourly and its child, refreshed over the same row, still pass), passes again once the io hourly refreshes
+    /// while the child is still behind (the hour is pending for the child, so it is read from the io hourly), and passes once the child refreshes too.
+    /// </summary>
+    private static Task IoChildFormAsync(Source source) =>
+        WithStoreAsync(async (connection, ct) =>
+        {
+            var ioChild = IoHourlySampleCounts.ChildOf(source.Io)!;
+            var intervalChild = IntervalHourlySampleCounts.ChildOf(source.Interval)!;
+            await SeedAsync(connection, source, ct);
+            await RefreshAsync(connection, ioChild, ct);
+            await RefreshAsync(connection, intervalChild, ct);
+
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Interval, ct, withSampleCounts: true));
+
+            /* One more raw row in the second hour of the window, counted into the ledger, and only the interval hourly (and its child) refresh over it. */
+            await InsertLateRowAsync(connection, source, WindowStart.AddHours(1).AddMinutes(40), ct);
+            await RecountAsync(connection, source, ct);
+            await RefreshAsync(connection, source.Interval, ct);
+            await RefreshAsync(connection, intervalChild, ct);
+
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Interval, ct, withSampleCounts: true));
+            Assert.Equal(1L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+            Assert.Equal(1L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: false));
+
+            /* The io hourly refreshes over the row, the child has not: the hour is pending for the child and is read from the io hourly. */
+            await RefreshAsync(connection, source.Io, ct);
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+
+            await RefreshAsync(connection, ioChild, ct);
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+        });
+
+    /// <summary>
+    /// The child form reads the child for the hours it holds current: one hour's row is removed from the child's own materialization (no write to the io hourly
+    /// logs it), so the child form trips on that pair while the plain form, which sums the io hourly's rows, still passes. That difference is what shows the
+    /// statement reads the io child and not the io hourly's rows for those hours. A forced refresh of the child over the window recounts the hour and the child
+    /// form passes again.
+    /// </summary>
+    private static Task IoChildFormReadsTheChildAsync(Source source) =>
+        WithStoreAsync(async (connection, ct) =>
+        {
+            var ioChild = IoHourlySampleCounts.ChildOf(source.Io)!;
+            await SeedAsync(connection, source, ct);
+            await RefreshAsync(connection, ioChild, ct);
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+
+            var lostHour = WindowStart.AddHours(1);
+            await using (var materialization = new NpgsqlCommand(
+                "SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates " +
+                "WHERE view_schema = 'collect' AND view_name = $1", connection))
+            {
+                materialization.Parameters.AddWithValue(ioChild);
+                var table = (string)(await materialization.ExecuteScalarAsync(ct))!;
+                await using var delete = new NpgsqlCommand($"DELETE FROM {table} WHERE server_id = $1 AND bucket = $2", connection);
+                delete.Parameters.AddWithValue(ServerId);
+                delete.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lostHour);
+                Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: false));
+            Assert.Equal(1L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+
+            await using (var force = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{ioChild}'::regclass, $1::timestamp, $2::timestamp, force => true)", connection))
+            {
+                force.Parameters.AddWithValue(NpgsqlDbType.Timestamp, WindowStart);
+                force.Parameters.AddWithValue(NpgsqlDbType.Timestamp, WindowEnd.AddHours(1));
+                await force.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(0L, await GuardAsync(connection, source, source.Io, ct, withSampleCounts: true));
+        });
+
+    private static async Task<long> GuardAsync(NpgsqlConnection connection, Source source, string? viewOverride, CancellationToken ct, bool withSampleCounts = false)
     {
         var sql = viewOverride is null
             ? IntervalRollupCountGuard.SqlFor(source.Name, withUnregisteredServers: false, withSampleCounts: false)
-            : IntervalRollupCountGuard.SqlFor(source.Name, withUnregisteredServers: false, withSampleCounts: false, viewOverride);
+            : IntervalRollupCountGuard.SqlFor(source.Name, withUnregisteredServers: false, withSampleCounts, viewOverride);
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowStart });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = WindowEnd });

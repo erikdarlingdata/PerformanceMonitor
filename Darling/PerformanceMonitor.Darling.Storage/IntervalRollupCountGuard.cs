@@ -75,6 +75,32 @@ public static class IntervalRollupCountGuard
     /// <summary>The hourly sample-count child (<see cref="IntervalHourlySampleCounts"/>) of the source's rollup, without its schema, which the runner probes for before it compiles the form that reads it. Throws for a source the guard does not serve.</summary>
     public static string SampleCountViewFor(string source) => Tables(source).CountView;
 
+    /// <summary>
+    /// The hourly sample-count child of <paramref name="rollupView"/>, the source's interval hourly (<see cref="IntervalHourlySampleCounts"/>, V323) or its
+    /// io hourly (<see cref="IoHourlySampleCounts"/>, V330), without its schema. Throws for a source the guard does not serve and for any other relation.
+    /// </summary>
+    public static string SampleCountViewFor(string source, string rollupView)
+    {
+        var tables = Tables(source);
+        if (string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            return tables.CountView;
+        }
+
+        if (string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+        {
+            return IoHourlySampleCounts.ChildOf(rollupView)!;
+        }
+
+        throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+    }
+
+    /// <summary>The store schema version of the rung that creates the sample-count child of <paramref name="rollupView"/>: V323 for the interval hourly, V330 for its io hourly. The runner reads the child only on a store at or above it. Throws for a relation the guard does not prove.</summary>
+    public static int SampleCountRungVersionFor(string source, string rollupView) =>
+        string.Equals(SampleCountViewFor(source, rollupView), Tables(source).CountView, StringComparison.Ordinal)
+            ? IntervalHourlySampleCounts.Version
+            : IoHourlySampleCounts.Version;
+
     private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion, string RollupView, string CountView);
 
     private static GuardTables Tables(string source) => source switch
@@ -104,11 +130,11 @@ public static class IntervalRollupCountGuard
     /// The guard over <paramref name="rollupView"/>, the relation the panel's middle hours read: the source's interval hourly
     /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). The io hourly holds the interval
     /// hourly's rows and sample counts, but it is a separate materialization, so a count proven for one says nothing about the other: the
-    /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>. The sample-count child is a hierarchy over the interval
-    /// hourly, so the io hourly is proven in the plain form only and <paramref name="withSampleCounts"/> must be false for it.
-    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the source's hourly
-    /// sample-count child (<see cref="IntervalHourlySampleCounts"/>, V323) for the hours it has materialized and the rollup itself for the rest.
-    /// The caller passes true only on a store at V323 or later where the child exists.
+    /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>, and its sample-count child is the named relation's own
+    /// (the interval hourly's V323 child, the io hourly's V330 child), so the child form of one never proves the other.
+    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the named relation's hourly
+    /// sample-count child (<see cref="SampleCountViewFor(string, string)"/>) for the hours it has materialized and the rollup itself for the rest.
+    /// The caller passes true only on a store at the child's rung (<see cref="SampleCountRungVersionFor"/>) where the child exists.
     /// <para><b>Which hours read the child.</b> An hour reads the child when it lies below the mark and no pending invalidation reaches it. The
     /// mark is the lower of the child's watermark (<c>cagg_watermark</c>, with the finite-sentinel guard of
     /// <see cref="RollupMaterializationWatermark.WatermarkSql"/>) and the invalidation threshold TimescaleDB keeps on the parent's
@@ -137,12 +163,8 @@ public static class IntervalRollupCountGuard
                 throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
             }
 
-            if (withSampleCounts)
-            {
-                throw new ArgumentException($"The sample-count child is a hierarchy over {tables.RollupView}: its counts say nothing about {rollupView}, which is proven from its own rows.", nameof(withSampleCounts));
-            }
-
-            tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView };
+            /* The interval hourly's child says nothing about the io hourly, which is a separate materialization: the io hourly reads its own child (V330). */
+            tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView, CountView = IoHourlySampleCounts.ChildOf(rollupView)! };
         }
 
         var scope = "$3::text[] IS NULL OR " + ServerScopeSql.Predicate(string.Empty, "$3", withUnregisteredServers ? "$4" : null);

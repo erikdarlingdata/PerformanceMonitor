@@ -9438,6 +9438,10 @@ AND   j.hypertable_name = '{relation}'";
             (Relation: IntervalHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.QueryStatsView }),
             (Relation: IntervalHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.ProcedureStatsView }),
 
+            /* #10226: the io hourlies' sample-count children are leaves too, with their parents' horizon. */
+            (Relation: IoHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.QueryStatsView }),
+            (Relation: IoHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IoHourlySampleCounts.ProcedureStatsView }),
+
             /* The corrected Query Store tier (#1849, extended by #1869).
 
                L1 has THREE consumers. Two because the corrected daily is its SIBLING rather than the corrected
@@ -15339,6 +15343,11 @@ WITH NO DATA";
            parent's slot (IntervalHourlySampleCounts), so adding them moves no grid, compression or tail minute. */
         (IntervalHourlySampleCounts.CreateQueryStatsSql, IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard when the compose raw edges route reads the io hourly.
+           Hierarchical like the interval children and placed the same way: each policy names its own minute after its parent's slot (IoHourlySampleCounts), so
+           adding them moves no grid, compression or tail minute. */
+        (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
+        (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
     };
 
     /// <summary>

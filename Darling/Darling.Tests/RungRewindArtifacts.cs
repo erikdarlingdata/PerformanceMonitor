@@ -1082,6 +1082,9 @@ END $$;"),
         new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
         // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
         new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
+        // V330 (#10226): the hourly sample-count children of the two io hourlies. The sentinel is each child present or its parent absent, so the rewind drops the children,
+        // and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and the earlier rung's rewind removes the marks the arm also needs.
+        new(330, "hasIoHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_io_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_io_hour_counts;"),
     ];
 
     /// <summary>
