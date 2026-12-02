@@ -67,7 +67,7 @@ public sealed partial class DarlingMcpPlanForceTools
         [Description("The database_name from get_query_store_top.")] string database_name,
         [Description("The query_id from get_query_store_top.")] long query_id,
         [Description("The plan_id to force.")] long plan_id,
-        [Description("Optional: the query_plan_hash of the plan you mean, as 0x and hex. It must equal the hash of the plan the server has behind plan_id now, and it is checked whenever it is given. Needed when Darling collected plan_id under two different plans (Query Store reuses a plan_id after its ids restart): the refusal then names both hashes.")] string? expected_plan_hash = null,
+        [Description("Optional: the query_plan_hash of the plan you mean (0x and hex). Checked against the plan behind plan_id now, and needed when Darling collected plan_id under two different plans: the refusal names both hashes.")] string? expected_plan_hash = null,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Required: the agent_action object (request_id, claim_id, agent_id, reason, evidence); see the tool guide. The reason is recorded with the change.")] string? agent_action = null,
         [Description("Default true: return the exact statement and the before state, write nothing. Pass false to write.")] bool dry_run = true,
