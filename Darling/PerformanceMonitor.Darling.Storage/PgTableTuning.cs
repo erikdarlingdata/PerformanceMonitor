@@ -917,8 +917,9 @@ public static class PgTableTuning
              HOT and writes a new entry in every index on the table. An update that changes neither can be HOT when the page has
              room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
-        /* #10222: query_store_compose_stamp, query_store_compose_fleet and query_store_hash_hourly are partitioned parents (V330), and a partitioned
-           parent refuses storage parameters. Each day partition is created with the same autovacuum settings (QueryStoreRollupPartitions.CreateDaySql). */
+        /* #10222: query_store_compose_stamp, query_store_compose_fleet, query_store_hash_hourly and query_store_clutter_plan_hourly are partitioned parents
+           (V330), and a partitioned parent refuses storage parameters. Each day partition is created with the table's own settings
+           (QueryStoreRollupPartitions.CreateDaySql). */
         "ALTER TABLE collect.query_store_hash_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_top_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.plan_regression_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
@@ -934,8 +935,9 @@ public static class PgTableTuning
            (PlanChurnP95ClosedDaysSql, PlanChurnP95ClosedHoursSql) select key columns only, so they can walk ux_query_store_clutter_plan_hourly
            and ux_query_store_clutter_plan_daily index-only, and every row the visibility map does not cover yet is a heap fetch. At the stock
            0.2 insert scale factor that lag runs to many hours of builds. The insert tuning bounds it to about one trigger's worth. The
-           dead-tuple knobs stay at stock on purpose: each insert-triggered vacuum also clears the deleted rows. */
-        "ALTER TABLE collect.query_store_clutter_plan_hourly SET (" + InsertTuningOptions + ")",
+           dead-tuple knobs stay at stock on purpose: each insert-triggered vacuum also clears the deleted rows. The hourly table is a
+           partitioned parent (V330, #10222), so its day partitions carry the insert tuning from their creation and only the daily table is
+           altered here. */
         "ALTER TABLE collect.query_store_clutter_plan_daily SET (" + InsertTuningOptions + ")",
         "ALTER TABLE collect.attention_events SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.pg_io_stats_hourly SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",

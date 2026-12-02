@@ -21,15 +21,17 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The day partitions of the four Query Store compose rollups (#10222): <c>query_store_compose_stamp</c>, <c>query_store_compose_fleet</c>,
-/// <c>query_store_top_hourly</c> and <c>query_store_hash_hourly</c>. Each table is written in time order and used to be kept by a retention
-/// DELETE of every row below the floor, so the delete volume equalled the insert volume: a delete record, a page image and a dead index entry
-/// per row, and a vacuum pass over the same pages. A day partition is dropped whole instead.
+/// The day partitions of the eight Query Store rollups (#10222). The compose group is <c>query_store_compose_stamp</c>,
+/// <c>query_store_compose_fleet</c>, <c>query_store_top_hourly</c> and <c>query_store_hash_hourly</c>. The hourly clutter group is
+/// <c>query_store_clutter_plan_hourly</c> and <c>query_store_clutter_collections_hourly</c>, the heatmap group is <c>query_heatmap_hourly</c> and the
+/// host group is <c>query_stats_host_hourly</c>. Each table is written in time order and used to be kept by a retention DELETE of every row below
+/// the floor, so the delete volume equalled the insert volume: a delete record, a page image and a dead index entry per row, and a vacuum pass over
+/// the same pages. A day partition is dropped whole instead.
 ///
 /// <para><b>Migration (V330).</b> Catalog-only and in the shape of V171: each table is renamed to <c>X_legacy</c>, an empty partitioned parent
-/// <c>X</c> takes its name, and the legacy table is attached as <c>MINVALUE..MAXVALUE</c> with its index. An empty DEFAULT partition is created
-/// beside it. No row is copied, moved or scanned, so the rung holds its locks for milliseconds whatever the table size. None of the four tables has
-/// a unique index or an ON CONFLICT arm, so the partition key never has to appear in a key.</para>
+/// <c>X</c> takes its name, and the legacy table is attached as <c>MINVALUE..MAXVALUE</c> with its indexes. An empty DEFAULT partition is created
+/// beside it. No row is copied, moved or scanned, so the rung holds its locks for milliseconds whatever the table size. No table has an ON CONFLICT
+/// arm, and every unique index (the hourly clutter, heatmap and host tables) already holds the partition key.</para>
 ///
 /// <para><b>Background conversion.</b> Rows keep landing in the legacy table until day partitions take over, and a partition can only be dropped
 /// whole, so the legacy table is bounded the way #5571 bounds the interval tables: <see cref="ConvertAsync"/> adds
@@ -49,10 +51,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the legacy table's rows below the floor while it exists, and the DEFAULT partition's. The background loop also runs the interval tables' ANALYZE
 /// steps (<see cref="MaintainAsync"/>): the parent once a day and the day partition that holds the clock every hour.</para>
 ///
-/// <para><b>Retention is a whole day.</b> The rollup's floor (<see cref="QueryStoreComposeStamp.FloorHour"/>) moves one hour per tick. A day
+/// <para><b>Retention is a whole day.</b> The compose group's floor (<see cref="QueryStoreComposeStamp.FloorHour"/>) moves one hour per tick, and the
+/// other groups' floor (<see cref="HorizonFloor"/>, the first whole hour inside the days raw is held) does too. A day
 /// partition is dropped when the whole day is below it, so the day that contains the floor keeps its rows below the floor until the day ends, up to
 /// 23 hours longer than a row delete kept them. No reader reaches those rows: a read trusts an hour only through its ledger rows
-/// (<c>query_store_compose_stamp_hours</c> and <c>_built</c>), which the cleanup still removes at the floor.</para>
+/// (<c>query_store_compose_stamp_hours</c> and <c>_built</c>, <c>query_store_clutter_hour_built</c>, <c>query_heatmap_hourly_built</c> and
+/// <c>query_stats_host_hourly_built</c>), which the cleanup still removes at the floor. The hourly clutter, heatmap and host groups remove their
+/// ledger rows in slices before they drop a partition (<see cref="DropExpiredAsync"/> runs once no slice is left), so a ledger row never names an
+/// hour whose rows are gone.</para>
 ///
 /// <para><b>No legacy-maximum guard.</b> The interval tables read the legacy table's newest <c>first_execution_time</c> before they arm
 /// (<see cref="QueryStoreIntervalPartitions.ArmBoundFor"/>, #5589) because that column is a monitored target's clock, which can run ahead of
@@ -67,7 +73,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class QueryStoreRollupPartitions
 {
-    /// <summary>The store schema version that partitions the four tables (V330, #10222).</summary>
+    /// <summary>The store schema version that partitions the eight tables (V330, #10222).</summary>
     public const int Version = 330;
 
     /// <summary>How far ahead of the clock the day partitions are created (today plus this many days).</summary>
@@ -132,21 +138,52 @@ public static class QueryStoreRollupPartitions
     /// <summary>A step's outcome, a line for the log or a test, and a count (days created, partitions dropped).</summary>
     public readonly record struct StepResult(StepOutcome Outcome, string Detail, int Count = 0);
 
+    /// <summary>
+    /// The rollups that share one retention floor and one writer. A group's tick creates its tables' days ahead and drops its expired days, and
+    /// the floors differ: <see cref="Compose"/> keeps <see cref="QueryStoreComposeStamp.FloorHour"/>, the others keep the first whole hour inside
+    /// the days raw is held (<see cref="HorizonFloor"/>).
+    /// </summary>
+    public enum RollupGroup
+    {
+        /// <summary>The four compose rollups, written by <see cref="QueryStoreComposeStamp"/>.</summary>
+        Compose,
+
+        /// <summary>The two hourly clutter rollups, written by <see cref="QueryStoreClutterHourly"/>.</summary>
+        Clutter,
+
+        /// <summary>The heatmap's hourly cells, written by <see cref="QueryHeatmapHourly"/>.</summary>
+        Heatmap,
+
+        /// <summary>The host hourly rollup, written by <see cref="QueryStatsHostHourly"/>.</summary>
+        Host,
+    }
+
+    /// <summary>One index of a rollup table: the legacy table keeps it under <c>Name_legacy</c>, and the parent's is created <c>ON ONLY</c> and attached to it.</summary>
+    /// <param name="Name">The index's name inside <c>collect</c>.</param>
+    /// <param name="Columns">The index's column list.</param>
+    /// <param name="Unique">Whether the index is unique (its column list holds the table's partition key).</param>
+    /// <param name="NullsNotDistinct">Whether two NULLs are one key (<c>NULLS NOT DISTINCT</c>, a unique index only).</param>
+    public sealed record RollupIndex(string Name, string Columns, bool Unique = false, bool NullsNotDistinct = false)
+    {
+        /// <summary>The statement that creates the index on the partitioned parent <paramref name="table"/> without building anything.</summary>
+        public string CreateOnOnlySql(string table) =>
+            $"CREATE {(Unique ? "UNIQUE " : string.Empty)}INDEX {Name} ON ONLY collect.{table} ({Columns}){(NullsNotDistinct ? " NULLS NOT DISTINCT" : string.Empty)};";
+    }
+
     /// <summary>One partitioned rollup table.</summary>
     /// <param name="Name">The table's name inside <c>collect</c>.</param>
     /// <param name="TimeColumn">The partition key: the column every write, read and cleanup of the table is bounded by.</param>
-    /// <param name="IndexName">The table's one index, which the legacy table keeps under <c>IndexName_legacy</c>.</param>
-    /// <param name="IndexColumns">That index's column list.</param>
-    /// <param name="AutovacuumTuned">Whether each day partition carries the early autovacuum trigger the table carried before it was partitioned (a partitioned parent refuses storage parameters).</param>
-    public sealed record RollupTable(string Name, string TimeColumn, string IndexName, string IndexColumns, bool AutovacuumTuned = true)
+    /// <param name="Indexes">The table's indexes, each of which the legacy table keeps under its own name plus <c>_legacy</c>.</param>
+    /// <param name="Group">The group that writes the table and sets its retention floor.</param>
+    /// <param name="DayStorageOptions">The storage parameters each day partition is created with, or null for none: the tuning the table carried before it was partitioned (a partitioned parent refuses storage parameters).</param>
+    public sealed record RollupTable(
+        string Name, string TimeColumn, IReadOnlyList<RollupIndex> Indexes, RollupGroup Group = RollupGroup.Compose, string? DayStorageOptions = null)
     {
         /// <summary>The schema every rollup table is in.</summary>
         public const string Schema = "collect";
 
         /// <summary>The storage clause of a day partition, empty for a table that carries no tuning.</summary>
-        public string DayStorageClause => AutovacuumTuned
-            ? " WITH (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)"
-            : string.Empty;
+        public string DayStorageClause => string.IsNullOrEmpty(DayStorageOptions) ? string.Empty : $" WITH ({DayStorageOptions})";
 
         /// <summary>The parent, schema-qualified.</summary>
         public string Parent => $"{Schema}.{Name}";
@@ -175,24 +212,59 @@ public static class QueryStoreRollupPartitions
         public QueryStoreIntervalPartitions.IntervalTable AsIntervalTable(int retentionDays) => new(Name, retentionDays);
     }
 
+    /// <summary>The early autovacuum trigger the compose tables carried before they were partitioned.</summary>
+    private const string AutovacuumOptions = "autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000";
+
     /// <summary>The stamp-grain rollup, partitioned on its exact stamp time.</summary>
     public static readonly RollupTable Stamp = new(
-        "query_store_compose_stamp", "collection_time", "ix_query_store_compose_stamp_time_server", "collection_time, server_id");
+        "query_store_compose_stamp", "collection_time", [new("ix_query_store_compose_stamp_time_server", "collection_time, server_id")],
+        RollupGroup.Compose, AutovacuumOptions);
 
     /// <summary>The fleet rollup, partitioned on its exact stamp time.</summary>
     public static readonly RollupTable Fleet = new(
-        "query_store_compose_fleet", "collection_time", "ix_query_store_compose_fleet_time", "collection_time");
+        "query_store_compose_fleet", "collection_time", [new("ix_query_store_compose_fleet_time", "collection_time")],
+        RollupGroup.Compose, AutovacuumOptions);
 
     /// <summary>The hourly summary of the statement list, partitioned on its hour.</summary>
     public static readonly RollupTable TopHourly = new(
-        "query_store_top_hourly", "hour", "ix_query_store_top_hourly_hour_server", "hour, server_id", AutovacuumTuned: false);
+        "query_store_top_hourly", "hour", [new("ix_query_store_top_hourly_hour_server", "hour, server_id")], RollupGroup.Compose);
 
     /// <summary>The narrow hourly source of the fleet tag roll-up, partitioned on its hour.</summary>
     public static readonly RollupTable HashHourly = new(
-        "query_store_hash_hourly", "hour", "ix_query_store_hash_hourly_hour_server", "hour, server_id");
+        "query_store_hash_hourly", "hour", [new("ix_query_store_hash_hourly_hour_server", "hour, server_id")], RollupGroup.Compose, AutovacuumOptions);
 
-    /// <summary>The four tables, in the order the steps run them.</summary>
-    public static readonly IReadOnlyList<RollupTable> All = new[] { Stamp, Fleet, TopHourly, HashHourly };
+    /// <summary>The hourly clutter plans, partitioned on their hour. The day partitions carry the insert tuning the table carried before.</summary>
+    public static readonly RollupTable ClutterPlan = new(
+        "query_store_clutter_plan_hourly", "hour_utc",
+        [new("ux_query_store_clutter_plan_hourly", "server_id, hour_utc, database_name, query_id, plan_id", Unique: true, NullsNotDistinct: true)],
+        RollupGroup.Clutter, PgTableTuning.InsertTuningOptions);
+
+    /// <summary>The hourly clutter collection counts, partitioned on their hour.</summary>
+    public static readonly RollupTable ClutterCollections = new(
+        "query_store_clutter_collections_hourly", "hour_utc",
+        [new("ux_query_store_clutter_collections_hourly", "server_id, hour_utc, database_name", Unique: true, NullsNotDistinct: true)],
+        RollupGroup.Clutter);
+
+    /// <summary>The Query Heatmap's hourly cells, partitioned on their hour.</summary>
+    public static readonly RollupTable Heatmap = new(
+        "query_heatmap_hourly", "bucket",
+        [
+            new("ux_query_heatmap_hourly", "server_id, metric, database_name, bucket, time_bin, bucket_index", Unique: true, NullsNotDistinct: true),
+            new("idx_query_heatmap_hourly_hour", "server_id, bucket"),
+        ],
+        RollupGroup.Heatmap);
+
+    /// <summary>The hourly host rollup of <c>query_stats</c>, partitioned on its hour.</summary>
+    public static readonly RollupTable HostHourly = new(
+        "query_stats_host_hourly", "bucket",
+        [new("ux_query_stats_host_hourly", "server_id, bucket, database_name, query_hash, host_object_name", Unique: true, NullsNotDistinct: true)],
+        RollupGroup.Host);
+
+    /// <summary>The eight tables, in the order the steps run them.</summary>
+    public static readonly IReadOnlyList<RollupTable> All = new[] { Stamp, Fleet, TopHourly, HashHourly, ClutterPlan, ClutterCollections, Heatmap, HostHourly };
+
+    /// <summary>The tables of one group, in the order of <see cref="All"/>.</summary>
+    public static IReadOnlyList<RollupTable> InGroup(RollupGroup group) => All.Where(table => table.Group == group).ToArray();
 
     /// <summary>What the catalogs say about one table.</summary>
     public sealed record State(
@@ -224,26 +296,35 @@ BEGIN
     END IF;
 
     ALTER TABLE collect.__TABLE__ RENAME TO __TABLE___legacy;
-    IF to_regclass('collect.__INDEX__') IS NOT NULL THEN
-        ALTER INDEX collect.__INDEX__ RENAME TO __INDEX___legacy;
-    END IF;
-
+__RENAMES__
     CREATE TABLE collect.__TABLE__ (LIKE collect.__TABLE___legacy INCLUDING DEFAULTS INCLUDING STORAGE)
         PARTITION BY RANGE (__COLUMN__);
     ALTER TABLE collect.__TABLE__ ATTACH PARTITION collect.__TABLE___legacy FOR VALUES FROM (MINVALUE) TO (MAXVALUE);
-
-    IF to_regclass('collect.__INDEX___legacy') IS NOT NULL THEN
-        CREATE INDEX __INDEX__ ON ONLY collect.__TABLE__ (__COLUMNS__);
-        ALTER INDEX collect.__INDEX__ ATTACH PARTITION collect.__INDEX___legacy;
-    END IF;
-
+__ATTACHES__
     CREATE TABLE collect.__TABLE___default PARTITION OF collect.__TABLE__ DEFAULT;
 END
 $rung$;";
 
+        const string renameTemplate = @"    IF to_regclass('collect.__INDEX__') IS NOT NULL THEN
+        ALTER INDEX collect.__INDEX__ RENAME TO __INDEX___legacy;
+    END IF;
+";
+
+        const string attachTemplate = @"
+    IF to_regclass('collect.__INDEX___legacy') IS NOT NULL THEN
+        __CREATE__
+        ALTER INDEX collect.__INDEX__ ATTACH PARTITION collect.__INDEX___legacy;
+    END IF;
+";
+
         return string.Concat(All.Select(table => template
-            .Replace("__INDEX__", table.IndexName, StringComparison.Ordinal)
-            .Replace("__COLUMNS__", table.IndexColumns, StringComparison.Ordinal)
+            .Replace("__RENAMES__", string.Concat(table.Indexes.Select(index => renameTemplate.Replace("__INDEX__", index.Name, StringComparison.Ordinal))), StringComparison.Ordinal)
+            .Replace(
+                "__ATTACHES__",
+                string.Concat(table.Indexes.Select(index => attachTemplate
+                    .Replace("__CREATE__", index.CreateOnOnlySql(table.Name), StringComparison.Ordinal)
+                    .Replace("__INDEX__", index.Name, StringComparison.Ordinal))),
+                StringComparison.Ordinal)
             .Replace("__COLUMN__", table.TimeColumn, StringComparison.Ordinal)
             .Replace("__TABLE__", table.Name, StringComparison.Ordinal)));
     }
@@ -254,6 +335,12 @@ $rung$;";
 
     /// <summary>S: today's UTC midnight plus <see cref="ArmDays"/> days.</summary>
     public static DateTime ArmBound(DateTime utcNow) => QueryStoreIntervalPartitions.DayStart(utcNow).AddDays(ArmDays);
+
+    /// <summary>
+    /// The retention floor of the hourly clutter, heatmap and host groups: the first whole hour inside <paramref name="horizonDays"/> of
+    /// <paramref name="utcNow"/>, the same hour their sliced prunes remove the ledger rows below.
+    /// </summary>
+    public static DateTime HorizonFloor(DateTime utcNow, int horizonDays) => QueryHeatmapHourly.HorizonCutoff(utcNow, horizonDays);
 
     /// <summary>Whether an armed CHECK that is not valid should be dropped and added again with a new S: its S is closer than <see cref="ReArmWithin"/>.</summary>
     public static bool ShouldReArm(DateTime checkBound, DateTime utcNow) =>
@@ -777,43 +864,78 @@ SELECT
     }
 
     /// <summary>
-    /// Removes by row the rollup rows below <paramref name="floor"/> that a partition drop cannot remove, inside the caller's transaction: the
-    /// legacy table's and the DEFAULT partition's, while they exist. A day partition is never row-deleted. A table that is still a plain table (a
-    /// store that has not run V330) is deleted from directly. Returns the rows removed.
+    /// <see cref="DropExpiredAsync(NpgsqlConnection, RollupTable, DateTime, ILogger, CancellationToken)"/> for each of <paramref name="tables"/>,
+    /// each failure-isolated and logged. A hourly writer's prune calls it once its sliced delete has no slice left, so the ledger rows of the
+    /// hours in the dropped days are already gone. Only cancellation propagates.
     /// </summary>
-    public static async Task<long> DeleteBelowFloorAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime floor, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<StepResult>> DropExpiredAsync(
+        NpgsqlConnection connection, IReadOnlyList<RollupTable> tables, DateTime floor, ILogger logger, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(tables);
+        ArgumentNullException.ThrowIfNull(logger);
+        var results = new List<StepResult>();
+        foreach (var table in tables)
+        {
+            results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// One slice of an hourly writer's prune for <paramref name="table"/>: removes by row the rows of the servers in <paramref name="serverIds"/>
+    /// whose time is in <c>[from, to)</c> from every relation <see cref="RowDeleteTargetsAsync"/> names, inside the caller's transaction. The
+    /// predicate leads with <c>server_id</c> so each relation reads a range of its index. A day partition is not a target: it is dropped whole by
+    /// <see cref="DropExpiredAsync(NpgsqlConnection, IReadOnlyList{RollupTable}, DateTime, ILogger, CancellationToken)"/> once the slices have
+    /// cleared the ledger. Returns the rows removed.
+    /// </summary>
+    public static async Task<long> DeleteSliceAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, RollupTable table, int[] serverIds, DateTime from, DateTime to, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(serverIds);
         long removed = 0;
-        foreach (var table in All)
+        foreach (var target in await RowDeleteTargetsAsync(connection, transaction, table, cancellationToken).ConfigureAwait(false))
         {
-            string? kind;
-            await using (var probe = new NpgsqlCommand("SELECT c.relkind::text FROM pg_class AS c WHERE c.oid = to_regclass($1);", connection, transaction) { CommandTimeout = ShortTimeoutSeconds })
-            {
-                probe.Parameters.Add(Text(table.Parent));
-                kind = (string?)await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            }
+            await using var delete = new NpgsqlCommand(
+                $"DELETE FROM {target} WHERE server_id = ANY($1::integer[]) AND {table.TimeColumn} >= $2::timestamp AND {table.TimeColumn} < $3::timestamp;",
+                connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(from, DateTimeKind.Unspecified) });
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(to, DateTimeKind.Unspecified) });
+            removed += await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-            if (kind is null)
-            {
-                continue;
-            }
+        return removed;
+    }
 
-            var targets = kind == "p" ? new[] { table.Legacy, table.Default } : new[] { table.Parent };
-            foreach (var target in targets)
-            {
-                if (kind == "p")
-                {
-                    await using var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL;", connection, transaction) { CommandTimeout = ShortTimeoutSeconds };
-                    exists.Parameters.Add(Text(target));
-                    if (!(bool)(await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!)
-                    {
-                        continue;
-                    }
-                }
+    /// <summary>
+    /// Removes by row the compose rollups' rows below <paramref name="floor"/> that a partition drop cannot remove, inside the caller's
+    /// transaction. See <see cref="DeleteBelowFloorAsync(NpgsqlConnection, NpgsqlTransaction, IReadOnlyList{RollupTable}, DateTime, int, CancellationToken)"/>.
+    /// </summary>
+    public static Task<long> DeleteBelowFloorAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime floor, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        DeleteBelowFloorAsync(connection, transaction, InGroup(RollupGroup.Compose), floor, commandTimeoutSeconds, cancellationToken);
 
+    /// <summary>
+    /// Removes by row the rows of <paramref name="tables"/> below <paramref name="floor"/> that a partition drop cannot remove, inside the caller's
+    /// transaction: the legacy table's and the DEFAULT partition's, while they exist. A day partition is never row-deleted. A table that is still a
+    /// plain table (a store that has not run V330) is deleted from directly. Returns the rows removed.
+    /// </summary>
+    public static async Task<long> DeleteBelowFloorAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyList<RollupTable> tables, DateTime floor, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(tables);
+        long removed = 0;
+        foreach (var table in tables)
+        {
+            foreach (var target in await RowDeleteTargetsAsync(connection, transaction, table, cancellationToken).ConfigureAwait(false))
+            {
                 await using var delete = new NpgsqlCommand($"DELETE FROM {target} WHERE {table.TimeColumn} < $1;", connection, transaction) { CommandTimeout = commandTimeoutSeconds };
                 delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
                 removed += await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -824,7 +946,61 @@ SELECT
     }
 
     /// <summary>
-    /// One maintenance pass over the four tables: convert (<paramref name="validate"/> allows the VALIDATE), create ahead, drop expired, and, on
+    /// The relations a retention delete removes <paramref name="table"/>'s rows from by row, inside the caller's transaction: the legacy table
+    /// and the DEFAULT partition of a partitioned parent, while they exist (a day partition is dropped whole, never row-deleted), or the table
+    /// itself when it is still a plain table. Nothing for a table the store does not have. The sliced prunes of the hourly tables delete by
+    /// slice from these relations, so no slice reads a day partition.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> RowDeleteTargetsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, RollupTable table, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(table);
+        string? kind;
+        await using (var probe = new NpgsqlCommand("SELECT c.relkind::text FROM pg_class AS c WHERE c.oid = to_regclass($1);", connection, transaction) { CommandTimeout = ShortTimeoutSeconds })
+        {
+            probe.Parameters.Add(Text(table.Parent));
+            kind = (string?)await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (kind is null)
+        {
+            return [];
+        }
+
+        if (kind != "p")
+        {
+            return [table.Parent];
+        }
+
+        var targets = new List<string>();
+        foreach (var target in new[] { table.Legacy, table.Default })
+        {
+            await using var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL;", connection, transaction) { CommandTimeout = ShortTimeoutSeconds };
+            exists.Parameters.Add(Text(target));
+            if ((bool)(await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!)
+            {
+                targets.Add(target);
+            }
+        }
+
+        return targets;
+    }
+
+    /// <summary>
+    /// One maintenance pass over the compose group: <see cref="MaintainAsync(NpgsqlConnection, IReadOnlyList{RollupTable}, DateTime, DateTime?, int, ILogger, bool, CancellationToken)"/>
+    /// with the group's retention floor, <see cref="QueryStoreComposeStamp.FloorHour"/>, as the drop floor.
+    /// </summary>
+    public static Task<IReadOnlyList<StepResult>> MaintainAsync(
+        NpgsqlConnection connection, DateTime utcNow, int retentionDays, ILogger logger, bool validate, CancellationToken cancellationToken) =>
+        MaintainAsync(
+            connection, InGroup(RollupGroup.Compose), utcNow, QueryStoreComposeStamp.FloorHour(utcNow, retentionDays), retentionDays, logger, validate, cancellationToken);
+
+    /// <summary>
+    /// One maintenance pass over <paramref name="tables"/>: convert (<paramref name="validate"/> allows the VALIDATE), create ahead, drop expired
+    /// at <paramref name="dropFloor"/> (no drop step when it is null: the hourly clutter, heatmap and host groups drop in their own prune, after
+    /// the ledger rows of the expired hours are removed), and, on
     /// the background pass (<paramref name="validate"/> true), the interval tables' ANALYZE steps (#5571, #5594, #7353): the parent's daily
     /// ANALYZE and the hourly ANALYZE of the day partition that holds <paramref name="utcNow"/>. Autovacuum never analyzes a partitioned parent,
     /// and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and today's partition on stale
@@ -834,17 +1010,21 @@ SELECT
     /// and only cancellation propagates.
     /// </summary>
     public static async Task<IReadOnlyList<StepResult>> MaintainAsync(
-        NpgsqlConnection connection, DateTime utcNow, int retentionDays, ILogger logger, bool validate, CancellationToken cancellationToken)
+        NpgsqlConnection connection, IReadOnlyList<RollupTable> tables, DateTime utcNow, DateTime? dropFloor, int retentionDays, ILogger logger, bool validate, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(tables);
         ArgumentNullException.ThrowIfNull(logger);
-        var floor = QueryStoreComposeStamp.FloorHour(utcNow, retentionDays);
         var results = new List<StepResult>();
-        foreach (var table in All)
+        foreach (var table in tables)
         {
             results.Add(await TryStepAsync(table, "convert", () => ConvertAsync(connection, table, utcNow, validate, logger, cancellationToken), logger).ConfigureAwait(false));
             results.Add(await TryStepAsync(table, "create ahead", () => CreateAheadAsync(connection, table, utcNow, retentionDays, logger, cancellationToken), logger).ConfigureAwait(false));
-            results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+            if (dropFloor is { } floor)
+            {
+                results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+            }
+
             if (validate)
             {
                 var interval = table.AsIntervalTable(retentionDays);
@@ -895,8 +1075,9 @@ SELECT
     }
 
     /// <summary>
-    /// The background loop: after <paramref name="delay"/>, and then every <see cref="BackgroundInterval"/> until shutdown, one
-    /// <see cref="MaintainAsync"/> pass with the VALIDATE allowed. It never throws.
+    /// The background loop: after <paramref name="delay"/>, and then every <see cref="BackgroundInterval"/> until shutdown, one maintenance pass
+    /// over every group with the VALIDATE allowed. The compose group drops its expired days in the pass. The other groups' converts, create-ahead
+    /// and ANALYZE steps run here and their drops run in their own hourly prunes. <paramref name="retentionDays"/> is the compose retention. It never throws.
     /// </summary>
     public static async Task RunDelayedAsync(
         NpgsqlDataSource dataSource, ILogger logger, TimeSpan delay, int retentionDays, CancellationToken cancellationToken)
@@ -911,7 +1092,11 @@ SELECT
                 try
                 {
                     await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.ComposeRollup, cancellationToken).ConfigureAwait(false);
-                    await MaintainAsync(connection, DateTime.UtcNow, retentionDays, logger, validate: true, cancellationToken).ConfigureAwait(false);
+                    var now = DateTime.UtcNow;
+                    await MaintainAsync(connection, now, retentionDays, logger, validate: true, cancellationToken).ConfigureAwait(false);
+                    await MaintainAsync(
+                        connection, All.Where(table => table.Group != RollupGroup.Compose).ToArray(), now, dropFloor: null, retentionDays, logger, validate: true, cancellationToken)
+                        .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {

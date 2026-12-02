@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -198,40 +199,64 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             /* The ANALYZE due check reads the database's own last-analyze time, so the clocks start at the real now and move from it. */
             var clock = DateTime.UtcNow;
             var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
-            const int StepsPerTable = 5;
-            const int AnalyzeStep = 3;
-            const int CurrentPartitionStep = 4;
+            var composeTables = QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Compose);
+            var hourlyTables = QueryStoreRollupPartitions.All.Where(table => table.Group != QueryStoreRollupPartitions.RollupGroup.Compose).ToArray();
+            Assert.Equal(QueryStoreRollupPartitions.All.Count, composeTables.Count + hourlyTables.Length);
+
+            /* The background loop's pass: the compose group with its drop step (five steps a table: convert, create ahead, drop expired, analyze, analyze the
+               current partition), then the hourly groups without one (four a table), whose drops run in their own prunes after the ledger prune. */
+            async Task<List<(QueryStoreRollupPartitions.RollupTable Table, QueryStoreRollupPartitions.StepResult Analyze, QueryStoreRollupPartitions.StepResult Current)>> BackgroundPassAsync(DateTime at)
+            {
+                var compose = await QueryStoreRollupPartitions.MaintainAsync(connection, at, RetentionDays, log, validate: true, ct);
+                var hourly = await QueryStoreRollupPartitions.MaintainAsync(connection, hourlyTables, at, dropFloor: null, RetentionDays, log, validate: true, ct);
+                Assert.Equal(5 * composeTables.Count, compose.Count);
+                Assert.Equal(4 * hourlyTables.Length, hourly.Count);
+                var rows = new List<(QueryStoreRollupPartitions.RollupTable, QueryStoreRollupPartitions.StepResult, QueryStoreRollupPartitions.StepResult)>();
+                for (var i = 0; i < composeTables.Count; i++)
+                {
+                    rows.Add((composeTables[i], compose[i * 5 + 3], compose[i * 5 + 4]));
+                }
+
+                for (var i = 0; i < hourlyTables.Length; i++)
+                {
+                    rows.Add((hourlyTables[i], hourly[i * 4 + 2], hourly[i * 4 + 3]));
+                }
+
+                return rows;
+            }
 
             /* Pass 1 converts and promotes, which analyzes each parent once. */
-            var first = await QueryStoreRollupPartitions.MaintainAsync(connection, clock, RetentionDays, log, validate: true, ct);
-            Assert.Equal(StepsPerTable * QueryStoreRollupPartitions.All.Count, first.Count);
+            var first = await BackgroundPassAsync(clock);
             await FlushStatsAsync(connection, ct);
             foreach (var table in QueryStoreRollupPartitions.All)
             {
                 Assert.NotEqual("never", await LastAnalyzeAsync(connection, table.Parent, ct));
             }
 
+            Assert.Equal(QueryStoreRollupPartitions.All.Count, first.Count);
+
             /* An hour later the parent is not due, and no day partition holds the clock yet (the legacy table does, and is never analyzed here). */
-            var second = await QueryStoreRollupPartitions.MaintainAsync(connection, clock.AddHours(1), RetentionDays, log, validate: true, ct);
-            for (var i = 0; i < QueryStoreRollupPartitions.All.Count; i++)
+            foreach (var (_, analyze, current) in await BackgroundPassAsync(clock.AddHours(1)))
             {
-                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, second[i * StepsPerTable + AnalyzeStep].Outcome);
-                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, second[i * StepsPerTable + CurrentPartitionStep].Outcome);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, analyze.Outcome);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, current.Outcome);
             }
 
-            /* The hourly tick runs no ANALYZE step: three steps a table (convert, create ahead, drop expired) against the background pass's five. */
+            /* The hourly tick runs no ANALYZE step: three steps a compose table (convert, create ahead, drop expired) and two for an hourly table (the
+               drop runs in its prune), against the background pass's five and four. */
             var s = QueryStoreRollupPartitions.ArmBound(clock);
             var later = clock.AddDays(QueryStoreRollupPartitions.ArmDays);
-            var tick = await QueryStoreRollupPartitions.MaintainAsync(connection, later, RetentionDays, log, validate: false, ct);
-            Assert.Equal(3 * QueryStoreRollupPartitions.All.Count, tick.Count);
+            var composeTick = await QueryStoreRollupPartitions.MaintainAsync(connection, later, RetentionDays, log, validate: false, ct);
+            Assert.Equal(3 * composeTables.Count, composeTick.Count);
+            var hourlyTick = await QueryStoreRollupPartitions.MaintainAsync(connection, hourlyTables, later, dropFloor: null, RetentionDays, log, validate: false, ct);
+            Assert.Equal(2 * hourlyTables.Length, hourlyTick.Count);
 
             /* The background pass at that clock: the parent is due again (three days on), and the day partition that holds the clock is analyzed by name. */
-            var third = await QueryStoreRollupPartitions.MaintainAsync(connection, later, RetentionDays, log, validate: true, ct);
-            for (var i = 0; i < QueryStoreRollupPartitions.All.Count; i++)
+            foreach (var (table, analyze, current) in await BackgroundPassAsync(later))
             {
-                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, third[i * StepsPerTable + AnalyzeStep].Outcome);
-                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, third[i * StepsPerTable + CurrentPartitionStep].Outcome);
-                Assert.Contains(QueryStoreRollupPartitions.All[i].DayPartition(s), third[i * StepsPerTable + CurrentPartitionStep].Detail, StringComparison.Ordinal);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, analyze.Outcome);
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, current.Outcome);
+                Assert.Contains(table.DayPartition(s), current.Detail, StringComparison.Ordinal);
             }
 
             await FlushStatsAsync(connection, ct);

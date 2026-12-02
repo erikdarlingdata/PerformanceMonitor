@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -305,14 +306,8 @@ SELECT o.lo,
 FROM (SELECT min(b.bucket) AS lo FROM collect.query_heatmap_hourly_built AS b) AS o
 WHERE o.lo < $1::timestamp;";
 
-    /// <summary>Removes one slice of the cell table's hours. $1 server ids, $2 first hour, $3 the hour the slice stops before.</summary>
-    public const string PruneSql = @"
-DELETE FROM collect.query_heatmap_hourly
-WHERE server_id = ANY($1::integer[])
-  AND bucket >= $2::timestamp
-  AND bucket < $3::timestamp;";
-
-    /// <summary>Removes the built rows of the same slice. $1 first hour, $2 the hour the slice stops before.</summary>
+    /// <summary>Removes the built rows of the slice, after the cell table's rows of the same hours (<see cref="QueryStoreRollupPartitions.DeleteSliceAsync"/>: the day partitions of
+    /// the cell table are dropped whole, never row-deleted). $1 first hour, $2 the hour the slice stops before.</summary>
     public const string PruneBuiltSql = @"
 DELETE FROM collect.query_heatmap_hourly_built
 WHERE bucket >= $1::timestamp
@@ -554,11 +549,14 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout. With <paramref name="pacerFactory"/> the WAL
     /// each slice wrote goes to the pacer it builds after the slice commits, the way <see cref="QueryStatsHostHourly.PruneAsync"/> paces its slices:
     /// the pacer is built when the first slice is found, so a prune with no slice to remove builds none, and the one pacer serves every slice. Null
-    /// removes the slices unpaced.
+    /// removes the slices unpaced. The slices delete by row only in the cell table's legacy table and DEFAULT partition
+    /// (<see cref="QueryStoreRollupPartitions.RowDeleteTargetsAsync"/>); once no built row is left before the cutoff, the day partitions wholly
+    /// before it are dropped (<see cref="QueryStoreRollupPartitions.DropExpiredAsync(NpgsqlConnection, IReadOnlyList{QueryStoreRollupPartitions.RollupTable}, DateTime, ILogger, CancellationToken)"/>,
+    /// logged to <paramref name="logger"/> when it is given), and the day that holds the cutoff stays whole.
     /// </summary>
     public static async Task<long> PruneBeforeAsync(
         NpgsqlConnection connection, DateTime cutoff, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(elapsed);
@@ -566,8 +564,15 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         long removed = 0;
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
-        while (elapsed() < QueryStatsHostHourly.MaxPruneDuration && await NextPruneSliceAsync(connection, cutoff, PruneSliceHours, cancellationToken) is { } slice)
+        var drained = false;
+        while (elapsed() < QueryStatsHostHourly.MaxPruneDuration)
         {
+            if (await NextPruneSliceAsync(connection, cutoff, PruneSliceHours, cancellationToken) is not { } slice)
+            {
+                drained = true;
+                break;
+            }
+
             if (!pacerBuilt && pacerFactory is not null)
             {
                 pacer = await pacerFactory(cancellationToken);
@@ -582,6 +587,14 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
             }
         }
 
+        if (drained)
+        {
+            /* No built row is left below the cutoff, so none names an hour of the days that go now: they are dropped whole (#10222). */
+            await QueryStoreRollupPartitions.DropExpiredAsync(
+                connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Heatmap), cutoff,
+                logger ?? NullLogger.Instance, cancellationToken);
+        }
+
         return removed;
     }
 
@@ -593,14 +606,8 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        long removed;
-        await using (var cells = new NpgsqlCommand(PruneSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = slice.ServerIds });
-            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
-            cells.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
-            removed = await cells.ExecuteNonQueryAsync(cancellationToken);
-        }
+        var removed = await QueryStoreRollupPartitions.DeleteSliceAsync(
+            connection, transaction, QueryStoreRollupPartitions.Heatmap, slice.ServerIds, slice.From, slice.To, CommandTimeoutSeconds, cancellationToken);
 
         await using (var built = new NpgsqlCommand(PruneBuiltSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
@@ -738,10 +745,13 @@ WHERE bucket < $1 AND raw_rows <> -1;";
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryHeatmapHourly, cancellationToken);
         var horizonDays = await QueryStatsHostHourly.HorizonDaysAsync(connection, retentionDays, cancellationToken);
+        await QueryStoreRollupPartitions.MaintainAsync(
+            connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Heatmap), nowUtc, dropFloor: null, horizonDays, logger,
+            validate: false, cancellationToken);
         long removed = 0;
         try
         {
-            removed = await PruneBeforeAsync(connection, HorizonCutoff(nowUtc, horizonDays), elapsed, cancellationToken, buildPacerFactory);
+            removed = await PruneBeforeAsync(connection, HorizonCutoff(nowUtc, horizonDays), elapsed, cancellationToken, buildPacerFactory, logger);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -324,14 +325,8 @@ FROM (SELECT date_trunc('hour', $1::timestamp - make_interval(days => $2)) + int
 CROSS JOIN (SELECT min(b.bucket) AS lo FROM collect.query_stats_host_hourly_built AS b) AS o
 WHERE o.lo < c.at;";
 
-    /// <summary>Removes one slice of the rollup's hours. $1 server ids, $2 first hour, $3 the hour the slice stops before.</summary>
-    public const string PruneSql = @"
-DELETE FROM collect.query_stats_host_hourly
-WHERE server_id = ANY($1::integer[])
-  AND bucket >= $2::timestamp
-  AND bucket < $3::timestamp;";
-
-    /// <summary>Removes the built rows of the same slice. $1 first hour, $2 the hour the slice stops before.</summary>
+    /// <summary>Removes the built rows of the slice, after the rollup's rows of the same hours (<see cref="QueryStoreRollupPartitions.DeleteSliceAsync"/>: the day partitions of
+    /// the rollup are dropped whole, never row-deleted). $1 first hour, $2 the hour the slice stops before.</summary>
     public const string PruneBuiltSql = @"
 DELETE FROM collect.query_stats_host_hourly_built
 WHERE bucket >= $1::timestamp
@@ -551,12 +546,15 @@ ORDER BY h.bucket;";
     /// next tick. After each commit the WAL the slice wrote goes to the pacer <paramref name="pacerFactory"/> builds (null runs unpaced), which is the
     /// retention purge's, so the prune holds the same share of the checkpoint budget the purge does. A slice that throws (not a cancellation) rolls
     /// back with its transaction and goes to <paramref name="onSliceFailed"/>, and the prune stops there and returns what the earlier slices removed
-    /// (#9711). With no handler the exception propagates.
+    /// (#9711). With no handler the exception propagates. The slices delete by row only in the rollup's legacy table and DEFAULT partition
+    /// (<see cref="QueryStoreRollupPartitions.RowDeleteTargetsAsync"/>); once no built row is left before the floor, the day partitions wholly
+    /// before it are dropped (<see cref="QueryStoreRollupPartitions.DropExpiredAsync(NpgsqlConnection, IReadOnlyList{QueryStoreRollupPartitions.RollupTable}, DateTime, ILogger, CancellationToken)"/>,
+    /// logged to <paramref name="logger"/> when it is given), and the day that holds the floor stays whole.
     /// </summary>
     public static async Task<long> PruneAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, int sliceHours, Func<TimeSpan> elapsed,
         Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory, CancellationToken cancellationToken,
-        Action<PruneSlice, Exception>? onSliceFailed = null)
+        Action<PruneSlice, Exception>? onSliceFailed = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(elapsed);
@@ -565,8 +563,15 @@ ORDER BY h.bucket;";
         long removed = 0;
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
-        while (elapsed() < MaxPruneDuration && await NextPruneSliceAsync(connection, nowUtc, retentionDays, sliceHours, cancellationToken) is { } slice)
+        var drained = false;
+        while (elapsed() < MaxPruneDuration)
         {
+            if (await NextPruneSliceAsync(connection, nowUtc, retentionDays, sliceHours, cancellationToken) is not { } slice)
+            {
+                drained = true;
+                break;
+            }
+
             if (!pacerBuilt && pacerFactory is not null)
             {
                 pacer = await pacerFactory(cancellationToken);
@@ -590,6 +595,14 @@ ORDER BY h.bucket;";
             }
         }
 
+        if (drained)
+        {
+            /* No built row is left below the floor, so none names an hour of the days that go now: they are dropped whole (#10222). */
+            await QueryStoreRollupPartitions.DropExpiredAsync(
+                connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Host),
+                QueryStoreRollupPartitions.HorizonFloor(nowUtc, retentionDays), logger ?? NullLogger.Instance, cancellationToken);
+        }
+
         return removed;
     }
 
@@ -602,14 +615,8 @@ ORDER BY h.bucket;";
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        long removed;
-        await using (var rollup = new NpgsqlCommand(PruneSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            rollup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = slice.ServerIds });
-            rollup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
-            rollup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
-            removed = await rollup.ExecuteNonQueryAsync(cancellationToken);
-        }
+        var removed = await QueryStoreRollupPartitions.DeleteSliceAsync(
+            connection, transaction, QueryStoreRollupPartitions.HostHourly, slice.ServerIds, slice.From, slice.To, CommandTimeoutSeconds, cancellationToken);
 
         await using (var built = new NpgsqlCommand(PruneBuiltSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
@@ -701,13 +708,17 @@ ORDER BY h.bucket;";
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryStatsHostHourly, cancellationToken);
         var horizonDays = await HorizonDaysAsync(connection, retentionDays, cancellationToken);
+        await QueryStoreRollupPartitions.MaintainAsync(
+            connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Host), nowUtc, dropFloor: null, horizonDays, logger,
+            validate: false, cancellationToken);
         var removed = await PruneAsync(connection, nowUtc, horizonDays, PruneSliceHours, elapsed, pacerFactory, cancellationToken,
             (slice, ex) =>
             {
                 pruneFailure = PruneFailureText(slice, ex);
                 logger.LogWarning(ex, "Query stats host hourly rollup: pruning hours {From:yyyy-MM-dd HH}:00 to {To:yyyy-MM-dd HH}:00 failed, the prune stops for this tick and the builds go on: {Message}",
                     slice.From, slice.To, ex.Message);
-            });
+            },
+            logger);
         var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
         var buildPacer = plan.Count > 0 && buildPacerFactory is not null ? await buildPacerFactory(cancellationToken) : null;
 

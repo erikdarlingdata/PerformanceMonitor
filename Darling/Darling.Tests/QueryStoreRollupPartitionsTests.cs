@@ -81,8 +81,67 @@ public sealed class QueryStoreRollupPartitionsTests
         Assert.Equal("collect.query_store_hash_hourly_p20261203", QueryStoreRollupPartitions.HashHourly.DayPartition(day));
         Assert.Equal("collect.query_store_hash_hourly_legacy", QueryStoreRollupPartitions.HashHourly.Legacy);
         Assert.Equal("collect.query_store_hash_hourly_default", QueryStoreRollupPartitions.HashHourly.Default);
-        Assert.Equal(new[] { "collection_time", "collection_time", "hour", "hour" }, QueryStoreRollupPartitions.All.Select(t => t.TimeColumn).ToArray());
-        Assert.Equal(4, QueryStoreRollupPartitions.All.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(
+            new[] { "collection_time", "collection_time", "hour", "hour", "hour_utc", "hour_utc", "bucket", "bucket" },
+            QueryStoreRollupPartitions.All.Select(t => t.TimeColumn).ToArray());
+        Assert.Equal(8, QueryStoreRollupPartitions.All.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal("collect.query_stats_host_hourly_p20261203", QueryStoreRollupPartitions.HostHourly.DayPartition(day));
+        Assert.Equal("collect.query_store_clutter_collections_hourly_legacy", QueryStoreRollupPartitions.ClutterCollections.Legacy);
+    }
+
+    /* Each group owns its tables, and a table's group sets whose floor drops its days: the compose tables' floor and the hourly groups' floor differ. */
+    [Fact]
+    public void EachTable_BelongsToTheGroupOfItsWriter()
+    {
+        string[] Names(QueryStoreRollupPartitions.RollupGroup group) => QueryStoreRollupPartitions.InGroup(group).Select(t => t.Name).ToArray();
+
+        Assert.Equal(
+            new[] { "query_store_compose_stamp", "query_store_compose_fleet", "query_store_top_hourly", "query_store_hash_hourly" },
+            Names(QueryStoreRollupPartitions.RollupGroup.Compose));
+        Assert.Equal(
+            new[] { "query_store_clutter_plan_hourly", "query_store_clutter_collections_hourly" },
+            Names(QueryStoreRollupPartitions.RollupGroup.Clutter));
+        Assert.Equal(new[] { "query_heatmap_hourly" }, Names(QueryStoreRollupPartitions.RollupGroup.Heatmap));
+        Assert.Equal(new[] { "query_stats_host_hourly" }, Names(QueryStoreRollupPartitions.RollupGroup.Host));
+        Assert.Equal(QueryStoreRollupPartitions.All.Count, Enum.GetValues<QueryStoreRollupPartitions.RollupGroup>().Sum(g => QueryStoreRollupPartitions.InGroup(g).Count));
+    }
+
+    /* A unique index of a partitioned table must hold the partition key, and the migration creates the parent's index ON ONLY with the legacy index's
+       own options, so the attach finds the same definition. */
+    [Fact]
+    public void EveryUniqueIndex_HoldsThePartitionKey_AndTheMigrationCreatesEachIndexOnOnly()
+    {
+        var body = QueryStoreRollupPartitions.MigrationBodySql;
+        foreach (var table in QueryStoreRollupPartitions.All)
+        {
+            Assert.NotEmpty(table.Indexes);
+            foreach (var index in table.Indexes)
+            {
+                if (index.Unique)
+                {
+                    Assert.Contains(table.TimeColumn, index.Columns.Split(',', StringSplitOptions.TrimEntries));
+                }
+
+                var create = index.CreateOnOnlySql(table.Name);
+                Assert.Contains(create, body, StringComparison.Ordinal);
+                Assert.Contains($"ALTER INDEX collect.{index.Name} ATTACH PARTITION collect.{index.Name}_legacy;", body, StringComparison.Ordinal);
+                Assert.Equal(index.Unique, create.StartsWith("CREATE UNIQUE INDEX ", StringComparison.Ordinal));
+                Assert.Equal(index.NullsNotDistinct, create.EndsWith(" NULLS NOT DISTINCT;", StringComparison.Ordinal));
+            }
+        }
+
+        Assert.Equal(2, QueryStoreRollupPartitions.Heatmap.Indexes.Count);
+    }
+
+    /* The hourly groups' floor is the first whole hour inside the days raw is held, the hour the sliced prunes remove the ledger rows below. */
+    [Fact]
+    public void TheHourlyFloor_IsTheFirstWholeHourInsideTheHorizon()
+    {
+        var onTheHour = new DateTime(2026, 12, 10, 10, 0, 0, DateTimeKind.Unspecified);
+        var midHour = new DateTime(2026, 12, 10, 10, 30, 0, DateTimeKind.Unspecified);
+        Assert.Equal(new DateTime(2026, 12, 3, 11, 0, 0, DateTimeKind.Unspecified), QueryStoreRollupPartitions.HorizonFloor(onTheHour, 7));
+        Assert.Equal(new DateTime(2026, 12, 3, 11, 0, 0, DateTimeKind.Unspecified), QueryStoreRollupPartitions.HorizonFloor(midHour, 7));
+        Assert.Equal(new DateTime(2026, 12, 9, 11, 0, 0, DateTimeKind.Unspecified), QueryStoreRollupPartitions.HorizonFloor(midHour, 1));
     }
 
     /* The rollup upkeep reports the interval upkeep's ANALYZE steps in its own outcome type. Every member of one enum has a member of the other with the

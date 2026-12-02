@@ -19,7 +19,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// V330 (#10222) on a real store: the four Query Store compose rollups are day-partitioned tables. The migration moves and scans no row, the background
+/// V330 (#10222) on a real store: the eight Query Store rollups are day-partitioned tables. The migration moves and scans no row, the background
 /// conversion bounds and promotes the legacy table, the create-ahead step leaves no hole and drains a missed day out of DEFAULT, retention drops whole days
 /// and deletes by row only in the legacy table and DEFAULT, and a build on the partitioned tables equals the same build on plain tables. The days and the
 /// clock are synthetic, so no test depends on the date it runs.
@@ -33,10 +33,12 @@ public sealed class QueryStoreRollupPartitionsLiveTests
 
     private static readonly DateTime T0 = new(2026, 12, 10, 10, 30, 0, DateTimeKind.Unspecified);
 
-    /* The relation names of the four tables' legacy partitions and of their day partitions, as regular expressions over pg_stat_user_tables.relname. */
-    private const string LegacyNames = "^(query_store_compose_stamp|query_store_compose_fleet|query_store_top_hourly|query_store_hash_hourly)_legacy$";
+    /* The relation names of the eight tables' legacy partitions and of their day partitions, as regular expressions over pg_stat_user_tables.relname. */
+    private static readonly string Alternatives = string.Join("|", QueryStoreRollupPartitions.All.Select(t => t.Name));
 
-    private const string DayNames = "^(query_store_compose_stamp|query_store_compose_fleet|query_store_top_hourly|query_store_hash_hourly)_p[0-9]{8}$";
+    private static readonly string LegacyNames = $"^({Alternatives})_legacy$";
+
+    private static readonly string DayNames = $"^({Alternatives})_p[0-9]{{8}}$";
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -48,12 +50,22 @@ public sealed class QueryStoreRollupPartitionsLiveTests
 
     private static Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct) => ComposeStampLiveSupport.TextAsync(connection, sql, ct);
 
-    private static string InsertSql(QueryStoreRollupPartitions.RollupTable table, DateTime at, int server = 1) => table.Name switch
+    /* One row of a table at the time <paramref name="at"/>. Distinct times make distinct keys, so the unique indexes of the hourly tables never conflict. */
+    internal static string InsertSql(QueryStoreRollupPartitions.RollupTable table, DateTime at, int server = 1) => table.Name switch
     {
         "query_store_compose_stamp" => $"INSERT INTO collect.query_store_compose_stamp (collection_time, wide_rows, server_id) VALUES (TIMESTAMP '{At(at)}', 1, {server})",
         "query_store_compose_fleet" => $"INSERT INTO collect.query_store_compose_fleet (collection_time, wide_rows) VALUES (TIMESTAMP '{At(at)}', 1)",
         "query_store_top_hourly" => $"INSERT INTO collect.query_store_top_hourly (hour, server_id, wide_rows) VALUES (TIMESTAMP '{At(at)}', {server}, 1)",
-        _ => $"INSERT INTO collect.query_store_hash_hourly (hour, wide_rows, server_id) VALUES (TIMESTAMP '{At(at)}', 1, {server})",
+        "query_store_hash_hourly" => $"INSERT INTO collect.query_store_hash_hourly (hour, wide_rows, server_id) VALUES (TIMESTAMP '{At(at)}', 1, {server})",
+        "query_store_clutter_plan_hourly" =>
+            $"INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen) VALUES ({server}, TIMESTAMP '{At(at)}', 'db', 1, 1, TIMESTAMP '{At(at)}', TIMESTAMP '{At(at)}')",
+        "query_store_clutter_collections_hourly" =>
+            $"INSERT INTO collect.query_store_clutter_collections_hourly (server_id, hour_utc, database_name, collections) VALUES ({server}, TIMESTAMP '{At(at)}', 'db', 1)",
+        "query_heatmap_hourly" =>
+            $"INSERT INTO collect.query_heatmap_hourly (server_id, bucket, metric, database_name, time_bin, bucket_index, query_count) VALUES ({server}, TIMESTAMP '{At(at)}', 1, 'db', TIMESTAMP '{At(at)}', 1, 1)",
+        "query_stats_host_hourly" =>
+            $"INSERT INTO collect.query_stats_host_hourly (server_id, bucket, database_name, query_hash, host_object_name) VALUES ({server}, TIMESTAMP '{At(at)}', 'db', 'hash', 'host')",
+        _ => throw new ArgumentOutOfRangeException(nameof(table), table.Name, "no insert for this table"),
     };
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, CancellationToken ct)
@@ -85,16 +97,17 @@ public sealed class QueryStoreRollupPartitionsLiveTests
         return await CountAsync(connection, $"SELECT COALESCE(sum(n_tup_del), 0)::bigint FROM pg_stat_user_tables WHERE schemaname = 'collect' AND relname ~ '{relationPattern}'", ct);
     }
 
+    /* The row delete below one floor over all eight tables: the groups' own floors differ in the product, the mechanics under test do not. */
     private static async Task<long> DeleteBelowFloorAsync(NpgsqlConnection connection, DateTime floor, CancellationToken ct)
     {
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        var removed = await QueryStoreRollupPartitions.DeleteBelowFloorAsync(connection, transaction, floor, 60, ct);
+        var removed = await QueryStoreRollupPartitions.DeleteBelowFloorAsync(connection, transaction, QueryStoreRollupPartitions.All, floor, 60, ct);
         await transaction.CommitAsync(ct);
         return removed;
     }
 
     [Fact]
-    public async Task TheMigration_PartitionsTheFourTables_MovesNoRow_AndRunsAgainAsANoOp()
+    public async Task TheMigration_PartitionsTheEightTables_MovesNoRow_AndRunsAgainAsANoOp()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -130,9 +143,15 @@ public sealed class QueryStoreRollupPartitionsLiveTests
                 Assert.Equal("FOR VALUES FROM (MINVALUE) TO (MAXVALUE)", await BoundAsync(connection, table.Legacy, ct));
                 Assert.Equal("DEFAULT", await BoundAsync(connection, table.Default, ct));
 
-                /* The parent's index is attached to the legacy table's index, which was not rebuilt. */
-                Assert.Equal(1, await CountAsync(connection,
-                    $"SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass('collect.{table.IndexName}') AND inhrelid = to_regclass('collect.{table.IndexName}_legacy')", ct));
+                /* Each of the parent's indexes is attached to the legacy table's index of the same definition, which was not rebuilt. */
+                foreach (var index in table.Indexes)
+                {
+                    Assert.Equal(1, await CountAsync(connection,
+                        $"SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass('collect.{index.Name}') AND inhrelid = to_regclass('collect.{index.Name}_legacy')", ct));
+                    Assert.Equal(index.Unique, await CountAsync(connection, $"SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('collect.{index.Name}') AND indisunique", ct) == 1);
+                    Assert.Equal(index.NullsNotDistinct, await CountAsync(connection, $"SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('collect.{index.Name}') AND indnullsnotdistinct", ct) == 1);
+                    Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_index WHERE indexrelid = to_regclass('collect.{index.Name}_legacy') AND indisvalid", ct));
+                }
             }
 
             /* The rung runs again with nothing to do. */
@@ -299,12 +318,34 @@ public sealed class QueryStoreRollupPartitionsLiveTests
                     $"WITH d AS (DELETE FROM {table.Parent} WHERE {table.TimeColumn} >= TIMESTAMP '{At(hour)}' AND {table.TimeColumn} < TIMESTAMP '{At(hour)}' + interval '1 hour' RETURNING 1) SELECT count(*) FROM d", ct);
                 Assert.Equal(2, cleared);
                 Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM {table.Parent}", ct));
+
+                /* Its plain INSERT of a day no partition covers lands in DEFAULT, and the same time-range delete removes it. */
+                var beyond = new DateTime(2026, 12, 30, 7, 0, 0, DateTimeKind.Unspecified);
+                await ExecAsync(connection, InsertSql(table, beyond), ct);
+                Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM {table.Default}", ct));
+                Assert.Equal(1, await ComposeStampLiveSupport.CountAsync(connection,
+                    $"WITH d AS (DELETE FROM {table.Parent} WHERE {table.TimeColumn} >= TIMESTAMP '{At(beyond)}' RETURNING 1) SELECT count(*) FROM d", ct));
+                Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM {table.Default}", ct));
             }
 
-            /* Its tuning pass runs this on a partitioned parent, and PostgreSQL refuses it. The older build logs it and goes on. */
-            var refused = await Assert.ThrowsAsync<PostgresException>(() =>
+            /* Its tuning pass sets storage parameters by name on four of the tables: the compose stamp, the compose fleet and the hash hourly (autovacuum), and
+               the clutter plan hourly (the insert knob, #9482). PostgreSQL refuses each on a partitioned parent, and the older build logs it and goes on. The same
+               options are accepted on a day partition, which is where this build sets them. */
+            var tuned = QueryStoreRollupPartitions.All.Where(t => !string.IsNullOrEmpty(t.DayStorageOptions)).ToList();
+            Assert.Equal(
+                new[] { "query_store_compose_stamp", "query_store_compose_fleet", "query_store_hash_hourly", "query_store_clutter_plan_hourly" },
+                tuned.Select(t => t.Name).ToArray());
+            var firstDay = QueryStoreRollupPartitions.ArmBound(T0);
+            foreach (var table in tuned)
+            {
+                var refused = await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(connection, $"ALTER TABLE {table.Parent} SET ({table.DayStorageOptions})", ct));
+                Assert.Equal(PostgresErrorCodes.WrongObjectType, refused.SqlState);
+                await ExecAsync(connection, $"ALTER TABLE {table.DayPartition(firstDay)} SET ({table.DayStorageOptions})", ct);
+            }
+
+            var olderStamp = await Assert.ThrowsAsync<PostgresException>(() =>
                 ExecAsync(connection, "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)", ct));
-            Assert.Equal(PostgresErrorCodes.WrongObjectType, refused.SqlState);
+            Assert.Equal(PostgresErrorCodes.WrongObjectType, olderStamp.SqlState);
             bodySucceeded = true;
         }
         finally

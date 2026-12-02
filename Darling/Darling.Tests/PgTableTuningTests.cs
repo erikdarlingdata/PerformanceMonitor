@@ -86,10 +86,11 @@ public sealed class PgTableTuningTests
         Assert.Contains("ALTER TABLE collect.query_store_stats SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE collect.pg_statement_stats SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
 
-        /* #9482: the clutter plan rollups are plain tables the hypertable sweep never reaches, read index-only newest hours first, so
-           they take the insert knob by name. */
-        Assert.Contains("ALTER TABLE collect.query_store_clutter_plan_hourly SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
+        /* #9482: the daily clutter plan rollup is a plain table the hypertable sweep never reaches, read index-only newest hours first, so
+           it takes the insert knob by name. The hourly one is a partitioned parent (#10222): PostgreSQL refuses a storage parameter on a
+           parent, so the list has no statement for it and each day partition takes the knob when it is created. */
         Assert.Contains("ALTER TABLE collect.query_store_clutter_plan_daily SET (autovacuum_vacuum_insert_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = 10000)", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("collect.query_store_clutter_plan_hourly SET", sql, StringComparison.Ordinal);
 
         /* #2402: the plan dimension takes the DEAD-TUPLE knob, not the insert one. It is a plain table
            whose churn comes from retention DELETEs, so autovacuum_vacuum_insert_* — which governs every
@@ -138,7 +139,7 @@ public sealed class PgTableTuningTests
             .Where(s => s.Contains("autovacuum_vacuum_insert_scale_factor", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(6, literals.Count);   /* the four high-rate insert hypertables and #9482's two clutter plan rollups */
+        Assert.Equal(5, literals.Count);   /* the four high-rate insert hypertables and #9482's daily clutter plan rollup */
         Assert.All(literals, s =>
             Assert.Contains("(" + PgTableTuning.InsertTuningOptions + ")", s, StringComparison.Ordinal));
     }

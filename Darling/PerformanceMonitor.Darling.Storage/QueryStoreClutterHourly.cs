@@ -260,13 +260,12 @@ FROM (SELECT " + EdgeSql + @" AS at) AS c
 CROSS JOIN (SELECT min(b.hour_utc) AS lo FROM collect.query_store_clutter_hour_built AS b) AS o
 WHERE o.lo < c.at;";
 
-    /// <summary>Removes one slice of hours from the three tables, the stamps last. $1 server ids, $2 first hour, $3 the hour the slice stops before.</summary>
-    public static readonly string[] PruneSliceSql =
-    [
-        "DELETE FROM collect.query_store_clutter_plan_hourly WHERE server_id = ANY($1::integer[]) AND hour_utc >= $2::timestamp AND hour_utc < $3::timestamp;",
-        "DELETE FROM collect.query_store_clutter_collections_hourly WHERE server_id = ANY($1::integer[]) AND hour_utc >= $2::timestamp AND hour_utc < $3::timestamp;",
-        "DELETE FROM collect.query_store_clutter_hour_built WHERE server_id = ANY($1::integer[]) AND hour_utc >= $2::timestamp AND hour_utc < $3::timestamp;",
-    ];
+    /// <summary>
+    /// Removes one slice of hours from the stamps, after the two rollup tables' rows of the slice (<see cref="QueryStoreRollupPartitions.DeleteSliceAsync"/>:
+    /// the day partitions of those tables are dropped whole, never row-deleted). $1 server ids, $2 first hour, $3 the hour the slice stops before.
+    /// </summary>
+    public const string PruneBuiltSliceSql =
+        "DELETE FROM collect.query_store_clutter_hour_built WHERE server_id = ANY($1::integer[]) AND hour_utc >= $2::timestamp AND hour_utc < $3::timestamp;";
 
     /// <summary>The enabled servers, each with its hour heartbeat (null before its first tick). Every enabled server is planned for hours.</summary>
     public const string HeartbeatServersSql = @"
@@ -581,7 +580,10 @@ ORDER BY b.hour_utc;";
     /// <summary>
     /// #9690: removes the hours before the first whole hour inside <paramref name="horizonDays"/> (<see cref="RawHeldDaysAsync"/>'s answer) from the
     /// three tables, oldest first, <paramref name="sliceHours"/> hours per transaction, and returns the rollup rows removed. A slice's rows and stamps go in
-    /// one transaction, so a stamp never names an hour whose rows are gone. No slice starts once <paramref name="elapsed"/> reaches
+    /// one transaction, so a stamp never names an hour whose rows are gone. The slices delete by row only in the two rollups' legacy table and
+    /// DEFAULT partition (<see cref="QueryStoreRollupPartitions.RowDeleteTargetsAsync"/>); once no stamp is left below the floor, the day partitions
+    /// wholly below it are dropped (<see cref="QueryStoreRollupPartitions.DropExpiredAsync(NpgsqlConnection, IReadOnlyList{QueryStoreRollupPartitions.RollupTable}, DateTime, ILogger, CancellationToken)"/>),
+    /// and the day that holds the floor stays whole. No slice starts once <paramref name="elapsed"/> reaches
     /// <see cref="MaxPruneDuration"/>: the hours left wait for the next tick. After each commit the WAL the slice wrote goes to the pacer
     /// <paramref name="pacerFactory"/> builds (null runs unpaced), which is the retention purge's. A slice that fails (it rolled back, so its hours
     /// are untouched) is logged with its hours and ends this prune, and the rows the earlier slices removed are still returned: the next tick starts at
@@ -601,8 +603,15 @@ ORDER BY b.hour_utc;";
         long removed = 0;
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
-        while (elapsed() < MaxPruneDuration && await NextPruneSliceAsync(connection, nowUtc, horizonDays, sliceHours, cancellationToken) is { } slice)
+        var drained = false;
+        while (elapsed() < MaxPruneDuration)
         {
+            if (await NextPruneSliceAsync(connection, nowUtc, horizonDays, sliceHours, cancellationToken) is not { } slice)
+            {
+                drained = true;
+                break;
+            }
+
             if (!pacerBuilt && pacerFactory is not null)
             {
                 pacer = await pacerFactory(cancellationToken);
@@ -628,6 +637,14 @@ ORDER BY b.hour_utc;";
             }
         }
 
+        if (drained)
+        {
+            /* No stamp is left below the floor, so no stamp names an hour of the days that go now: they are dropped whole (#10222). */
+            await QueryStoreRollupPartitions.DropExpiredAsync(
+                connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Clutter),
+                QueryStoreRollupPartitions.HorizonFloor(nowUtc, horizonDays), logger, cancellationToken);
+        }
+
         return removed;
     }
 
@@ -641,17 +658,18 @@ ORDER BY b.hour_utc;";
         }
 
         long removed = 0;
-        for (var i = 0; i < PruneSliceSql.Length; i++)
+        foreach (var table in QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Clutter))
         {
-            await using var command = new NpgsqlCommand(PruneSliceSql[i], connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = slice.ServerIds });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
-            var rows = await command.ExecuteNonQueryAsync(cancellationToken);
-            if (i < 2)
-            {
-                removed += rows;
-            }
+            removed += await QueryStoreRollupPartitions.DeleteSliceAsync(
+                connection, transaction, table, slice.ServerIds, slice.From, slice.To, CommandTimeoutSeconds, cancellationToken);
+        }
+
+        await using (var built = new NpgsqlCommand(PruneBuiltSliceSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = slice.ServerIds });
+            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.From) });
+            built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(slice.To) });
+            await built.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -728,6 +746,9 @@ ORDER BY b.hour_utc;";
 
         await HeartbeatAsync(connection, nowUtc, logger, cancellationToken);
         var horizonDays = await RawHeldDaysAsync(connection, rawRetentionDays, cancellationToken) ?? rawRetentionDays;
+        await QueryStoreRollupPartitions.MaintainAsync(
+            connection, QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Clutter), nowUtc, dropFloor: null, horizonDays, logger,
+            validate: false, cancellationToken);
         string? pruneFailure = null;
         var removed = await PruneAsync(connection, nowUtc, horizonDays, PruneSliceHours, elapsed, pacerFactory, logger, cancellationToken, failure => pruneFailure = failure);
         removed += await UnstampBeforeFloorAsync(connection, horizonDays, cancellationToken);

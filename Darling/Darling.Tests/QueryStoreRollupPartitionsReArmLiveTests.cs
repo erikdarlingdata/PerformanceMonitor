@@ -37,13 +37,7 @@ public sealed class QueryStoreRollupPartitionsReArmLiveTests
 
     private static Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct) => ComposeStampLiveSupport.TextAsync(connection, sql, ct);
 
-    private static string InsertSql(QueryStoreRollupPartitions.RollupTable table, DateTime at) => table.Name switch
-    {
-        "query_store_compose_stamp" => $"INSERT INTO collect.query_store_compose_stamp (collection_time, wide_rows, server_id) VALUES (TIMESTAMP '{At(at)}', 1, 1)",
-        "query_store_compose_fleet" => $"INSERT INTO collect.query_store_compose_fleet (collection_time, wide_rows) VALUES (TIMESTAMP '{At(at)}', 1)",
-        "query_store_top_hourly" => $"INSERT INTO collect.query_store_top_hourly (hour, server_id, wide_rows) VALUES (TIMESTAMP '{At(at)}', 1, 1)",
-        _ => $"INSERT INTO collect.query_store_hash_hourly (hour, wide_rows, server_id) VALUES (TIMESTAMP '{At(at)}', 1, 1)",
-    };
+    private static string InsertSql(QueryStoreRollupPartitions.RollupTable table, DateTime at) => QueryStoreRollupPartitionsLiveTests.InsertSql(table, at);
 
     private static Task<string> BoundAsync(NpgsqlConnection connection, string relation, CancellationToken ct) =>
         TextAsync(connection, $"SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_class AS c WHERE c.oid = to_regclass('{relation}')", ct);
@@ -73,7 +67,7 @@ public sealed class QueryStoreRollupPartitionsReArmLiveTests
                 /* An index of the parent with no copy on the legacy table: the promotion is refused and rolled back, because its attach would build
                    that index over the whole legacy heap. The CHECK stays armed and valid, and the table stays unpromoted. */
                 var extraIndex = $"ix_10222_extra_{table.Name}";
-                await ExecAsync(connection, $"CREATE INDEX {extraIndex} ON ONLY {table.Parent} (wide_rows)", ct);
+                await ExecAsync(connection, $"CREATE INDEX {extraIndex} ON ONLY {table.Parent} ({table.TimeColumn})", ct);
                 await ExecAsync(connection, InsertSql(table, T0.AddDays(-1)), ct);
 
                 var first = await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, log, ct);
