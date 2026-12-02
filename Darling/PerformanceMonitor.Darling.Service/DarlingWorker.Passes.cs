@@ -1258,6 +1258,14 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// #10216: the collection log hourly pass as step counts. The step's built count is the rows the pass wrote, and the detail names the rows it
+    /// recomputed beside it: a pass that finds every stored row unchanged recomputes its rows and writes none, so a zero built is not read as a pass
+    /// that did nothing.
+    /// </summary>
+    internal static StorePassSteps.StepCounts CollectionLogHourlyStepCounts(CollectionLogHourly.RollUpResult pass) =>
+        new(Built: pass.Written, Detail: $"recomputed {pass.Recomputed} hour rows, wrote {pass.Written}");
+
+    /// <summary>
     /// The recent module-map refresh's tick body (#4605, on its own 15-minute timer since #9960): the incremental refresh, which keeps
     /// the <c>collect.module_map</c> watermark within about 15 minutes of procedure_stats so a reader can trust the
     /// map up to it. Reads only the rows since the last watermark (<see cref="DarlingModuleMap.RefreshRecentAsync"/>),
