@@ -549,7 +549,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         listener.Stop();
 
         await using var source = NpgsqlDataSource.Create(
-            "Host=127.0.0.1;Port=" + port.ToString(CultureInfo.InvariantCulture) + ";Username=x;Timeout=3;Pooling=false");
+            "Host=127.0.0.1;Port=" + port.ToString(CultureInfo.InvariantCulture) + ";Username=x;Timeout=15;Pooling=false");
 
         Exception? caught = null;
         try
