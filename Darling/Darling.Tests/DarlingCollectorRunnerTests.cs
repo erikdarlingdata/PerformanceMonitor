@@ -294,8 +294,8 @@ public sealed class DarlingCollectorRunnerTests
             Assert.Equal("ShowPlanXML", XDocument.Parse(planXml!).Root!.Name.LocalName);
 
             /* Flag OFF (Lite parity): reset the facts AND the rest of the server's Query Store state (the plan map keeps
-               answering, and the watermark rows keep the next pass from reading the window again), re-collect the same
-               window, no fact row reaches a plan. */
+               answering, and the open-interval stamp holds the next pass off the interval the window sits in), re-collect
+               the same window, no fact row reaches a plan. */
             await ResetQueryStoreStateAsync(dataSource, runtime.ServerId, ct);
             var offRunner = new DarlingCollectorRunner(dataSource, new CollectorDeltaCalculator(), null, capturePlans: () => false);
             var off = await offRunner.RunAsync(QueryStoreCollector.Instance, runtime, ct);
@@ -733,8 +733,7 @@ LIMIT 1", connection);
     }
 
     /* What a server's Query Store collection leaves behind, every table keyed by server_id: the facts, the plan map their plans
-       resolve through, and the per-database watermark rows (#5684) that decide where the next pass starts reading. A reset that
-       leaves one of them starves or answers the next pass, so the three go together. */
+       resolve through, and the per-database watermark rows (#5684) written beside the facts. */
     private static readonly string[] QueryStoreServerTables =
     {
         "query_store_stats",
@@ -748,12 +747,21 @@ LIMIT 1", connection);
         await ResetQueryStoreStateAsync(connection, serverId, ct);
     }
 
+    /* The state that decides what the next pass reads is the open-interval stamp (#2312, collect.collector_state, one row per
+       database): a pass that read the open interval holds the next one off it for QueryStoreOpenIntervalState.RefreshEvery, and a
+       new server's activity sits in the open interval. Without this delete the same window reads nothing, so the flag-off pass
+       finds no rows and a rerun of the test against the same store inside that time skips. */
     private static async Task ResetQueryStoreStateAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
     {
         foreach (var table in QueryStoreServerTables)
         {
             await CleanServerRowsAsync(connection, table, serverId, ct);
         }
+
+        using var stamp = new NpgsqlCommand("DELETE FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2", connection);
+        stamp.Parameters.AddWithValue(serverId);
+        stamp.Parameters.AddWithValue(QueryStoreOpenIntervalState.StateCollectorName);
+        await stamp.ExecuteNonQueryAsync(ct);
     }
 
     /* A Query Store fact row reaches its plan through (server_id, database_name, plan_id) in the plan map, whose digest keys
