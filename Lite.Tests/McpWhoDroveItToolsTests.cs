@@ -207,10 +207,16 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task LoadByCaller_EmptyWindow_SaysEmpty()
+    public async Task LoadByCaller_EmptyWindow_WithNoRunEverLogged_SaysUnavailable_AndWithARunSaysEmpty()
     {
-        using var doc = JsonDocument.Parse(await McpWhoDroveItTools.GetLoadByCaller(_data, _serverManager, "TestServer"));
-        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        /* #10204: no run of the collector was ever logged, so nobody looked: unavailable, not an all-clear. */
+        using var never = JsonDocument.Parse(await McpWhoDroveItTools.GetLoadByCaller(_data, _serverManager, "TestServer"));
+        Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
+
+        /* The true-negative twin: the collector ran and no session was running at a capture. */
+        await LogRunAsync("query_snapshots");
+        using var ran = JsonDocument.Parse(await McpWhoDroveItTools.GetLoadByCaller(_data, _serverManager, "TestServer"));
+        Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
     }
 
     /// <summary>
@@ -330,10 +336,16 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task Pileups_EmptyWindow_SaysEmpty()
+    public async Task Pileups_EmptyWindow_WithNoRunEverLogged_SaysUnavailable_AndWithARunSaysEmpty()
     {
-        using var doc = JsonDocument.Parse(await McpWhoDroveItTools.GetQueryPileups(_data, _serverManager, "TestServer"));
-        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        /* #10204: no run of the collector was ever logged, so nobody looked: unavailable, not an all-clear. */
+        using var never = JsonDocument.Parse(await McpWhoDroveItTools.GetQueryPileups(_data, _serverManager, "TestServer"));
+        Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
+
+        /* The true-negative twin: the collector ran and no capture held a pile-up. */
+        await LogRunAsync("query_snapshots");
+        using var ran = JsonDocument.Parse(await McpWhoDroveItTools.GetQueryPileups(_data, _serverManager, "TestServer"));
+        Assert.Equal("empty", ran.RootElement.GetProperty("status").GetString());
     }
 
     [Fact]

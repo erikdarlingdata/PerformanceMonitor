@@ -11,6 +11,7 @@ using System.IO;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.TestShared;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -173,11 +174,18 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
     {
         tool.Args.TryGetValue("database_name", out var database);
         tool.Args.TryGetValue("counter_name", out var counter);
+        tool.Args.TryGetValue("wait_type", out var waitType);
         var d = _dataService;
         var m = _serverManager;
 
         return tool.Name switch
         {
+            "audit_config" => McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), d, m, server),
+            "get_pvs_stats" => McpPvsTools.GetPvsStats(d, m, server),
+            "get_query_pileups" => McpWhoDroveItTools.GetQueryPileups(d, m, server),
+            "get_load_by_caller" => McpWhoDroveItTools.GetLoadByCaller(d, m, server),
+            "get_trace_flags" => McpConfigTools.GetTraceFlags(d, m, server),
+            "get_active_queries" => McpSessionTools.GetActiveQueries(d, m, server),
             "get_file_io_stats" => McpIoTools.GetFileIoStats(d, m, server),
             "get_memory_clerks" => McpMemoryTools.GetMemoryClerks(d, m, server),
             "get_memory_grants" => McpMemoryTools.GetMemoryGrants(d, m, server),
@@ -232,6 +240,16 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
             "get_database_scoped_config" => McpConfigTools.GetDatabaseScopedConfig(d, m, server),
             "get_database_sizes" => McpServerInfoTools.GetDatabaseSizes(d, m, server),
             "get_deadlock_detail" => McpBlockingTools.GetDeadlockDetail(d, m, server),
+            "get_deadlock_trend" => McpBlockingTools.GetDeadlockTrend(d, m, server),
+            "get_wait_trend" => McpWaitTools.GetWaitTrend(d, m, waitType!, server),
+            "get_health_parser_cpu_tasks" => McpHealthParserTools.GetCPUTasks(d, m, server),
+            "get_health_parser_io_issues" => McpHealthParserTools.GetIOIssues(d, m, server),
+            "get_health_parser_memory_broker" => McpHealthParserTools.GetMemoryBroker(d, m, server),
+            "get_health_parser_memory_conditions" => McpHealthParserTools.GetMemoryConditions(d, m, server),
+            "get_health_parser_memory_node_oom" => McpHealthParserTools.GetMemoryNodeOOM(d, m, server),
+            "get_health_parser_scheduler_issues" => McpHealthParserTools.GetSchedulerIssues(d, m, server),
+            "get_health_parser_severe_errors" => McpHealthParserTools.GetSevereErrors(d, m, server),
+            "get_health_parser_system_health" => McpHealthParserTools.GetSystemHealth(d, m, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }

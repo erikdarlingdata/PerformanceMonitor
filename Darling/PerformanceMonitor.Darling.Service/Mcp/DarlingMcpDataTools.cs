@@ -403,6 +403,15 @@ public sealed class DarlingMcpDataTools
                 /* Distinguish "unknown wait type here" from "nothing collected at all", handing back the
                    ones that do have data — Lite's get_wait_trend miss vocabulary. */
                 var collected = await DarlingDataReader.GetDistinctWaitTypesAsync(postgres, resolved.ServerId, start, now, cancellationToken);
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and only for a wait the
+                   skip could be hiding: nothing was collected in the window, or this wait type was. An unknown wait type over a window that holds
+                   other types keeps its own answer below. Lite's twin. */
+                if ((collected.Count == 0 || collected.Contains(wait_type))
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
                    store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
                 var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected);

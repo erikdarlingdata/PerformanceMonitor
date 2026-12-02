@@ -538,20 +538,18 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         await ForEachWindowToolAsync("norun", async (connection, postgres, tool, name, end) =>
         {
             await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, 30, null, end, ct);
-            if (tool == "get_waiting_tasks")
-            {
-                /* #10250: empty means the collector ran, so the store holds one run of it, five days before the window (a store with no run
-                   answers unavailable, in the next test). */
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-VALUES ($1,$2,$3,'waiting_tasks',$4,12,'SUCCESS',0)",
-                    CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddDays(-5)));
-                /* #7167: the server is being collected now (a run of another collector a minute before the window's end), so the empty window is the collector's alone. */
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            /* #10250, #10204: empty means the collector ran, so the store holds one run of it, five days before the window (a store with no run
+               answers unavailable, in the next test). */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name,
+                tool == "get_waiting_tasks" ? "waiting_tasks" : "query_snapshots", DarlingMcpTestData.Naive(end.AddDays(-5)));
+            /* #7167: the server is being collected now (a run of another collector a minute before the window's end), so the empty window is the collector's alone. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
-                    CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddMinutes(-1)));
-            }
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddMinutes(-1)));
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
 
@@ -566,18 +564,13 @@ VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
         });
     }
 
-    /// <summary>#10250: a waiting_tasks collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
+    /// <summary>#10250, #10204: a waiting_tasks or query_snapshots collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
     [Fact]
-    public async Task WaitingTasks_WithNoRunEverLogged_IsUnavailable_AndCarriesNoWindowNotice_AgainstDevPostgres()
+    public async Task AWindowTool_WithNoRunEverLogged_IsUnavailable_AndCarriesNoWindowNotice_AgainstDevPostgres()
     {
         var ct = TestContext.Current.CancellationToken;
         await ForEachWindowToolAsync("neverran", async (connection, postgres, tool, name, end) =>
         {
-            if (tool != "get_waiting_tasks")
-            {
-                return;
-            }
-
             await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, 30, null, end, ct);
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
