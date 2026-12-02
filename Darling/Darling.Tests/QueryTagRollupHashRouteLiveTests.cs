@@ -714,11 +714,14 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
             Walk(document.RootElement[0].GetProperty("Plan"));
             string Text(JsonElement n, string name) => n.TryGetProperty(name, out var v) ? v.GetString() ?? string.Empty : string.Empty;
 
-            var tableNodes = nodes.Where(n => Text(n, "Relation Name") == "query_store_hash_hourly").ToList();
+            /* The table is day-partitioned, so its rows are reached through the partitions the hours select, whose names start with the table's, and each
+               partition carries its own copy of the (hour, server_id) index under a name that holds the table's name and "hour_server". */
+            bool OnTable(string relation) => relation == "query_store_hash_hourly" || relation.StartsWith("query_store_hash_hourly_", StringComparison.Ordinal);
+            var tableNodes = nodes.Where(n => OnTable(Text(n, "Relation Name"))).ToList();
             Assert.NotEmpty(tableNodes);
             /* #7240 step 4: the arm reads a range of hours, so the heap is reached through the index as an index scan or as a bitmap heap scan over a bitmap index scan of it. */
             Assert.All(tableNodes, n => Assert.NotEqual("Seq Scan", Text(n, "Node Type")));
-            Assert.Contains(nodes, n => Text(n, "Index Name") == "ix_query_store_hash_hourly_hour_server");
+            Assert.Contains(nodes, n => Text(n, "Index Name").Contains("query_store_hash_hourly", StringComparison.Ordinal) && Text(n, "Index Name").Contains("hour_server", StringComparison.Ordinal));
 
             await transaction.RollbackAsync(ct);
             bodySucceeded = true;

@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -79,6 +80,10 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
 
     private static bool IsWide(PlanNode n) => n.Relation is not null && n.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal);
 
+    /// <summary>The stamp rollup: the table itself or one of its partitions (the legacy table, the DEFAULT partition, a day partition), never the built ledger or the hours list.</summary>
+    private static bool IsStamp(PlanNode n) =>
+        n.Relation is not null && Regex.IsMatch(n.Relation, "^query_store_compose_stamp(_legacy|_default|_p[0-9]{8})?$", RegexOptions.CultureInvariant);
+
     private static string Literal(DateTime value) => "'" + value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "'";
 
     /// <summary>The wide-table scans of the TAIL arm: the ones that carry the lower bound at the stamp-through instant.</summary>
@@ -131,8 +136,10 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
                 try
                 {
                     var (_, forced) = await ExplainAsync(connection, Panel, context, ct);
-                    var rollup = forced.Where(n => n.Index == "ix_query_store_compose_stamp_time_server").ToList();
-                    Assert.True(rollup.Count > 0, $"{label}: the rollup arm does not read through ix_query_store_compose_stamp_time_server\n{Dump(forced)}");
+                    /* The table is day-partitioned, so its index is reached through the table's partitions (the legacy table's index carries a
+                       _legacy suffix, each day partition has its own copy), and the table has no other index. */
+                    var rollup = forced.Where(n => n.Index is not null && IsStamp(n)).ToList();
+                    Assert.True(rollup.Count > 0, $"{label}: the rollup arm does not read through the stamp table's (collection_time, server_id) index\n{Dump(forced)}");
                     Assert.True(rollup.Any(n => n.Conditions.Contains("collection_time >= " + Literal(start.AddSeconds(0)), StringComparison.Ordinal)
                         && n.Conditions.Contains("collection_time < " + Literal(through.Value), StringComparison.Ordinal)), $"{label}: the index condition lacks a bound\n{Dump(forced)}");
                 }
