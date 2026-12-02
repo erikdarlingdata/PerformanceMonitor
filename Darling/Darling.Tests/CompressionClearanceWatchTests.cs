@@ -684,7 +684,7 @@ public sealed class CompressionClearanceWatchTests
         Assert.True(TimescaleSupport.TryCompressionPhaseMinutesFor(hypertable, out var assigned));
         Assert.NotEqual(refreshStart, assigned);
 
-        var catchUp = Reading(hypertable, refreshStart, seconds: 5d, nextStartMinute: assigned);
+        var catchUp = Reading(hypertable, refreshStart, seconds: 5d, nextStartMinute: assigned, jobOnFixedSchedule: true);
 
         Assert.True(catchUp.OffAssignedPhase);
         Assert.True(catchUp.NextStartOnAssignedMinute);
@@ -738,6 +738,37 @@ public sealed class CompressionClearanceWatchTests
     }
 
     /// <summary>
+    /// The #3112 store (finish-to-start scheduling, so <c>next_start</c> is the last FINISH plus the interval): a
+    /// drifted run that started on a refresh's minute and ran a while finishes on the assigned minute, so its next
+    /// start's minute is the assigned one even though the grid was never applied. The sink-case warning must still
+    /// fire, with the clearance measured from the observed minute, whether the job reports no fixed schedule or
+    /// the catalog does not carry the column at all (null). The next start has non-zero seconds because a
+    /// finish-based next start is never on a whole minute.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void ADriftedRun_WhoseFinishLandsOnTheAssignedMinute_OnAJobNotOnAFixedSchedule_StillRaisesTheSinkCaseWarning(bool? onFixedSchedule)
+    {
+        var refreshStart = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HourlyRefreshPhaseOrder[0]);
+        var hypertable = ChunkCloseReadings[0].Hypertable;
+        Assert.True(TimescaleSupport.TryCompressionPhaseMinutesFor(hypertable, out var assigned));
+
+        var drifted = Reading(
+            hypertable, refreshStart, seconds: 5d, nextStartMinute: assigned,
+            jobOnFixedSchedule: onFixedSchedule, nextStartSecond: 37);
+
+        Assert.True(drifted.OffAssignedPhase);
+        Assert.True(drifted.NextStartOnAssignedMinute);
+        Assert.Equal(refreshStart, drifted.ClearanceMinute);
+
+        var logger = new CapturingTestLogger();
+        TimescaleSupport.LogCompressionActivity(new[] { drifted }, DateTime.UtcNow, logger);
+        Assert.Contains("Warning:", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("ALSO starts on", logger.Joined, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// No known next start (a paused job, an infinity sentinel, an unreadable value) keeps today's
     /// observed-first behaviour, so the sink case warns.
     /// </summary>
@@ -765,7 +796,9 @@ public sealed class CompressionClearanceWatchTests
             .Select(match => double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
             .ToArray();
 
-    private static CompressionActivity Reading(string hypertable, int startMinute, double seconds, int? nextStartMinute = null) =>
+    private static CompressionActivity Reading(
+        string hypertable, int startMinute, double seconds, int? nextStartMinute = null,
+        bool? jobOnFixedSchedule = null, int nextStartSecond = 0) =>
         new(
             hypertable,
             "Scheduled",
@@ -773,8 +806,9 @@ public sealed class CompressionClearanceWatchTests
             TimeSpan.FromSeconds(seconds),
             0L,
             NextStartUtc: nextStartMinute is int next
-                ? new DateTime(2026, 9, 8, 0, next, 0, DateTimeKind.Utc)
-                : null);
+                ? new DateTime(2026, 9, 8, 0, next, nextStartSecond, DateTimeKind.Utc)
+                : null,
+            JobOnFixedSchedule: jobOnFixedSchedule);
 
     private static int CountOccurrences(string haystack, string needle)
     {
