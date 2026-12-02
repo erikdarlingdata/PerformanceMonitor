@@ -145,12 +145,12 @@ SELECT
 
             var adopt = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x1111"), (11L, (string?)"0x2222") }, now, TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0]);
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0] with { StampedAtUtc = null });
             Assert.Equal(new FetchProbeVerdict(11, Resolved: false, HashStale: false), adopt[1]);
 
             var renumbered = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x9999") }, now.AddHours(2), TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single());
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }
@@ -246,7 +246,7 @@ SELECT
             // The fresh connection's verdicts still resolve correctly — the restart cost nothing but the
             // write it correctly skipped.
             Assert.Equal(new FetchProbeVerdict(201, Resolved: true, HashStale: false), planVerdicts.Single() with { StampedAtUtc = null });
-            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single());
+            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }

@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// which must read as known or they ride every cycle's fetch list forever.</param>
 /// <param name="HashStale">The stored hash and the batch's live hash both exist and DIFFER — an in-place
 /// rewrite (plans) or a post-reset renumbering (texts). Stale ids refetch even though they resolve.</param>
-/// <param name="StampedAtUtc">The plan side's <c>last_seen</c> for the row after the touch: the batch time when the touch fired,
-/// the stored stamp when the guard left the row alone. Null for an id the store does not hold and for the text side, which
-/// does not report one.</param>
+/// <param name="StampedAtUtc">The <c>last_seen</c> the touch's table holds for the row after the touch: the plan map row's on the plan
+/// side, the seen row's on the text side. The batch time when the touch fired, the stored stamp when the guard left the row
+/// alone. Null for an id the store does not hold.</param>
 public readonly record struct FetchProbeVerdict(long Id, bool Resolved, bool HashStale, DateTime? StampedAtUtc = null)
 {
     /// <summary>

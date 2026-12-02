@@ -93,7 +93,7 @@ public sealed class QueryStoreProbeCache
     /// Records that a real probe just confirmed this (server, database, id, hash) resolved and
     /// current. Call ONLY for a verdict with <c>Resolved: true, HashStale: false</c> — anything else
     /// must keep being probed every cycle, which is what leaving it unconfirmed achieves. <paramref name="nowUtc"/> is the instant
-    /// the entry counts from. The plan side passes <see cref="FetchProbeVerdict.ConfirmedAtUtc"/>, the stamp the store holds for the
+    /// the entry counts from. Both sides pass <see cref="FetchProbeVerdict.ConfirmedAtUtc"/>, the stamp the store holds for the
     /// row, so an entry expires when the touch guard lets the row be written again. Every entry a process start confirms in its first
     /// cycle would otherwise count from that one cycle and expire in one cycle, and the rows would be probed and written in one wave
     /// each guard window.

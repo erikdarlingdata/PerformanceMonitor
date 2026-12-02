@@ -193,6 +193,12 @@ WHERE s.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterv
     /// ids renumber, so id 5 carrying a different hash means it now names a different statement and its text must be
     /// refetched, per id and within one cycle. A hash <see cref="RefreshTextRowSql"/> adopted in this pass equals the
     /// live one, so it reads as current.
+    ///
+    /// <para><c>stamped_at</c> is the seen row's <c>last_seen</c> as <see cref="TouchSeenSql"/> left it, read in the same
+    /// transaction: the batch time for a seen row the touch wrote and the stored stamp for one the guard left alone, and
+    /// NULL for a text the store does not hold. The probe cache counts a confirmation from it
+    /// (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>), so a cached text is probed again at the moment the guard lets
+    /// its seen row be written and not a cache lifetime after the process happened to look.</para>
     /// </summary>
     public const string ProbeSql = @"SELECT
     batch.server_id,
@@ -200,13 +206,18 @@ WHERE s.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterv
     batch.query_id,
     (t.query_id IS NOT NULL) AS resolved,
     (t.query_id IS NOT NULL AND t.query_hash IS NOT NULL AND batch.query_hash IS NOT NULL
-        AND t.query_hash <> batch.query_hash) AS hash_stale
+        AND t.query_hash <> batch.query_hash) AS hash_stale,
+    CASE WHEN t.query_id IS NOT NULL THEN s.last_seen END AS stamped_at
 FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::text[])
      AS batch(server_id, database_name, query_id, query_hash)
 LEFT JOIN collect.query_store_text AS t
        ON  t.server_id = batch.server_id
        AND t.database_name = batch.database_name
        AND t.query_id = batch.query_id
+LEFT JOIN collect.query_store_text_seen AS s
+       ON  s.server_id = batch.server_id
+       AND s.database_name = batch.database_name
+       AND s.query_id = batch.query_id
 ORDER BY batch.server_id, batch.database_name, batch.query_id";
 
     /* The prune retires text whose facts have all aged out, and it is QueryStoreTextSeen.PruneSql: one sequential scan
