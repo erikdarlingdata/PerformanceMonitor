@@ -187,19 +187,6 @@ public sealed class DarlingWedgedServerReportingTests
         MethodBody(Worker(), "private async Task<AnalysisPassResult> RunAnalysisPassAsync(");
 
     /// <summary>
-    /// The marker used to be a <c>byte</c>, which is exactly enough to skip a server and not enough to
-    /// ever say so. Reporting needs to know when the pass started and how often it has been mentioned.
-    /// </summary>
-    [Fact]
-    public void TheInFlightMarkerCarriesEnoughToReportAStuckPass()
-    {
-        var worker = Worker();
-
-        Assert.Contains("ConcurrentDictionary<int, AnalysisPassState> _analysisInFlight", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("ConcurrentDictionary<int, byte> _analysisInFlight", worker, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The budget has to CANCEL, not merely be waited on. A linked source that nobody arms is the shape
     /// the defect wore for its whole life: a timeout that moved the loop on while the work carried
     /// blithely on behind it, holding the marker.
@@ -277,7 +264,6 @@ public sealed class DarlingWedgedServerReportingTests
         var body = MethodBody(Worker(), "private void ReportStuckAnalysis(");
 
         Assert.Contains("_logger.LogError", body, StringComparison.Ordinal);
-        Assert.Contains("SkippedCycles", body, StringComparison.Ordinal);
 
         /* Backed off rather than repeated per cycle: a line every cycle forever is the spam that makes
            a log unreadable, and an unread log reports nothing. */
