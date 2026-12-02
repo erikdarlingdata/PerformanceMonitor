@@ -20187,8 +20187,8 @@ public sealed class RollupCoverage
     {
         private static readonly HashSet<string> s_rowLevelKeys = new(StringComparer.Ordinal) { "query_hash", "sql_handle", "object_name", "schema_name" };
 
-        /// <summary>One half's select: the key columns a reader groups on or filters by (always the server's id and the
-        /// bucket), then every aggregated column under its own name, grouped by the keys. <paramref name="startBound"/> and
+        /// <summary>One half's select: the key columns a reader names (always the bucket, see <see cref="KeysFor"/>), then every
+        /// aggregated column under its own name, grouped by the keys. <paramref name="startBound"/> and
         /// <paramref name="endBound"/> are the reader's window (an inclusive start and an exclusive end, as parameters or
         /// literals) and <paramref name="where"/> its scope and filter predicates over <paramref name="alias"/>, or empty.
         ///
@@ -20212,16 +20212,17 @@ public sealed class RollupCoverage
                 + " GROUP BY " + keyList;
         }
 
-        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/> besides the server's id and
-        /// the bucket, or null when grouping the halves would not pay: a column that is not a key of this pair, or a row-level key
-        /// (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per bucket is the row itself, so
-        /// the half would hash every row once more and hand the statement the same rows. The reader then reads the one stitched
-        /// relation. The server's name is a key only when the reader names it: the rollup's index leads with the id and then the
-        /// bucket, so a half grouped by the id and the bucket aggregates each chunk in the index's order, and a name in the key
-        /// turns that into a hash of a text column over every row.</summary>
+        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/>: the bucket, then each
+        /// column the reader names once, or null when grouping the halves would not pay: a column that is not a key of this pair, or a
+        /// row-level key (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per bucket is
+        /// the row itself, so the half would hash every row once more and hand the statement the same rows. The reader then reads
+        /// the one stitched relation. The server's id and name are keys only when the reader names them: the reader's scope runs
+        /// inside each half's WHERE, and its combine above the halves (a sum of sums, a min of mins, a max of maxes per its own
+        /// group) holds whichever servers the rows came from, so a key it does not read is one more column every chunk's partial
+        /// aggregate hashes for nothing.</summary>
         public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns)
         {
-            var keys = new List<string> { "server_id", "bucket" };
+            var keys = new List<string> { "bucket" };
             foreach (var column in columns)
             {
                 if (!KeyColumns.Contains(column, StringComparer.Ordinal) || s_rowLevelKeys.Contains(column))

@@ -62,8 +62,8 @@ public sealed class StitchedHalfAggregateTests
     /// <summary>
     /// Each half is one grouped select over its own relation, split at the boundary (below it for the legacy, from it for the
     /// successor), with every rollup column kept under its own name and combined by its own function: a sum column and the sample
-    /// count by sum, a min column by min, a max column by max. The keys are the server's id, the bucket and the columns the reader
-    /// groups or filters by, and the server's name only when the reader names it.
+    /// count by sum, a min column by min, a max column by max. The keys are the bucket and the columns the reader groups or filters
+    /// by: the server's id and the server's name are keys only when the reader names them.
     /// </summary>
     [Fact]
     public void TheHalves_GroupEachSideAtTheBoundary_AndCombineEveryColumnByItsOwnFunction()
@@ -86,27 +86,35 @@ public sealed class StitchedHalfAggregateTests
         Assert.Equal("max", functions["max_cpu_time_us_max"]);
         Assert.Equal(6, functions.Count);
 
-        Assert.Equal(new[] { "server_id", "bucket" }, halves.KeysFor(Array.Empty<string>())!);
-        Assert.Equal(new[] { "server_id", "bucket", "server_name" }, halves.KeysFor(new[] { "server_name" })!);
-        Assert.Equal(new[] { "server_id", "bucket", "module_name" }, halves.KeysFor(new[] { "module_name", "bucket", "server_id" })!);
+        Assert.Equal(new[] { "bucket" }, halves.KeysFor(Array.Empty<string>())!);
+        Assert.Equal(new[] { "bucket", "server_name" }, halves.KeysFor(new[] { "server_name" })!);
+        Assert.Equal(new[] { "bucket", "server_id" }, halves.KeysFor(new[] { "server_id" })!);
+        Assert.Equal(new[] { "bucket", "module_name", "server_id" }, halves.KeysFor(new[] { "module_name", "bucket", "server_id" })!);
 
         var keys = halves.KeysFor(new[] { "module_name", "database_name" })!;
-        Assert.Equal(new[] { "server_id", "bucket", "module_name", "database_name" }, keys);
+        Assert.Equal(new[] { "bucket", "module_name", "database_name" }, keys);
 
         /* One lower and one upper bound on the bucket per half: the window's start and end, with the boundary folded into the end of
            the legacy half (the lesser of the two) and into the start of the successor half (the greater of the two). */
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{halves.BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
         var below = halves.HalfAggregateSql(true, "f", keys, "$1", "$2", "f.server_id = 7");
         var above = halves.HalfAggregateSql(false, "f", keys, "$1", "$2", string.Empty);
-        Assert.StartsWith("SELECT f.server_id, f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
         Assert.DoesNotContain("server_name", below, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket >= $1 AND f.bucket < LEAST($2, {literal}) AND f.server_id = 7 GROUP BY f.server_id", below, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= GREATEST($1, {literal}) AND f.bucket < $2 GROUP BY f.server_id", above, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket >= $1 AND f.bucket < LEAST($2, {literal}) AND f.server_id = 7 GROUP BY f.bucket, f.module_name, f.database_name", below, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= GREATEST($1, {literal}) AND f.bucket < $2 GROUP BY f.bucket, f.module_name, f.database_name", above, StringComparison.Ordinal);
         foreach (var half in new[] { below, above })
         {
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(half, @"f\.bucket >= "));
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(half, @"f\.bucket < "));
+            Assert.DoesNotContain("GROUP BY f.server_id", half, StringComparison.Ordinal);
         }
+
+        /* The scope runs inside the half's WHERE: a reader that names no id still bounds its rows by the server. */
+        var bucketOnly = halves.HalfAggregateSql(true, "f", halves.KeysFor(Array.Empty<string>())!, "$1", "$2", "f.server_id = 7");
+        Assert.StartsWith("SELECT f.bucket, ", bucketOnly, StringComparison.Ordinal);
+        Assert.DoesNotContain("f.server_id,", bucketOnly, StringComparison.Ordinal);
+        Assert.EndsWith("AND f.server_id = 7 GROUP BY f.bucket", bucketOnly, StringComparison.Ordinal);
 
         Assert.Contains("sum(f.execution_count_sum) AS execution_count_sum", below, StringComparison.Ordinal);
         Assert.Contains("max(f.max_duration_us_max) AS max_duration_us_max", above, StringComparison.Ordinal);
@@ -151,8 +159,9 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
 
     /// <summary><c>Halved</c> is whether the read groups inside the two halves; a read grouped by a row-level key reads the one stitched
     /// relation instead and answers the same. <c>NamesServer</c> is whether the read groups by the server's name, so its halves carry
-    /// the name as a key.</summary>
-    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved, bool NamesServer = false);
+    /// the name as a key. <c>SecondKey</c> is the one other column the read groups or filters by, which its halves carry as a key
+    /// after the bucket, or null for a read that names nothing but the bucket.</summary>
+    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved, bool NamesServer = false, string? SecondKey = null);
 
     private const string UnregisteredName = "half-agg-unregistered";
 
@@ -174,7 +183,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             "SELECT query_hash, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3", false),
         new("ranked peak duration by module",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_max_duration_us\",\"aggregate\":\"max\",\"topN\":5,\"groupBy\":[\"module_name\"],\"viz\":\"bar\"}",
-            "SELECT module_name, max(max_duration_us_max)::double precision / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
+            "SELECT module_name, max(max_duration_us_max)::double precision / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, SecondKey: "module_name"),
         new("ranked series of total cpu by query hash",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\",\"topN\":4,\"groupBy\":[\"query_hash\"],\"timeBucket\":\"day\",\"viz\":\"line\"}",
             "SELECT date_trunc('day', bucket), query_hash, sum(cpu_us_weighted_sum)::double precision / 1000000.0 FROM ref_daily WHERE {0} AND query_hash IN "
@@ -182,10 +191,10 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
         new("filtered series of executions",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"day\",\"viz\":\"line\","
             + "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"like\",\"value\":\"DbA%\"}]}",
-            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} AND database_name LIKE 'DbA%' GROUP BY 1", true),
+            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} AND database_name LIKE 'DbA%' GROUP BY 1", true, SecondKey: "database_name"),
         new("ranked weighted average duration by database",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"topN\":5,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}",
-            "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
+            "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, SecondKey: "database_name"),
         new("ranked executions by server",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":5,\"groupBy\":[\"server\"],\"viz\":\"bar\"}",
             "SELECT server_name, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, true),
@@ -305,13 +314,19 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 }
 
                 /* The shape is checked after the answer, so a half that loses a day or a combine that averages averages fails on the
-                   figures first. A half carries the server's name as its last key when the read names it (a group by it, or a scope
-                   that matches an unregistered name) and carries no name otherwise, so each chunk groups by the id and the bucket. */
+                   figures first. A half groups by the bucket, then by the one other column the read names, then by the server's name
+                   when the read names it (a group by it, or a scope that matches an unregistered name), and never by the server's id,
+                   which none of these reads names: the scope runs inside the half's WHERE. */
                 if (panel.Halved)
                 {
                     Assert.Matches($@"FROM collect\.{LegacyDaily} AS f WHERE f\.bucket >= \$\d+ AND f\.bucket < LEAST\(\$\d+, TIMESTAMP '[^']+'\)", sql);
                     Assert.Matches($@"FROM collect\.{CorrectedDaily} AS f WHERE f\.bucket >= GREATEST\(\$\d+, TIMESTAMP '[^']+'\) AND f\.bucket < \$\d+", sql);
-                    Assert.Contains("GROUP BY f.server_id, f.bucket", sql, StringComparison.Ordinal);
+                    var groupKeys = "f.bucket" + (panel.SecondKey is null ? string.Empty : ", f." + panel.SecondKey)
+                        + (panel.NamesServer || withUnregistered ? ", f.server_name" : string.Empty);
+                    Assert.Contains("GROUP BY " + groupKeys + " UNION ALL SELECT " + groupKeys + ", ", sql, StringComparison.Ordinal);
+                    Assert.Contains("GROUP BY " + groupKeys + ") AS f", sql, StringComparison.Ordinal);
+                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                    Assert.DoesNotMatch(@"SELECT f\.server_id", sql);
                     Assert.DoesNotMatch(@"\) AS f\s+WHERE f\.", sql);
                     if (panel.NamesServer || withUnregistered)
                     {
