@@ -63,7 +63,7 @@ public sealed class QueryTagRollupHashRouteLiveTests
     /// 72 hours back per server (a plain store's gate wants the table's own floor a purge margin below the window). The anchor is behind the real
     /// clock as well as the test clock: the store marks a late write by its own clock, and the tool refuses an <c>as_of</c> after the real clock.
     /// </summary>
-    private static async Task<Arranged> ArrangeAsync(CancellationToken ct, bool collectionTimeOrder = false, Func<DateTime, string>? preBuildSql = null, bool tailOfNewestTwoHours = false)
+    private static async Task<Arranged> ArrangeAsync(CancellationToken ct, bool collectionTimeOrder = false, Func<DateTime, string>? preBuildSql = null, bool tailOfNewestTwoHours = false, Func<NpgsqlConnection, DateTime, CancellationToken, Task>? beforeBuild = null)
     {
         var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct, build: false, at: LiveClock.AnchoredEndNotAfterNow());
         await ExecAsync(connection, @"
@@ -91,6 +91,11 @@ JOIN (VALUES (1, 'hash1', 'tag-a'), (1, 'hash2', 'tag-b'), (2, 'hash1', 'tag-a')
         if (preBuildSql is not null)
         {
             await ExecAsync(connection, preBuildSql(hourNow), ct);
+        }
+
+        if (beforeBuild is not null)
+        {
+            await beforeBuild(connection, hourNow, ct);
         }
 
         Assert.Equal(ComposeStampLiveSupport.BuiltHours, await ComposeStampLiveSupport.BuildAllAsync(source, ct, ComposeStampLiveSupport.ClockWithin(hourNow)));
@@ -725,6 +730,85 @@ WHERE server_id = 2 AND query_id IN (1, 2) AND collection_time >= TIMESTAMP '{At
             /* #7240 step 4: the arm reads a range of hours, so the heap is reached through the index as an index scan or as a bitmap heap scan over a bitmap index scan of it. */
             Assert.All(tableNodes, n => Assert.NotEqual("Seq Scan", Text(n, "Node Type")));
             Assert.Contains(nodes, n => Text(n, "Index Name").Contains("query_store_hash_hourly", StringComparison.Ordinal) && Text(n, "Index Name").Contains("hour_server", StringComparison.Ordinal));
+
+            await transaction.RollbackAsync(ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(a, bodySucceeded);
+        }
+    }
+
+    /// <summary>
+    /// #10222: the promoted state. The table is converted before its hours are built, with the arm bound at the start of the day before the anchor, so every
+    /// hour of the window is at or after it, and the day partitions of the window's days exist when the builds write the hours: the rows are in the day
+    /// partitions, none in the legacy partition and none in DEFAULT. The routed statement's table arm then reaches exactly the day partitions the planned hours
+    /// are in, not the legacy partition (bounded below the window), not DEFAULT, and not a day the window does not touch. Sequential scans are off for the
+    /// read for the reason the plan fact above gives.
+    /// </summary>
+    [Fact]
+    public async Task TheRoutedStatementsPlan_AfterThePromotion_ScansExactlyTheDayPartitionsOfTheWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), "Set DARLING_TEST_PG to run this.");
+        var ct = TestContext.Current.CancellationToken;
+        var table = QueryStoreRollupPartitions.HashHourly;
+        var a = await ArrangeAsync(ct, beforeBuild: async (connection, hourNow, token) =>
+        {
+            var promoted = await QueryStoreRollupPartitions.ConvertAsync(connection, table, hourNow.AddDays(-4), validate: true, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, token);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, promoted.Outcome);
+            var created = await QueryStoreRollupPartitions.CreateAheadAsync(connection, table, hourNow, 7, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, token);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, created.Outcome);
+        });
+        var bodySucceeded = false;
+        try
+        {
+            var state = await QueryStoreRollupPartitions.ReadStateAsync(a.Connection, table, ct);
+            Assert.False(state.LegacyUnbounded, "the table is promoted");
+            Assert.Equal(0L, await ComposeStampLiveSupport.CountAsync(a.Connection, $"SELECT count(*) FROM {table.Default}", ct));
+            Assert.Equal(0L, await ComposeStampLiveSupport.CountAsync(a.Connection, $"SELECT count(*) FROM {table.Legacy}", ct));
+            await ExecAsync(a.Connection, "CREATE INDEX IF NOT EXISTS ix_query_store_interval_wide_server_first_exec ON collect.query_store_interval_wide (server_id, first_execution_time)", ct);
+            await ExecAsync(a.Connection, "ANALYZE collect.query_store_interval_wide; ANALYZE collect.query_store_hash_hourly", ct);
+
+            var read = await FleetAsync(a, Servers, a.Start, a.End, ct);
+            Assert.True(read.UsedHashHourly);
+            await using var transaction = await a.Connection.BeginTransactionAsync(ct);
+            await ExecAsync(a.Connection, "SET LOCAL enable_seqscan = off", ct);
+            var window = new[] { (1, a.Start), (2, a.Start), (3, a.Start) }.ToDictionary(x => x.Item1, x => x.Item2);
+            var plan = await QueryTagRollupHashRoute.TryPlanAsync(a.Connection, window, window.Values.Min(), a.End, 120, ct);
+            Assert.NotNull(plan);
+            Assert.NotEmpty(plan.TablePairs);
+            await using var explain = QueryTagRollupHashRoute.Command(a.Connection, plan, a.End, 120);
+            explain.Transaction = transaction;
+            explain.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON) " + explain.CommandText;
+            var json = Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
+            using var document = JsonDocument.Parse(json);
+            var nodes = new List<JsonElement>();
+            void Walk(JsonElement node)
+            {
+                nodes.Add(node);
+                if (node.TryGetProperty("Plans", out var children))
+                {
+                    foreach (var child in children.EnumerateArray())
+                    {
+                        Walk(child);
+                    }
+                }
+            }
+
+            Walk(document.RootElement[0].GetProperty("Plan"));
+            string Text(JsonElement n, string name) => n.TryGetProperty(name, out var v) ? v.GetString() ?? string.Empty : string.Empty;
+
+            bool OnTable(string relation) => relation == "query_store_hash_hourly" || relation.StartsWith("query_store_hash_hourly_", StringComparison.Ordinal);
+            var scanned = nodes.Select(n => Text(n, "Relation Name")).Where(OnTable).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var expected = plan.TablePairs
+                .Select(p => table.DayPartition(p.Hour.Date)[(QueryStoreRollupPartitions.RollupTable.Schema.Length + 1)..])
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            Assert.True(
+                scanned.SequenceEqual(expected, StringComparer.Ordinal),
+                $"the arm scans [{string.Join(", ", scanned)}] and not exactly the day partitions [{string.Join(", ", expected)}] of the window's hours");
+            Assert.DoesNotContain(scanned, relation => relation.EndsWith("_default", StringComparison.Ordinal) || relation.EndsWith("_legacy", StringComparison.Ordinal));
+            Assert.All(nodes.Where(n => OnTable(Text(n, "Relation Name"))), n => Assert.NotEqual("Seq Scan", Text(n, "Node Type")));
 
             await transaction.RollbackAsync(ct);
             bodySucceeded = true;
