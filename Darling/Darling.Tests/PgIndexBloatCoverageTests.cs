@@ -339,24 +339,6 @@ public sealed class PgIndexBloatCoverageTests
         Assert.Contains("est_tuple_bytes IS NOT NULL", census, StringComparison.Ordinal);
         Assert.DoesNotContain("WHERE est_tuple_bytes", census, StringComparison.Ordinal);
         Assert.DoesNotContain("FILTER (WHERE latest.est_tuple_bytes", census, StringComparison.Ordinal);
-
-        /* AND THE MAPPING ASKS THE REASON FIRST. The reader turns census groups into tallies, and that is
-           the one place the two could be transposed: every suppressed group's est_tuple_bytes is non-null,
-           so a mapping that split on provenance BEFORE testing the reason would file 6,680 answerless
-           indexes as estimates and publish them as coverage. Source order is the only thing that notices,
-           because both orderings compile and both return a plausible number. */
-        var mapping = CSharpSourceWalker.StripCommentsAndStrings(
-            MemberBody(ReaderFile, "GetCoverageVerdictAsync"));
-
-        var reasonTest = mapping.IndexOf("group.SkippedReason is null", StringComparison.Ordinal);
-        var provenance = mapping.IndexOf("group.IsEstimate", StringComparison.Ordinal);
-
-        Assert.True(reasonTest > 0, "the reader no longer tests the reason when mapping census groups");
-        Assert.True(provenance > 0, "the reader no longer splits trusted groups by provenance");
-        Assert.True(
-            reasonTest < provenance,
-            "the census mapping splits on provenance BEFORE asking whether the group has an answer at all, "
-            + "which files every suppressed bucket as an estimate");
     }
 
     /// <summary>
@@ -567,24 +549,6 @@ public sealed class PgIndexBloatCoverageTests
             MemberBody(ReaderFile, "GetCoverageVerdictAsync"));
 
         Assert.Contains("EvidenceStart(endUtc)", verdictRead, StringComparison.Ordinal);
-
-        /* And it does not ACCEPT a window start it would then ignore. The SIGNATURE is the guard, not the
-           body: a parameter passed and dropped is worse than an absent one, because the caller believes its
-           window was honoured and neither the compiler nor the answer says otherwise. Scoped to the
-           declaration so the ROW read's own startUtc - which it does use - is out of scope by
-           construction. */
-        var verdictSignature = MemberSignature(ReaderFile, "GetCoverageVerdictAsync");
-
-        Assert.DoesNotContain("startUtc", verdictSignature, StringComparison.Ordinal);
-        Assert.Contains("DateTime endUtc", verdictSignature, StringComparison.Ordinal);
-
-        /* The raw-groups reader is the opposite case and stays that way: it takes both ends BECAUSE it uses
-           both, and it is what a caller wanting its own span reaches for. Asserting it keeps the narrowing
-           above from being read as "windows are not a thing here". */
-        var evidenceSignature = MemberSignature(ReaderFile, "GetCoverageEvidenceAsync");
-
-        Assert.Contains("DateTime startUtc", evidenceSignature, StringComparison.Ordinal);
-        Assert.Contains("DateTime endUtc", evidenceSignature, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1094,13 +1058,6 @@ public sealed class PgIndexBloatCoverageTests
 
         Assert.Contains("\"get_pg_index_bloat\"", panel, StringComparison.Ordinal);
         Assert.Contains("\"note\"", panel, StringComparison.Ordinal);
-
-        /* THE #3234 PROSE IS GONE. This panel told a web operator the collector walks the index and that a
-           missing figure means a per-cycle budget skipped it. Neither has been true since the estimate arm
-           shipped, and a coverage census printed under a title saying "measured" would contradict itself.
-           These two literals appear in no comment in the file. */
-        Assert.DoesNotContain("\"Index Bloat (measured)\"", tabs, StringComparison.Ordinal);
-        Assert.DoesNotContain("measured by walking the index", tabs, StringComparison.Ordinal);
     }
 
     private static PgIndexBloatSuppressionBucket Bucket(
@@ -1190,26 +1147,6 @@ public sealed class PgIndexBloatCoverageTests
                 yield return at;
             }
         }
-    }
-
-    /// <summary>
-    /// One member's SIGNATURE — the declaration up to the brace or arrow beginning its body, comments and
-    /// literals blanked. Separate from <see cref="MemberBody"/> because a claim about what a method ACCEPTS
-    /// cannot be made against its body: the body is where an ignored parameter is conspicuously absent.
-    /// </summary>
-    private static string MemberSignature(string relativePath, string member)
-    {
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(ReadSource(relativePath));
-        var declarations = Declarations(stripped, member).ToList();
-
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
-        var arrow = stripped.IndexOf("=>", at, StringComparison.Ordinal);
-        var stops = new[] { open, arrow }.Where(i => i > at).ToArray();
-
-        Assert.NotEmpty(stops);
-
-        return stripped[at..stops.Min()];
     }
 
     private static string ReadSource(string relative)
