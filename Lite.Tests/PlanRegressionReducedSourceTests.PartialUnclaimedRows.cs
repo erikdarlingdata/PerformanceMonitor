@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -55,6 +56,17 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(tally.Builds, tally.DatabasesDropped);
         Assert.True(tally.UnclaimedDerivedFileReads > 0, "no statement read the dropped database from the derived file");
         Assert.Equal(tally.PartialUnclaimedReads, tally.UnclaimedDerivedFileReads);
+
+        /* The rows of a standing database come out the same when the derived file is read for it too (the statement keeps one newest row per
+           key), so the predicate handed to the read is what pins the file being opened for the dropped database alone. */
+        var statements = tally.DroppedDatabaseStatements.ToList();
+        Assert.NotEmpty(statements);
+        Assert.All(statements, statement =>
+        {
+            Assert.Contains("AND database_name IN ('Db1')", statement);
+            Assert.DoesNotContain("'Db2'", statement);
+            Assert.DoesNotContain("'Db3'", statement);
+        });
     }
 
     /// <summary>

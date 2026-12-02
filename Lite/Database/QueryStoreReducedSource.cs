@@ -178,6 +178,12 @@ internal sealed class QueryStoreReducedSource
 
         /// <summary>The derived files wholly outside every window the cost statements did not read.</summary>
         internal int OutsideFilesSkipped;
+
+        /// <summary>
+        /// The statements that open the derived file of a surviving partial for its dropped databases (#10263), as they were handed to the read:
+        /// each names the databases it reads, the dropped databases of its file and no other.
+        /// </summary>
+        internal readonly ConcurrentBag<string> DroppedDatabaseStatements = new();
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -858,6 +864,11 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
             ? ""
             : $" AND database_name NOT IN ({DroppedList(file)})";
 
+    /// <summary>The branch that reads the dropped databases of a surviving partial's file whole from its derived file (#10263): those databases and no other.</summary>
+    private static string DroppedDatabasesRead(PartialFile file) =>
+        $@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true)
+    WHERE server_id = $1 AND database_name IN ({DroppedList(file)})";
+
     /// <summary>The databases <paramref name="file"/> drops, as the literals of an IN list: empty when it drops none.</summary>
     private static string DroppedList(PartialFile file) =>
         string.Join(", ", file.Dropped.Select(d => $"'{DuckDbInitializer.EscapeSqlPath(d)}'"));
@@ -947,8 +958,9 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                     else if (file.Dropped.Count > 0)
                     {
                         /* The derived file is opened for the databases the partial does not stand for, and for no other. */
-                        branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true)
-    WHERE server_id = $1 AND database_name IN ({DroppedList(file)})");
+                        var droppedRead = DroppedDatabasesRead(file);
+                        branches.Add(droppedRead);
+                        s_tally.Value?.DroppedDatabaseStatements.Add(droppedRead);
                         derivedOpened++;
                     }
                 }
