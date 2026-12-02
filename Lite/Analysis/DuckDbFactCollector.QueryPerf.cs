@@ -424,11 +424,11 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
-    /// #9994: the first batch of a compare's two-window read as priced and as it ran: the database list's time, the statement / list
-    /// ratio used and whether it was the store's own measurement or the lab constants, the estimated hold (the time held before the
-    /// statement plus the statement's estimate) and the first hold's actual time.
+    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
+    /// estimate is priced from), the estimated hold (the time held before the statement plus the statement's estimate, per row) and the
+    /// first hold's actual time.
     /// </summary>
-    internal readonly record struct FirstBatchPricing(TimeSpan List, double Ratio, bool Measured, TimeSpan EstimatedHold, TimeSpan ActualHold);
+    internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold);
 
     /// <summary>
     /// A test seam: runs after the failures read has let go of the store's read lock and before the cost read asks for it, so a
@@ -520,9 +520,21 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", costWindow.ScanStart, context.CancellationToken);
             var archivePlanTime = Stopwatch.GetElapsedTime(passStarted);
 
+            /* #9994: a window of a compare takes its failures from the compare's one read of both windows, which runs beside the
+               compare's cost read, so the window waits here for that one read and makes none of its own. A window with none handed
+               over reads its own. */
+            var handed = await TakeCompareFailuresAsync(context);
+            if (handed is not null)
+            {
+                failures = handed.Value.Rows;
+                failuresRead.Statement = handed.Value.Waited;
+                failuresRead.Rows = failures.Count;
+            }
+
             /* #9353: one lock acquisition and one connection per statement, not one across both. The two reads are independent
                facts, so a write that lands between them changes neither's meaning, and a housekeeping writer waiting on its 5 s
                budget now gets in between the statements instead of waiting out both. */
+            if (handed is null)
             {
                 var waitStarted = Stopwatch.GetTimestamp();
                 using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
@@ -534,6 +546,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                 /* #6267: the queries whose timeouts or errors rose. The cost read below counts Regular runs only, so a plan
                    that regresses into timeouts or errors is found here. A failed read costs the failure half only. */
                 var statementFrom = Stopwatch.GetTimestamp();
+                System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
                 try
                 {
                     failures = await ReadPlanRegressionFailuresAsync(connection, context, plan);

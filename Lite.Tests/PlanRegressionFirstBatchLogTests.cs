@@ -18,9 +18,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #9994: the slow two-window cost read's log line says how its first batch was priced: the database list's time, the statement / list
-/// ratio and where it came from, the estimated hold and the first hold's actual time. The figures come from the read's own clock, so
-/// the tests read which fields the line carries and what ratio it names, never how long anything took.
+/// #9994: the slow two-window cost read's log line says how its first hold was priced: the rows the database list returned, the cost
+/// for each row, the estimated hold and the first hold's actual time. The figures come from the read's own clock, so the test reads
+/// which fields the line carries, never how long anything took.
 ///
 /// <para>Collection <c>app-logger-statics</c>: the tests drain the process-wide log buffer and set the process-wide slow threshold.</para>
 /// </summary>
@@ -55,16 +55,14 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
         TimeRangeEnd = end,
     };
 
-    /// <summary>The line of a two-window read over the store, with the keep holding <paramref name="remembered"/> for the server when it is set.</summary>
-    private async Task<string> ReadLineAsync(double? remembered)
+    /// <summary>The line of a two-window read over the store.</summary>
+    private async Task<string> ReadLineAsync()
     {
         ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
         AppLogger.DrainBufferedLines();
-        var keep = new PlanRegressionCostKeep();
-        if (remembered is { } ratio) keep.RememberStatementRatio(ServerId, ratio);
         var anchor = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
 
-        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         Assert.True(await collector.ReadPlanRegressionCostForBothAsync(Window(anchor.AddHours(-24)), Window(anchor)));
 
         return Assert.Single(
@@ -72,40 +70,16 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
             l => l.Contains("Plan regression cost read for two windows", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
     }
 
-    private static void AssertFields(string line)
+    [Fact]
+    public async Task ALine_NamesTheListedRowsTheCostPerRowAndTheEstimatedAndActualHold()
     {
-        Assert.Contains("first batch priced from list ", line, StringComparison.Ordinal);
-        Assert.Contains(" ms at statement / list ratio ", line, StringComparison.Ordinal);
+        var line = await ReadLineAsync();
+
+        Assert.Contains("first hold priced from ", line, StringComparison.Ordinal);
+        Assert.Contains(" listed rows at ", line, StringComparison.Ordinal);
+        Assert.Contains($"{DuckDbFactCollector.PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {(long)DuckDbFactCollector.PlanRegressionStatementFixedCost.TotalMilliseconds} ms", line, StringComparison.Ordinal);
         Assert.Contains("estimated hold ", line, StringComparison.Ordinal);
         Assert.Contains("actual hold ", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ALineWithNoMeasuredRatio_NamesTheLabConstantsAndTheirTotal()
-    {
-        var line = await ReadLineAsync(null);
-
-        AssertFields(line);
-        Assert.Contains("ratio 28.0 (lab constants)", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ALineWithAMeasuredRatio_NamesTheRatioAndItsSource()
-    {
-        var line = await ReadLineAsync(50);
-
-        AssertFields(line);
-        Assert.Contains("ratio 50.0 (measured by an earlier read)", line, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(1000, "112.0")]
-    [InlineData(5, "28.0")]
-    public async Task ALineWithAMeasuredRatioPastABound_NamesTheBoundItUsed(double remembered, string used)
-    {
-        var line = await ReadLineAsync(remembered);
-
-        AssertFields(line);
-        Assert.Contains($"ratio {used} (measured by an earlier read)", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("ratio", line, StringComparison.Ordinal);
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
@@ -21,15 +22,23 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>What the two fact passes of one compare wait on.</summary>
-    private sealed class CompareOverlap(AnalysisContext first, Task pairRead)
+    internal sealed class CompareOverlap(AnalysisContext first)
     {
         private readonly TaskCompletionSource _firstPlanCheck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second)?> _failures =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>The two-window cost read, or a finished task when the compare runs none.</summary>
-        internal Task PairRead { get; } = pairRead;
+        internal Task PairRead { get; set; } = Task.CompletedTask;
 
         /// <summary>Ends when the first window's plan regression collector has ended, or its pass has.</summary>
         internal Task FirstPlanCheck => _firstPlanCheck.Task;
+
+        /// <summary>
+        /// Ends when the two-window read has read the failures of both windows in one scan (#9994) or has decided it will not: null
+        /// then, and each window's plan regression collector reads its own.
+        /// </summary>
+        internal Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second)?> Failures => _failures.Task;
 
         internal bool IsFirst(AnalysisContext context) => ReferenceEquals(context, first);
 
@@ -37,6 +46,12 @@ public partial class DuckDbFactCollector
         {
             if (IsFirst(context)) _firstPlanCheck.TrySetResult();
         }
+
+        internal void FailuresRead(List<PlanRegressionFailureRule.Failure> firstRows, List<PlanRegressionFailureRule.Failure> secondRows) =>
+            _failures.TrySetResult((firstRows, secondRows));
+
+        /// <summary>No merged read was made, so the windows read their own failures. Does nothing once the rows are in.</summary>
+        internal void NoFailuresRead() => _failures.TrySetResult(null);
     }
 
     private readonly ConditionalWeakTable<AnalysisContext, CompareOverlap> _compareOverlaps = new();
@@ -65,12 +80,14 @@ public partial class DuckDbFactCollector
     /// </summary>
     internal async Task<(List<Fact> First, List<Fact> Second)> CollectFactsForBothAsync(AnalysisContext first, AnalysisContext second, bool pairCostReads)
     {
-        var pairRead = pairCostReads ? Task.Run(() => ReadPlanRegressionCostForBothAsync(first, second)) : Task.FromResult(false);
-        var overlap = new CompareOverlap(first, pairRead);
+        /* The overlap exists before the read starts: the read hands the failures of both windows to it (#9994). */
+        var overlap = new CompareOverlap(first);
         _compareOverlaps.Add(first, overlap);
         _compareOverlaps.Add(second, overlap);
         try
         {
+            Task pairRead = overlap.PairRead = pairCostReads ? Task.Run(() => ReadPlanRegressionCostForBothAsync(first, second, overlap)) : Task.FromResult(false);
+            if (!pairCostReads) overlap.NoFailuresRead();
             var firstPass = Task.Run(() => CollectFactsAsync(first));
             var secondPass = Task.Run(() => CollectFactsAsync(second));
             await SettleAsync(pairRead, firstPass, secondPass);
@@ -103,6 +120,20 @@ public partial class DuckDbFactCollector
         await timer.RunAsync(nameof(CollectPlanRegressionFactsAsync), () => CollectPlanRegressionFactsAsync(context, facts));
         CollectorFinishedForTests?.Invoke(context, nameof(CollectPlanRegressionFactsAsync));
         return (facts, failures);
+    }
+
+    /// <summary>
+    /// The failures of <paramref name="context"/>'s window from the compare's one read of both windows (#9994), once that read has
+    /// finished. Null for a pass that is not part of an overlapping compare, and when the compare made no such read or it failed: the
+    /// window then reads its own. No store lock is held here. The wait is how long the window waited for the read.
+    /// </summary>
+    private async Task<(List<PlanRegressionFailureRule.Failure> Rows, TimeSpan Waited)?> TakeCompareFailuresAsync(AnalysisContext context)
+    {
+        if (!_compareOverlaps.TryGetValue(context, out var overlap)) return null;
+
+        var started = Stopwatch.GetTimestamp();
+        if (await overlap.Failures.WaitAsync(context.CancellationToken) is not { } both) return null;
+        return (overlap.IsFirst(context) ? both.First : both.Second, Stopwatch.GetElapsedTime(started));
     }
 
     /// <summary>
