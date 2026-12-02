@@ -29,11 +29,17 @@ public sealed class ChangeWatchPlanMixTests
         var result = new Dictionary<string, Plan>(StringComparer.Ordinal);
         foreach (var (plan, executions, avgUs) in plans)
         {
-            result[plan] = new Plan(executions, executions * avgUs);
+            result[plan] = new Plan(executions * LabScale, executions * LabScale * avgUs);
         }
 
         return result;
     }
+
+    /* #10246: a duration counts as moved only when it added 60 seconds in the after window, so the lab runs each plan 1,000 times as often as its seed says
+       (the shares and the averages are the same). */
+    private const long LabScale = 1_000;
+
+    private static long Execs(Dictionary<string, Plan> plans) => plans.Values.Sum(p => p.Executions);
 
     private static double Avg(Dictionary<string, Plan> plans)
     {
@@ -53,8 +59,8 @@ public sealed class ChangeWatchPlanMixTests
         var before = Plans(("fast", 90, 1_000), ("slow", 10, 10_000));   /* 1.9 ms */
         var after = Plans(("fast", 10, 1_000), ("slow", 90, 10_000));    /* 9.1 ms */
 
-        Assert.True(ChangeWatchEvaluator.DurationMoved(Avg(before), Avg(after)));
-        Assert.False(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, before, after, Plans(), out var note));
+        Assert.True(ChangeWatchEvaluator.DurationMoved(Avg(before), Avg(after), Execs(after)));
+        Assert.False(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, Execs(after), before, after, Plans(), out var note));
         Assert.Equal(1_900, ChangeWatchEvaluator.AdjustAfterToMix(before, after), 3);
         Assert.Contains("plan mix", note, StringComparison.Ordinal);
     }
@@ -64,7 +70,7 @@ public sealed class ChangeWatchPlanMixTests
     {
         var before = Plans(("fast", 90, 1_000), ("slow", 10, 10_000));
         var after = Plans(("fast", 90, 4_000), ("slow", 10, 10_000));    /* the fast plan itself got four times slower */
-        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, before, after, Plans(), out _));
+        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, Execs(after), before, after, Plans(), out _));
     }
 
     [Fact]
@@ -72,7 +78,7 @@ public sealed class ChangeWatchPlanMixTests
     {
         var before = Plans(("old", 100, 1_000));
         var after = Plans(("new", 100, 5_000));
-        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, before, after, Plans(), out var note));
+        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, Execs(after), before, after, Plans(), out var note));
         Assert.Null(note);
     }
 
@@ -81,7 +87,7 @@ public sealed class ChangeWatchPlanMixTests
     {
         var before = Plans(("fast", 100, 1_000));
         var after = Plans(("fast", 50, 1_000), ("new", 50, 9_000));
-        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, before, after, Plans(), out _));
+        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, Execs(after), before, after, Plans(), out _));
     }
 
     /* The reviewer's case (#6580 round 1): plan A was 10% of the executions before and 1 ms; after, it is 90% and ten times slower. Weighted by its OLD share
@@ -92,16 +98,17 @@ public sealed class ChangeWatchPlanMixTests
         var before = Plans(("a", 10, 1_000), ("b", 90, 1_000));
         var after = Plans(("a", 90, 10_000), ("b", 10, 1_000));
 
-        Assert.True(ChangeWatchEvaluator.DurationMoved(Avg(before), Avg(after)));
-        Assert.False(ChangeWatchEvaluator.DurationMoved(Avg(before), ChangeWatchEvaluator.AdjustAfterToMix(before, after)));
-        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, before, after, Plans(), out var note));
+        Assert.True(ChangeWatchEvaluator.DurationMoved(Avg(before), Avg(after), Execs(after)));
+        Assert.False(ChangeWatchEvaluator.DurationMoved(Avg(before), ChangeWatchEvaluator.AdjustAfterToMix(before, after), Execs(after)));
+        Assert.True(ChangeWatchEvaluator.QueryDurationMoved(Avg(before), Avg(after), null, Execs(after), before, after, Plans(), out var note));
         Assert.Contains("plan a: 10% at 1 ms before, 90% at 10 ms after", note, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ASlowerPlan_CountsOnlyWhenItRanEnoughInBothWindows()
     {
-        var before = Plans(("a", 5, 1_000), ("b", 95, 1_000));      /* plan a ran 5 times: its average is not evidence */
+        var before = Plans(("b", 95, 1_000));
+        before["a"] = new Plan(5, 5 * 1_000);                         /* plan a ran 5 times: its average is not evidence */
         var after = Plans(("a", 90, 10_000), ("b", 10, 1_000));
         Assert.False(ChangeWatchEvaluator.AnySharedPlanMoved(before, after));
         Assert.True(ChangeWatchEvaluator.AnySharedPlanMoved(Plans(("a", 10, 1_000), ("b", 90, 1_000)), after));
@@ -109,6 +116,7 @@ public sealed class ChangeWatchPlanMixTests
 
     private static async Task SeedPlanAsync(NpgsqlConnection c, DateTime windowStart, long planId, long executionsPerInterval, long avgUs, CancellationToken ct)
     {
+        executionsPerInterval *= LabScale;
         for (var interval = 0; interval < 6; interval++)
         {
             var start = windowStart.AddMinutes(interval * 10);
@@ -185,7 +193,7 @@ public sealed class ChangeWatchPlanMixTests
         SeedAsync(c, "query_stats", new Dictionary<string, object>
         {
             ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = ChangeWatchDetectionLiveTests.Naive(at), ["database_name"] = database,
-            ["query_hash"] = "0xABC", ["query_plan_hash"] = planHash, ["delta_execution_count"] = executions, ["delta_elapsed_time"] = executions * avgUs,
+            ["query_hash"] = "0xABC", ["query_plan_hash"] = planHash, ["delta_execution_count"] = executions * LabScale, ["delta_elapsed_time"] = executions * LabScale * avgUs,
         }, ct);
 
     /* The plan-cache read, end to end: a configuration change, so the top queries by total duration are measured (query_stats, per query hash). */

@@ -181,7 +181,8 @@ WHERE after.hit IS NULL
        rule as the plan diff, from the hints collector's own frequency). A hint id new in this capture is 'set'; the same id with different text is
        'changed'; an id in the previous capture and not in this one is 'cleared'. The captures are a GROUP BY and not a SELECT DISTINCT for the reason the plan
        diff's are (TimescaleDB's SkipScan rewrite of DISTINCT, #6234). Darling sets no hints, so no ledger explains a change away. (database, query_id, query_hint_id) identifies a hint, the key the reader
-       uses, and a row without a query_id is not a hint to compare (it would also fail the GetInt64 read of query_id), as in the plan diff. */
+       uses, and a row without a query_id is not a hint to compare (it would also fail the GetInt64 read of query_id), as in the plan diff.
+       #10246: the last column is the capture's source_desc, so the change says whether CE feedback set the hint (a cleared hint's is the previous capture's row). */
     internal const string HintSnapshotChangesSql = @"
 WITH fresh AS (
     SELECT m.t, m.database_name, p.prev_t
@@ -196,7 +197,7 @@ WITH fresh AS (
     WHERE p.prev_t IS NOT NULL AND m.t - p.prev_t <= $4 * interval '1 minute'
 )
 SELECT CASE WHEN before.query_hint_id IS NULL THEN 'set' ELSE 'changed' END AS change_kind, n.t, n.database_name, h.query_id, h.query_hint_id,
-       h.query_hint_text, before.query_hint_text AS previous_text
+       h.query_hint_text, before.query_hint_text AS previous_text, h.source_desc
 FROM fresh AS n
 JOIN collect.query_store_hints AS h
   ON h.server_id = $1 AND h.collection_time = n.t AND h.database_name = n.database_name AND h.query_hint_id IS NOT NULL AND h.query_id IS NOT NULL
@@ -205,7 +206,7 @@ LEFT JOIN LATERAL (SELECT p.query_hint_id, p.query_hint_text FROM collect.query_
                      AND p.query_id = h.query_id AND p.query_hint_id = h.query_hint_id LIMIT 1) AS before ON true
 WHERE before.query_hint_id IS NULL OR before.query_hint_text IS DISTINCT FROM h.query_hint_text
 UNION ALL
-SELECT 'cleared', n.t, n.database_name, p.query_id, p.query_hint_id, p.query_hint_text, NULL
+SELECT 'cleared', n.t, n.database_name, p.query_id, p.query_hint_id, p.query_hint_text, NULL, p.source_desc
 FROM fresh AS n
 JOIN collect.query_store_hints AS p
   ON p.server_id = $1 AND p.collection_time = n.prev_t AND p.database_name = n.database_name AND p.query_hint_id IS NOT NULL AND p.query_id IS NOT NULL
@@ -579,12 +580,13 @@ WHERE after.hit IS NULL";
                 var queryId = reader.GetInt64(3);
                 var hintId = reader.GetInt64(4);
                 var text = reader.IsDBNull(5) ? "(no text)" : reader.GetString(5);
+                var source = ChangeWatchHintSource.Suffix(reader.IsDBNull(7) ? null : reader.GetString(7));
                 var description = what switch
                 {
                     "set" => $"Query Store hint {hintId} set on query {queryId} in {database}: {text}",
                     "changed" => $"Query Store hint {hintId} on query {queryId} in {database} changed from {(reader.IsDBNull(6) ? "(no text)" : reader.GetString(6))} to {text}",
                     _ => $"Query Store hint {hintId} cleared from query {queryId} in {database} (it was: {text})",
-                };
+                } + source;
                 changes.Add(new ChangeWatchChange($"query_store_hint:{what}:{database}:{queryId}:{hintId}:{Stamp(time)}", "query_store_hint", Utc(time),
                     description, database, queryId));
             }
@@ -662,10 +664,11 @@ WHERE after.hit IS NULL";
                     continue;
                 }
 
-                if (watch.Changes.Count > 0 && watch.Changes.All(c => string.Equals(c.PlanForcingType, ChangeWatchPlanForcing.Auto, StringComparison.Ordinal)))
+                if (watch.Changes.Count > 0 && watch.Changes.All(c => c.IsAutomatic))
                 {
                     /* #6550: automatic plan correction forcing and reverting plans is SQL Server doing its job, and the regression that set it off has its own
-                       alerts. The watch is recorded and measured, and opens no request; a watch that mixes AUTO with any other change still does. */
+                       alerts. #10246: so are the Query Store hints CE feedback sets and clears. The watch is recorded and measured, and opens no request; a watch
+                       that mixes these with any other change still does. */
                     await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultAutoPlanCorrection, null, evaluation.ResultJson, cancellationToken);
                     continue;
                 }
