@@ -275,7 +275,7 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
     {
         try
         {
-            await PostgresConnectionOpen.OpenAsync(connection, logger, null, ct);
+            await PostgresConnectionOpen.OpenAsync(connection, logger, null, retimeSecondOpen: true, ct);
 
             /* #6143: type loading is off, so this is the first statement on the connection. The sign-in sends search_path=pg_catalog,pg_temp; a
                connection pooler can drop that option without an error, and then the server's own setting for the role or database applies. The
