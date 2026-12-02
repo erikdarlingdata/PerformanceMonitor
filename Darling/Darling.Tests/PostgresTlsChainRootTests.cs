@@ -135,6 +135,31 @@ public sealed class PostgresTlsChainRootTests
         Assert.Equal(1, lab.TlsCompleted);
     }
 
+    private static bool IsOcsp(string path) => path.Contains("/ocsp", StringComparison.Ordinal);
+
+    /// <summary>A server certificate that names an OCSP responder and no revocation list, where the responder cannot answer. With the revocation
+    /// check on, the open asks the responder, the status stays unknown and the open fails as it does without the callback; with the check off it
+    /// asks nothing and passes. A policy that dropped the operator's revocation mode would pass the first case.</summary>
+    [Theory]
+    [InlineData(SslMode.VerifyFull, true, Rejected)]
+    [InlineData(SslMode.VerifyCA, true, Rejected)]
+    [InlineData(SslMode.VerifyFull, false, Accepted)]
+    [InlineData(SslMode.VerifyCA, false, Accepted)]
+    public async Task VerifyingOpen_OfAnOcspOnlyLeaf_AsksTheResponderOnlyWhenRevocationIsChecked_AndDecidesAsWithoutTheCallback(
+        SslMode mode, bool checkRevocation, string expected)
+    {
+        using var labWithCallback = TlsChainLab.Create(ocspOnly: true);
+        using var labWithout = TlsChainLab.Create(ocspOnly: true);
+
+        var outcome = await OpenAsync(true, labWithCallback.ConnectionString(mode, withRootCertificate: true, checkRevocation: checkRevocation));
+        var rawOutcome = await OpenAsync(false, labWithout.ConnectionString(mode, withRootCertificate: true, checkRevocation: checkRevocation));
+
+        Assert.Equal(expected, rawOutcome);
+        Assert.Equal(rawOutcome, outcome);
+        Assert.Equal(checkRevocation, labWithout.FetchPaths.Any(IsOcsp));
+        Assert.Equal(checkRevocation, labWithCallback.FetchPaths.Any(IsOcsp));
+    }
+
     [Theory]
     [InlineData(SslMode.VerifyFull)]
     [InlineData(SslMode.VerifyCA)]

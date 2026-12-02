@@ -88,7 +88,7 @@ internal sealed class TlsChainLab : IDisposable
     private int _connections;
     private int _serverBuilding;
 
-    private TlsChainLab(bool expiredIssuing, bool revokeLeaf, bool nameMismatch)
+    private TlsChainLab(bool expiredIssuing, bool revokeLeaf, bool nameMismatch, bool ocspOnly)
     {
         _folder = Path.Combine(Path.GetTempPath(), "tls-lab-" + _prefix);
         Directory.CreateDirectory(_folder);
@@ -141,8 +141,12 @@ internal sealed class TlsChainLab : IDisposable
         leafRequest.CertificateExtensions.Add(names.Build());
         leafRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(leafRequest.PublicKey, false));
         leafRequest.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuing, true, false));
-        leafRequest.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(null, [$"{baseUrl}/ca.cer"], false));
-        leafRequest.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([$"{baseUrl}/ca.crl"]));
+        leafRequest.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(
+            ocspOnly ? new[] { $"{baseUrl}/ocsp" } : null, [$"{baseUrl}/ca.cer"], false));
+        if (!ocspOnly)
+        {
+            leafRequest.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([$"{baseUrl}/ca.crl"]));
+        }
         using var leafNoKey = leafRequest.Create(issuing.SubjectName, X509SignatureGenerator.CreateForECDsa(issuingKey), now.AddDays(-1), now.AddDays(10), Serial());
         var leaf = Own(ReloadWithUsableKey(leafNoKey.CopyWithPrivateKey(leafKey)));
 
@@ -221,9 +225,10 @@ internal sealed class TlsChainLab : IDisposable
 
     /// <summary>A lab with a valid chain by default. <paramref name="expiredIssuing"/> expires the issuing CA, <paramref name="revokeLeaf"/>
     /// lists the server certificate on the issuing CA's revocation list, and <paramref name="nameMismatch"/> gives the server certificate a
-    /// name that is not the address the client connects to.</summary>
-    public static TlsChainLab Create(bool expiredIssuing = false, bool revokeLeaf = false, bool nameMismatch = false) =>
-        new(expiredIssuing, revokeLeaf, nameMismatch);
+    /// name that is not the address the client connects to. <paramref name="ocspOnly"/> gives the server certificate an OCSP responder address
+    /// and no revocation list: the responder answers that address with 404, so a client that checks revocation cannot learn the status.</summary>
+    public static TlsChainLab Create(bool expiredIssuing = false, bool revokeLeaf = false, bool nameMismatch = false, bool ocspOnly = false) =>
+        new(expiredIssuing, revokeLeaf, nameMismatch, ocspOnly);
 
     /// <summary>A connection string for this lab. Unpooled, so no earlier open shapes this one, and without GSS so no
     /// Kerberos attempt comes first. The connect budget outlasts two waits of the platform's chain URL retrieval timeout, because
