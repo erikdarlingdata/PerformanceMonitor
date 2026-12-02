@@ -394,21 +394,6 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             await using var admin = await LeaseAdminAsync(UnpooledAdminConnectionString(baseConnectionString), CancellationToken.None);
             await using var close = new NpgsqlCommand($"ALTER DATABASE \"{template.DatabaseName}\" WITH ALLOW_CONNECTIONS false", admin.Connection);
             await close.ExecuteNonQueryAsync();
-
-            /* ALLOW_CONNECTIONS false stops new sessions, not ones already in: a clone fails with 55006 while any is (#10274).
-               The scheduler is the one that can be: the build stops it on its own connection, and the launcher can start it
-               again for a database that still allowed connections until the statement above. Anything left is ended here,
-               and with the database closed the launcher skips it, so nothing returns. */
-            await using var terminate = new NpgsqlCommand(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin.Connection);
-            terminate.Parameters.AddWithValue(template.DatabaseName);
-            await terminate.ExecuteNonQueryAsync();
-            await using var remaining = new NpgsqlCommand(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin.Connection);
-            remaining.Parameters.AddWithValue(template.DatabaseName);
-            await TestWait.UntilAsync(
-                async () => (long)(await remaining.ExecuteScalarAsync())! == 0,
-                $"the sessions in the closed template {template.DatabaseName} to end", TimeSpan.FromSeconds(10), CancellationToken.None);
         }
         catch
         {
