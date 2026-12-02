@@ -278,11 +278,13 @@ internal sealed class QueryStoreReducedSource
         /// False only when no key inside these bounds can straddle <paramref name="window"/>. A key straddles when it is neither exact in
         /// (<c>min_let &gt;= S AND collection_time &lt;= E</c>) nor exact out (<c>max_let &lt; S OR first_ct &gt; E</c>), so it needs
         /// <c>first_ct &lt;= E</c>, a <c>max_let</c> that is NULL or at least S, and a <c>min_let</c> that is NULL or below S or a
-        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds.
+        /// <c>collection_time</c> after E. Each of those holds for some key only if it holds for the file's bounds. The start is compared as
+        /// the statement's parameter is, cut to the microsecond (<see cref="Micro"/>): a <c>max_let</c> equal to the cut start passes the
+        /// statement's <c>max_let &lt; S</c> test, so a start with sub-microsecond ticks must not rule that file out.
         /// </summary>
         internal bool MayStraddle(Window window) =>
             MinFirstCt is { } firstCt && firstCt <= window.End
-            && (AnyNullMaxLet || MaxMaxLet >= window.Start)
+            && (AnyNullMaxLet || MaxMaxLet >= Micro(window.Start))
             && (AnyNullMinLet || MinMinLet < window.Start || MaxCollectionTime > window.End);
 
         /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end.</summary>
