@@ -419,8 +419,9 @@ SELECT
     /// <c>upkeep-lock-reply</c> (the server's answer to the upkeep lock request is read, granted or not), <c>arm</c>, <c>validate</c>, <c>promote</c>
     /// (each inside its transaction, before the statement that does the work), <c>create</c> (inside a day's transaction, before the probe of DEFAULT),
     /// <c>create-day</c> (the probe found no DEFAULT row of the day, before the CREATE), <c>drain-before-attach</c> (the day's rows are moved out of
-    /// DEFAULT, before the ATTACH), <c>drop</c> (inside the DROP's transaction, before the statement), <c>analyze</c> and <c>current partition analyze</c>
-    /// (before the interval tables' ANALYZE step). Production code never sets it, so each point costs one read of an unset slot.
+    /// DEFAULT, before the ATTACH), <c>drop</c> (inside the DROP's transaction, before the statement), <c>analyze</c>, <c>current partition analyze</c>
+    /// and <c>closed partition vacuum</c> (before the interval tables' ANALYZE step, the current partition's VACUUM (ANALYZE) and the closed
+    /// partition's). Production code never sets it, so each point costs one read of an unset slot.
     /// </summary>
     internal static readonly AsyncLocal<Func<string, CancellationToken, Task>?> StepSeam = new();
 
@@ -1102,10 +1103,13 @@ SELECT
     /// One maintenance pass over <paramref name="tables"/>: convert (<paramref name="validate"/> allows the VALIDATE), create ahead, drop expired
     /// at <paramref name="dropFloor"/> (no drop step when it is null: the hourly clutter, heatmap and host groups drop in their own prune, after
     /// the ledger rows of the expired hours are removed), and, on
-    /// the background pass (<paramref name="validate"/> true), the interval tables' ANALYZE steps (#5571, #5594, #7353): the parent's daily
-    /// ANALYZE and the hourly ANALYZE of the day partition that holds <paramref name="utcNow"/>. Autovacuum never analyzes a partitioned parent,
-    /// and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and today's partition on stale
-    /// or missing statistics. Before any table's convert the pass also analyzes every parent that holds no inherited statistics, promoted or not
+    /// the background pass (<paramref name="validate"/> true), the interval tables' upkeep steps (#5571, #5594, #7353): the parent's daily
+    /// ANALYZE and the hourly <c>VACUUM (ANALYZE)</c> of the day partition that holds <paramref name="utcNow"/> (an ANALYZE sets no all-visible
+    /// bit, so an index-only scan of an insert-only partition would fetch every row's heap page until a VACUUM ran, and the vacuum runs outside a
+    /// transaction block, <see cref="QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync"/>), followed by one more vacuum of the day that
+    /// closed for the rows of its last hour (<see cref="QueryStoreIntervalPartitions.VacuumClosedPartitionAsync"/>). Autovacuum never analyzes a
+    /// partitioned parent, and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and
+    /// today's partition on stale or missing statistics. Before any table's convert the pass also analyzes every parent that holds no inherited statistics, promoted or not
     /// (<see cref="QueryStoreIntervalPartitions.AnalyzeIfUnanalyzedAsync"/>), so a VALIDATE that runs for hours never delays a parent's first
     /// statistics. These run through <see cref="QueryStoreIntervalPartitions"/> and keep its rules: a lock wait below half of
     /// <c>deadlock_timeout</c>, no lock request while <c>pg_stat_progress_vacuum</c> or <c>pg_stat_progress_analyze</c> shows a worker on the
@@ -1188,7 +1192,16 @@ SELECT
                         async () =>
                         {
                             await AtAsync("current partition analyze", cancellationToken).ConfigureAwait(false);
-                            return FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
+                            return FromInterval(await QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
+                        },
+                        logger).ConfigureAwait(false));
+                    results.Add(await TryStepAsync(
+                        table,
+                        "closed partition vacuum",
+                        async () =>
+                        {
+                            await AtAsync("closed partition vacuum", cancellationToken).ConfigureAwait(false);
+                            return FromInterval(await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
                         },
                         logger).ConfigureAwait(false));
                 }

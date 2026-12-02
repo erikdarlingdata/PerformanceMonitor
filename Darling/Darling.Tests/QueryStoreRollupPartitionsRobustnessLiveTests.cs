@@ -390,14 +390,15 @@ public sealed class QueryStoreRollupPartitionsRobustnessLiveTests
             Assert.Equal(2, resumed[2].Count);
             Assert.Equal(0, await RelationCountAsync(connection, table.Legacy, ct));
 
-            /* Both ANALYZE steps: nothing is left half done, and the next pass runs all four of its steps. */
+            /* The upkeep steps that follow the convert (the parent's ANALYZE, the current partition's VACUUM (ANALYZE) and the closed partition's):
+               nothing is left half done, and the next pass runs all five of its steps. */
             table = QueryStoreRollupPartitions.HostHourly;
             Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, quiet, ct)).Outcome);
-            foreach (var point in new[] { "analyze", "current partition analyze" })
+            foreach (var point in new[] { "analyze", "current partition analyze", "closed partition vacuum" })
             {
                 Assert.True(await PassCancelledAtAsync(connection, secondService, table, point, T0, null, ct), "the pass held the lock at the point");
                 resumed = await ResumeAsync(connection, table, T0, null, ct);
-                Assert.Equal(4, resumed.Count);
+                Assert.Equal(5, resumed.Count);
                 Assert.DoesNotContain(resumed, result => result.Outcome == QueryStoreRollupPartitions.StepOutcome.Refused);
             }
 

@@ -216,8 +216,8 @@ public sealed class QueryStoreRollupPartitionsHardeningLiveTests
             var skipped = await QueryStoreRollupPartitions.MaintainAsync(connection, new[] { held, free }, T0, dropFloor: null, RetentionDays, log, validate: true, ct);
 
             /* The first ANALYZE of each parent runs first and takes no upkeep lock (one result each). The held table then has one result and nothing else ran
-               on it. The free table ran its four steps and is promoted. */
-            Assert.Equal(2 + 1 + 4, skipped.Count);
+               on it. The free table ran its five steps and is promoted. */
+            Assert.Equal(2 + 1 + 5, skipped.Count);
             Assert.Equal(QueryStoreRollupPartitions.StepOutcome.RetryLater, skipped[2].Outcome);
             Assert.Contains("another pass", skipped[2].Detail, StringComparison.Ordinal);
             Assert.True(log.Has(LogLevel.Information, "another pass holds its upkeep"));
@@ -234,7 +234,7 @@ public sealed class QueryStoreRollupPartitionsHardeningLiveTests
             /* The holder lets go, and the next pass converts the table. */
             await ReleaseUpkeepLockAsync(holder, held, ct);
             var ran = await QueryStoreRollupPartitions.MaintainAsync(connection, new[] { held }, T0, dropFloor: null, RetentionDays, log, validate: true, ct);
-            Assert.Equal(1 + 4, ran.Count);
+            Assert.Equal(1 + 5, ran.Count);
             Assert.False((await QueryStoreRollupPartitions.ReadStateAsync(connection, held, ct)).LegacyUnbounded);
             Assert.True(await TryUpkeepLockAsync(holder, held, ct));
 

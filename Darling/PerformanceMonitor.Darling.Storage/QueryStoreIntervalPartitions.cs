@@ -1384,13 +1384,122 @@ WHERE s.relid = to_regclass($1);";
     /// <see cref="StepOutcome.RetryLater"/> too. A role that may not ANALYZE the partition (a store the service does not own) is
     /// <see cref="StepOutcome.NotReady"/>, logged once per process, and so is a <c>deadlock_timeout</c> too short to wait below.
     /// </summary>
-    public static async Task<StepResult> AnalyzeCurrentPartitionAsync(
-        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+    public static Task<StepResult> AnalyzeCurrentPartitionAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
+        StepOnPartitionAsync(connection, table, utcNow, logger, LeafStep.Analyze, cancellationToken);
+
+    /// <summary>
+    /// <see cref="AnalyzeCurrentPartitionAsync"/> with <c>VACUUM (ANALYZE)</c> in place of <c>ANALYZE</c>, for the rollup tables' day partitions
+    /// (the interval tables' step stays an ANALYZE). ANALYZE writes statistics and sets no all-visible bit, and the rollup partitions are
+    /// insert-only, so an index-only scan of the current day's partition fetches the heap page of every row until a VACUUM has been through it,
+    /// which autovacuum's insert trigger leaves to a fifth of the partition's rows. The statement cannot run in a transaction block, so its
+    /// <c>lock_timeout</c> is a session setting put back to the value it had, and every guard, the lock wait, the busy check, the permission
+    /// check, the <see cref="AnalyzeTimeoutSeconds"/> deadline and the outcomes are those of the ANALYZE step.
+    /// </summary>
+    public static Task<StepResult> VacuumCurrentPartitionAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
+        StepOnPartitionAsync(connection, table, utcNow, logger, LeafStep.Vacuum, cancellationToken);
+
+    /// <summary>
+    /// One last <c>VACUUM (ANALYZE)</c> of the day partition that closed before <paramref name="utcNow"/>'s day, for the rows of its last hour:
+    /// the hourly rollups write an hour after it ends, so the partition's final hour lands after the day changed and after the last vacuum of
+    /// the current-partition step. It runs while the partition's latest vacuum, by hand or by autovacuum, is older than one hour past its end
+    /// (<see cref="StepOutcome.NothingToDo"/> after that), with the guards of <see cref="VacuumCurrentPartitionAsync"/>.
+    /// </summary>
+    public static Task<StepResult> VacuumClosedPartitionAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
+        StepOnPartitionAsync(connection, table, utcNow, logger, LeafStep.VacuumClosed, cancellationToken);
+
+    private enum LeafStep
     {
-        var current = CurrentPartition(await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false), utcNow);
+        Analyze,
+        Vacuum,
+        VacuumClosed,
+    }
+
+    /// <summary>
+    /// A test seam: awaited just before the <c>VACUUM</c> statement of <see cref="VacuumCurrentPartitionAsync"/> and <see cref="VacuumClosedPartitionAsync"/>,
+    /// on the step's own connection, with the session's <c>lock_timeout</c> already set. Production code never sets it.
+    /// </summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> BeforeVacuumSeam = new();
+
+    /* Whether the day partition $1 was last vacuumed (by hand or by autovacuum) before $2, or never: a relation with no statistics row counts as
+       never vacuumed. */
+    internal const string VacuumDueSql = @"
+SELECT COALESCE
+(
+    (
+        SELECT GREATEST(s.last_vacuum, s.last_autovacuum) IS NULL OR GREATEST(s.last_vacuum, s.last_autovacuum) < $2::timestamptz
+        FROM pg_stat_user_tables AS s
+        WHERE s.relid = to_regclass($1)
+    ),
+    true
+);";
+
+    /* VACUUM cannot run in a transaction block, so SET LOCAL is not available: the lock timeout is a session setting around the statement,
+       put back to the value the session had also when the statement fails, hits the timeout or is cancelled. */
+    private static async Task VacuumAsync(NpgsqlConnection connection, string partition, int lockMs, CancellationToken cancellationToken)
+    {
+        string previous;
+        await using (var read = Command(connection, "SELECT current_setting('lock_timeout');", ShortTimeoutSeconds))
+        {
+            previous = Convert.ToString(await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) ?? "0";
+        }
+
+        await ExecuteAsync(connection, $"SET lock_timeout = '{lockMs}ms';", ShortTimeoutSeconds, null, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (BeforeVacuumSeam.Value is { } seam)
+            {
+                await seam(cancellationToken).ConfigureAwait(false);
+            }
+
+            await ExecuteAsync(connection, $"VACUUM (ANALYZE) {partition};", AnalyzeTimeoutSeconds, null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            /* Runs after cancellation too, so it takes no token. A connection that broke ends its session, and its settings with it. */
+            try
+            {
+                await using var restore = Command(connection, "SELECT set_config('lock_timeout', $1, false);", ShortTimeoutSeconds);
+                AddText(restore, previous);
+                await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                /* The connection is gone. */
+            }
+        }
+    }
+
+    private static async Task<StepResult> StepOnPartitionAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, LeafStep step, CancellationToken cancellationToken)
+    {
+        var day = step == LeafStep.VacuumClosed ? utcNow.Date.AddDays(-1) : utcNow;
+        var current = CurrentPartition(await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false), day);
         if (current is null)
         {
-            return new StepResult(StepOutcome.NothingToDo, $"no day partition of {table.Parent} holds {Literal(utcNow)}");
+            return new StepResult(StepOutcome.NothingToDo, $"no day partition of {table.Parent} holds {Literal(day)}");
+        }
+
+        if (step == LeafStep.VacuumClosed)
+        {
+            bool due;
+            await using (var probe = Command(connection, VacuumDueSql, ShortTimeoutSeconds))
+            {
+                AddText(probe, current.Name);
+                probe.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz,
+                    Value = DateTime.SpecifyKind(current.Upper!.Value.AddHours(1), DateTimeKind.Utc),
+                });
+                due = await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            }
+
+            if (!due)
+            {
+                return new StepResult(StepOutcome.NothingToDo, $"{current.Name} was vacuumed after its day ended");
+            }
         }
 
         bool allowed;
@@ -1444,20 +1553,28 @@ WHERE s.relid = to_regclass($1);";
         var started = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, $"SET LOCAL lock_timeout = '{lockMs}ms';", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, $"ANALYZE {current.Name};", AnalyzeTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            if (step == LeafStep.Analyze)
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, $"SET LOCAL lock_timeout = '{lockMs}ms';", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(connection, $"ANALYZE {current.Name};", AnalyzeTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await VacuumAsync(connection, current.Name, lockMs, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (PostgresException ex) when (IsLockContention(ex))
         {
             logger.LogInformation(
-                "Query Store interval table {Table}: analyzing {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
-                table.Parent, current.Name, LockReason(ex), lockMs, deadlockMs);
+                "Query Store interval table {Table}: {Verb} {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
+                table.Parent, step == LeafStep.Analyze ? "analyzing" : "vacuuming", current.Name, LockReason(ex), lockMs, deadlockMs);
             return new StepResult(StepOutcome.RetryLater, $"{LockReason(ex)} after at most {lockMs} ms");
         }
 
-        return new StepResult(StepOutcome.Done, $"analyzed {current.Name} in {started.Elapsed.TotalSeconds:F1} s", 1);
+        return new StepResult(
+            StepOutcome.Done, $"{(step == LeafStep.Analyze ? "analyzed" : "vacuumed and analyzed")} {current.Name} in {started.Elapsed.TotalSeconds:F1} s", 1);
     }
 
     /// <summary>

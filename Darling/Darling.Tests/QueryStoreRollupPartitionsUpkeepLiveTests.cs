@@ -259,23 +259,23 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             Assert.Equal(QueryStoreRollupPartitions.All.Count, composeTables.Count + hourlyTables.Length);
 
             /* The background loop's pass: the first ANALYZE of every parent that has no statistics (one step a table, before any convert), then the compose
-               group with its drop step (five steps a table: convert, create ahead, drop expired, analyze, analyze the current partition), then the hourly
-               groups without one (four a table), whose drops run in their own prunes after the ledger prune. */
+               group with its drop step (six steps a table: convert, create ahead, drop expired, analyze, vacuum and analyze the current partition, vacuum
+               the closed partition), then the hourly groups without one (five a table), whose drops run in their own prunes after the ledger prune. */
             async Task<List<(QueryStoreRollupPartitions.RollupTable Table, QueryStoreRollupPartitions.StepResult Analyze, QueryStoreRollupPartitions.StepResult Current)>> BackgroundPassAsync(DateTime at)
             {
                 var compose = await QueryStoreRollupPartitions.MaintainAsync(connection, at, RetentionDays, log, validate: true, ct);
                 var hourly = await QueryStoreRollupPartitions.MaintainAsync(connection, hourlyTables, at, dropFloor: null, RetentionDays, log, validate: true, ct);
-                Assert.Equal(composeTables.Count + 5 * composeTables.Count, compose.Count);
-                Assert.Equal(hourlyTables.Length + 4 * hourlyTables.Length, hourly.Count);
+                Assert.Equal(composeTables.Count + 6 * composeTables.Count, compose.Count);
+                Assert.Equal(hourlyTables.Length + 5 * hourlyTables.Length, hourly.Count);
                 var rows = new List<(QueryStoreRollupPartitions.RollupTable, QueryStoreRollupPartitions.StepResult, QueryStoreRollupPartitions.StepResult)>();
                 for (var i = 0; i < composeTables.Count; i++)
                 {
-                    rows.Add((composeTables[i], compose[composeTables.Count + i * 5 + 3], compose[composeTables.Count + i * 5 + 4]));
+                    rows.Add((composeTables[i], compose[composeTables.Count + i * 6 + 3], compose[composeTables.Count + i * 6 + 4]));
                 }
 
                 for (var i = 0; i < hourlyTables.Length; i++)
                 {
-                    rows.Add((hourlyTables[i], hourly[hourlyTables.Length + i * 4 + 2], hourly[hourlyTables.Length + i * 4 + 3]));
+                    rows.Add((hourlyTables[i], hourly[hourlyTables.Length + i * 5 + 2], hourly[hourlyTables.Length + i * 5 + 3]));
                 }
 
                 return rows;
@@ -299,7 +299,7 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             }
 
             /* The hourly tick runs no ANALYZE step: three steps a compose table (convert, create ahead, drop expired) and two for an hourly table (the
-               drop runs in its prune), against the background pass's five and four. */
+               drop runs in its prune), against the background pass's six and five. */
             var s = QueryStoreRollupPartitions.ArmBound(clock);
             var later = clock.AddDays(QueryStoreRollupPartitions.ArmDays);
             var composeTick = await QueryStoreRollupPartitions.MaintainAsync(connection, later, RetentionDays, log, validate: false, ct);
@@ -384,8 +384,8 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             var count = QueryStoreRollupPartitions.All.Count;
             var first = await QueryStoreRollupPartitions.MaintainAsync(connection, QueryStoreRollupPartitions.All, T0, dropFloor: null, RetentionDays, log, validate: true, ct);
 
-            /* One first ANALYZE a table, ahead of the four steps of each (convert, create ahead, analyze, analyze the current partition). */
-            Assert.Equal(count + (4 * count), first.Count);
+            /* One first ANALYZE a table, ahead of the five steps of each (convert, create ahead, analyze, vacuum and analyze the current partition, vacuum the closed partition). */
+            Assert.Equal(count + (5 * count), first.Count);
             for (var i = 0; i < count; i++)
             {
                 Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, first[i].Outcome);
