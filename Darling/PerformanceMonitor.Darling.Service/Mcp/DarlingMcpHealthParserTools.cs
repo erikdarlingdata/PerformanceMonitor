@@ -937,6 +937,13 @@ public sealed class DarlingMcpHealthParserTools
            as_of read said "in the last 168 hours" about a window that ended earlier. Set it again here, from what the read used. */
         if (c.AsOfNamed) McpHelpers.AnchorAsOf(c.WindowEnd);
 
+        /* #10212: the system_health collector's newest run recorded a named skip (a stopped session, a refused grant): that is the answer,
+           asked before any rung and any window notice. Lite's twin does the same. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
+
         /* The type-scoped probe runs on every rung: on rung 1 the type exists in the window so the backward
            index walk stops at its first row, and the stamp it returns is THIS type's newest capture rather
            than the server-level witness standing in for it. */
@@ -1007,6 +1014,17 @@ public sealed class DarlingMcpHealthParserTools
             return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
                 "empty",
                 $"No system_health events of ANY type have been captured for {c.DisplayName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
+                hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
+        }
+
+        /* #10212: system_health_events can finish a run with nothing to store, so a newest run that SUCCEEDED with no note (a ring buffer read
+           records one, so a possibly dead session never gets here) is a true negative: empty. Lite's twin. */
+        if (await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, "system_health events", cancellationToken) is { } healthyEmpty)
+        {
+            return await DarlingServerOfflineNote.EmptyAsync(postgres, c.ServerId, c.DisplayName, c.WindowEnd, WitnessStatus(
+                "empty",
+                healthyEmpty,
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: (await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken)).AsHints()), cancellationToken, c.WindowEnd.AddHours(-hoursBack));
         }

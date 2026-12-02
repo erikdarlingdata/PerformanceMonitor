@@ -369,6 +369,13 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, DateTime baselineStart, int hours_back,
         DatabaseFilter databases, McpWindowNotice notice, DarlingQueryStoreRegressionReader.RegressionSpans? tableSpans, DateTime? rawDataStart, bool replay, CancellationToken cancellationToken)
     {
+        /* #10212: the collector's newest run recorded a named skip (Query Store off, a refused grant): that is the answer, asked before any
+           window notice or healthy-empty message. Lite's twin does the same. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
+
         /* #6750: when the table read reached below raw's floor, the two questions are asked of the table that served the cost arms, over
            the span it compared. Raw's probe would answer "no baseline" for a 168 hour read on a store whose raw tier keeps 4 days, while
            the per-interval table held the whole baseline. */
@@ -397,6 +404,10 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_store", cancellationToken)
                 ?? (await DarlingRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(postgres, serverId, serverName, databases, cancellationToken)
                     is { } firstInterval ? McpHelpers.Status("unavailable", firstInterval + (replay ? $" That is this server's state now, not as of {end:yyyy-MM-dd HH:mm}Z, the end of the requested window, which holds no Query Store sample." : "") + " There is nothing to compare yet, so this is not a report of zero regressions.") : null)
+                /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and a window with no rows is a true
+                   negative: empty, as get_query_store_top answers it. Lite's twin. */
+                ?? (await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(postgres, serverId, serverName, "query_store", "Query Store intervals", cancellationToken)
+                    is { } healthyEmpty ? McpHelpers.Status("empty", healthyEmpty) : null)
                 ?? McpHelpers.Status(
                     "unavailable",
                     $"No Query Store data has EVER been collected for {serverName}, so this is NOT a report of zero regressions: there is nothing to compare. Query Store may be OFF on this server's databases, which get_query_store_health will say; otherwise check that collection is running for this server.");

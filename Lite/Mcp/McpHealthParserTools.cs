@@ -686,6 +686,13 @@ public sealed class McpHealthParserTools
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,
         string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null)
     {
+        /* #10212: the system_health collector's newest run recorded a named skip (a stopped session, a refused grant): that is the answer,
+           asked before any rung and any window notice. Darling's twin does the same. */
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        {
+            return precondition;
+        }
+
         var captured = capturedInWindow
             ?? await dataService.CountSystemHealthEventsAsync(serverId, eventType, hoursBack, asOfUtc: windowEnd);
         /* The type-scoped probe runs on every rung: on rung 1 the type exists in the window, and the stamp it
@@ -756,6 +763,17 @@ public sealed class McpHealthParserTools
             return WitnessStatus(
                 "empty",
                 $"No system_health events of ANY type have been captured for {serverName}, and that is a true negative rather than missing data: the system_health collector's newest run read the live session through its event_file target and found no events. get_collection_health shows the run history.",
+                sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
+                hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
+        }
+
+        /* #10212: system_health_events can finish a run with nothing to store, so a newest run that SUCCEEDED with no note (a ring buffer read
+           records one, so a possibly dead session never gets here) is a true negative: empty. Darling's twin. */
+        if (await McpRuntimePrecondition.HealthyEmptyMessageAsync(dataService, serverId, serverName, SystemHealthCollectorName, "system_health events") is { } healthyEmpty)
+        {
+            return WitnessStatus(
+                "empty",
+                healthyEmpty,
                 sourceObserved: true, lastCapturedAt: null, lastCapturedOfTypeAt: null, eventsInWindow: 0,
                 hints: (await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true)).AsHints());
         }

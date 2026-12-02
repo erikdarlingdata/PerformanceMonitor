@@ -298,6 +298,13 @@ public sealed class DarlingMcpQueryHeatmapTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
         McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
     {
+        /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before any window notice or healthy-empty
+           message. Lite's twin does the same. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
+        {
+            return precondition;
+        }
+
         var (hasAny, hasInWindow) = await DarlingQueryHeatmapReader.GetCoverageAsync(postgres, serverId, start, end, cancellationToken);
 
         if (!hasAny)

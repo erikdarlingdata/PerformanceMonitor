@@ -83,6 +83,20 @@ public sealed class DarlingMcpClientTimeoutTools
                     return precondition;
                 }
 
+                /* #10212: the attention collector reads Extended Events and can succeed with zero events, and a quiet run writes no row. A fresh newest
+                   run that succeeded is a true negative (empty), with the quiet answer's window notice. A stale newest run is a collector that stopped,
+                   and keeps unavailable. Lite's twin does the same. */
+                if (ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
+                    && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", cancellationToken) is { } healthyEmpty)
+                {
+                    var healthyNotice = await NoticeAsync(emptyAnswer: true);
+                    return await DarlingMcpWindowNotice.FinishEmptyAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
+                        McpHelpers.Status("empty", healthyEmpty, healthyNotice.AsHints()),
+                        healthyNotice, cancellationToken, windowStart);
+                }
+
                 var unavailableNotice = await NoticeAsync(emptyAnswer: true);
                 return DarlingMcpWindowNotice.FinishEmpty(
                     McpHelpers.Status("unavailable", ClientTimeoutsRead.UnavailableMessage(resolved.DisplayName, window, windowEnd, hours_back), unavailableNotice.AsHints()),

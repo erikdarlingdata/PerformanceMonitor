@@ -487,8 +487,13 @@ public sealed class ClientTimeoutsToolLiveTests
         });
     }
 
+    /// <summary>
+    /// #10212: one fresh successful run cannot be spanned into a count, but the collector's newest run succeeded and the window holds no row, so the
+    /// answer is a true negative (<c>empty</c>) and no count is claimed. The stale collector above keeps <c>unavailable</c>: its newest run is outside
+    /// the freshness window, which is a collector that stopped.
+    /// </summary>
     [Fact]
-    public async Task ASingleRun_CannotBeSpanned_AndIsUnavailable()
+    public async Task ASingleFreshRun_CannotBeSpanned_AndIsEmptyWithNoCount()
     {
         await RunAsync(async (postgres, connection, ct) =>
         {
@@ -498,7 +503,8 @@ public sealed class ClientTimeoutsToolLiveTests
 
             var json = await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, Name(OneRunId), 1, cancellationToken: ct);
 
-            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(json));
+            Assert.Equal("empty", DarlingMcpTestData.StatusOf(json));
+            Assert.DoesNotContain("client_timeouts", json, StringComparison.Ordinal);
         });
     }
 

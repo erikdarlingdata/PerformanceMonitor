@@ -918,6 +918,13 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window messages below.
+                   Lite's twin does the same. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken) is { } precondition)
+                {
+                    return McpHelpers.WithDatabase(precondition, databases.Describe())!;
+                }
+
                 /*
                     A window that ends before the rollup has materialized anything is a coverage gap, not a
                     quiet server: the work may well be in raw rows this read deliberately no longer ranks
@@ -943,6 +950,15 @@ public sealed class DarlingMcpTrendTools
                     if (firstInterval != null)
                     {
                         return EmptyStatus("unavailable", firstInterval, disclosure, databases);
+                    }
+
+                    /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
+                       negative: empty, as get_query_store_top answers it. Lite's twin. */
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                    if (healthyEmpty != null)
+                    {
+                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
                     }
 
                     return EmptyStatus(
@@ -1381,6 +1397,13 @@ public sealed class DarlingMcpTrendTools
         DateTime startUtc, DateTime windowEndUtc, DarlingTrendReader.DurationTrendRoute route,
         string what, string collectorName, string checkThis, BucketChoice bucket, DatabaseFilter databases, CancellationToken cancellationToken)
     {
+        /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the window notice and the healthy-empty
+           message. Lite's twin does the same. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, collectorName, cancellationToken) is { } precondition)
+        {
+            return McpHelpers.WithDatabase(precondition, databases.Describe())!;
+        }
+
         var disclosure = DescribeEmptyRoute(route, startUtc, windowEndUtc, bucket);
         /* #7010: the raw route's empty answer judged its own coverage from the table's oldest row, and an empty table has none, so it said
            covered over a window before the data. The shared probe (the collector's runs, the server's first collection) answers for it. */

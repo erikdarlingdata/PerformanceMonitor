@@ -125,10 +125,8 @@ internal static class StatusWordParity
     /// <summary>Reads whose empty path never asks the collector's newest run for a named skip, so a denied run reads as `unavailable` on both products (#10204).</summary>
     private static readonly string[] OpenGapNamedSkip =
     [
-        "get_current_waits_trend", "get_query_heatmap", "get_query_store_duration_trend", "get_query_duration_trend",
-        "get_procedure_duration_trend", "get_query_store_regressions", "get_blocking_stats", "get_cpu_scheduler_pressure",
-        "get_cpu_utilization", "get_file_io_trend", "get_health_parser_significant_waits", "get_latch_stats",
-        "get_lock_wait_trend", "get_memory_trend",
+        "get_current_waits_trend", "get_blocking_stats", "get_cpu_scheduler_pressure", "get_cpu_utilization", "get_file_io_trend",
+        "get_latch_stats", "get_lock_wait_trend", "get_memory_trend",
     ];
 
     /// <summary>
@@ -159,7 +157,7 @@ internal static class StatusWordParity
     {
         ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
         ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
-        ["get_client_timeouts"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_client_timeouts"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_default_trace_events"] = ["empty", "empty", "precondition", "not_collected"],
         ["get_long_query_completions"] = ["not_collected", "empty", "precondition", "not_collected"],
         ["get_query_store_top"] = ["unavailable", "empty", "precondition", "unavailable"],
@@ -171,15 +169,15 @@ internal static class StatusWordParity
         ["get_current_waits_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_heatmap"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_object_locking"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_query_store_duration_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_query_store_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_procedure_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_query_store_regressions"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_query_store_regressions"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_blocking_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_cpu_scheduler_pressure"] = ["unavailable", "unavailable", "precondition", "not_collected"],
         ["get_cpu_utilization"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_file_io_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_health_parser_significant_waits"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_health_parser_significant_waits"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_latch_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_lock_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
