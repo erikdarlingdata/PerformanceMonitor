@@ -533,6 +533,56 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     }
 
     /// <summary>
+    /// #10258: <see cref="QueryStoreIntervalFloorWarmUp.FlushWalAsync"/> keys a failure to the step that failed. A data source that
+    /// cannot connect fails in the open step, so its warning takes the open kind and not the flush kind. A wrong starting phase
+    /// in the method (the flush step before the connection opens) would take the flush kind instead and this test would fail on
+    /// the two follow-up reports below. No PostgreSQL is needed, so the test never skips.
+    /// </summary>
+    [Fact]
+    public async Task AFailureToConnect_IsKeyedToTheOpenStep_NotTheFlushStep()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+
+        await using var source = NpgsqlDataSource.Create(
+            "Host=127.0.0.1;Port=" + port.ToString(CultureInfo.InvariantCulture) + ";Username=x;Timeout=3;Pooling=false");
+
+        Exception? caught = null;
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            caught = ex;
+        }
+
+        Assert.NotNull(caught);
+
+        QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+        var log = new CapturingTestLogger();
+        await QueryStoreIntervalFloorWarmUp.FlushWalAsync(source, log, ct);
+
+        Assert.Equal(1, log.CountAtLevel(LogLevel.Warning));
+
+        var openAgain = new CapturingTestLogger();
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(
+            openAgain, caught!, "x", QueryStoreIntervalFloorWarmUp.FlushPhaseOpen);
+
+        Assert.Equal(0, openAgain.CountAtLevel(LogLevel.Warning));
+
+        var flushFirst = new CapturingTestLogger();
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(
+            flushFirst, caught!, "x", QueryStoreIntervalFloorWarmUp.FlushPhaseFlush);
+
+        Assert.Equal(1, flushFirst.CountAtLevel(LogLevel.Warning));
+    }
+
+    /// <summary>
     /// #10258: the group close and the flush each have their own kinds. Revoked plpgsql USAGE and revoked EXECUTE on
     /// <c>pg_logical_emit_message</c> both raise 42501, so without the <c>group:</c> prefix the second failure would count as a
     /// repeat of the first and the operator would see one warning for two problems. The scratch database has both revoked from
