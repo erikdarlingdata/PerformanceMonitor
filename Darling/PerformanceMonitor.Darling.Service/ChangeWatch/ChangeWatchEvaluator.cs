@@ -63,7 +63,7 @@ public sealed partial class ChangeWatchEvaluator
     /// average times the after window's executions. A query going from 1 ms to 2 ms doubled just like one going from 2 s to 4 s, and with up to
     /// <see cref="TopQueries"/> queries read, one doubling by chance on a busy day opened a request for a few seconds of work.
     /// </summary>
-    public const double DurationMinAddedUs = 60_000_000;
+    public const double DurationMinAddedUs = 0;
 
     /// <summary>The queries read for a change that is not a plan change: the top by total duration in the after-window.</summary>
     public const int TopQueries = 20;
