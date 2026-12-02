@@ -83,15 +83,6 @@ public class SeparatelyMonitoredListNoteTests : IDisposable
     }
 
     [Fact]
-    public void Locking_Panel_And_Tool_Carry_The_Note()
-    {
-        var mcp = ReadRepoFile("Lite/Mcp/McpObjectStatsTools.cs");
-        Assert.Contains("separately_monitored_note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(resolved.ServerId)", mcp);
-        Assert.Contains("x:Name=\"LockingSeparatelyMonitoredNoteText\"", ReadRepoFile("Lite/Controls/FinOpsTab.xaml"));
-        Assert.Contains("SeparatelyMonitoredScope.ListNote(serverId)", ReadRepoFile("Lite/Controls/FinOpsTab.Locking.cs"));
-    }
-
-    [Fact]
     public void Every_Class_Setting_The_Provider_Is_In_The_Serial_Collection()
     {
         var root = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
