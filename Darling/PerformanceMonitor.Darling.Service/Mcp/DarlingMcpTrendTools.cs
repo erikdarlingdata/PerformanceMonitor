@@ -244,6 +244,12 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the three words below. Lite's twin. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* No points can mean three different things to a caller. Distinguish them so an LLM
                    doesn't read a bad counter name as "this metric looks fine" — Lite's get_perfmon_trend
                    miss vocabulary. */

@@ -92,7 +92,6 @@ public sealed class StatusWordParityDarlingTests
             "get_latch_stats" => DarlingMcpLatchSpinlockTools.GetLatchStats(postgres, server),
             "get_lock_wait_trend" => DarlingMcpBlockingTools.GetLockWaitTrend(postgres, server),
             "get_memory_trend" => DarlingMcpTrendTools.GetMemoryTrend(postgres, server),
-            "get_resource_use_by_tag" => DarlingMcpQueryTagRollupTools.GetResourceUseByTag(postgres, server),
             "get_perfmon_trend" => DarlingMcpTrendTools.GetPerfmonTrend(postgres, counter!, server),
             "get_plan_cache_bloat" => DarlingMcpPlanCacheSchedulerTools.GetPlanCacheBloat(postgres, server),
             "get_spinlock_stats" => DarlingMcpLatchSpinlockTools.GetSpinlockStats(postgres, server),

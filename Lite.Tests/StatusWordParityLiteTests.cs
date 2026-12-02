@@ -104,7 +104,6 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
             "get_latch_stats" => McpLatchSpinlockTools.GetLatchStats(d, m, server),
             "get_lock_wait_trend" => McpBlockingTools.GetLockWaitTrend(d, m, server),
             "get_memory_trend" => McpMemoryTools.GetMemoryTrend(d, m, server),
-            "get_resource_use_by_tag" => McpQueryTagUsageTools.GetResourceUseByTag(d, m, server),
             "get_perfmon_trend" => McpPerfmonTools.GetPerfmonTrend(d, m, counter!, server),
             "get_plan_cache_bloat" => McpPlanCacheSchedulerTools.GetPlanCacheBloat(d, m, server),
             "get_spinlock_stats" => McpLatchSpinlockTools.GetSpinlockStats(d, m, server),

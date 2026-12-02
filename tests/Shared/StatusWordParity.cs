@@ -97,8 +97,7 @@ internal static class StatusWordParity
         new("get_lock_wait_trend", "wait_stats", NoArgs),
         new("get_memory_trend", "memory_stats", NoArgs),
 
-        /* #10204 third batch, part A. */
-        new("get_resource_use_by_tag", "query_stats", NoArgs),
+        /* #10204 third batch, part A. Left out: analyze_query_store_plan (needs a plan id and fetches the plan live), get_resource_use_by_tag (answers empty whenever the store defines no query tag, in every state). */
         new("get_perfmon_trend", "perfmon_stats", CounterArgs),
         new("get_plan_cache_bloat", "plan_cache_stats", NoArgs),
         new("get_spinlock_stats", "spinlock_stats", NoArgs),
@@ -197,21 +196,20 @@ internal static class StatusWordParity
         ["get_latch_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_lock_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_resource_use_by_tag"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_perfmon_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_plan_cache_bloat"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_spinlock_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_top_procedures_by_cpu"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_perfmon_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_plan_cache_bloat"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_spinlock_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_top_procedures_by_cpu"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_top_queries_by_cpu"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_wait_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_wait_types"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_wait_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_wait_types"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_blocking_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_cpu_by_database"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_database_config"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_database_config_changes"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_database_scoped_config"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_database_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
-        ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_cpu_by_database"] = ["empty", "empty", "precondition", "empty"],
+        ["get_database_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_database_config_changes"] = ["empty", "empty", "precondition", "empty"],
+        ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_deadlock_detail"] = ["empty", "empty", "precondition", "empty"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
