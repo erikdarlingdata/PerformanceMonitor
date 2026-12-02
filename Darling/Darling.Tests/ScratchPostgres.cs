@@ -205,7 +205,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
 
     /// <summary>Runs <c>CREATE DATABASE</c>, from <paramref name="template"/> when one is named, from <c>template0</c> for a
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
-    private static async Task<ScratchPostgres> MintAsync(
+    internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
         bool plainPostgres = false)
     {
