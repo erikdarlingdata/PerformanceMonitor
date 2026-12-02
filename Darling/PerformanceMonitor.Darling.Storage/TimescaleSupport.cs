@@ -20195,9 +20195,9 @@ public sealed class RollupCoverage
         /// <para>The half carries its window and its side of the boundary as ONE lower and ONE upper bound on the bucket: the
         /// legacy half reads <c>bucket &gt;= start AND bucket &lt; LEAST(end, boundary)</c> and the successor half
         /// <c>bucket &gt;= GREATEST(start, boundary) AND bucket &lt; end</c>. Both bounds fold to constants of the bucket's
-        /// type when the statement is planned, so each chunk the window covers whole is scanned with no bucket condition, as
-        /// a read of one relation scans it. A half that carried the window and the boundary as separate conditions on the same
-        /// side kept both on every chunk, which turns the planner's estimate on a rollup chunk with no statistics into one row.</para></summary>
+        /// type when the statement is planned. The reader's statement repeats neither the window nor the scope outside the
+        /// halves (a copy there is pushed into both halves, and every chunk then carries it as a condition), so each chunk
+        /// the window covers whole is scanned with no bucket condition, as a read of one relation scans it.</para></summary>
         public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string startBound, string endBound, string where)
         {
             var relation = legacySide ? LegacyRelation : SuccessorRelation;

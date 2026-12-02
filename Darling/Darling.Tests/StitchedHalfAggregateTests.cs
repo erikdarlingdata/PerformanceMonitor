@@ -334,9 +334,9 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
     /// The product's own scoped read of the stitched daily scans every chunk the window covers whole with no condition on the bucket,
     /// as a read of one relation does. Each half carries one lower and one upper bound on the bucket and the statement repeats neither
     /// the window nor the scope outside, so only the chunks a bound cuts through (the window's two ends and the boundary) carry a
-    /// bucket condition. A half that carries the window and its side of the boundary as separate conditions on the same side, or a
-    /// statement that repeats the window outside, keeps a bucket condition on every chunk, which reads each chunk by its index with
-    /// an estimate of one row where the chunk has no statistics, where a read of one relation reads it by a bitmap scan.
+    /// bucket condition. A statement that repeats the window or the scope outside the halves has the copy pushed into every chunk's
+    /// scan, and a chunk with no statistics then reads by its index with an estimate of one row, where a read of one relation reads
+    /// it by a bitmap scan. The shape of each half's bounds is pinned by the pure test and the same-answer test.
     /// </summary>
     [Fact]
     public async Task TheScopedStitchedRead_ScansEveryChunkTheWindowCoversWholeWithoutABucketCondition()
@@ -365,8 +365,9 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
         const int Days = 120;
         const int Hashes = 6;
 
-        /* Whole UTC days from the live clock. The window spans about a hundred one-day chunks, and each of the four bounds (the window's
-           two ends and the boundary, once for each half) cuts at most one chunk, so both assertions below hold at any hour and on any day. */
+        /* Whole UTC days from the live clock. The halves together span more than eight chunks on any chunk layout, and each of the four
+           bounds (the window's two ends, and the boundary once for each half) cuts at most one chunk, so both assertions below hold at
+           any hour and on any day. */
         var end = LiveClock.Now().Date;
         var t0 = end.AddDays(-Days);
         await using (var seed = new NpgsqlCommand(SeedSql, connection) { CommandTimeout = 300 })
