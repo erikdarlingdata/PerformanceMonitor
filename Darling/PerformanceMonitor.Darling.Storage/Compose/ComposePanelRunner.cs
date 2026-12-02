@@ -641,7 +641,7 @@ internal static class ComposePanelRunner
                {sql, rows} are unchanged; a panel that requests no annotations returns an empty array. */
             /* #10279: the annotation reads and the server-clock read take the ids the panel read just resolved (or took from the snapshot),
                so a run resolves its scoped names once however many annotation sources it carries. */
-            var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, cancellationToken, compiled!.ServerIdsParameter?.Value as int[]);
+            var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, compiled!.ServerIdsParameter?.Value as int[], cancellationToken);
             var payload = new JsonObject { ["sql"] = compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
             /* Partial window, and says so (#1665): when the route landed on a tier whose retention cannot
                reach the window's start on a retention-active store, tell the caller instead of quietly
@@ -1669,8 +1669,8 @@ FROM prior");
     /// caller's try/catch exactly like the measure query's (a runaway overlay fails the run with a clear 400,
     /// rather than silently dropping markers the caller can't tell are missing).</summary>
     private static async Task<JsonArray> RunAnnotationsAsync(
-        NpgsqlDataSource postgres, PanelPlan plan, ComposeRunContext runContext, int clientDeadlineSeconds, System.Threading.CancellationToken cancellationToken,
-        IReadOnlyList<int>? resolvedServerIds)
+        NpgsqlDataSource postgres, PanelPlan plan, ComposeRunContext runContext, int clientDeadlineSeconds, IReadOnlyList<int>? resolvedServerIds,
+        System.Threading.CancellationToken cancellationToken)
     {
         var annotations = new JsonArray();
         var serverClocks = plan.Annotations.Any(a => a.Frame == AnnotationClockFrame.ServerLocal)
