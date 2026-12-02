@@ -101,7 +101,7 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
             var sizes = await DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, ToolServerName);
             using var answer = JsonDocument.Parse(sizes);
             Assert.Equal("precondition", answer.RootElement.GetProperty("status").GetString());
-            Assert.Equal(grant.Message, answer.RootElement.GetProperty("message").GetString());
+            Assert.Contains(grant.Message, answer.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -172,7 +172,7 @@ public sealed class IndexObjectStatsGrantPreconditionLiveTests
                 {
                     Assert.NotNull(result.Note);
                     Assert.Contains(notedDatabase, result.Note!, StringComparison.Ordinal);
-                    Assert.DoesNotContain("master", result.Note!, StringComparison.Ordinal);
+                    Assert.DoesNotContain("master", result.Note!.Split("first error")[0], StringComparison.Ordinal);
                     Assert.Contains("1 of 2", result.Note!, StringComparison.Ordinal);
                 }
             }

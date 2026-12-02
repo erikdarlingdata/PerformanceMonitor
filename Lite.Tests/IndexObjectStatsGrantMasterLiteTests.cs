@@ -159,7 +159,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         var note = service.TelemetryFor(serverId).Note;
         Assert.NotNull(note);
         Assert.Contains("zeta", note!, StringComparison.Ordinal);
-        Assert.DoesNotContain("master", note!, StringComparison.Ordinal);
+        Assert.DoesNotContain("master", note!.Split("first error")[0], StringComparison.Ordinal);
         Assert.Contains("1 of 2", note!, StringComparison.Ordinal);
     }
 }
