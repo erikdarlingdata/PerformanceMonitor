@@ -49,7 +49,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// back.</para>
 ///
 /// <para><b>Memory.</b> An entry is a 128-bit hash of the identity plus 16 bytes, about 48 bytes in the dictionary, and only identities
-/// sighted inside one refresh width are held, so a store of 400,000 live identities holds about 19 MB. The count is capped at
+/// sighted inside one refresh width are held. The count is capped at
 /// <see cref="MaxEntries"/> (about 48 MB). A full cache first drops its expired entries (at most once a minute) and then stops
 /// learning new identities: it never evicts a live entry, and an identity that is not held takes the full path as it does without
 /// the cache.</para>
