@@ -133,6 +133,20 @@ public sealed class IndexObjectStatsGrantPreconditionTests : IClassFixture<Share
         }
     }
 
+    [Fact]
+    public async Task GetObjectUsage_AnswersPrecondition_WithTheGrant_WhenTheNewestRunRecordedItAndNothingElseIsStored()
+    {
+        var service = new LocalDataService(_duckDb);
+        var grant = new AzureDatabaseGrantMissingException("Sales", "monitor_user").Message;
+        await SeedCollectionLogAsync("PERMISSIONS", grant);
+
+        var answer = await McpObjectUsageTools.GetObjectUsage(service, _serverManager, ServerName, "Sales", 90, 100, 0, DateTime.UtcNow);
+
+        var root = JsonDocument.Parse(answer).RootElement;
+        Assert.Equal("precondition", root.GetProperty("status").GetString());
+        Assert.Contains("GRANT VIEW DEFINITION TO [monitor_user];", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     private async Task SeedCollectionLogAsync(string status, string errorMessage)
     {
         using var readLock = _duckDb.AcquireReadLock();
