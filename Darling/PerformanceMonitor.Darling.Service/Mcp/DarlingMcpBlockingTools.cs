@@ -675,6 +675,8 @@ public sealed class DarlingMcpBlockingTools
                predicate rather than a Where() here, for the reason above. */
             if (candidates.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
                     /* #4966: the window keys ride on an empty answer under hints; not_collected stays bare. */
                     ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlock XML available in this window.",
                         (await DarlingMcpWindowNotice.ReadEventAsync(
@@ -963,6 +965,12 @@ public sealed class DarlingMcpBlockingTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Lite's twin. */
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken) is { } precondition)
+                {
+                    return precondition;
                 }
 
                 var captures = await DarlingBlockingTrendReader.GetBlockingCaptureCountsAsync(

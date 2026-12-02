@@ -62,6 +62,7 @@ public sealed class StatusWordParityDarlingTests
     private static Task<string> CallAsync(NpgsqlDataSource postgres, ParityTool tool, string server)
     {
         tool.Args.TryGetValue("database_name", out var database);
+        tool.Args.TryGetValue("counter_name", out var counter);
 
         return tool.Name switch
         {
@@ -102,6 +103,20 @@ public sealed class StatusWordParityDarlingTests
             "get_latch_stats" => DarlingMcpLatchSpinlockTools.GetLatchStats(postgres, server),
             "get_lock_wait_trend" => DarlingMcpBlockingTools.GetLockWaitTrend(postgres, server),
             "get_memory_trend" => DarlingMcpTrendTools.GetMemoryTrend(postgres, server),
+            "get_perfmon_trend" => DarlingMcpTrendTools.GetPerfmonTrend(postgres, counter!, server),
+            "get_plan_cache_bloat" => DarlingMcpPlanCacheSchedulerTools.GetPlanCacheBloat(postgres, server),
+            "get_spinlock_stats" => DarlingMcpLatchSpinlockTools.GetSpinlockStats(postgres, server),
+            "get_top_procedures_by_cpu" => DarlingMcpDataTools.GetTopProceduresByCpu(postgres, server),
+            "get_top_queries_by_cpu" => DarlingMcpDataTools.GetTopQueriesByCpu(postgres, server),
+            "get_wait_stats" => DarlingMcpDataTools.GetWaitStats(postgres, server),
+            "get_wait_types" => DarlingMcpDataTools.GetWaitTypes(postgres, server),
+            "get_blocking_trend" => DarlingMcpBlockingTools.GetBlockingTrend(postgres, server),
+            "get_cpu_by_database" => DarlingMcpWhoDroveItTools.GetCpuByDatabase(postgres, server),
+            "get_database_config" => DarlingMcpConfigTools.GetDatabaseConfig(postgres, server),
+            "get_database_config_changes" => DarlingMcpConfigHistoryTools.GetDatabaseConfigChanges(postgres, server),
+            "get_database_scoped_config" => DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, server),
+            "get_database_sizes" => DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, server),
+            "get_deadlock_detail" => DarlingMcpBlockingTools.GetDeadlockDetail(postgres, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }
