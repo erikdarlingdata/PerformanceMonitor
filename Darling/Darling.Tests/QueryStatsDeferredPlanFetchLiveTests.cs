@@ -241,21 +241,39 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
     private static List<string?> DigestsOf(IEnumerable<StoredRow> run, string procedure) =>
         run.Where(r => r.Object is not null && r.Object.EndsWith(procedure, StringComparison.Ordinal)).Select(r => r.Digest).OrderBy(d => d, StringComparer.Ordinal).ToList();
 
-    /// <summary>One cached statement plan of a procedure as the server reports it: its plan handle (the address of the identity), its two hashes (the shape) and its offset in the procedure.</summary>
-    private sealed record ServerStatementPlan(string PlanHandle, string QueryHash, string QueryPlanHash, int StartOffset);
-
-    private static async Task<List<ServerStatementPlan>> ProcedurePlansAsync(SqlConnection target, string procedure, CancellationToken ct)
+    /// <summary>
+    /// One cached statement plan of a procedure as the server reports it: the identity the collector keys a plan by (plan handle, both statement offsets, creation time
+    /// and plan generation number) and the shape it is stored under (the two hashes, at the statement's offset).
+    /// </summary>
+    private sealed record ServerStatementPlan(string PlanHandle, int StartOffset, int EndOffset, DateTime CreationTime, long PlanGenerationNum, string QueryHash, string QueryPlanHash)
     {
+        public (string, int, int, DateTime, long) Identity => (PlanHandle, StartOffset, EndOffset, CreationTime, PlanGenerationNum);
+
+        public (int, string, string) Shape => (StartOffset, QueryHash, QueryPlanHash);
+    }
+
+    /// <summary>
+    /// The cached statement plans of one procedure of the scratch database. The read runs in master: the collector reads the statements cached under
+    /// the scratch database's context, and a probe cached there would be one more new statement for it to fetch.
+    /// </summary>
+    private static async Task<List<ServerStatementPlan>> ProcedurePlansAsync(string database, string procedure, CancellationToken ct)
+    {
+        var (_, sqlHost, user, password) = Env();
+        await using var probe = new SqlConnection(Connect(sqlHost, user, password, "master"));
+        await probe.OpenAsync(ct);
         using var command = new SqlCommand(
-            "SELECT CONVERT(varchar(130), qs.plan_handle, 1), CONVERT(varchar(34), qs.query_hash, 1), CONVERT(varchar(34), qs.query_plan_hash, 1), qs.statement_start_offset "
+            "SELECT CONVERT(varchar(130), qs.plan_handle, 1), qs.statement_start_offset, qs.statement_end_offset, qs.creation_time, qs.plan_generation_num, "
+            + "CONVERT(varchar(34), qs.query_hash, 1), CONVERT(varchar(34), qs.query_plan_hash, 1) "
             + "FROM sys.dm_exec_query_stats AS qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st "
-            + "WHERE st.dbid = DB_ID() AND st.objectid = OBJECT_ID(@procedure) ORDER BY qs.statement_start_offset", target);
+            + "WHERE st.dbid = DB_ID(@database) AND st.objectid = OBJECT_ID(QUOTENAME(@database) + N'.' + @procedure) ORDER BY qs.statement_start_offset", probe);
+        command.Parameters.AddWithValue("@database", database);
         command.Parameters.AddWithValue("@procedure", procedure);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var plans = new List<ServerStatementPlan>();
         while (await reader.ReadAsync(ct))
         {
-            plans.Add(new ServerStatementPlan(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+            plans.Add(new ServerStatementPlan(
+                reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetDateTime(3), reader.GetInt64(4), reader.GetString(5), reader.GetString(6)));
         }
 
         return plans;
@@ -334,8 +352,8 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
     }
 
     /// <summary>
-    /// A recompile gives each statement of the procedure a new plan identity (a new plan handle and creation time), and a statement whose plan operators
-    /// do not change keeps its shape (query_hash and query_plan_hash). One plan is stored per shape (#8994): the new identity links to the plan the host
+    /// A recompile gives each statement of the procedure a new plan identity (a new creation time and plan generation number, with the plan handle kept or
+    /// replaced), and a statement whose plan operators do not change keeps its shape (query_hash and query_plan_hash). One plan is stored per shape (#8994): the new identity links to the plan the host
     /// already stored and nothing is rendered, and every row of the run still resolves its plan, the stored one. A changed shape is fetched, which
     /// QueryStatsPlanShapeReuseTests.ANewPlanShape_ForAStatementAlreadyStored_IsStillFetchedAndStored pins.
     /// </summary>
@@ -358,19 +376,18 @@ CREATE PROCEDURE dbo.pm_c AS BEGIN SELECT COUNT_BIG(*) AS c1 FROM sys.types; END
             await using (var target = new SqlConnection(Connect(sqlHost, user, password, rig.Database)))
             {
                 await target.OpenAsync(ct);
-                planned = await ProcedurePlansAsync(target, "dbo.pm_a", ct);
+                planned = await ProcedurePlansAsync(rig.Database, "dbo.pm_a", ct);
                 await Exec(target, "EXEC sys.sp_recompile N'dbo.pm_a';", ct);
                 await ExecuteProceduresAsync(target, includeWide: false, ct, only: "pm_a");
-                recompiled = await ProcedurePlansAsync(target, "dbo.pm_a", ct);
+                recompiled = await ProcedurePlansAsync(rig.Database, "dbo.pm_a", ct);
             }
 
-            /* The premise: pm_a has two statements, and the recompile gave each a new identity (no plan handle survives) of the shape it had. */
+            /* The premise: pm_a has two statements, and the recompile gave each a new identity (the plan handle may stay; the creation time and the
+               generation number move) of the shape it had. */
             Assert.Equal(2, planned.Count);
             Assert.Equal(2, recompiled.Count);
-            Assert.Empty(planned.Select(p => p.PlanHandle).Intersect(recompiled.Select(p => p.PlanHandle), StringComparer.Ordinal));
-            Assert.Equal(
-                planned.Select(p => (p.StartOffset, p.QueryHash, p.QueryPlanHash)),
-                recompiled.Select(p => (p.StartOffset, p.QueryHash, p.QueryPlanHash)));
+            Assert.Empty(planned.Select(p => p.Identity).Intersect(recompiled.Select(p => p.Identity)));
+            Assert.Equal(planned.Select(p => p.Shape), recompiled.Select(p => p.Shape));
 
             var third = await runner.RunAsync(QueryStatsCollector.Instance, rig.Server, ct);
 

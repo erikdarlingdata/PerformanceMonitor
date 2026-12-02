@@ -158,7 +158,10 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             Assert.Contains("WAITFOR DELAY", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CREATE PROCEDURE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("UPDATE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("SELECT v FROM", row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
+            /* The server may hold the waiter's statement in its parameterized form (SELECT [v] FROM [tempdb].[dbo].[...] WITH ...), so the check is for
+               the statement's verb and its table, not for the text as sent. */
+            Assert.Contains("SELECT", row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("pm7083_t_" + suffix, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
 
             await running.WaitAsync(TimeSpan.FromSeconds(40), ct);
             await waiting.WaitAsync(TimeSpan.FromSeconds(40), ct);
