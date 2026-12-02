@@ -379,7 +379,7 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>What one heat map read answered: the cells, and the source that served them (<see cref="SourceRaw"/> or
     /// <see cref="SourceHourlyRollup"/>) with the span the rollup served. <c>Statements</c> counts the reads the answer took: one for each slice
-    /// of the newest bins, widened step by step (<see cref="FirstSliceBins"/>), and the whole window when no slice answered enough cells.
+    /// of the newest bins, widened by the density the last one found (<see cref="FirstSliceBins"/>, <see cref="NextSliceBins"/>), and the whole window when no slice answered enough cells.
     /// <c>BuiltHours</c> is the whole hours of the answering read that came from the hourly cell table (#9993) and not from the raw rows.</summary>
     internal sealed record HeatmapRead(List<HeatmapCellRow> Rows, string Source, HeatmapRollupPlan? Rollup, DateTime ReadFromUtc = default, int Statements = 1, int BuiltHours = 0);
 
@@ -387,14 +387,29 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>
     /// #10243: the bins of the first slice read, <paramref name="limit"/> cells over the most a bin holds (<see cref="BucketCount"/> magnitude
-    /// buckets): the fewest bins that can answer <paramref name="limit"/> cells. A slice that answers fewer widens to twice as many bins.
+    /// buckets): the fewest bins that can answer <paramref name="limit"/> cells. A slice that answers fewer widens by <see cref="NextSliceBins"/>.
     /// </summary>
     internal static int FirstSliceBins(int limit) => Math.Max(1, (int)(((long)Math.Max(limit, 1) + BucketCount - 1) / BucketCount));
 
     /// <summary>
-    /// #10243: whether the read goes by slices at all. A slice that answers too few cells is read again over twice the bins, so a read that widens once has
-    /// read three times <see cref="FirstSliceBins"/> bins. A window that holds no more bins than that, the one <see cref="NewestBinsFloor"/> answers null
-    /// for, is read whole at once, which costs no more than the slices would.
+    /// #10243: the bins of the slice that follows one of <paramref name="bins"/> bins that answered <paramref name="cells"/> cells, fewer than the
+    /// <paramref name="limit"/> cap. The cells a bin the slice gave, taken as the density of the older bins, say how many bins hold the cap: the next slice
+    /// reads half as many bins again (older bins can be sparser than the newest) and never fewer than twice the bins. A read whose first slice cannot fill
+    /// the cap (a rare database filter, a quiet or unbuilt stretch) so reaches it in one wider slice where doubling would pay a slice for every doubling.
+    /// A slice that found no cell is sized as if it had found one, which reaches the window's start for any window shorter than the cap's worth of
+    /// slices. The cap keeps the newest cells whatever the slice sizes, so the reply does not depend on this rule, only the statements and the rows read do.
+    /// </summary>
+    internal static int NextSliceBins(int bins, int cells, int limit)
+    {
+        var found = Math.Max(cells, 1);
+        var wanted = (3L * bins * Math.Max(limit, 1) + 2L * found - 1) / (2L * found);
+        return (int)Math.Min(Math.Max(2L * bins, wanted), int.MaxValue);
+    }
+
+    /// <summary>
+    /// #10243: whether the read goes by slices at all. A slice that answers too few cells is read again over at least twice the bins, so a read that
+    /// widens once has read at least three times <see cref="FirstSliceBins"/> bins. A window that holds no more bins than that, the one
+    /// <see cref="NewestBinsFloor"/> answers null for, is read whole at once, which costs no more than the slices would.
     /// </summary>
     internal static bool SliceBeforeTheWhole(DateTime startUtc, DateTime endUtc, int bucketMinutes, int limit)
         => NewestBinsFloor(startUtc, endUtc, bucketMinutes, (int)Math.Min(3L * FirstSliceBins(limit), int.MaxValue)) is not null;
@@ -646,9 +661,9 @@ internal static class DarlingQueryHeatmapReader
     /// <para>#9965: the cap keeps the newest cells, so the read first covers only the newest bins (<see cref="NewestBinsFloor"/>). A slice that answers
     /// <paramref name="limit"/> cells holds exactly the first <paramref name="limit"/> cells of the whole-window read. #10243: the first slice is the
     /// fewest bins that can answer <paramref name="limit"/> cells (<see cref="FirstSliceBins"/>), and a shorter slice (empty bins, a database filter, a
-    /// metric that is null on some rows, a quiet server) is read again over twice the bins, step by step, until a slice answers enough or the slice would
-    /// start inside the window, which is read whole. A window of no more bins than the first two slices together is read whole at once
-    /// (<see cref="SliceBeforeTheWhole"/>).</para>
+    /// metric that is null on some rows, a quiet server) is read again over the bins its own density says the cap needs (<see cref="NextSliceBins"/>, at
+    /// least twice the bins), until a slice answers enough or the slice would start inside the window, which is read whole. A window of no more bins than
+    /// three first slices is read whole at once (<see cref="SliceBeforeTheWhole"/>).</para>
     /// <para>#10243: a raw read at 5-minute bins takes the whole hours the hourly cell table holds from it, and reads raw only the edges and the hours it
     /// does not hold whole (<see cref="ReadRawStepAsync"/>). <paramref name="boundTheRead"/> false reads the whole window at once from the raw rows
     /// alone, which is the oracle the tests compare the bounded read to.</para>
@@ -670,7 +685,8 @@ internal static class DarlingQueryHeatmapReader
 
         if (boundTheRead && SliceBeforeTheWhole(startUtc, endUtc, bucketMinutes, limit))
         {
-            for (var bins = FirstSliceBins(limit); NewestBinsFloor(startUtc, endUtc, bucketMinutes, bins) is DateTime boundary; bins = bins > int.MaxValue / 2 ? int.MaxValue : bins * 2)
+            var bins = FirstSliceBins(limit);
+            while (NewestBinsFloor(startUtc, endUtc, bucketMinutes, bins) is DateTime boundary)
             {
                 var sliceStart = boundary.AddTicks(-MicrosecondTicks);
                 var slicePlan = plan is not null && plan.FromUtc < boundary ? plan with { FromUtc = boundary } : plan;
@@ -680,6 +696,8 @@ internal static class DarlingQueryHeatmapReader
                 {
                     return new HeatmapRead(slice.Rows, source, plan, boundary, statements, slice.BuiltHours);
                 }
+
+                bins = NextSliceBins(bins, slice.Rows.Count, limit);
             }
         }
 

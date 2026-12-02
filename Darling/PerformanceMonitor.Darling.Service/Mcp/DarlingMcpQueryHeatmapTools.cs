@@ -161,9 +161,9 @@ public sealed class DarlingMcpQueryHeatmapTools
             */
             var previewLength = full_text ? FullTextPreviewLength : DefaultPreviewLength;
 
-            /* #9965: the cap keeps the newest cells, so the read covers the fewest newest bins that can answer limit + 1 cells first, and twice as many bins each
-               time a slice answers fewer than that, until it reads the whole window (#10243). The cells, the over-fetch and the trim below are the same as a
-               whole-window read. At 5-minute bins the whole hours the store has built into its hourly cell table come from it and only the rest is read raw
+            /* #9965: the cap keeps the newest cells, so the read covers the fewest newest bins that can answer limit + 1 cells first, and the bins the last slice's
+               own density says the cap needs (at least twice as many) each time a slice answers fewer than that, until it reads the whole window (#10243). The
+               cells, the over-fetch and the trim below are the same as a whole-window read. At 5-minute bins the whole hours the store has built into its hourly cell table come from it and only the rest is read raw
                (#10243): those cells are the raw rows' cells, so the payload still says raw. boundTheRead false reads the whole window from the raw rows alone. */
             /* #8570: a bin of 60 minutes or more reads whole hours from the hourly rollup (duration and cpu only), and the hours it has not built yet, and the
                partial hours at the window's edges, from the raw rows. The store's measured coverage decides; a store with no rollup reads raw as before. */
