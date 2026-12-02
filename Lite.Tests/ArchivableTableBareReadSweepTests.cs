@@ -101,8 +101,9 @@ public class ArchivableTableBareReadSweepTests
 
         /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
            ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
-           archive files. The archive's rows come from its own derived and raw file reads, in the same source. */
-        [("QueryStoreReducedSource.cs", "query_store_stats")] = 3,
+           archive files. The archive's rows come from its own derived and raw file reads, in the same source. #9994 partials: the
+           exclusivity check reads the hot table's interval slots for a store whose newest table is not ready, the fourth read. */
+        [("QueryStoreReducedSource.cs", "query_store_stats")] = 4,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
         [("RemoteCollectorService.cs", "collection_log")] = 1,
 

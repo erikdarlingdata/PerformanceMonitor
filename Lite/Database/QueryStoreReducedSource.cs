@@ -67,9 +67,11 @@ internal sealed class QueryStoreReducedSource
 
     /// <summary>
     /// A derived file the cost statement reads from its partial (#9994): the derived file, its partial, and the windows it lies wholly
-    /// inside (bit w of <paramref name="Inside"/> for window w). It lies wholly outside every other window.
+    /// inside (bit w of <paramref name="Inside"/> for window w). It lies wholly outside every other window. <paramref name="Dropped"/> are
+    /// the databases of the file with a claimed slot another source also holds (#10263): the statement reads their rows whole from the
+    /// derived file and none of their plan aggregate rows from the partial, and the file's other databases stand on the partial.
     /// </summary>
-    internal sealed record PartialFile(string Derived, string Partial, int Inside);
+    internal sealed record PartialFile(string Derived, string Partial, int Inside, IReadOnlyList<string> Dropped);
 
     /// <summary>
     /// How the cost statement reads the derived files when some partials survive the exclusivity check: <see cref="Survivors"/> from their
@@ -125,11 +127,20 @@ internal sealed class QueryStoreReducedSource
         internal int KeyReads;
         internal int DerivedFileReads;
 
-        /// <summary>The exclusivity checks run (#9994): one per source built with partials that has a partial of its current name to check.</summary>
+        /// <summary>
+        /// The exclusivity checks that read the hot, pending and raw sources (#9994): run only when some (file, database) of a partial still
+        /// stands against the slots of the other partials (<see cref="PartialsOnlyChecks"/>).
+        /// </summary>
         internal int ExclusivityChecks;
 
-        /// <summary>The partials the exclusivity checks sent to the raw read (a claimed slot is held by another source).</summary>
+        /// <summary>The checks of the candidate partials' own slots (#10263): one per source built with a candidate, and the only check when no (file, database) can stand.</summary>
+        internal int PartialsOnlyChecks;
+
+        /// <summary>The partials no database of which stands (every claimed database has a claimed slot another source holds): the derived file is read whole.</summary>
         internal int PartialConflicts;
+
+        /// <summary>The (file, database) pairs sent to the raw read while the file's other databases stand on the partial (#10263).</summary>
+        internal int DatabasesDropped;
 
         /// <summary>The partial files the cost statements read the plan aggregate of.</summary>
         internal int PartialFileReads;
@@ -336,7 +347,9 @@ internal sealed class QueryStoreReducedSource
     /// inside (every row passes the window's filter), wholly outside (none does) or cut. A file with a straddling key or cut by any window is
     /// read whole. A file outside every window is not read: none of its rows passes any window, so no step of the statement can see them.
     /// A file inside at least one window and outside the rest, with a partial of its current name, is a candidate. A candidate is read from
-    /// its partial only when none of the slots its partial claims is held by anything else the statement reads (<see cref="ConflictingPartialsAsync"/>).
+    /// its partial database by database (#10263): a database stands when none of the slots its partial claims is held by anything else the
+    /// statement reads (<see cref="ClaimVerdictsAsync"/>), and a database that does not is read whole from the derived file while the file's
+    /// other databases stand. A candidate no database of which stands is read whole.
     /// Null when no partial survives: the statement is then the one with no partials, over the whole source.
     /// </summary>
     private static async Task<PartialPlan?> PlanPartialsAsync(
@@ -361,26 +374,38 @@ internal sealed class QueryStoreReducedSource
 
             if (cuts) raw.Add(path);
             else if (inside == 0) outside++;
-            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial, inside));
+            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial, inside, []));
             else raw.Add(path);
         }
 
         if (candidates.Count == 0) return null;
 
         var tally = s_tally.Value;
-        if (tally is not null) Interlocked.Increment(ref tally.ExclusivityChecks);
-        var conflicting = await ConflictingPartialsAsync(connection, serverId, ready, candidates.Select(c => c.Partial).ToList(), raw, unmatched, cancellationToken);
+        var partialPaths = candidates.Select(c => c.Partial).ToList();
+
+        /* A (file, database) whose claimed slot another candidate partial lists cannot stand, whatever else the statement reads, and the
+           partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
+           files are not read at all: the check could only confirm what is known. */
+        if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
+        var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
+        if (verdicts.Values.Any(v => v.Stands))
+        {
+            if (tally is not null) Interlocked.Increment(ref tally.ExclusivityChecks);
+            verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, raw, unmatched, partialsOnly: false, cancellationToken);
+        }
+
         var survivors = new List<PartialFile>();
         foreach (var candidate in candidates)
         {
-            if (conflicting.Contains(Normalized(candidate.Partial)))
+            if (verdicts.TryGetValue(Normalized(candidate.Partial), out var verdict) && verdict.Stands)
             {
-                raw.Add(candidate.Derived);
-                if (tally is not null) Interlocked.Increment(ref tally.PartialConflicts);
+                survivors.Add(candidate with { Dropped = verdict.Conflicting.Order(StringComparer.Ordinal).ToList() });
+                if (tally is not null) Interlocked.Add(ref tally.DatabasesDropped, verdict.Conflicting.Count);
             }
             else
             {
-                survivors.Add(candidate);
+                raw.Add(candidate.Derived);
+                if (tally is not null && verdict is not null) Interlocked.Increment(ref tally.PartialConflicts);
             }
         }
 
@@ -389,61 +414,85 @@ internal sealed class QueryStoreReducedSource
 
     private static string Normalized(string path) => Slashed(Path.GetFullPath(path));
 
+    /// <summary>The databases a partial claims a slot of, and those of them with a claimed slot some other source holds.</summary>
+    private sealed class ClaimVerdict
+    {
+        internal readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
+
+        internal readonly HashSet<string> Conflicting = new(StringComparer.Ordinal);
+
+        /// <summary>True when some claimed database has no conflicting slot: the partial's rows of it are read in place of the derived file's.</summary>
+        internal bool Stands => Claimed.Count > Conflicting.Count;
+    }
+
     /// <summary>
-    /// The partials among <paramref name="partials"/> that claim a slot some other source holds: the exclusivity check (#9994). A slot is
-    /// (database, runtime stats interval) of the server, and a partial claims a slot only for the interval keys no other row of its own
-    /// derived file shares a slot with, so a claimed slot's keys are all in the partial's derived file. The statement reads the same rows from
-    /// somewhere else when another source holds a row of any of them: the hot newest table and the pending rows (or the hot table itself when
-    /// the newest table is not ready), every derived file read whole, every raw file with no derived file, and every slot, claimed or not, of
-    /// every other partial. The raw rows of a straddling source are keys of its derived file, so its derived file's slots hold them. A
-    /// slot with a NULL interval id is never claimed and never compared. The check is not limited to a database or a window: more
-    /// conflicts only send more files to the read that is always exact.
+    /// For each of <paramref name="partials"/> with a claimed slot, per database, whether some other source holds a claimed slot of it: the
+    /// exclusivity check (#9994, per (file, database) since #10263). A slot is (database, runtime stats interval) of the server, and a
+    /// partial claims a slot only for the interval keys no other row of its own derived file shares a slot with, so a claimed slot's keys
+    /// are all in the partial's derived file. The statement reads the same rows from somewhere else when another source holds a row of
+    /// any of them: the hot newest table and the pending rows (or the hot table itself when the newest table is not ready), every derived
+    /// file read whole, every raw file with no derived file, and every slot, claimed or not, of every other partial. The raw rows of a
+    /// straddling source are keys of its derived file, so its derived file's slots hold them. A slot with a NULL interval id is never
+    /// claimed and never compared, and a NULL database is never claimed by the plan aggregate rows. The check is not limited to a window:
+    /// more conflicts only send more databases to the read that is always exact. With <paramref name="partialsOnly"/> the held slots are
+    /// the other partials' only, which is the part of the check that costs a read of the partials alone.
     /// </summary>
-    private static async Task<HashSet<string>> ConflictingPartialsAsync(
+    private static async Task<Dictionary<string, ClaimVerdict>> ClaimVerdictsAsync(
         DuckDBConnection connection, int serverId, bool ready, IReadOnlyList<string> partials,
-        List<string> rawDerived, IReadOnlyList<string> unmatched, CancellationToken cancellationToken)
+        List<string> rawDerived, IReadOnlyList<string> unmatched, bool partialsOnly, CancellationToken cancellationToken)
     {
         const string slot = "database_name, runtime_stats_interval_id AS iid";
         const string notNull = "runtime_stats_interval_id IS NOT NULL";
-        var held = new List<string>();
-        if (ready)
+        var held = new List<string>
         {
-            held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
-            held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
-        }
-        else
+            $"SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true) WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1 AND {notNull}",
+        };
+        if (!partialsOnly)
         {
-            held.Add($"SELECT '' AS f, {slot} FROM query_store_stats WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
-        }
+            if (ready)
+            {
+                held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+                held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+            }
+            else
+            {
+                held.Add($"SELECT '' AS f, {slot} FROM query_store_stats WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+            }
 
-        held.Add($"SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true) WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1 AND {notNull}");
-        if (rawDerived.Count > 0)
-        {
-            held.Add($"SELECT '' AS f, {slot} FROM read_parquet({List(rawDerived)}, union_by_name=true) WHERE server_id = $1 AND {notNull} GROUP BY ALL");
-        }
+            if (rawDerived.Count > 0)
+            {
+                held.Add($"SELECT '' AS f, {slot} FROM read_parquet({List(rawDerived)}, union_by_name=true) WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+            }
 
-        if (unmatched.Count > 0)
-        {
-            held.Add($"SELECT '' AS f, {slot} FROM {RawFiles(unmatched)} WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+            if (unmatched.Count > 0)
+            {
+                held.Add($"SELECT '' AS f, {slot} FROM {RawFiles(unmatched)} WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+            }
         }
 
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-        cmd.CommandText = $@"SELECT DISTINCT c.f
+        cmd.CommandText = $@"SELECT c.f, c.database_name, bool_or(h.iid IS NOT NULL) AS conflict
 FROM (SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
       WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed AND server_id = $1) AS c
-JOIN ({string.Join("\nUNION ALL\n", held)}) AS h
+LEFT JOIN ({string.Join("\nUNION ALL\n", held)}) AS h
   ON  h.database_name = c.database_name
   AND h.iid = c.iid
-  AND h.f <> c.f";
-        var conflicting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  AND h.f <> c.f
+GROUP BY c.f, c.database_name";
+        var verdicts = new Dictionary<string, ClaimVerdict>(StringComparer.OrdinalIgnoreCase);
         using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            conflicting.Add(Normalized(reader.GetString(0)));
+            if (reader.IsDBNull(1)) continue;
+            var file = Normalized(reader.GetString(0));
+            if (!verdicts.TryGetValue(file, out var verdict)) verdicts[file] = verdict = new ClaimVerdict();
+            var database = reader.GetString(1);
+            verdict.Claimed.Add(database);
+            if (reader.GetBoolean(2)) verdict.Conflicting.Add(database);
         }
 
-        return conflicting;
+        return verdicts;
     }
 
     /// <summary>
@@ -556,14 +605,15 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         if (_partials is not { Survivors.Count: > 0 } plan) throw new InvalidOperationException("The source holds no surviving partial.");
         var text = ApplyCore(cmd, sql, cost: true);
         var selects = plan.Survivors
-            .GroupBy(f => f.Inside)
-            .OrderBy(g => g.Key)
+            .GroupBy(f => (f.Inside, Dropped: DroppedFilter(f)))
+            .OrderBy(g => g.Key.Inside)
+            .ThenBy(g => g.Key.Dropped, StringComparer.Ordinal)
             .Select(g => $@"SELECT database_name, query_id, plan_id, replica_role,
-        {((g.Key & 1) != 0 ? "true" : "false")} AS in_w0, {((g.Key & 2) != 0 ? "true" : "false")} AS in_w1,
+        {((g.Key.Inside & 1) != 0 ? "true" : "false")} AS in_w0, {((g.Key.Inside & 2) != 0 ? "true" : "false")} AS in_w1,
         s_exec::HUGEINT AS s_exec, s_cpu::HUGEINT AS s_cpu, s_dur::HUGEINT AS s_dur, s_rows::HUGEINT AS s_rows, n, n_rc, max_let,
         is_forced, max_fail, max_cid, pt, ph, min_h, max_h
     FROM read_parquet({List(g.Select(f => f.Partial))}, union_by_name=true)
-    WHERE kind = {QueryStoreDerivedFiles.AggregateKind} AND server_id = $1");
+    WHERE kind = {QueryStoreDerivedFiles.AggregateKind} AND server_id = $1{g.Key.Dropped}");
         var tally = s_tally.Value;
         if (tally is not null)
         {
@@ -575,6 +625,15 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
 
         return text.Replace(PartialsMarker, "(\n" + string.Join("\nUNION ALL\n", selects) + "\n)", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The predicate that leaves the dropped databases of <paramref name="file"/> out of rows read from its partial (#10263), so the
+    /// statement reads those databases whole from the derived file: empty when the file drops none.
+    /// </summary>
+    private static string DroppedFilter(PartialFile file) =>
+        file.Dropped.Count == 0
+            ? ""
+            : $" AND database_name NOT IN ({string.Join(", ", file.Dropped.Select(d => $"'{DuckDbInitializer.EscapeSqlPath(d)}'"))})";
 
     /// <summary>How many times <paramref name="sql"/> reads the source: once for each <see cref="Marker"/>.</summary>
     private static int StatementsOf(string sql)
@@ -649,7 +708,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                 {
                     branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true) AS q
     ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Partial)}')
-               WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed) AS k
+               WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed{DroppedFilter(file)}) AS k
         ON  q.server_id = k.server_id AND q.database_name = k.database_name AND q.runtime_stats_interval_id = k.runtime_stats_interval_id
     WHERE q.server_id = $1");
                 }

@@ -104,8 +104,8 @@ internal static class QueryStoreDerivedFiles
     /// </summary>
     internal const string PartialDirectoryName = "pa";
 
-    /// <summary>The generation in every partial's name. A different content changes it, which orphans the old partials.</summary>
-    internal const string PartialVersion = "pa1";
+    /// <summary>The generation in every partial's name. A different content changes it, which orphans the old partials: pa2 claims slots by per (server, database) edges.</summary>
+    internal const string PartialVersion = "pa2";
 
     /// <summary>A row of a partial that names a slot of the derived file and says whether the partial claims it.</summary>
     internal const int SlotKind = 0;
@@ -433,11 +433,14 @@ internal static class QueryStoreDerivedFiles
     /// The COPY that writes one derived file's partial to <paramref name="outputPath"/>, two kinds of row in one file.
     /// <para>
     /// <see cref="SlotKind"/>: every slot of the derived file, a slot being (server_id, database_name, runtime_stats_interval_id), with
-    /// <c>claimed</c>. A slot is claimed when its interval id is not NULL and no key of the slot has a row at the file's first or last
-    /// collection time: an interval open at either edge of the file may continue in the neighbouring file, so it stays unclaimed. The
-    /// choice is a heuristic, because the reader proves it again for every read (<c>QueryStoreReducedSource</c>). A slot is the whole of an
-    /// interval of one database, shared by every query, so a slot is claimed or not as one: the claimed and unclaimed rows of a file never
-    /// share a slot.
+    /// <c>claimed</c>. A slot is claimed when its interval id is not NULL and no key of the slot has a row at the first or last collection
+    /// time of its own server and database in the file: an interval open at either edge of a database's rows may continue in the
+    /// neighbouring file, so it stays unclaimed. The edges are per (server, database) because the archive's cut is one instant for every
+    /// database, so every database has an interval open at it, and a file's own first and last collection times belong to one batch: a
+    /// file-wide edge would leave the open intervals of every other database claimed on one side of the cut and held on the other. The
+    /// choice is a heuristic, because the reader proves it again for every read, per (file, database) (<c>QueryStoreReducedSource</c>). A
+    /// slot is the whole of an interval of one database, shared by every query, so a slot is claimed or not as one: the claimed and
+    /// unclaimed rows of a file never share a slot.
     /// </para>
     /// <para>
     /// <see cref="AggregateKind"/>: per (server_id, database_name, query_id, plan_id, replica_role) over the derived rows of the claimed slots,
@@ -458,12 +461,13 @@ internal static class QueryStoreDerivedFiles
         return $@"COPY (
 SELECT * FROM (
 WITH d AS (SELECT * FROM read_parquet('{derived}')),
-edges AS (SELECT min(first_ct) AS lowest, max(collection_time) AS highest FROM d),
+edges AS (SELECT server_id, database_name, min(first_ct) AS lowest, max(collection_time) AS highest FROM d GROUP BY server_id, database_name),
 slots AS (
     SELECT d.server_id, d.database_name, d.runtime_stats_interval_id,
            (d.runtime_stats_interval_id IS NOT NULL
             AND NOT coalesce(bool_or(d.first_ct = e.lowest OR d.collection_time = e.highest), false)) AS claimed
-    FROM d CROSS JOIN edges AS e
+    FROM d JOIN edges AS e
+      ON e.server_id IS NOT DISTINCT FROM d.server_id AND e.database_name IS NOT DISTINCT FROM d.database_name
     GROUP BY d.server_id, d.database_name, d.runtime_stats_interval_id
 )
 SELECT {SlotKind} AS kind, server_id, database_name, runtime_stats_interval_id, claimed,
