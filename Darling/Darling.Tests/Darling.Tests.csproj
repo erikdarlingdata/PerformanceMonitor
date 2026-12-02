@@ -67,6 +67,8 @@
          brings its Lite.Tests namespace with it and uses only the BCL, xunit and PerformanceMonitor.Alerting,
          which both projects carry. -->
     <Compile Include="..\..\Lite.Tests\CrossSkuSurfaceSourceTests.cs" Link="Linked\CrossSkuSurfaceSourceTests.cs" />
+    <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
+    <Compile Include="..\..\tests\Shared\StatusWordParity.cs" Link="Linked\StatusWordParity.cs" />
     <!-- #9611: the Teams card reader. Lite and Darling build their Teams payload with the one shared builder, so both
          test projects read a built card with the one reader. It uses only the BCL and xunit. -->
     <Compile Include="..\..\Lite.Tests\TeamsCard.cs" Link="Linked\TeamsCard.cs" />

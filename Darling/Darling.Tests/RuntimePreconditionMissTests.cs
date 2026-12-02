@@ -1194,36 +1194,9 @@ public sealed class RuntimePreconditionReadWiringTests
         Assert.True(checkedTools >= 5, $"only {checkedTools} tools under {mcpDirectory} were order-checked — the scan is broken");
     }
 
-    /// <summary>
-    /// The two SKUs wire the SAME reads to the SAME collectors, for the same reason the capability wiring is
-    /// held to it: a caller must not get a different story depending on which SKU they are pointed at.
-    /// Compared only across tools BOTH surfaces expose, so Darling's PostgreSQL reads are not reported as
-    /// drift against a SKU that has no PostgreSQL target seam.
-    /// </summary>
-    [Fact]
-    public void BothSkus_WireTheSameSharedReads()
-    {
-        var darling = WiredReads(DarlingMcp);
-        var lite = WiredReads(LiteMcp);
-
-        var shared = darling.Keys.Intersect(lite.Keys, StringComparer.Ordinal).ToArray();
-        Assert.True(shared.Length >= 5, $"only {shared.Length} precondition-wired tools are common to both SKUs");
-
-        foreach (var tool in shared)
-        {
-            /* #10202: Lite has no object_inventory collector, so get_object_usage there asks about index_object_stats only. */
-            var darlingReads = tool == "get_object_usage" ? darling[tool].Where(c => c != "object_inventory") : darling[tool];
-            Assert.Equal(darlingReads.ToArray(), lite[tool].ToArray());
-        }
-
-        /* And the reads this change was built on are wired on BOTH, named rather than counted, so dropping
-           one is a failure that says which. */
-        foreach (var tool in new[] { "get_deadlocks", "get_blocked_process_xml", "get_running_jobs", "get_long_query_completions", "get_query_store_top" })
-        {
-            Assert.True(darling.ContainsKey(tool), $"Darling's {tool} no longer asks the precondition question");
-            Assert.True(lite.ContainsKey(tool), $"Lite's {tool} no longer asks the precondition question");
-        }
-    }
+    /* #10204: the check that both SKUs wire the same reads to the same collectors was a source scan, and it could not see a
+       tool answering a different status word for the same stored state. StatusWordParityDarlingTests and StatusWordParityLiteTests
+       replace it: they seed the same states into each store and compare the word each tool answers against one shared table. */
 
     private static string[] RepoFilesIn(string relativeDirectory, [CallerFilePath] string thisFile = "")
     {
