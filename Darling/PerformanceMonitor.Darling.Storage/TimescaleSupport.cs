@@ -20167,6 +20167,105 @@ public sealed class RollupCoverage
         return boundary <= windowStartUtc ? null : boundary;
     }
 
+    /// <summary>
+    /// The two halves of a stitched read, for a reader that aggregates each half on its own (#10227). A stitched
+    /// <see cref="StitchedRelationSql"/> hands the outer aggregate every row of both relations, and TimescaleDB's chunk-wise
+    /// partial aggregation applies only when the aggregate's direct source is one hypertable. A reader that wraps
+    /// <see cref="HalfAggregateSql"/> in its own aggregate over the same columns gets that partial aggregation in each half and
+    /// combines only the grouped rows.
+    ///
+    /// <para>The combine is exact because every column a stitched pair carries is either a key or one of four decomposable
+    /// aggregates: a <c>_sum</c> column and <c>sample_count</c> combine as a sum of sums, a <c>_min</c> column as a min of mins and
+    /// a <c>_max</c> column as a max of maxes. A reader's ratio (a weighted mean, an average per sample) is the quotient of two
+    /// such combined sums, computed once above the halves, never an average of averages. Each half holds the rows of its side of
+    /// <see cref="BoundaryUtc"/> (<c>bucket &lt; boundary</c> below it, <c>bucket &gt;= boundary</c> from it), so no bucket is read
+    /// twice or missed.</para>
+    /// </summary>
+    public sealed record StitchHalves(
+        string LegacyRelation, string SuccessorRelation, DateTime BoundaryUtc,
+        IReadOnlyList<string> KeyColumns, IReadOnlyList<(string Column, string Function)> Aggregates)
+    {
+        /// <summary>One half's select: the key columns a reader groups on or filters by (always the server, its name and the
+        /// bucket), then every aggregated column under its own name, grouped by the keys. <paramref name="where"/> is the
+        /// reader's window, scope and filter predicates over <paramref name="alias"/>, or empty.</summary>
+        public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string where)
+        {
+            var relation = legacySide ? LegacyRelation : SuccessorRelation;
+            var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
+            var keyList = string.Join(", ", keys.Select(k => alias + "." + k));
+            var aggregates = string.Join(", ", Aggregates.Select(a => a.Function + "(" + alias + "." + a.Column + ") AS " + a.Column));
+            var side = legacySide ? alias + ".bucket < " + literal : alias + ".bucket >= " + literal;
+            return "SELECT " + keyList + ", " + aggregates + " FROM collect." + relation + " AS " + alias
+                + " WHERE " + side + (string.IsNullOrEmpty(where) ? string.Empty : " AND " + where)
+                + " GROUP BY " + keyList;
+        }
+
+        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/> besides the server and
+        /// the bucket, or null when a column is not a key of this pair (the reader then reads the one stitched relation).</summary>
+        public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns)
+        {
+            var keys = new List<string> { "server_id", "server_name", "bucket" };
+            foreach (var column in columns)
+            {
+                if (!KeyColumns.Contains(column, StringComparer.Ordinal))
+                {
+                    return null;
+                }
+
+                if (!keys.Contains(column, StringComparer.Ordinal))
+                {
+                    keys.Add(column);
+                }
+            }
+
+            return keys;
+        }
+    }
+
+    /// <summary>The halves of the stitch <see cref="StitchedRelationSql"/> would emit for this window, or null when that call
+    /// would name one relation. It decides through <see cref="StitchFloor"/>, which answers non-null exactly when
+    /// <see cref="StitchedRelationSql"/> emits a union, so the two agree by construction.</summary>
+    public StitchHalves? StitchHalvesFor(string legacy, StitchTier tier, DateTime windowStartUtc)
+    {
+        if (StitchFloor(legacy, tier, windowStartUtc) is not { } boundary
+            || !s_stitchColumnsByLegacy.TryGetValue(legacy, out var columns))
+        {
+            return null;
+        }
+
+        var successor = tier == StitchTier.Hourly
+            ? TimescaleSupport.SuccessorOf(legacy)
+            : TimescaleSupport.DailyStitchPairFor(legacy).SuccessorDaily;
+        if (successor is null)
+        {
+            return null;
+        }
+
+        var keys = new List<string>();
+        var aggregates = new List<(string Column, string Function)>();
+        foreach (var column in columns)
+        {
+            if (column.EndsWith("_sum", StringComparison.Ordinal) || string.Equals(column, "sample_count", StringComparison.Ordinal))
+            {
+                aggregates.Add((column, "sum"));
+            }
+            else if (column.EndsWith("_min", StringComparison.Ordinal))
+            {
+                aggregates.Add((column, "min"));
+            }
+            else if (column.EndsWith("_max", StringComparison.Ordinal))
+            {
+                aggregates.Add((column, "max"));
+            }
+            else
+            {
+                keys.Add(column);
+            }
+        }
+
+        return new StitchHalves(legacy, successor, boundary, keys, aggregates);
+    }
+
     /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside
     /// <see cref="TimescaleSupport.RollupViews"/> (which answers "no evidence" rather than guessing).
     ///

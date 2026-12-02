@@ -877,6 +877,43 @@ public static class ComposeCompiler
            single-scan RankedTimeSeries calls it once, into the base CTE, and the rank and the series both read that
            CTE: they still aggregate the same fact rows, by construction. `indent` nests the text
            inside the CTE without changing the outer query's byte-for-byte shape. */
+        /* #10227: a stitched rollup route (the legacy rollup below its boundary, the interval-honest successor from it) reads each half
+           grouped, so each half aggregates inside its own hypertable, where its chunks partially aggregate, and the statement's
+           own aggregate combines only the grouped rows. The grouped halves keep every column the statement reads: the server, its
+           name, the bucket, the group and filter columns, and each rollup column under its own name, summed, minimized or maximized
+           the way the statement's expression combines it, so the unchanged outer expression (a sum of sums, a min of mins, a max of
+           maxes, a ratio of two sums) is exact over them. The window, the server scope and the filters run inside each half as well
+           as outside. A group or filter column the pair does not carry as a key, a module join, or a stamp route reads the one
+           stitched relation the router built. */
+        string? HalfAggregatedFromItem()
+        {
+            if (route.Halves is not { } halves || !route.IsCagg || route.CaggFromClause is null || plan.UsesModuleJoin || stampPlan is not null
+                || plan.GroupBy.Any(dimension => dimension.ViaModuleJoin) || plan.Filters.Any(filter => filter.Dimension.ViaModuleJoin))
+            {
+                return null;
+            }
+
+            var keys = halves.KeysFor(plan.GroupBy.Select(dimension => dimension.Column).Concat(plan.Filters.Select(filter => filter.Dimension.Column)));
+            if (keys is null)
+            {
+                return null;
+            }
+
+            var predicates = new List<string>
+            {
+                $"{FactAlias}.{timeColumn} >= {startParam}",
+                $"{FactAlias}.{timeColumn} < {endParam}",
+            };
+            if (hasServerScope)
+            {
+                predicates.Add(FactScope());
+            }
+
+            predicates.AddRange(filterClauses);
+            var where = string.Join(" AND ", predicates);
+            return "(" + halves.HalfAggregateSql(true, FactAlias, keys, where) + " UNION ALL " + halves.HalfAggregateSql(false, FactAlias, keys, where) + ") AS " + FactAlias;
+        }
+
         var factBodyHasWhere = true;
         void AppendFactBody(string indent, bool bucketed = false)
         {
@@ -887,7 +924,7 @@ public static class ComposeCompiler
             }
 
             factBodyHasWhere = true;
-            sql.Append(indent).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+            sql.Append(indent).Append("FROM ").Append(HalfAggregatedFromItem() ?? BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
                 sharedQsDedupe ? QueryStoreSharedCte : null));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
