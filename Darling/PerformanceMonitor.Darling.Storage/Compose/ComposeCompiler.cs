@@ -885,9 +885,11 @@ public static class ComposeCompiler
            minimized or maximized the way the statement's expression combines it, so the unchanged outer expression (a sum of sums,
            a min of mins, a max of maxes, a ratio of two sums) is exact over them. The name stays out of every other half: a key
            that is neither the id nor the bucket makes each chunk hash a text column over every row, where the id and the bucket
-           aggregate in the rollup index's order. The window, the server scope and the filters run inside each half as well as
-           outside. A group or filter column the pair does not carry as a key, a module join, or a stamp route reads the one
-           stitched relation the router built. */
+           aggregate in the rollup index's order. The window, the server scope and the filters run inside each half and nowhere
+           else (AppendFactBody writes no WHERE for a halved fact body): a copy outside is pushed into both halves, and a second
+           bound on the bucket, or a second copy of the scope, there changes the chunk scans the planner picks (see
+           RollupCoverage.StitchHalves.HalfAggregateSql). A group or filter column the pair does not carry as a key, a module join,
+           or a stamp route reads the one stitched relation the router built. */
         string? HalfAggregatedFromItem()
         {
             if (route.Halves is not { } halves || !route.IsCagg || route.CaggFromClause is null || plan.UsesModuleJoin || stampPlan is not null
@@ -903,11 +905,7 @@ public static class ComposeCompiler
                 return null;
             }
 
-            var predicates = new List<string>
-            {
-                $"{FactAlias}.{timeColumn} >= {startParam}",
-                $"{FactAlias}.{timeColumn} < {endParam}",
-            };
+            var predicates = new List<string>();
             if (hasServerScope)
             {
                 predicates.Add(FactScope());
@@ -915,7 +913,8 @@ public static class ComposeCompiler
 
             predicates.AddRange(filterClauses);
             var where = string.Join(" AND ", predicates);
-            return "(" + halves.HalfAggregateSql(true, ComposeRoute.FactAlias, keys, where) + " UNION ALL " + halves.HalfAggregateSql(false, ComposeRoute.FactAlias, keys, where) + ") AS " + ComposeRoute.FactAlias;
+            return "(" + halves.HalfAggregateSql(true, ComposeRoute.FactAlias, keys, startParam, endParam, where)
+                + " UNION ALL " + halves.HalfAggregateSql(false, ComposeRoute.FactAlias, keys, startParam, endParam, where) + ") AS " + ComposeRoute.FactAlias;
         }
 
         var factBodyHasWhere = true;
@@ -928,7 +927,8 @@ public static class ComposeCompiler
             }
 
             factBodyHasWhere = true;
-            sql.Append(indent).Append("FROM ").Append(HalfAggregatedFromItem() ?? BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+            var halfAggregated = HalfAggregatedFromItem();
+            sql.Append(indent).Append("FROM ").Append(halfAggregated ?? BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
                 sharedQsDedupe ? QueryStoreSharedCte : null));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
@@ -941,6 +941,14 @@ public static class ComposeCompiler
             }
 
             sql.Append('\n');
+
+            if (halfAggregated is not null)
+            {
+                /* The halves carry the window, the server scope and the filters, each half under one lower and one upper bound on the
+                   bucket. The statement repeats none of them (see HalfAggregatedFromItem). */
+                factBodyHasWhere = false;
+                return;
+            }
 
             if (plan.UsesModuleJoin)
             {

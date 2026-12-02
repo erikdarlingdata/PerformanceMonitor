@@ -20188,17 +20188,27 @@ public sealed class RollupCoverage
         private static readonly HashSet<string> s_rowLevelKeys = new(StringComparer.Ordinal) { "query_hash", "sql_handle", "object_name", "schema_name" };
 
         /// <summary>One half's select: the key columns a reader groups on or filters by (always the server's id and the
-        /// bucket), then every aggregated column under its own name, grouped by the keys. <paramref name="where"/> is the
-        /// reader's window, scope and filter predicates over <paramref name="alias"/>, or empty.</summary>
-        public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string where)
+        /// bucket), then every aggregated column under its own name, grouped by the keys. <paramref name="startBound"/> and
+        /// <paramref name="endBound"/> are the reader's window (an inclusive start and an exclusive end, as parameters or
+        /// literals) and <paramref name="where"/> its scope and filter predicates over <paramref name="alias"/>, or empty.
+        ///
+        /// <para>The half carries its window and its side of the boundary as ONE lower and ONE upper bound on the bucket: the
+        /// legacy half reads <c>bucket &gt;= start AND bucket &lt; LEAST(end, boundary)</c> and the successor half
+        /// <c>bucket &gt;= GREATEST(start, boundary) AND bucket &lt; end</c>. Both bounds fold to constants of the bucket's
+        /// type when the statement is planned, so each chunk the window covers whole is scanned with no bucket condition, as
+        /// a read of one relation scans it. A half that carried the window and the boundary as separate conditions on the same
+        /// side kept both on every chunk, which turns the planner's estimate on a rollup chunk with no statistics into one row.</para></summary>
+        public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string startBound, string endBound, string where)
         {
             var relation = legacySide ? LegacyRelation : SuccessorRelation;
             var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
             var keyList = string.Join(", ", keys.Select(k => alias + "." + k));
             var aggregates = string.Join(", ", Aggregates.Select(a => a.Function + "(" + alias + "." + a.Column + ") AS " + a.Column));
-            var side = legacySide ? alias + ".bucket < " + literal : alias + ".bucket >= " + literal;
+            var lower = legacySide ? startBound : "GREATEST(" + startBound + ", " + literal + ")";
+            var upper = legacySide ? "LEAST(" + endBound + ", " + literal + ")" : endBound;
             return "SELECT " + keyList + ", " + aggregates + " FROM collect." + relation + " AS " + alias
-                + " WHERE " + side + (string.IsNullOrEmpty(where) ? string.Empty : " AND " + where)
+                + " WHERE " + alias + ".bucket >= " + lower + " AND " + alias + ".bucket < " + upper
+                + (string.IsNullOrEmpty(where) ? string.Empty : " AND " + where)
                 + " GROUP BY " + keyList;
         }
 

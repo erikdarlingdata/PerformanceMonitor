@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -26,7 +27,8 @@ namespace Darling.Tests;
 /// compiler). The pure tests pin the half text and the key rule. The live test reads every compose reader of the stitched Query
 /// Store daily (a series, a ratio series, an average, a ranked read, a peak, a ranked series, a filtered series, a group by a
 /// second key) over a seam fixture and compares each answer with the answer read from one unstitched table holding the same rows,
-/// built here with plain SQL, for one server and for the fleet.
+/// built here with plain SQL, for one server and for the fleet. A second live test reads the plan of the scoped read over a deeper
+/// seam and pins that only the chunks a bound cuts through carry a bucket condition.
 ///
 /// <para><b>#1776 own-store</b> - the live test mints its own scratch database; nothing here touches the shared live fixture.</para>
 /// </summary>
@@ -91,13 +93,21 @@ public sealed class StitchedHalfAggregateTests
         var keys = halves.KeysFor(new[] { "module_name", "database_name" })!;
         Assert.Equal(new[] { "server_id", "bucket", "module_name", "database_name" }, keys);
 
+        /* One lower and one upper bound on the bucket per half: the window's start and end, with the boundary folded into the end of
+           the legacy half (the lesser of the two) and into the start of the successor half (the greater of the two). */
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{halves.BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
-        var below = halves.HalfAggregateSql(true, "f", keys, "f.bucket >= $1");
-        var above = halves.HalfAggregateSql(false, "f", keys, string.Empty);
+        var below = halves.HalfAggregateSql(true, "f", keys, "$1", "$2", "f.server_id = 7");
+        var above = halves.HalfAggregateSql(false, "f", keys, "$1", "$2", string.Empty);
         Assert.StartsWith("SELECT f.server_id, f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
         Assert.DoesNotContain("server_name", below, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < {literal} AND f.bucket >= $1 GROUP BY f.server_id", below, StringComparison.Ordinal);
-        Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= {literal} GROUP BY f.server_id", above, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket >= $1 AND f.bucket < LEAST($2, {literal}) AND f.server_id = 7 GROUP BY f.server_id", below, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= GREATEST($1, {literal}) AND f.bucket < $2 GROUP BY f.server_id", above, StringComparison.Ordinal);
+        foreach (var half in new[] { below, above })
+        {
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(half, @"f\.bucket >= "));
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(half, @"f\.bucket < "));
+        }
+
         Assert.Contains("sum(f.execution_count_sum) AS execution_count_sum", below, StringComparison.Ordinal);
         Assert.Contains("max(f.max_duration_us_max) AS max_duration_us_max", above, StringComparison.Ordinal);
     }
@@ -299,9 +309,10 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                    that matches an unregistered name) and carries no name otherwise, so each chunk groups by the id and the bucket. */
                 if (panel.Halved)
                 {
-                    Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
-                    Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
+                    Assert.Matches($@"FROM collect\.{LegacyDaily} AS f WHERE f\.bucket >= \$\d+ AND f\.bucket < LEAST\(\$\d+, TIMESTAMP '[^']+'\)", sql);
+                    Assert.Matches($@"FROM collect\.{CorrectedDaily} AS f WHERE f\.bucket >= GREATEST\(\$\d+, TIMESTAMP '[^']+'\) AND f\.bucket < \$\d+", sql);
                     Assert.Contains("GROUP BY f.server_id, f.bucket", sql, StringComparison.Ordinal);
+                    Assert.DoesNotMatch(@"\) AS f\s+WHERE f\.", sql);
                     if (panel.NamesServer || withUnregistered)
                     {
                         Assert.Matches(@"SELECT [^()]*\bf\.server_name, (sum|min|max)\(f\.", sql);
@@ -316,6 +327,119 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                     Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// The product's own scoped read of the stitched daily scans every chunk the window covers whole with no condition on the bucket,
+    /// as a read of one relation does. Each half carries one lower and one upper bound on the bucket and the statement repeats neither
+    /// the window nor the scope outside, so only the chunks a bound cuts through (the window's two ends and the boundary) carry a
+    /// bucket condition. A half that carries the window and its side of the boundary as separate conditions on the same side, or a
+    /// statement that repeats the window outside, keeps a bucket condition on every chunk, which reads each chunk by its index with
+    /// an estimate of one row where the chunk has no statistics, where a read of one relation reads it by a bitmap scan.
+    /// </summary>
+    [Fact]
+    public async Task TheScopedStitchedRead_ScansEveryChunkTheWindowCoversWholeWithoutABucketCondition()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, null, ct);
+        Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The stitched read exists only between rollups, which need TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerA, NameA, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        /* The legacy pair holds every day, the corrected daily the last 90, and its hourly the last 20, so the legacy half spans a few
+           chunks and the corrected half several more, with whole chunks between the cut ones. */
+        const int Days = 120;
+        const int Hashes = 6;
+        var end = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        var t0 = end.AddDays(-Days);
+        await using (var seed = new NpgsqlCommand(SeedSql, connection) { CommandTimeout = 300 })
+        {
+            seed.Parameters.AddWithValue(t0);
+            seed.Parameters.AddWithValue(ServerA);
+            seed.Parameters.AddWithValue(NameA);
+            seed.Parameters.AddWithValue(Days);
+            seed.Parameters.AddWithValue(Hashes);
+            seed.Parameters.AddWithValue(7_000_000L);
+            Assert.Equal(Days * Hashes * 2, await seed.ExecuteNonQueryAsync(ct));
+        }
+
+        await RefreshAsync(connection, LegacyHourly, t0, end, ct);
+        await RefreshAsync(connection, LegacyDaily, t0, end, ct);
+        await RefreshAsync(connection, IntervalHourly, t0.AddDays(30), end, ct);
+        await RefreshAsync(connection, CorrectedDaily, t0.AddDays(30), end, ct);
+        await RefreshAsync(connection, CorrectedHourly, t0.AddDays(100), end, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        Assert.NotNull(coverage.StitchFloor(LegacyDaily, RollupCoverage.StitchTier.Daily, t0));
+
+        foreach (var panelJson in new[] { Panels[0].Json, Panels[4].Json })
+        {
+            var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(panelJson)!, Array.Empty<string>());
+            Assert.True(parseError is null, parseError);
+            var context = new ComposeRunContext(
+                new[] { NameA }, DarlingMcpTestData.Naive(t0), DarlingMcpTestData.Naive(end), ComposeRunContext.NoVariables, rollups, DarlingMcpTestData.Naive(end.AddDays(200)), coverage);
+            var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
+            Assert.True(compileError is null, compileError);
+            Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE", compiled!.Sql, StringComparison.Ordinal);
+
+            await using var explain = new NpgsqlCommand("EXPLAIN (COSTS OFF) " + compiled.Sql, connection) { CommandTimeout = 300 };
+            foreach (var parameter in compiled.Parameters)
+            {
+                explain.Parameters.Add(parameter);
+            }
+
+            var lines = new List<string>();
+            await using (var reader = await explain.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    lines.Add(reader.GetString(0));
+                }
+            }
+
+            /* A chunk is scanned when a scan node names it, and carries a bucket condition when a condition line under its node (or
+               under the bitmap index scan of its node) compares the bucket with a bound. */
+            var scanned = new HashSet<string>(StringComparer.Ordinal);
+            var cut = new HashSet<string>(StringComparer.Ordinal);
+            string? chunk = null;
+            foreach (var line in lines)
+            {
+                var onChunk = Regex.Match(line, @" on (_hyper_\d+_\d+_chunk)");
+                if (onChunk.Success)
+                {
+                    chunk = onChunk.Groups[1].Value;
+                    scanned.Add(chunk);
+                }
+                else if (line.Contains("->", StringComparison.Ordinal))
+                {
+                    chunk = null;
+                }
+
+                if (chunk is not null && Regex.IsMatch(line, @"^\s*(Index Cond|Filter|Recheck Cond): .*\bbucket (>=|<) "))
+                {
+                    cut.Add(chunk);
+                }
+            }
+
+            Assert.True(scanned.Count >= 8, $"the window reads several chunks, {scanned.Count} read:\n{string.Join("\n", lines)}");
+            Assert.True(cut.Count <= 4,
+                $"only the chunks the window's ends and the boundary cut through carry a bucket condition, {cut.Count} of {scanned.Count} do:\n{string.Join("\n", lines)}");
         }
     }
 
