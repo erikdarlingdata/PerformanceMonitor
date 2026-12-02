@@ -13,6 +13,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -282,6 +284,71 @@ public sealed class RollupRowsBelowTheFloorLiveTests
         var (guardedSql, guarded) = await RunStampPanelAsync(store.Connection, below, end, allThrough, ct);
         Assert.Contains("query_store_compose_stamp", guardedSql, StringComparison.Ordinal);
         Assert.Equal(expected, guarded.Select(r => (r.Bucket, r.Value)).ToList());
+    });
+
+    /// <summary>
+    /// The top compiled planner (<c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c>). It plans hourly edges only around a built whole-day span of
+    /// <c>query_store_top_daily</c>, and takes an edge hour from <c>query_store_top_hourly</c> only when <c>QueryStoreTopBuiltDaysAndHoursSql</c> lists it:
+    /// an hour of the hours ledger whose pair has a level top build. The arrangement is the one the planner reads: two built whole days after the floor's
+    /// day, a window that starts inside the floor's day, so its leading edge holds the hour planted below the floor and the four built hours from the floor.
+    /// Each summary row carries its own query id, and the one below the floor ranks first by a wide margin, so it shows if any statement takes it. The
+    /// routed statement is the hourly-edges statement over exactly the four hours from the floor and returns exactly their rows. The non-vacuity half runs
+    /// the planner's own statement over a plan whose valid hours include the hour below the floor, and that statement returns the row: only the ledger
+    /// keeps it out.
+    /// </summary>
+    [Fact]
+    public Task TheTopCompiledPlanner_ReadsNoHourBelowTheFloorFromTheHourlySummary_AndOnlyTheLedgerKeepsItOut() => RunAsync(Compose, async (store, ct) =>
+    {
+        var day = DateOnly.FromDateTime(store.Floor);
+        var midnight = day.ToDateTime(TimeOnly.MinValue);
+        var spanStart = day.AddDays(1);
+        var spanEnd = day.AddDays(3);
+        var start = midnight.AddMinutes(20);
+        var end = spanEnd.ToDateTime(TimeOnly.MinValue);
+        Assert.True(store.Below >= QueryStoreTopHourlyEdges.CeilHour(start), "the hour below the floor is inside the window's leading edge");
+
+        async Task MarkAsync(DateTime hour, long query, long executions)
+        {
+            await using var command = new NpgsqlCommand($"UPDATE collect.query_store_top_hourly SET database_name = 'db', query_id = {query}, plan_id = {query}, query_hash = 'h{query}', execution_type_desc = 'Regular', execution_count_sum = {executions}, avg_duration_us_wsum = {executions * 1000}, avg_cpu_time_us_wsum = {executions * 100}, avg_logical_io_reads_wsum = {executions}, avg_logical_io_writes_wsum = 1, avg_physical_io_reads_wsum = 1, avg_rowcount_wsum = 1, last_execution_time_max = TIMESTAMP '{At(hour)}', query_plan_hash_max = 'ph' WHERE server_id = 1 AND hour = TIMESTAMP '{At(hour)}'", store.Connection);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+        }
+
+        const long BelowQuery = 900;
+        await MarkAsync(store.Below, BelowQuery, 5000);
+        for (var i = 0; i < store.Above.Count; i++)
+        {
+            await MarkAsync(store.Above[i], 11 + i, 10);
+        }
+
+        /* The gate's inputs: the server, a wide row older than the window, the coverage claim, and the two built days. */
+        await ExecAsync(store.Connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (1, 'srv1', TRUE), (2, 'srv2', TRUE) ON CONFLICT (server_id) DO NOTHING", ct);
+        await QueryStoreTopDailyReadLiveTests.InsertRowAsync(store.Connection, midnight.AddDays(-4), 5, ct);
+        await ExecAsync(store.Connection, $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES (1, TIMESTAMP '{At(midnight.AddDays(-6))}', TIMESTAMP '{At(midnight.AddDays(-6))}')", ct);
+        foreach (var built in new[] { spanStart, spanStart.AddDays(1) })
+        {
+            await ExecAsync(store.Connection, $"INSERT INTO collect.query_store_top_daily_built (server_id, day, pass, built_at, source_rows) VALUES (1, DATE '{built.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}', 1, TIMESTAMP '{At(end)}', 0)", ct);
+        }
+
+        await using var source = NpgsqlDataSource.Create(store.ConnectionString);
+        using var scope = ReadScope.Open(null);
+        var read = await QueryStoreTopDailyReadLiveTests.RouteAsync(source, start, end, null, null, null, ct);
+        Assert.NotNull(read.Table);
+        Assert.Equal(spanStart, read.DailySpan!.Value.Start);
+        Assert.Equal(spanEnd, read.DailySpan!.Value.EndExclusive);
+        Assert.Equal(ReadScope.SourceHourlyEdges, scope.Scope.Source);
+        Assert.Equal($"{AboveHours} summary hours, 2 days", scope.Scope.SourceReason);
+        var queries = read.Rows.Select(r => r.QueryId).Order().ToList();
+        Assert.True(
+            queries.SequenceEqual(Enumerable.Range(11, AboveHours).Select(q => (long)q)),
+            $"the routed read returned the queries [{string.Join(", ", queries)}] and not exactly the four from the floor, the one below it is {BelowQuery}");
+        Assert.All(read.Rows, row => Assert.Equal(10L, row.TotalExecutions));
+
+        /* The same statement over a plan that takes the hour below the floor as valid returns its row: the summary holds it, and only the ledger keeps it out. */
+        var vouched = QueryStoreTopHourlyEdges.Segment(read.Table!.Value.ReadStart, end, spanStart, spanEnd, store.Above.Prepend(store.Below));
+        Assert.Equal(AboveHours + 1, vouched.SummaryHours.Count);
+        var withBelow = await QueryStoreTopDailyReadLiveTests.RunSqlAsync(
+            store.Connection, QueryStoreTopHourlyEdges.BuildSql(vouched), read.Table!.Value.ReadStart, end, null, null, null, (spanStart, spanEnd), ct, vouched);
+        Assert.Contains(withBelow.Select(QueryStoreTopDailyReadLiveTests.ToRow), row => row.QueryId == BelowQuery);
     });
 
     /// <summary>
