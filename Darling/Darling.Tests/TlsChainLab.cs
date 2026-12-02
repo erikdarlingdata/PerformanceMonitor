@@ -35,9 +35,10 @@ namespace Darling.Tests;
 ///
 /// <para>The PostgreSQL side is a listener that answers the SSL request, completes the TLS handshake and answers the startup
 /// message with a FATAL error, so a handshake the client accepts ends in a <see cref="PostgresException"/> and one it rejects ends
-/// in a TLS failure. <see cref="TlsCompleted"/> counts the handshakes the server finished, which a client only lets happen when it
-/// accepted the certificate. A plain (no SSL request) startup is answered with the same error, which is what makes Allow retry as
-/// Require.</para>
+/// in a TLS failure. <see cref="TlsCompleted"/> counts the handshakes the server finished: a handshake the client accepted is always
+/// counted before the client sees the FATAL error, and one it rejected may or may not be (TLS 1.3 lets the server finish before it
+/// hears the client's alert), so a test reads the count only for a handshake it expects the client to accept. A plain (no SSL
+/// request) startup is answered with the same error, which is what makes Allow retry as Require.</para>
 ///
 /// <para>Nothing is added to a certificate store. The server sends only its own certificate, so SslStream has no extra certificates to
 /// copy into an intermediate store.</para>
@@ -147,7 +148,7 @@ internal sealed class TlsChainLab : IDisposable
     /// <summary>The paths the responder was asked for, in arrival order.</summary>
     public IReadOnlyCollection<string> FetchPaths => _paths.ToArray();
 
-    /// <summary>The TLS handshakes the server finished. A client lets one finish only when it accepted the certificate.</summary>
+    /// <summary>The TLS handshakes the server finished. Exact for a handshake the client accepted, unreliable for one it rejected.</summary>
     public int TlsCompleted => Volatile.Read(ref _tlsCompleted);
 
     /// <summary>The TCP connections the server accepted.</summary>

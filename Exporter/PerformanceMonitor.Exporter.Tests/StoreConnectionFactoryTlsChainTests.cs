@@ -65,6 +65,5 @@ public sealed class StoreConnectionFactoryTlsChainTests
 
         Assert.NotNull(ex);
         Assert.IsNotType<PostgresException>(ex);
-        Assert.Equal(0, lab.TlsCompleted);
     }
 }
