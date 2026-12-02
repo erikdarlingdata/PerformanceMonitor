@@ -32,8 +32,9 @@ internal sealed record ChangeWatchRestart(
     DateTime DatedUtc, DateTime StartUtc, DateTime SeenUtc, long? MemoryBeforeMb, long? MemoryAfterMb, int? CoresBefore, int? CoresAfter)
 {
     /// <summary>
-    /// Stable per restart, so a later pass that reads the same snapshots records it once. It is the start time, not the date: a later read that starts from a
-    /// different baseline snapshot and shows the same new start time (a target whose answering node alternates) is the same restart and the same key.
+    /// Stable per restart, so a later pass that reads the same snapshots records it once. It is the start time, not the date. A later read that starts from a
+    /// different baseline snapshot of a target whose answering node alternates finds no restart for that start time at all: the read holds the snapshot with the
+    /// newest start time before its baseline, so the start time is not past the high-water mark however it wobbles between reads.
     /// </summary>
     public string Key => ChangeWatchRestarts.Kind + ":" + ChangeWatchPass.Stamp(StartUtc);
 
@@ -127,14 +128,19 @@ internal static class ChangeWatchRestarts
     internal static bool IsInstanceEvent(string kind) => kind is Kind or ResizeKind;
 
     /* $1 server_id, $2 the baseline bound and $3 the upper bound, both naive UTC. The read starts at the newest snapshot at or before $2, so the first
-       snapshot after it has a previous one to differ from, and a snapshot without a start time is left out (nothing to compare). sqlserver_start_time is the
-       server's own wall clock, so each row carries the offset and the zone of its own capture. */
+       snapshot after it has a previous one to differ from, and a snapshot without a start time is left out (nothing to compare). It also holds the snapshot at
+       or before $2 with the newest start time (the latest of them), so the high-water mark of Diff is the history's and not the read's: a read that begins on
+       the older node of an alternating target does not meet the newer node's start time as new. sqlserver_start_time is the server's own wall clock, so each
+       row carries the offset and the zone of its own capture. */
     private const string SnapshotsSql = @"
 SELECT collection_time, sqlserver_start_time, physical_memory_mb, cpu_count, utc_offset_minutes, time_zone_id
 FROM server_properties
 WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL AND collection_time <= $3
-  AND collection_time >= coalesce((SELECT max(b.collection_time) FROM server_properties AS b
-                                   WHERE b.server_id = $1 AND b.sqlserver_start_time IS NOT NULL AND b.collection_time <= $2), '-infinity'::timestamp)
+  AND (collection_time >= coalesce((SELECT max(b.collection_time) FROM server_properties AS b
+                                    WHERE b.server_id = $1 AND b.sqlserver_start_time IS NOT NULL AND b.collection_time <= $2), '-infinity'::timestamp)
+       OR collection_time = (SELECT h.collection_time FROM server_properties AS h
+                             WHERE h.server_id = $1 AND h.sqlserver_start_time IS NOT NULL AND h.collection_time <= $2
+                             ORDER BY h.sqlserver_start_time DESC, h.collection_time DESC LIMIT 1))
 ORDER BY collection_time";
 
     /// <summary>One <c>server_properties</c> snapshot that holds a start time.</summary>
@@ -211,9 +217,10 @@ ORDER BY collection_time";
     }
 
     /// <summary>
-    /// The restarts the snapshots captured up to <paramref name="upTo"/> show, found by reading from the snapshot at or before <paramref name="after"/>: a restart
-    /// whose first snapshot is after <paramref name="after"/>. The caller filters by <see cref="ChangeWatchRestart.SeenUtc"/> or by <see cref="ChangeWatchRestart.DatedUtc"/>.
-    /// A server with no snapshot that holds a start time has none.
+    /// The restarts the snapshots captured up to <paramref name="upTo"/> show, found by reading from the snapshot at or before <paramref name="after"/> and the
+    /// snapshot with the newest start time at or before it (<see cref="SnapshotsSql"/>): a restart whose first snapshot is after <paramref name="after"/>, whichever
+    /// snapshot the read began on, with one key for one restart whatever the wobble of its start time between reads. The caller filters by
+    /// <see cref="ChangeWatchRestart.SeenUtc"/> or by <see cref="ChangeWatchRestart.DatedUtc"/>. A server with no snapshot that holds a start time has none.
     /// </summary>
     internal static async Task<List<ChangeWatchRestart>> ReadAsync(
         NpgsqlDataSource source, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)

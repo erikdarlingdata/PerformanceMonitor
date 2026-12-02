@@ -901,6 +901,74 @@ public sealed class ChangeWatchRestartLiveTests
         });
     }
 
+    /// <summary>
+    /// A failover pair behind one listener, read the way the detect reads it: node A, node B, A, B and on, one snapshot an hour, the start time of each node wobbling
+    /// by a fraction of a second between reads, and one pass an hour whose read begins on A at one pass and on B at the next. The first B is the one restart (its
+    /// start time is past every start time seen) and opens one watch. A pass that begins on A meets B's start time again, a few milliseconds off the first
+    /// reading, and finds no restart in it: the read holds the snapshot with the newest start time before its baseline, so no second row is recorded under a key
+    /// of another millisecond. The watch is evaluated and closes, the alternation goes on with no second watch, and a real restart of A afterwards is its own row
+    /// and opens the second watch. The rows recorded are exactly those two keys.
+    /// </summary>
+    [Fact]
+    public async Task AFailoverPairWithAWobblingStartTime_RecordsTheRestartOnce_AndOnlyARealRestartOpensTheSecondWatch()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var first = h.Now.AddHours(-30);
+            var older = h.Now.AddDays(-9);
+            var newer = h.Now.AddDays(-2);
+            var restartOfA = first.AddHours(23).AddMinutes(30);
+            TimeSpan Wobble(int i) => TimeSpan.FromMilliseconds((((i * 37) % 9) - 4) * 100 + ((i % 3) * 7));
+            DateTime StartOf(int i) => (i == 24 || i == 26 ? restartOfA : i % 2 == 0 ? older : newer) + Wobble(i);
+            for (var i = 0; i < 27; i++)
+            {
+                await PropertiesAsync(h.Connection, first.AddHours(i), StartOf(i), i % 2 == 0 ? 65_536 : 131_072, i % 2 == 0 ? 8 : 16, 0, ct);
+            }
+
+            async Task PassAsync(int pass)
+            {
+                var found = await h.NewPass().ReadChangesAsync(ServerId, first.AddHours(pass).AddMinutes(30), first.AddHours(pass + 1).AddMinutes(1), ct);
+                await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            }
+
+            for (var pass = 0; pass < 11; pass++)
+            {
+                await PassAsync(pass);
+            }
+
+            const string RestartKeys = "SELECT string_agg(change_key, ',' ORDER BY change_key) FROM config.change_watch_changes WHERE change_kind = 'restart'";
+            Assert.Equal("restart:" + Stamp(StartOf(1)), await TextAsync(h.Connection, RestartKeys, ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+
+            await OnTimeRunsAsync(h, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+            Assert.Equal(("closed", "1"), await WatchStateAsync(h, ct));
+
+            for (var pass = 11; pass < 23; pass++)
+            {
+                await PassAsync(pass);
+            }
+
+            Assert.Equal("restart:" + Stamp(StartOf(1)), await TextAsync(h.Connection, RestartKeys, ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+
+            await PassAsync(23);
+            for (var pass = 24; pass < 26; pass++)
+            {
+                await PassAsync(pass);
+            }
+
+            Assert.Equal("restart:" + Stamp(StartOf(1)) + ",restart:" + Stamp(StartOf(24)), await TextAsync(h.Connection, RestartKeys, ct));
+            Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches WHERE state = 'open'", ct));
+
+            await OnTimeRunsAsync(h, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+            Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches WHERE state = 'closed'", ct));
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+        });
+    }
+
     /// <summary>A snapshot with no start time is left out of the read, so one between two equal start times is not a restart, nor a resize.</summary>
     [Fact]
     public async Task ASnapshotWithNoStartTimeBetweenTwoEqualOnes_IsNoRestart()
@@ -1513,7 +1581,7 @@ public sealed class ChangeWatchRestartLiveTests
         Assert.True(waiting <= closed, $"a waiting watch's target was read {waiting} times over the ticks, a closing one's {closed}");
     }
 
-    /// <summary>The restart reads (one per read of the server's changes) over 25 one-minute ticks, with the watch evaluated on time or waiting for a run.</summary>
+    /// <summary>The restart reads (one per read of the server's changes) over 50 one-minute ticks, which span the whole wait of a watch (at most the 30-minute bound after its window end), with the watch evaluated on time or waiting for a run.</summary>
     private static async Task<int> ReadsOverTheTicksAsync(bool runOnTime)
     {
         var reads = 0;
@@ -1540,7 +1608,7 @@ public sealed class ChangeWatchRestartLiveTests
                 await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
             }
 
-            for (var tick = 0; tick < 25; tick++)
+            for (var tick = 0; tick < 50; tick++)
             {
                 clock = h.Now.AddMinutes(tick);
                 h.SetStoreNow(clock);
