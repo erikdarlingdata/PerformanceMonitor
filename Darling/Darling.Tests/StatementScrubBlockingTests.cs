@@ -489,7 +489,9 @@ public sealed partial class StatementCollectionCensusTests
         const int Small = 1_000_000;
         const int Big = 4_000_000;
         const int Pairs = 5;
-        const double WorkGrowthLimit = 1.5;
+        // A linear judge measures 0.99 to 1.00 on both counts; one that re-judges per value seen, or a walk that revisits
+        // nodes, measures about 4.
+        const double WorkGrowthLimit = 1.25;
         const double RateGrowthLimit = 2.5;
         const double BaselineFloorSecondsPerMegabyte = 0.02;
         const double HangBackstopSeconds = 60;
