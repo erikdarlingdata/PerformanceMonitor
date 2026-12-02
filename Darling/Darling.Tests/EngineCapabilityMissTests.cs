@@ -756,8 +756,8 @@ public sealed class EngineCapabilityMissLivePostgresTests
             Assert.Contains("system_health session is started", boxWaits, StringComparison.Ordinal);
 
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpConfigTools.GetTraceFlags(postgres, BoxServerName)));
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, BoxServerName)));
-            Assert.Equal("no_config_data", DarlingMcpTestData.StatusOf(await DarlingMcpTools.AuditConfig(analysisService, postgres, BoxServerName)));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, BoxServerName)));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpTools.AuditConfig(analysisService, postgres, BoxServerName)));
 
             /* A read whose collector runs everywhere is untouched on BOTH servers — the helper must not have
                become a blanket "Azure gets not_collected" rule. */
@@ -903,7 +903,7 @@ public sealed class EngineCapabilityMissLivePostgresTests
             /* The health parsers' own miss for a never-read session is "unavailable" (#3541 A12) — the
                claim under test is that an unprobed edition does not turn it into "not_collected". */
             Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpHealthParserTools.GetSystemHealth(postgres, BoxServerName)));
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, BoxServerName)));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, BoxServerName)));
 
             bodySucceeded = true;
         }

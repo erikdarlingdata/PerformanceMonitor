@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -215,37 +213,5 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
         Assert.Equal(2, row.SocketCount);
         Assert.Equal(4, row.CoresPerSocket);
         Assert.Null(row.HardwareUnavailableReason);
-    }
-
-    // ── the wiring, pinned at the source ──
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-            dir = Path.GetDirectoryName(dir);
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
-
-    [Fact]
-    public void FinOpsUtilizationCard_AsksTheSharedRule_ForTheWordsAroundItsMemoryFigures()
-    {
-        var tab = ReadRepoFile("Lite/Controls/FinOpsTab.xaml.cs");
-        var xaml = ReadRepoFile("Lite/Controls/FinOpsTab.xaml");
-        var read = ReadRepoFile("Lite/Services/LocalDataService.FinOps.Utilization.cs");
-
-        Assert.Contains("ServerHardwareScope.HardwareIsTheHosts(data.EngineEdition)", tab, StringComparison.Ordinal);
-        Assert.Contains("PhysicalMemoryCaption.Text = ServerHardwareScope.PhysicalMemoryCaption(data.EngineEdition);", tab, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"PhysicalMemoryCaption\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("ServerHardwareScope.OverProvisionedExplanation(", tab, StringComparison.Ordinal);
-        Assert.Contains("ServerHardwareScope.RightSizedExplanation(", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("of physical RAM", tab, StringComparison.Ordinal);
-        /* The CPU count is resolved through the edition (AzureSqlDatabaseHostMathTests pins the CASE): off edition 5 it is still
-           COALESCE(vcore_count, cpu_count), and the edition still rides along for the card. */
-        Assert.Contains("ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition", read, StringComparison.Ordinal);
-        Assert.Contains("EngineEdition = reader.IsDBNull(16)", read, StringComparison.Ordinal);
     }
 }

@@ -149,6 +149,8 @@ public sealed class McpQueryTools
                    watermark, so a window in which it ran successfully and stored no row is a measurement (empty), not a gap
                    (unavailable). After not_collected, which names an engine that never runs the collector. */
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats")
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_stats", hours_back, asOfUtc: windowEnd),
                         "query_stats", hours_back, "executed statements", database_name)
@@ -368,6 +370,8 @@ public sealed class McpQueryTools
                 /* #7724: the collector's no-run answers are unavailable, which WithEmptyWindowNoticeAsync leaves alone. For a server that is offline
                    by the SUCCESS-run rule the offline lead goes in front of them (Darling's twin does the same). */
                 var emptyPage = await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "procedure_stats")
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats")
                     ?? EmptyProcedureStatsStatus(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "procedure_stats", hours_back, asOfUtc: windowEnd),
                         hours_back, leftOut?.Count ?? 0);

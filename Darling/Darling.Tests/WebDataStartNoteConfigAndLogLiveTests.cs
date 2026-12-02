@@ -113,6 +113,12 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
             var (flatId, flatName) = await AddServerAsync(connection, ServerName(read, "flat"), End.AddDays(-2));
             await SnapshotAsync(connection, read, flatId, flatName, End.AddDays(-2).AddMinutes(1), changed: false);
             await SnapshotAsync(connection, read, flatId, flatName, End.AddDays(-1), changed: false);
+            /* #10250: a collector with no run logged at all answers unavailable, so this short history has the runs that stored its two
+               snapshots, the last at End so the server is collecting now (#7167). A run that stores rows, because a successful run that
+               stores none is an empty trace flag snapshot. */
+            var collector = read switch { ServerConfigRead => "server_config", DatabaseConfigRead => "database_config", _ => "trace_flags" };
+            await RunsAsync(connection, flatId, flatName, collector, End.AddDays(-2).AddMinutes(1), End.AddDays(-2).AddMinutes(1), "1 day", rows: 1);
+            await RunsAsync(connection, flatId, flatName, collector, End, End, "1 day", rows: 1);
         }
 
         /* The same answer over a server monitored for months: its snapshots sit inside a covered week. */
@@ -122,6 +128,8 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
         /* #7167: a server monitored for months is collecting now. Without a SUCCESS run in the last 30 minutes the empty read is offline
            (unavailable), which is not the covered, quiet answer this server stands for. One daily run back to registration, the last at End. */
         await RunsAsync(connection, oldFlatId, oldFlatName, "wait_stats", End.AddDays(-120), End, "1 day");
+        /* #10250: and the server_config runs that stored the two snapshots, so the collector has run (never-ran answers unavailable). */
+        await RunsAsync(connection, oldFlatId, oldFlatName, "server_config", End.AddDays(-10), End.AddDays(-3), "7 day", rows: 1);
 
         var (pgFlatId, pgFlatName) = await AddServerAsync(connection, ServerName(PgConfigRead, "flat"), End.AddDays(-2));
         await PgSettingAsync(connection, pgFlatId, pgFlatName, End.AddDays(-2).AddMinutes(1), "work_mem", "4096");
@@ -226,14 +234,14 @@ public sealed class ConfigAndLogNoteStore : IAsyncLifetime
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, setting, value);
 
     private async Task RunsAsync(
-        NpgsqlConnection connection, int serverId, string serverName, string collector, DateTime first, DateTime last, string step)
+        NpgsqlConnection connection, int serverId, string serverName, string collector, DateTime first, DateTime last, string step, int rows = 0)
     {
         await DarlingMcpTestData.ExecAsync(
             connection, CancellationToken.None,
             "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
-            + "SELECT $5 + row_number() OVER (ORDER BY t), $1, $2, $6, t, 10 + (row_number() OVER (ORDER BY t) % 50), 'SUCCESS', 0 "
+            + "SELECT $5 + row_number() OVER (ORDER BY t), $1, $2, $6, t, 10 + (row_number() OVER (ORDER BY t) % 50), 'SUCCESS', $7 "
             + $"FROM generate_series($3::timestamp, $4::timestamp, interval '{step}') AS t",
-            serverId, serverName, DarlingMcpTestData.Naive(first), DarlingMcpTestData.Naive(last), _nextLogId, collector);
+            serverId, serverName, DarlingMcpTestData.Naive(first), DarlingMcpTestData.Naive(last), _nextLogId, collector, rows);
         _nextLogId += 100_000;
     }
 }

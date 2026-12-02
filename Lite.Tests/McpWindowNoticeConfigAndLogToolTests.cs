@@ -311,6 +311,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDataAsync(tool, WindowStart.AddDays(-9), baselineAt: WindowStart.AddDays(-10));
         await SeedLogRunsAsync("wait_stats", Anchor.AddDays(-3), Anchor, everyMinutes: 60);
+        /* #10250: the config collector has a run logged (the snapshot's own, before the window), so this is a window it covered and not a never-ran server. */
+        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
 
         var root = Root(await CallAsync(tool));
 
@@ -454,6 +456,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         await SeedDataAsync(tool, WindowStart.AddDays(-9), baselineAt: WindowStart.AddDays(-10));
         await SeedLogRunsAsync("wait_stats", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
+        /* #10250: the config collector ran once, before the window (the snapshot's own run), so the empty window is not a never-ran answer. */
+        await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-9), WindowStart.AddDays(-9), everyMinutes: 60);
         /* #7167: the server is being collected now (another collector ran a minute ago), so the empty window is this collector's
            alone and stays empty. A server with no successful run of any collector up to the window's end answers unavailable instead. */
         await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
@@ -552,6 +556,14 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
     public async Task AnEmptyWindow_TheStoreHoldsNothingIn_SaysNothingWasRead(Tool tool)
     {
         await _duckDb.InitializeFromTemplateAsync();
+        /* #10250: a config read over a collector with no run logged at all answers unavailable (no window keys). This test is about a store
+           that holds nothing IN the window, so the config collector has one run, long before it. */
+        if (tool is Tool.ServerConfig or Tool.DatabaseConfig or Tool.TraceFlags)
+        {
+            await SeedLogRunsAsync(CollectorOf(tool), WindowStart.AddDays(-30), WindowStart.AddDays(-30), everyMinutes: 60);
+            /* #7167: and the server is being collected now, so the empty window is this collector's alone and not an offline server's. */
+            await SeedLogRunsAsync("cpu_utilization", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
+        }
 
         var root = Root(await CallAsync(tool));
 

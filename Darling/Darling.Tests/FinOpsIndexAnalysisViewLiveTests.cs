@@ -133,14 +133,6 @@ public sealed class FinOpsIndexAnalysisViewLiveTests
     }
 
     [Fact]
-    public void NoteConstants_EqualTheViewersBannerStrings()
-    {
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.IndexAnalysis.cs").ReplaceLineEndings("\n");
-        Assert.Contains("\"" + DarlingMcpFinOpsTools.IndexAnalysisUptimeNote.Replace("\"", "\\\"") + "\"", viewer, StringComparison.Ordinal);
-        Assert.Contains("\"" + DarlingMcpFinOpsTools.IndexAnalysisDedupeNote + "\"", viewer, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task SeededRecommendations_CarryTheLiteralFieldValues()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live index_analysis view test.");

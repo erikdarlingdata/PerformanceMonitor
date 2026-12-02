@@ -109,11 +109,13 @@ public sealed class McpObjectUsageTools
                     return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10202: a newest run that recorded a named skip (the Azure grant a database lacks) is the answer, not a name check. Darling's twin. */
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats")
-                        ?? McpHelpers.Status(
-                            "empty",
-                            $"No index/object stats or module executions for database '{database}' on {resolved.DisplayName} since "
-                            + $"{windowStart:yyyy-MM-dd}. Check the name against get_database_sizes: it matches exactly, and an excluded or renamed "
-                            + "database looks the same as one never collected. Index/object stats are collected daily.");
+                        /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
+                        ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats",
+                            McpHelpers.Status(
+                                "empty",
+                                $"No index/object stats or module executions for database '{database}' on {resolved.DisplayName} since "
+                                + $"{windowStart:yyyy-MM-dd}. Check the name against get_database_sizes: it matches exactly, and an excluded or renamed "
+                                + "database looks the same as one never collected. Index/object stats are collected daily."));
                 }
 
                 evidence = new ObjectUsageEvidence(

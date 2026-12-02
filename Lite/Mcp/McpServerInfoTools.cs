@@ -118,6 +118,10 @@ public sealed class McpServerInfoTools
                 return McpHelpers.WithDatabase(
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_size_stats"),
                            McpDatabaseSelection.Describe(names))
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
+                    ?? McpHelpers.WithDatabase(
+                        await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_size_stats"),
+                        McpDatabaseSelection.Describe(names))
                     ?? McpHelpers.StatusForDatabase("unavailable", "No database size data available. The size collector may not have run yet.", McpDatabaseSelection.Describe(names));
             }
 

@@ -571,8 +571,9 @@ public sealed class ChangeWatchDetectionLiveTests
         await RunAsync(true, async (h, ct) =>
         {
             var change = h.Now.AddMinutes(-90);
-            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), "Sales", 42, 5, 1_000, ct);   /* the hour before: 30 executions at 1 ms */
-            await SeedQueryStoreAsync(h.Connection, change, "Sales", 42, 5, 4_000, ct);                   /* the watch window: 30 executions at 4 ms */
+            /* #10246: 5,000 executions an interval, so the 3 ms rise adds 90 seconds in the watch window, over the 60-second floor. */
+            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), "Sales", 42, 5_000, 1_000, ct);   /* the hour before: 30,000 executions at 1 ms */
+            await SeedQueryStoreAsync(h.Connection, change, "Sales", 42, 5_000, 4_000, ct);                   /* the watch window: 30,000 executions at 4 ms */
             await h.Store.RecordChangesAsync(ServerId, ServerName,
                 new[] { new ChangeWatchChange("plan_force:action:1", "plan_force", change, "plan 7 of query 42 in Sales: force by the plan-force ledger", "Sales", 42) }, ct);
 
@@ -653,8 +654,9 @@ public sealed class ChangeWatchDetectionLiveTests
             var before = change.AddMinutes(-65);        /* ends 5 minutes before the change: the clean baseline, 1 ms */
             var straddling = change.AddMinutes(-5);     /* starts before the change, ends 55 minutes into the watch: 9 ms */
             var after = change.AddMinutes(55);          /* starts inside the watch: 9 ms */
-            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { before }, 60, "Sales", 42, 30, 1_000, ct);
-            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { straddling, after }, 60, "Sales", 42, 30, 9_000, ct);
+            /* #10246: 30,000 executions an interval, so the 8 ms rise adds 240 seconds after the change, over the 60-second floor. */
+            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { before }, 60, "Sales", 42, 30_000, 1_000, ct);
+            await SeedQueryStoreIntervalsAsync(h.Connection, new[] { straddling, after }, 60, "Sales", 42, 30_000, 9_000, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { PlanForce(change) }, ct);
 
             await h.NewPass().EvaluateDueAsync(ct);
