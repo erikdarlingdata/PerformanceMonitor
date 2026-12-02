@@ -1873,9 +1873,19 @@ WHERE s.relid = to_regclass($1);";
             {
                 await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStorePartitions, token).ConfigureAwait(false);
                 return await AnalyzeCurrentPartitionAsync(connection, table, DateTime.UtcNow, logger, token).ConfigureAwait(false);
+            },
+            async (table, token) =>
+            {
+                await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStorePartitions, token).ConfigureAwait(false);
+                return await AnalyzeIfUnanalyzedAsync(connection, table, DateTime.UtcNow, logger, token).ConfigureAwait(false);
             });
 
-    /// <summary><see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the three actions injected, so the order, the repetition and the isolation run without a store.</summary>
+    /// <summary>
+    /// <see cref="RunDelayedAsync(NpgsqlDataSource, ILogger, TimeSpan, IReadOnlyList{QueryStoreBackgroundIndexes.IndexSpec}, CancellationToken)"/> with the actions injected, so the order, the repetition and the isolation run without a store.
+    /// <paramref name="analyzeFirst"/> runs for every table at the top of each pass, before the pass's first promotion step: a parent that holds no inherited statistics
+    /// (<see cref="AnalyzeIfUnanalyzedAsync"/>) is analyzed before any arm, VALIDATE or promotion, because one table's VALIDATE can run for hours and the other table's
+    /// parent would plan on defaults until it ended.
+    /// </summary>
     internal static async Task RunDelayedAsync(
         ILogger logger,
         TimeSpan delay,
@@ -1886,7 +1896,8 @@ WHERE s.relid = to_regclass($1);";
         Func<CancellationToken, Task> ensureIndexes,
         CancellationToken cancellationToken,
         Func<IntervalTable, CancellationToken, Task<StepResult>>? summarize = null,
-        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null)
+        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeCurrent = null,
+        Func<IntervalTable, CancellationToken, Task<StepResult>>? analyzeFirst = null)
     {
         try
         {
@@ -1896,6 +1907,14 @@ WHERE s.relid = to_regclass($1);";
             for (var pass = 0; ; pass++)
             {
                 var quiet = pass > 0;
+                if (analyzeFirst is not null)
+                {
+                    foreach (var table in tables)
+                    {
+                        await TryStepAsync(logger, table, "first analyze", analyzeFirst, quiet: true, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 var refused = new List<IntervalTable>();
                 foreach (var table in tables)
                 {
