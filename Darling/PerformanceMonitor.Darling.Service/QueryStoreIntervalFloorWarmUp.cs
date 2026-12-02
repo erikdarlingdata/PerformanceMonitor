@@ -183,23 +183,33 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// local flushed LSN). <c>on</c> would also wait for the synchronous standbys when the store sets
     /// <c>synchronous_standby_names</c>, and with that standby down the COMMIT would block until the command timeout, holding the
     /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. The command also has its own
-    /// <see cref="FlushTimeoutSeconds"/>-second timeout, so a stuck flush costs a few seconds and a logged warning, not the
-    /// default 30 s.</para>
+    /// <see cref="FlushTimeoutSeconds"/>-second timeout instead of the default 30 s.</para>
     ///
-    /// <para>Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures and the warm-up still
-    /// runs. A failed statement inside the <c>BEGIN ... COMMIT</c> leaves the connection in an aborted transaction block (the
-    /// simple-query protocol stops at the first error and never reaches the <c>COMMIT</c>), so the failure arm rolls back
-    /// explicitly before the connection goes back to the pool, as <c>PgTableTuning</c> does after a failed guarded statement.
-    /// A success logs its elapsed time at the level of the warm-up's "warmed" line, so a field re-time can see that it ran and what
-    /// it cost.</para>
+    /// <para><b>Time bound.</b> Opening the connection waits for the pool for at most the connection string's <c>Timeout</c> (15 s
+    /// by default). The statement then waits at most <see cref="FlushTimeoutSeconds"/> seconds, and after a command timeout Npgsql
+    /// waits up to the connection string's <c>Cancellation Timeout</c> (2 s by default) for the server's answer to its cancel
+    /// request before it breaks the connection. A failure or cancel then adds one <c>ROLLBACK</c> with the same two bounds. The
+    /// elapsed time the success line logs starts after the connection is open, so it is the flush and nothing else.</para>
+    ///
+    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. The first failure in a
+    /// process is a warning and later ones are debug lines, because a failure that never goes away (the role may not run
+    /// <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the process. Npgsql sends the
+    /// statements of <see cref="FlushWalSql"/> as one batch with one Sync, not as a simple query: after a failed statement it
+    /// skips the rest, including the <c>COMMIT</c>, and the connection is left in an aborted transaction block. The failure and
+    /// cancellation arms therefore send an explicit <c>ROLLBACK</c> before the connection goes back to the pool, as
+    /// <c>PgTableTuning</c> does after a failed guarded statement. It is belt and braces: the pool's reset on return also rolls an
+    /// open block back, and the explicit one keeps the cleanup from depending on that reset. A success logs its elapsed time at
+    /// the level of the warm-up's "warmed" line, so a field re-time can see that it ran and what it cost.</para>
+    ///
+    /// <para>Internal only so the standby live test can run the real method against its own cluster.</para>
     /// </summary>
-    private static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
+    internal static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
-        var elapsed = Stopwatch.StartNew();
         NpgsqlConnection? connection = null;
         try
         {
             connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
+            var elapsed = Stopwatch.StartNew();
             await using var flush = new NpgsqlCommand(FlushWalSql, connection) { CommandTimeout = FlushTimeoutSeconds };
             await flush.ExecuteNonQueryAsync(cancellationToken);
             logger?.LogInformation(
@@ -209,12 +219,14 @@ internal static class QueryStoreIntervalFloorWarmUp
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             logger?.LogInformation("Interval floor warm-up cancelled before it flushed the WAL");
+            if (connection is not null)
+            {
+                await RollbackBestEffortAsync(connection, logger);
+            }
         }
         catch (Exception ex)
         {
-            logger?.LogWarning(
-                "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked: {Failure}",
-                ex.InnerException?.Message ?? ex.Message);
+            LogFlushFailure(logger, ex.InnerException?.Message ?? ex.Message);
             if (connection is not null)
             {
                 await RollbackBestEffortAsync(connection, logger);
@@ -224,15 +236,54 @@ internal static class QueryStoreIntervalFloorWarmUp
         {
             if (connection is not null)
             {
-                await connection.DisposeAsync();
+                /* NpgsqlConnection.DisposeAsync is not a no-op on a connection that is still open: it returns the connector
+                   through NpgsqlConnector.Reset, which awaits a ROLLBACK round trip when a transaction block is still open
+                   (the rollback above failed) and lets that I/O exception out. A connection already broken takes a branch
+                   that does no I/O, so only a server that goes away between the statement and the return reaches the catch.
+                   This method never throws. */
+                try
+                {
+                    await connection.DisposeAsync();
+                }
+                catch (Exception ex)
+                {
+                    logger?.LogDebug("Interval floor warm-up could not return its connection after the WAL flush: {Failure}", ex.Message);
+                }
             }
         }
     }
 
     /// <summary>
-    /// Best-effort <c>ROLLBACK</c> that leaves a connection usable after <see cref="FlushWalAsync"/>'s statement failed inside its
-    /// transaction block. Never throws: a connection a timeout already broke refuses it, and that costs nothing because the pool
-    /// discards a broken connection.
+    /// Whether a flush failure has already been logged as a warning in this process (#10258). Set once and never reset in
+    /// production: a failure that is permanent for the role or the server would warn on every retention pass.
+    /// </summary>
+    private static int _flushFailureWarned;
+
+    /// <summary>The first flush failure in a process is a warning, later ones a debug line.</summary>
+    private static void LogFlushFailure(ILogger? logger, string failure)
+    {
+        if (Interlocked.Exchange(ref _flushFailureWarned, 1) == 0)
+        {
+            logger?.LogWarning(
+                "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked "
+                + "(later failures in this process are logged at debug): {Failure}",
+                failure);
+        }
+        else
+        {
+            logger?.LogDebug(
+                "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked: {Failure}",
+                failure);
+        }
+    }
+
+    /// <summary>For the tests: makes the next flush failure the process's first again. Production never calls it.</summary>
+    internal static void ResetFlushFailureWarningForTests() => Volatile.Write(ref _flushFailureWarned, 0);
+
+    /// <summary>
+    /// Best-effort <c>ROLLBACK</c> that leaves a connection usable after <see cref="FlushWalAsync"/>'s statement failed or was
+    /// cancelled inside its transaction block. Never throws: a connection a timeout already broke refuses it, and that costs nothing
+    /// because the pool discards a broken connection.
     /// </summary>
     private static async Task RollbackBestEffortAsync(NpgsqlConnection connection, ILogger? logger)
     {

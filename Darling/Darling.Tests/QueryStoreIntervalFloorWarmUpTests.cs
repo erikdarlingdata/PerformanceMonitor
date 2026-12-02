@@ -285,8 +285,10 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     ///
     /// <para>The race is only open while the drain's commit is unflushed. On a shared cluster another backend's synchronous
     /// commit, or the WAL writer, can flush it before the warm-up runs, and the run then proves nothing, so the test reads the
-    /// WAL position the drain's commit reached, skips when the flush position is already past it just before the warm-up, and
-    /// asserts after the warm-up that the flush position has reached it.</para>
+    /// WAL position the drain's commit reached and repeats the drain (up to five times) until the flush position is still short
+    /// of it just before the warm-up. It skips only when all five tries were already flushed. After the warm-up it asserts that
+    /// the warm-up's own "flushed the WAL" line was logged, so a product that never flushes fails even when another backend
+    /// flushed the commit, and that the flush position has reached the drain's commit.</para>
     /// </summary>
     [Theory]
     [MemberData(nameof(Tables))]
@@ -304,31 +306,53 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             var log = new CapturingTestLogger();
 
             /* The drain, committed asynchronously like the run-record that follows it. Its commit LSN is the group's, and
-               it is ahead of the flush position until something flushes the WAL. */
-            await ExecuteAsync(connection, "SET synchronous_commit = off", ct);
-            await ExecuteAsync(
-                connection,
-                $"DELETE FROM {table.Qualified} WHERE first_execution_time < now() AT TIME ZONE 'UTC' - INTERVAL '{table.HorizonDays} days'",
-                ct);
-            var drainCommitLsn = await WalInsertLsnAsync(connection, ct);
+               it is ahead of the flush position until something flushes the WAL. On a shared cluster another backend's
+               synchronous commit, or the WAL writer, can flush it before the warm-up runs, and such a run proves nothing
+               (the unfixed warm-up passes it too). So the drain is repeated, from a reseeded table, until the commit is
+               still unflushed at the check, and the test skips only when five tries in a row were flushed. */
+            const int MaxDrainAttempts = 5;
+            var drainCommitLsn = string.Empty;
+            var holderOpenBeforeWarmUp = false;
+            var holdersBeforeWarmUp = string.Empty;
+            var unflushed = false;
+            for (var attempt = 1; attempt <= MaxDrainAttempts && !unflushed; attempt++)
+            {
+                if (attempt > 1)
+                {
+                    await ExecuteAsync(connection, "SET synchronous_commit = on", ct);
+                    await ExecuteAsync(connection, $"TRUNCATE {table.Legacy}", ct);
+                    await SeedRowsAsync(connection, table, ct);
+                }
 
-            /* A snapshot that is open now and closes before the read below leaves the read with no holder to see, while the
-               warm-up (which ran with the holder open) marked nothing: the read would walk every dead entry and the check
-               after it would find "none". So the holders are read once here, before the warm-up, with no wait and no WAL
-               write (a pg_stat_activity read), and either this read or the one after the first read skips the test. The wait
-               and flush the retention-pass test uses (HorizonWaitLogger) are not used: they would hide the defect. */
-            var holdersBeforeWarmUp = await HorizonHoldersAsync(connection, ct);
-            var holderOpenBeforeWarmUp = !holdersBeforeWarmUp.EndsWith(":: none", StringComparison.Ordinal);
+                await ExecuteAsync(connection, "SET synchronous_commit = off", ct);
+                await ExecuteAsync(
+                    connection,
+                    $"DELETE FROM {table.Qualified} WHERE first_execution_time < now() AT TIME ZONE 'UTC' - INTERVAL '{table.HorizonDays} days'",
+                    ct);
+                drainCommitLsn = await WalInsertLsnAsync(connection, ct);
 
-            /* A run whose drain commit is already flushed proves nothing: the unfixed warm-up passes it too. */
-            if (await WalFlushedPastAsync(connection, drainCommitLsn, ct))
+                /* A snapshot that is open now and closes before the read below leaves the read with no holder to see, while the
+                   warm-up (which ran with the holder open) marked nothing: the read would walk every dead entry and the check
+                   after it would find "none". So the holders are read once here, before the warm-up, with no wait and no WAL
+                   write (a pg_stat_activity read), and either this read or the one after the first read skips the test. The wait
+                   and flush the retention-pass test uses (HorizonWaitLogger) are not used: they would hide the defect. */
+                holdersBeforeWarmUp = await HorizonHoldersAsync(connection, ct);
+                holderOpenBeforeWarmUp = !holdersBeforeWarmUp.EndsWith(":: none", StringComparison.Ordinal);
+
+                /* The check is the last statement before the warm-up, so the window in which something else can flush is one round trip. */
+                unflushed = !await WalFlushedPastAsync(connection, drainCommitLsn, ct);
+            }
+
+            if (!unflushed)
             {
                 bodySucceeded = true;
-                Assert.Skip($"The drain's commit (WAL position {drainCommitLsn}) was flushed before the warm-up ran, by another backend's synchronous commit or the WAL writer, so this run cannot show whether the warm-up flushes it.");
+                Assert.Skip($"The drain's commit (last WAL position {drainCommitLsn}) was already flushed at the check in each of {MaxDrainAttempts} tries, by other backends' synchronous commits or the WAL writer, so this run cannot show whether the warm-up flushes it.");
             }
 
             await RunAfterDrainAsync(postgres, table, log, ct);
 
+            /* The warm-up's own flush ran. Whatever another backend flushed, a product that never flushes fails here. */
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
             Assert.True(
                 await WalFlushedPastAsync(connection, drainCommitLsn, ct),
                 $"the warm-up left the drain's commit (WAL position {drainCommitLsn}) unflushed; {log.Joined}");
@@ -385,14 +409,20 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             await ExecuteAsync(connection, EmitMessageRevokeSql, ct);
             await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
             var log = new CapturingTestLogger();
+            QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
 
+            /* Two warm-ups with the same permanent failure: only the first warns, so a failure that never goes away does not
+               warn on every daily retention pass for the life of the process. */
+            await RunAfterDrainAsync(roleSource, table, log, ct);
             await RunAfterDrainAsync(roleSource, table, log, ct);
 
             Assert.Equal(1, log.CountAtLevel(LogLevel.Warning));
+            Assert.Equal(1, log.Lines.Count(line => line.StartsWith("Debug:", StringComparison.Ordinal)
+                && line.Contains("could not flush the WAL", StringComparison.Ordinal)));
             Assert.Contains("could not flush the WAL", log.Joined, StringComparison.Ordinal);
-            Assert.Contains(
+            Assert.Equal(2, log.Lines.Count(line => line.Contains(
                 $"Interval floor warm-up for wide: {ServerIds.Length} server(s) warmed, 0 skipped on a lock, 0 failed",
-                log.Joined, StringComparison.Ordinal);
+                StringComparison.Ordinal)));
 
             bodySucceeded = true;
         }
@@ -691,6 +721,13 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
            retention pass row-purges it by name: that is where the dead index entries are. */
         await ExecuteAsync(connection, $"ALTER TABLE {table.Legacy} SET (autovacuum_enabled = false)", ct);
 
+        await SeedRowsAsync(connection, table, ct);
+        return connection;
+    }
+
+    /// <summary>The expired and kept rows for every server, then one hand VACUUM (see <see cref="OpenSeededAsync"/>).</summary>
+    private static async Task SeedRowsAsync(NpgsqlConnection connection, IntervalTable table, CancellationToken ct)
+    {
         /* #5608: the rows land in the one legacy table (MINVALUE..MAXVALUE), so no chunk or day boundary is in play; the clock goes through LiveClock so a run can be proved at any hour. */
         var utcNow = LiveClock.Now();
         var expiredStart = utcNow.AddDays(-(table.HorizonDays + 5));
@@ -703,7 +740,6 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         }
 
         await ExecuteAsync(connection, $"VACUUM (ANALYZE) {table.Legacy}", ct);
-        return connection;
     }
 
     private static async Task SeedAsync(
