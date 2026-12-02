@@ -19,8 +19,9 @@ namespace Darling.Tests;
    [Collection("live-postgres")]. */
 
 /// <summary>
-/// The regression targets read (#10260) runs inside a transaction that sets the collector's work_mem first, so its hash groups and sorts
-/// over a day of Query Store interval rows stay in memory, and the setting ends with the transaction.
+/// The regression targets read (#10260) runs inside a transaction that raises work_mem to 64MB first, so its hash groups and sorts
+/// over a day of Query Store interval rows stay in memory. The raise never lowers a session already above 64MB, and the setting ends
+/// with the transaction.
 /// </summary>
 public sealed class InvestigationEvidenceWorkMemLiveTests
 {
@@ -33,7 +34,7 @@ public sealed class InvestigationEvidenceWorkMemLiveTests
     }
 
     [Fact]
-    public async Task TheRegressionTargetsRead_RunsInATransactionThatSetsTheCollectorsWorkMem_AndTheSettingEndsWithIt()
+    public async Task TheRegressionTargetsRead_RunsInATransactionThatRaisesWorkMemTo64MB_NeverLowersIt_AndTheSettingEndsWithIt()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -67,5 +68,16 @@ public sealed class InvestigationEvidenceWorkMemLiveTests
             connection, "SELECT 1 / 0", _ => { }, ct));
         Assert.Equal("8MB", await ShowWorkMemAsync(connection, ct));
         Assert.Single(await InvestigationEvidenceCapture.ReadRowsWithCollectorWorkMemAsync(connection, "SELECT 1 AS one", _ => { }, ct));
+
+        /* A session tuned above 64MB keeps its own value inside the read: the setting only raises. */
+        await using (var tuned = new NpgsqlCommand("SET work_mem = '128MB'", connection))
+        {
+            await tuned.ExecuteNonQueryAsync(ct);
+        }
+
+        var tunedRow = Assert.Single(await InvestigationEvidenceCapture.ReadRowsWithCollectorWorkMemAsync(
+            connection, "SELECT current_setting('work_mem') AS work_mem", _ => { }, ct));
+        Assert.Equal("128MB", tunedRow["work_mem"]!.GetValue<string>());
+        Assert.Equal("128MB", await ShowWorkMemAsync(connection, ct));
     }
 }

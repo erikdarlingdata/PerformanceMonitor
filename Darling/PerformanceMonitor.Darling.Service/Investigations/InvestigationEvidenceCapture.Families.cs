@@ -693,16 +693,16 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// <paramref name="sql"/>'s rows (<paramref name="bind"/> adds its parameters), read in a transaction that sets the collector's work_mem
-    /// first (<see cref="PgFactCollector.PlanRegressionWorkMemSql"/>): the regression read hashes and sorts every Query Store interval row of
-    /// its lookback, which outgrows the default work_mem and spills to disk. The setting is local, so it ends with the transaction and
-    /// never reaches the pooled connection.
+    /// <paramref name="sql"/>'s rows (<paramref name="bind"/> adds its parameters), read in a transaction that raises work_mem to 64MB first
+    /// (<see cref="CollectionHealthRollupSupport.FleetReadWorkMemSql"/>): the regression read hashes and sorts every Query Store interval row
+    /// of its lookback, which outgrows the default work_mem and spills to disk. Raise-only: a session already at 64MB or more (a store tuned
+    /// above it) keeps its own value. The setting is local, so it ends with the transaction and never reaches the pooled connection.
     /// </summary>
     internal static async Task<List<JsonObject>> ReadRowsWithCollectorWorkMemAsync(
         NpgsqlConnection connection, string sql, Action<NpgsqlCommand> bind, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using (var workMem = new NpgsqlCommand(PgFactCollector.PlanRegressionWorkMemSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        await using (var workMem = new NpgsqlCommand(CollectionHealthRollupSupport.FleetReadWorkMemSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             await workMem.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
