@@ -461,12 +461,12 @@ SELECT
 
     /// <summary>Every partition directly under the parent.</summary>
     public static async Task<IReadOnlyList<QueryStoreIntervalPartitions.PartitionInfo>> ReadPartitionsAsync(
-        NpgsqlConnection connection, RollupTable table, CancellationToken cancellationToken)
+        NpgsqlConnection connection, RollupTable table, CancellationToken cancellationToken, NpgsqlTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(table);
         var partitions = new List<QueryStoreIntervalPartitions.PartitionInfo>();
-        await using var command = new NpgsqlCommand(QueryStoreIntervalPartitions.PartitionsSql, connection) { CommandTimeout = ShortTimeoutSeconds };
+        await using var command = new NpgsqlCommand(QueryStoreIntervalPartitions.PartitionsSql, connection, transaction) { CommandTimeout = ShortTimeoutSeconds };
         command.Parameters.Add(Text(table.Parent));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -889,16 +889,37 @@ SELECT
 
     /// <summary>
     /// Drops every partition whose upper bound is at or below <paramref name="floor"/>: a whole expired day, and the legacy table once its bound is
-    /// at or below it. DEFAULT and an unbounded legacy table are never dropped, and the day that contains the floor is kept whole.
+    /// at or below it. DEFAULT and an unbounded legacy table are never dropped, and the day that contains the floor is kept whole. The read of the
+    /// partitions waits behind a lock another session holds on the parent (a promote holds ACCESS EXCLUSIVE on it until its commit), so it runs under
+    /// the same <see cref="LockTimeoutSeconds"/> s lock timeout as each DROP, and a lock timeout or a deadlock on either is
+    /// <see cref="StepOutcome.RetryLater"/>, not a fault.
     /// </summary>
-    public static async Task<StepResult> DropExpiredAsync(
-        NpgsqlConnection connection, RollupTable table, DateTime floor, ILogger logger, CancellationToken cancellationToken)
+    public static Task<StepResult> DropExpiredAsync(
+        NpgsqlConnection connection, RollupTable table, DateTime floor, ILogger logger, CancellationToken cancellationToken) =>
+        DropExpiredAsync(connection, table, floor, logger, TimeSpan.FromSeconds(LockTimeoutSeconds), cancellationToken);
+
+    internal static async Task<StepResult> DropExpiredAsync(
+        NpgsqlConnection connection, RollupTable table, DateTime floor, ILogger logger, TimeSpan readLockTimeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(table);
         ArgumentNullException.ThrowIfNull(logger);
+        IReadOnlyList<QueryStoreIntervalPartitions.PartitionInfo> partitions;
+        try
+        {
+            await using var read = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, LockTimeoutFor(readLockTimeout), ShortTimeoutSeconds, read, cancellationToken).ConfigureAwait(false);
+            partitions = await ReadPartitionsAsync(connection, table, cancellationToken, read).ConfigureAwait(false);
+            await read.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (IsLockContention(ex))
+        {
+            logger.LogInformation("Query Store rollup table {Table}: reading its partitions to drop the expired ones hit a lock wait; the next pass retries.", table.Parent);
+            return new StepResult(StepOutcome.RetryLater, "lock wait", 0);
+        }
+
         var dropped = 0;
-        foreach (var partition in QueryStoreIntervalPartitions.ExpiredPartitions(await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false), floor))
+        foreach (var partition in QueryStoreIntervalPartitions.ExpiredPartitions(partitions, floor))
         {
             try
             {
