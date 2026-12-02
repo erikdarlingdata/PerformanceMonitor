@@ -37,14 +37,15 @@ public sealed class PostgresTlsChainRootTests
     private const string Rejected = "rejected";
 
     /// <summary>What the chain policy in the options of one handshake held when the handshake began.</summary>
-    private sealed record PolicySnapshot(bool HasPolicy, X509ChainTrustMode TrustMode, string[] CustomRoots, bool DownloadsDisabled, X509RevocationMode RevocationMode);
+    private sealed record PolicySnapshot(bool HasPolicy, X509ChainTrustMode TrustMode, string[] CustomRoots, string[] ExtraRoots, bool DownloadsDisabled, X509RevocationMode RevocationMode);
 
     private static PolicySnapshot Snapshot(SslClientAuthenticationOptions options)
     {
         var policy = options.CertificateChainPolicy;
         return policy is null
-            ? new PolicySnapshot(false, default, [], false, default)
-            : new PolicySnapshot(true, policy.TrustMode, policy.CustomTrustStore.Select(c => c.Thumbprint).ToArray(), policy.DisableCertificateDownloads, policy.RevocationMode);
+            ? new PolicySnapshot(false, default, [], [], false, default)
+            : new PolicySnapshot(true, policy.TrustMode, policy.CustomTrustStore.Select(c => c.Thumbprint).ToArray(),
+                policy.ExtraStore.Select(c => c.Thumbprint).ToArray(), policy.DisableCertificateDownloads, policy.RevocationMode);
     }
 
     /// <summary>
@@ -158,7 +159,7 @@ public sealed class PostgresTlsChainRootTests
     [InlineData(SslMode.VerifyCA, false, X509RevocationMode.NoCheck)]
     [InlineData(SslMode.VerifyFull, true, X509RevocationMode.Online)]
     [InlineData(SslMode.VerifyCA, true, X509RevocationMode.Online)]
-    public async Task ARootInTheConnectionString_IsTheOnlyTrustedRootOfTheChainPolicy_WithTheOperatorsRevocationMode(
+    public async Task ARootInTheConnectionString_IsTheOnlyCandidateRootOfTheChainPolicy_WithTheOperatorsRevocationMode(
         SslMode mode, bool checkRevocation, X509RevocationMode expectedRevocation)
     {
         using var lab = TlsChainLab.Create();
@@ -170,13 +171,14 @@ public sealed class PostgresTlsChainRootTests
         Assert.Equal(Accepted, outcome);
         Assert.True(snapshot.HasPolicy);
         Assert.Equal(X509ChainTrustMode.CustomRootTrust, snapshot.TrustMode);
-        Assert.Equal(new[] { lab.RootThumbprint }, snapshot.CustomRoots);
+        Assert.Empty(snapshot.CustomRoots);
+        Assert.Equal(new[] { lab.RootThumbprint }, snapshot.ExtraRoots);
         Assert.False(snapshot.DownloadsDisabled);
         Assert.Equal(expectedRevocation, snapshot.RevocationMode);
     }
 
     [Fact]
-    public async Task APgSslRootCertFromTheEnvironment_IsTheOnlyTrustedRootOfTheChainPolicy()
+    public async Task APgSslRootCertFromTheEnvironment_IsTheOnlyCandidateRootOfTheChainPolicy()
     {
         using var lab = TlsChainLab.Create();
         PolicySnapshot? seen = null;
@@ -189,7 +191,8 @@ public sealed class PostgresTlsChainRootTests
             var snapshot = Assert.IsType<PolicySnapshot>(seen);
             Assert.Equal(Accepted, outcome);
             Assert.Equal(X509ChainTrustMode.CustomRootTrust, snapshot.TrustMode);
-            Assert.Equal(new[] { lab.RootThumbprint }, snapshot.CustomRoots);
+            Assert.Empty(snapshot.CustomRoots);
+            Assert.Equal(new[] { lab.RootThumbprint }, snapshot.ExtraRoots);
         }
         finally
         {
@@ -198,7 +201,7 @@ public sealed class PostgresTlsChainRootTests
     }
 
     [Fact]
-    public async Task ARootSetOnTheBuilderAfterItWasCreated_IsTheOnlyTrustedRootOfTheChainPolicy()
+    public async Task ARootSetOnTheBuilderAfterItWasCreated_IsTheOnlyCandidateRootOfTheChainPolicy()
     {
         using var lab = TlsChainLab.Create();
         PolicySnapshot? seen = null;
@@ -219,7 +222,89 @@ public sealed class PostgresTlsChainRootTests
         var snapshot = Assert.IsType<PolicySnapshot>(seen);
         Assert.IsType<PostgresException>(ex);
         Assert.Equal(X509ChainTrustMode.CustomRootTrust, snapshot.TrustMode);
-        Assert.Equal(new[] { lab.RootThumbprint }, snapshot.CustomRoots);
+        Assert.Empty(snapshot.CustomRoots);
+        Assert.Equal(new[] { lab.RootThumbprint }, snapshot.ExtraRoots);
+    }
+
+    /* ---------------------------------------------------------------- the probe-to-handshake window: the verdict trusts the roots Npgsql loads then */
+
+    /// <summary>
+    /// The root file holds the old authority's root when the product callback probes it and the new authority's root when Npgsql loads it
+    /// for the verdict (the seam replaces the file between the two reads). A server whose chain ends at the old root is refused, as it is
+    /// without the callback, and a server whose chain ends at the new root is accepted by the next open, which probes the new file.
+    /// </summary>
+    [Theory]
+    [InlineData(SslMode.VerifyFull)]
+    [InlineData(SslMode.VerifyCA)]
+    public async Task ARootFileReplacedBetweenTheProbeAndTheHandshake_RefusesTheOldRoot_AndTheNextOpenAcceptsTheNewRoot(SslMode mode)
+    {
+        using var oldAuthority = TlsChainLab.Create();
+        using var newAuthority = TlsChainLab.Create();
+        var rootFile = TempFile(".pem");
+        try
+        {
+            File.Copy(oldAuthority.RootPemPath, rootFile, overwrite: true);
+            var oldServer = ConnectionStringWithRoot(oldAuthority.ConnectionString(mode), rootFile);
+            var newServer = ConnectionStringWithRoot(newAuthority.ConnectionString(mode), rootFile);
+
+            /* The file is stable: the old root is accepted, so the refusal below comes from the replacement and not from the lab. */
+            var stable = await OpenAsync(true, oldServer);
+
+            PostgresTlsChainPolicy.AfterRootProbe.Value = () => File.Copy(newAuthority.RootPemPath, rootFile, overwrite: true);
+            string refused;
+            try
+            {
+                refused = await OpenAsync(true, oldServer);
+            }
+            finally
+            {
+                PostgresTlsChainPolicy.AfterRootProbe.Value = null;
+            }
+
+            var nextOpen = await OpenAsync(true, newServer);
+            var rawAfterReplacement = await OpenAsync(false, oldServer);
+
+            Assert.Equal(Accepted, stable);
+            Assert.Equal(Rejected, refused);
+            Assert.Equal(Accepted, nextOpen);
+            Assert.Equal(Rejected, rawAfterReplacement);
+        }
+        finally
+        {
+            File.Delete(rootFile);
+        }
+    }
+
+    /// <summary>The policy of a handshake whose root file was replaced after the probe still names the probed root only as a candidate
+    /// issuer, so the roots the verdict trusts are the ones Npgsql adds to the custom trust store and nothing the policy put there.</summary>
+    [Fact]
+    public async Task TheProbedRoot_NeverAnchorsTheVerdict_WhenTheFileChangesAfterTheProbe()
+    {
+        using var oldAuthority = TlsChainLab.Create();
+        using var newAuthority = TlsChainLab.Create();
+        var rootFile = TempFile(".pem");
+        try
+        {
+            File.Copy(oldAuthority.RootPemPath, rootFile, overwrite: true);
+            PolicySnapshot? seen = null;
+            PostgresTlsChainPolicy.AfterRootProbe.Value = () => File.Copy(newAuthority.RootPemPath, rootFile, overwrite: true);
+            try
+            {
+                await OpenAsync(true, ConnectionStringWithRoot(oldAuthority.ConnectionString(SslMode.VerifyFull), rootFile), s => seen = s);
+            }
+            finally
+            {
+                PostgresTlsChainPolicy.AfterRootProbe.Value = null;
+            }
+
+            var snapshot = Assert.IsType<PolicySnapshot>(seen);
+            Assert.Empty(snapshot.CustomRoots);
+            Assert.Equal(new[] { oldAuthority.RootThumbprint }, snapshot.ExtraRoots);
+        }
+        finally
+        {
+            File.Delete(rootFile);
+        }
     }
 
     /// <summary>A verifying handshake with no root configured is the system trust path: the options stay as Npgsql built them, with

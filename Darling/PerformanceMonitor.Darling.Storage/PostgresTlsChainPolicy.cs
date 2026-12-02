@@ -31,13 +31,23 @@ namespace PerformanceMonitor.Darling.Storage;
 /// for the Require retry that Allow makes, the only way a chain failure cannot end the open) the policy has downloads off and
 /// no revocation check, so the build fetches nothing. A verifying handshake (VerifyCA and VerifyFull) keeps SslStream's own
 /// policy, with downloads and the operator's Check Certificate Revocation as they are, because a download can be the one
-/// thing that completes the chain. When Npgsql validates against one configured root certificate, the policy also names that
-/// root as the only trusted root (custom root trust), so SslStream's first chain build runs against the root Npgsql validates
-/// with and not against this machine's stores, where a private root is untrusted and the build waits on the platform's
-/// retrieval timeout. Npgsql's validation then builds the chain again with the same root, so the open ends as it does without
-/// this class. A verifying handshake with no configured root (the system trust path) keeps SslStream's policy untouched: no
-/// retrieval bound rejects nothing that passes and also prevents the stall, and turning downloads off would reject chains that
-/// need one.</para>
+/// thing that completes the chain. When Npgsql validates against one configured root certificate, the policy sets custom root
+/// trust and carries that root in the extra store as a candidate issuer, so SslStream's first chain build runs against the roots
+/// of this policy and not against this machine's stores. A verifying handshake with no configured root (the system trust path)
+/// keeps SslStream's policy untouched: no retrieval bound rejects nothing that passes and also prevents the stall, and turning
+/// downloads off would reject chains that need one.</para>
+///
+/// <para><b>What a verifying handshake trusts.</b> Exactly the roots Npgsql loads when it validates, as without this class.
+/// SslStream hands its first build's policy errors to Npgsql's root validation, which ignores them (it checks for a missing
+/// certificate or chain, and for a name mismatch under VerifyFull), loads the root file again, adds what it loaded to the custom
+/// trust store and the extra store of the very policy object it was handed, and returns the result of its own second build
+/// (NpgsqlConnector.cs, v11.0.0, 1872-1907; SslStream.Protocol.cs, v10.0.0, 1083 and 1122-1125). The verdict is one build whose
+/// trust anchors are the custom trust store at that moment. A root named in this policy's custom trust store would stay an anchor
+/// there, so a root file replaced between the probe and the handshake would leave the old root trusted for that handshake next to
+/// the new one (an OR). The probed root is carried in the extra store instead, where it can complete a chain and never anchors one,
+/// so the old root is refused and the new root accepted by the first handshake that reads the new file, which is the verdict without
+/// this class. No code of this class runs at the verdict: Npgsql throws when a verifying mode's validation callback is replaced
+/// (NpgsqlConnector.cs 1190-1196) and the policy object has no hook.</para>
 ///
 /// <para><b>How the mode and the root are read.</b> The callback asks the validation callback Npgsql installed for this very
 /// handshake, the one that already folds in the connection string, every later edit of it, the root certificate settings Npgsql
@@ -47,7 +57,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// one certificate, counts as no root: the options stay as Npgsql built them.</para>
 ///
 /// <para><b>What it never sets.</b> The validation callback (Npgsql throws for a verifying mode that changes it), downloads or
-/// the retrieval timeout for a verifying handshake, the revocation flag, the extra store, the application policy and the
+/// the retrieval timeout for a verifying handshake, the custom trust store, the revocation flag, the application policy and the
 /// verification flags (SslStream and Npgsql's root validation own them). Its revocation mode is copied from the options, so it
 /// carries the operator's Check Certificate Revocation.</para>
 /// </summary>
@@ -85,8 +95,9 @@ public static class PostgresTlsChainPolicy
 
     /// <summary>
     /// Sets a fresh chain policy with downloads off and no revocation check when Npgsql's validation callback for this
-    /// handshake accepts any chain, and a fresh policy that trusts only the configured root (revocation mode and everything
-    /// else as in the options) when that callback validates against exactly one root certificate. Otherwise leaves
+    /// handshake accepts any chain, and a fresh policy with custom root trust and the configured root in its extra store
+    /// (revocation mode as in the options, nothing else set) when that callback validates against exactly one root
+    /// certificate. Otherwise leaves
     /// <paramref name="options"/> as Npgsql built it. A new policy per handshake, because SslStream adds the server's
     /// certificates to the policy it is handed and disposes them after the validation.
     /// </summary>
@@ -114,14 +125,25 @@ public static class PostgresTlsChainPolicy
             return;
         }
 
+        AfterRootProbe.Value?.Invoke();
+
+        /* The probed root is a candidate issuer in the extra store and never a trust anchor: the custom trust store stays empty, so the
+           only roots the verdict trusts are the ones Npgsql adds to it when it validates (see the class summary). */
         var policy = new X509ChainPolicy
         {
             TrustMode = X509ChainTrustMode.CustomRootTrust,
             RevocationMode = options.CertificateRevocationCheckMode,
         };
-        policy.CustomTrustStore.Add(root);
+        policy.ExtraStore.Add(root);
         options.CertificateChainPolicy = policy;
     }
+
+    /// <summary>
+    /// A test seam: runs between the probe that read the root and the point where the policy is handed to the handshake, so a test can
+    /// replace the root file at the one moment the two reads of the file could disagree. Null in production, and flowing with the async
+    /// context of the open that set it, so a test cannot reach another test's handshake.
+    /// </summary>
+    internal static readonly System.Threading.AsyncLocal<System.Action?> AfterRootProbe = new();
 
     /// <summary>
     /// The one root certificate Npgsql validates this handshake against, or null when there is none or it cannot be known for
