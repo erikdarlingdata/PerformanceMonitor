@@ -730,13 +730,14 @@ public sealed class ChangeWatchRestartLiveTests
 
     /// <summary>
     /// The server computes its start time from a tick counter, so two reads of one instance differ by a fraction of a second, in either direction. A move within
-    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/> is the same instance (no restart, and no resize either), and a move past it is a restart.
+    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/> is the same instance (no restart, and no resize either), a later start past it is a restart, and an
+    /// earlier one past it is another node of the target that was already seen, so not a restart either.
     /// </summary>
     [Theory]
     [InlineData(0.4, 0)]
     [InlineData(-0.4, 0)]
     [InlineData(61, 1)]
-    [InlineData(-61, 1)]
+    [InlineData(-61, 0)]
     public void AStartTimeThatMovesByLessThanTheTolerance_IsTheSameInstance(double seconds, int expectedRestarts)
     {
         var start = T0.AddDays(-3);
