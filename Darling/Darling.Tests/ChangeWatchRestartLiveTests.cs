@@ -286,24 +286,43 @@ public sealed class ChangeWatchRestartLiveTests
     }
 
     /// <summary>
-    /// A start time that is not after the previous snapshot cannot be this instance's restart (the old instance was alive at that snapshot), such as the other
-    /// node of a failover that has been up longer. It is one restart change dated at the capture that first showed it, and says when it was seen.
+    /// A start time older than the previous snapshot's is another node of the target answering (a listener behind replicas), never a restart: the instance that
+    /// started later was already seen, so nothing records.
     /// </summary>
     [Fact]
-    public async Task AStartTimeOlderThanThePreviousSnapshot_IsDatedAtTheCaptureThatShowedIt()
+    public async Task AStartTimeOlderThanThePreviousSnapshot_IsAnotherNodeAnswering_AndNoRestart()
     {
         await RunAsync(true, async (h, ct) =>
         {
             var firstCapture = h.Now.AddHours(-6);
             var secondCapture = h.Now.AddHours(-3);
             await PropertiesAsync(h.Connection, firstCapture, firstCapture.AddDays(-3), 65_536, 8, 0, ct);
-            await PropertiesAsync(h.Connection, secondCapture, firstCapture.AddDays(-9), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, secondCapture, firstCapture.AddDays(-9), 131_072, 16, 0, ct);
+
+            Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct));
+        });
+    }
+
+    /// <summary>
+    /// A start time that is past every one seen, yet not after the previous snapshot, is a restart of a node that was not answering (the previous snapshot came
+    /// from the other node): one restart change dated at the capture that first showed it, which says when it was seen.
+    /// </summary>
+    [Fact]
+    public async Task ARestartOfTheNodeThatWasNotAnswering_IsDatedAtTheCaptureThatShowedIt()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var secondCapture = h.Now.AddHours(-3);
+            var restart = firstCapture.AddHours(-1);
+            await PropertiesAsync(h.Connection, firstCapture, firstCapture.AddDays(-9), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, secondCapture, restart, 65_536, 8, 0, ct);
 
             var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
 
             var change = Assert.Single(found);
             Assert.Equal(secondCapture, change.ChangeTimeUtc);
-            Assert.Equal("restart:" + Stamp(secondCapture), change.Key);
+            Assert.Equal("restart:" + Stamp(restart), change.Key);
             Assert.Contains("first seen at " + ChangeWatchRestart.Minute(secondCapture) + " UTC", change.Description, StringComparison.Ordinal);
         });
     }
@@ -751,6 +770,82 @@ public sealed class ChangeWatchRestartLiveTests
 
         Assert.Equal(new[] { T0.AddMinutes(10), T0.AddMinutes(20) }, restarts.Select(r => r.DatedUtc).ToArray());
         Assert.Equal(2, restarts.Select(r => r.Key).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// A target whose snapshots alternate between two replicas behind a listener holds two start times, each its own node's. The alternation A, B, A, B, A, B
+    /// records one restart at most whichever node answers first (the first B, whose start time is past the one seen), the same key from any later baseline,
+    /// and no resize either, though the nodes differ in memory and cores.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void AnAlternationBetweenTwoNodes_RecordsAtMostOneRestart(bool theOlderNodeAnswersFirst, int expectedRestarts)
+    {
+        var older = T0.AddDays(-9);
+        var newer = T0.AddDays(-2);
+        var (first, second) = theOlderNodeAnswersFirst ? (older, newer) : (newer, older);
+        var snapshots = Enumerable.Range(0, 6)
+            .Select(i => i % 2 == 0 ? Snap(T0.AddMinutes(i * 20), first) : Snap(T0.AddMinutes(i * 20), second, 131_072, 16))
+            .ToArray();
+
+        var restarts = ChangeWatchRestarts.Diff(snapshots);
+
+        Assert.Equal(expectedRestarts, restarts.Count);
+        Assert.Empty(ChangeWatchRestarts.DiffResizes(snapshots));
+        if (theOlderNodeAnswersFirst)
+        {
+            Assert.Equal(restarts.Single().Key, Assert.Single(ChangeWatchRestarts.Diff(snapshots.Skip(2).Take(2).ToArray())).Key);
+        }
+    }
+
+    /// <summary>A real restart of either node after the alternation has a start time past the mark, so it is recorded at its start time, and the node answering again after it is not a restart.</summary>
+    [Fact]
+    public void ARealRestartOfEitherNodeAfterTheAlternation_IsStillRecorded()
+    {
+        var a = T0.AddDays(-9);
+        var b = T0.AddDays(-2);
+        var restartOfA = T0.AddMinutes(150);
+        var restartOfB = T0.AddMinutes(230);
+        var snapshots = new[]
+        {
+            Snap(T0, a), Snap(T0.AddMinutes(20), b), Snap(T0.AddMinutes(40), a), Snap(T0.AddMinutes(60), b),
+            Snap(T0.AddMinutes(160), restartOfA), Snap(T0.AddMinutes(180), b),
+            Snap(T0.AddMinutes(240), restartOfB), Snap(T0.AddMinutes(260), restartOfA),
+        };
+
+        var restarts = ChangeWatchRestarts.Diff(snapshots);
+
+        Assert.Equal(new[] { T0.AddMinutes(20), restartOfA, restartOfB }, restarts.Select(r => r.DatedUtc).ToArray());
+        Assert.Equal(3, restarts.Select(r => r.Key).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// The alternation read pass after pass: each pass reads from the snapshot before its mark, so its first pair is A then B on one pass and B then A on the next.
+    /// The restart is recorded once and one watch opens, not one restart per flip.
+    /// </summary>
+    [Fact]
+    public async Task AnAlternationAcrossPasses_RecordsOneRestart_AndOpensOneWatch()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var older = h.Now.AddDays(-9);
+            var newer = h.Now.AddDays(-2);
+            var first = h.Now.AddHours(-8);
+            for (var i = 0; i < 8; i++)
+            {
+                await PropertiesAsync(h.Connection, first.AddHours(i), i % 2 == 0 ? older : newer, i % 2 == 0 ? 65_536 : 131_072, i % 2 == 0 ? 8 : 16, 0, ct);
+            }
+
+            for (var pass = 0; pass < 7; pass++)
+            {
+                var found = await h.NewPass().ReadChangesAsync(ServerId, first.AddHours(pass).AddMinutes(30), first.AddHours(pass + 1).AddMinutes(1), ct);
+                await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            }
+
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_kind = 'restart'", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+        });
     }
 
     /// <summary>A snapshot with no start time is left out of the read, so one between two equal start times is not a restart, nor a resize.</summary>

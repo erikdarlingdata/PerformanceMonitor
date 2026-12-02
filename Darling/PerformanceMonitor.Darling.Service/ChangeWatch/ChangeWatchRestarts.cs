@@ -22,17 +22,20 @@ namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
 /// #10253: one restart of a SQL Server instance, read from its <c>server_properties</c> snapshots. A restart is a snapshot whose
-/// <c>sqlserver_start_time</c> differs from the previous snapshot's. A resize that came with it (memory or cores moved between the same two snapshots) is
-/// part of the one restart, not a change of its own.
+/// <c>sqlserver_start_time</c> is later than every start time the snapshots before it held (<see cref="ChangeWatchRestarts.Diff"/>). A resize that came with it
+/// (memory or cores moved between the same two snapshots) is part of the one restart, not a change of its own.
 /// </summary>
-/// <param name="DatedUtc">When the change is dated: the start time when it falls after the previous snapshot and no later than this one, else the capture that first showed it (an instance that had been up longer than the previous snapshot, such as the other node of a failover).</param>
+/// <param name="DatedUtc">When the change is dated: the start time when it falls after the previous snapshot and no later than this one, else the capture that first showed it (the instance restarted while another node of the target answered the snapshots before it).</param>
 /// <param name="StartUtc">The instance's start time as UTC.</param>
 /// <param name="SeenUtc">The capture time of the first snapshot that showed the new start time.</param>
 internal sealed record ChangeWatchRestart(
     DateTime DatedUtc, DateTime StartUtc, DateTime SeenUtc, long? MemoryBeforeMb, long? MemoryAfterMb, int? CoresBefore, int? CoresAfter)
 {
-    /// <summary>Stable per restart, so a later pass that reads the same snapshots records it once.</summary>
-    public string Key => ChangeWatchRestarts.Kind + ":" + ChangeWatchPass.Stamp(DatedUtc);
+    /// <summary>
+    /// Stable per restart, so a later pass that reads the same snapshots records it once. It is the start time, not the date: a later read that starts from a
+    /// different baseline snapshot and shows the same new start time (a target whose answering node alternates) is the same restart and the same key.
+    /// </summary>
+    public string Key => ChangeWatchRestarts.Kind + ":" + ChangeWatchPass.Stamp(StartUtc);
 
     /// <summary>What moved with the restart in words, or null when neither memory nor cores did (a plain restart).</summary>
     public string? Resized => ResizeText(MemoryBeforeMb, MemoryAfterMb, CoresBefore, CoresAfter);
@@ -136,23 +139,32 @@ ORDER BY collection_time";
         (current.StartLocal - previous.StartLocal).Duration() <= ObjectUsageWindow.StartTimeTolerance;
 
     /// <summary>
-    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time differs from the one before it (by more than
-    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/>, see <see cref="SameInstance"/>). The start time
-    /// is turned into UTC through the clock of the snapshot that showed it. It dates the restart when it falls after the previous snapshot (the old instance was
-    /// alive then) and no later than this one; any other start time is dated at this snapshot's capture.
+    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time is later than the newest start time any
+    /// earlier snapshot of the read held (by more than <see cref="ObjectUsageWindow.StartTimeTolerance"/>). A restart always starts a new instance after every
+    /// earlier one began, so a start time that is not past that high-water mark is an instance already seen: the other node of a target whose listener answers from
+    /// either replica, and a change of answering node is not a restart of either node. The alternation A, B, A, B therefore records one restart at most (the first
+    /// B), and a real restart of either node, whose start time is past the mark, is still recorded. <c>server_properties</c> does not record which node answered,
+    /// so the mark is the one fact the snapshots hold. The start time is turned into UTC through the clock of the snapshot that showed it. It dates the restart
+    /// when it falls after the previous snapshot (the old instance was alive then) and no later than this one; any other start time is dated at this snapshot's capture.
     /// </summary>
     internal static List<ChangeWatchRestart> Diff(IReadOnlyList<Snapshot> snapshots)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         var restarts = new List<ChangeWatchRestart>();
         Snapshot? previous = null;
+        DateTime? newestStart = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
-            if (previous is not null && !SameInstance(previous, current))
+            var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
+            if (previous is not null && newestStart is { } newest && start - newest > ObjectUsageWindow.StartTimeTolerance)
             {
-                var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
                 var dated = start > previous.CollectionTime && start <= current.CollectionTime ? start : current.CollectionTime;
                 restarts.Add(new ChangeWatchRestart(dated, start, current.CollectionTime, previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount));
+            }
+
+            if (newestStart is not { } seen || start > seen)
+            {
+                newestStart = start;
             }
 
             previous = current;
