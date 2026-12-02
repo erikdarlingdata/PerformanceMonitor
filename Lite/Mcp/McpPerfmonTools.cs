@@ -102,12 +102,6 @@ public sealed class McpPerfmonTools
                     return gated;
                 }
 
-                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the three words below. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats") is { } precondition)
-                {
-                    return precondition;
-                }
-
                 /* No points can mean three different things to a caller. Distinguish them so an LLM
                    doesn't read a bad counter name as "this metric looks fine." */
                 var collected = await dataService.GetDistinctPerfmonCountersAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
@@ -120,6 +114,16 @@ public sealed class McpPerfmonTools
                         $"No trend data for counter '{counter_name}'. Page Life Expectancy is a legacy metric and is intentionally not collected. " +
                         "Use get_memory_stats for buffer pool / memory pressure instead.",
                         new { collected_counters = collected });
+
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and the PLE answer above
+                   (a permanent answer is never replaced by a fixable-sounding one) and only for a counter the skip could be hiding: nothing was
+                   collected in the window, or this counter was. An unknown counter over a window that holds other counters keeps its own answer
+                   below. Darling's twin. */
+                if ((collected.Count == 0 || collected.Contains(counter_name))
+                    && await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats") is { } precondition)
+                {
+                    return precondition;
+                }
 
                 /* Nothing collected at all for this server in the window: the collector likely hasn't
                    produced perfmon data yet (delta counters need two cycles). Not retrievable now. */

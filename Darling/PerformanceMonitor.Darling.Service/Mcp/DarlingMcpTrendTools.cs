@@ -244,17 +244,10 @@ public sealed class DarlingMcpTrendTools
                     return gated;
                 }
 
-                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the three words below. Lite's twin. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken) is { } precondition)
-                {
-                    return precondition;
-                }
-
                 /* No points can mean three different things to a caller. Distinguish them so an LLM
                    doesn't read a bad counter name as "this metric looks fine" — Lite's get_perfmon_trend
                    miss vocabulary. */
                 var collected = await DarlingTrendReader.GetDistinctPerfmonCountersAsync(postgres, resolved.ServerId, start, now, cancellationToken);
-                var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
 
                 /* Page Life Expectancy is the counter people reach for by habit; it is intentionally
                    not collected, so an empty trend would otherwise be misread as "PLE looks fine." */
@@ -265,14 +258,27 @@ public sealed class DarlingMcpTrendTools
                         "Use get_memory_stats for buffer pool / memory pressure instead.",
                         new { collected_counters = collected });
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and the PLE answer above
+                   (a permanent answer is never replaced by a fixable-sounding one) and only for a counter the skip could be hiding: nothing was
+                   collected in the window, or this counter was. An unknown counter over a window that holds other counters keeps its own answer
+                   below. Lite's twin. */
+                if ((collected.Count == 0 || collected.Contains(counter_name))
+                    && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken) is { } precondition)
+                {
+                    return precondition;
+                }
+
                 /* Nothing collected at all for this server in the window: the collector likely hasn't
                    produced perfmon data yet (delta counters need two cycles). Not retrievable now. */
                 if (collected.Count == 0)
+                {
+                    var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
                     return McpHelpers.Status(
                         "unavailable",
                         $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast($"{hours_back} hours")} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
                         emptyNotice.AsHints());
+                }
 
                 /* Other counters exist but not this one: the name is almost certainly wrong. Hand back
                    the collected names so the caller can correct it. */
