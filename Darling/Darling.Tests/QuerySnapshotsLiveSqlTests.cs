@@ -206,10 +206,30 @@ public sealed class QuerySnapshotsLiveSqlTests
                     throw new TimeoutException(
                         $"{blocked} of {expected} sessions reached a blocked state with a plan; {ended.Count} statements had ended"
                         + (ended.Any(task => task.IsFaulted) ? $" (first error: {ended.First(task => task.IsFaulted).Exception!.GetBaseException().Message})" : string.Empty)
-                        + $". The pileup's sessions on the server: {await DescribeSessionsAsync(ct)}");
+                        + $". The pileup's sessions on the server: {await DescribeSessionsAsync(ct)}. {await DescribeHolderAsync(ct)}");
                 }
 
                 await Task.Delay(200, ct);
+            }
+        }
+
+        /* Whether the holder still has its transaction and its row locks, which says whether a statement that ended was ever blocked or was
+           let go when the holder's transaction ended. */
+        private async Task<string> DescribeHolderAsync(CancellationToken ct)
+        {
+            try
+            {
+                await using var command = new SqlCommand(
+                    "SELECT @@SPID, @@TRANCOUNT, (SELECT COUNT_BIG(*) FROM sys.dm_tran_locks AS l WHERE l.request_session_id = @@SPID "
+                    + "AND l.request_mode = N'X' AND l.request_status = N'GRANT' AND l.resource_type IN (N'RID', N'KEY'));",
+                    _holder);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                await reader.ReadAsync(ct);
+                return $"The holder is session {reader.GetInt16(0)} with {reader.GetInt32(1)} open transactions and {reader.GetInt64(2)} exclusive row locks.";
+            }
+            catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+            {
+                return "The holder's connection failed: " + ex.Message;
             }
         }
 
