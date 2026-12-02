@@ -1328,6 +1328,55 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         Assert.Null(second);
     }
 
+    /// <summary>
+    /// #10260: one plan_id can stand for two plans (Query Store renumbers its ids), so the pair's two plan_ids do not say it is the pair an
+    /// earlier pass judged: the hashes are part of what a stored outcome answers for.
+    /// </summary>
+    [Fact]
+    public async Task TheSameTwoPlanIdsUnderAnotherPairOfHashes_AreFetchedAgain()
+    {
+        var source = new FixturePlanSource();
+        await SeedPlanAsync(ManifestsB, 83, "0xCHEAP83", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5));
+        await SeedPlanAsync(ManifestsB, 82, "0xTIED", PlainText, cpuUs: 3_000_000, firstIntervalId: 11, lastExec: PeriodEnd);
+        source.Add(83, "7");
+        source.Add(82, "7");
+        var cache = new PlanInputOutcomeCache();
+
+        await RunSharedAsync(source, cache);
+        Assert.Equal([82L, 83L], source.Fetched.ToArray());
+
+        /* Plan 83 is renumbered onto a cheaper plan under another hash: the pair is plan 82 against plan 83 again, with another best plan. */
+        await SeedPlanAsync(ManifestsB, 83, "0xRENUMBERED83", PlainText, cpuUs: 50_000, firstIntervalId: 5, lastExec: PeriodStart.AddDays(-4));
+        source.Fetched.Clear();
+        await RunSharedAsync(source, cache);
+        Assert.Equal([82L, 83L], source.Fetched.ToArray());
+
+        /* The new pair is kept under its own key, so a third pass fetches nothing. */
+        source.Fetched.Clear();
+        await RunSharedAsync(source, cache);
+        Assert.Empty(source.Fetched);
+    }
+
+    /// <summary>
+    /// #10260: a plan_id that carries both groups' hashes is one stored plan, and it cannot stand for the two. Fetching it twice would
+    /// compare the plan with itself and answer "same inputs" for a pair the check never saw, so nothing is fetched and the candidate is kept unverified.
+    /// </summary>
+    [Fact]
+    public async Task APlanIdThatCarriesBothGroupsHashes_IsNotFetched_AndTheCandidateStaysUnverified()
+    {
+        var source = new FixturePlanSource();
+        await SeedPlanAsync(ManifestsB, 90, "0xOLDER90", PlainText, cpuUs: 100_000, firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5));
+        await SeedPlanAsync(ManifestsB, 90, "0xNEWER90", PlainText, cpuUs: 3_000_000, firstIntervalId: 11, lastExec: PeriodEnd);
+        source.Add(90, "7");
+
+        var (fact, _) = await RunSharedAsync(source, new PlanInputOutcomeCache());
+
+        Assert.Empty(source.Fetched);
+        Assert.NotNull(fact);
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["offender_count"]));
+        Assert.Equal(1, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
+    }
+
     [Fact]
     public async Task CachedPairsUseNoFetchBudget_SoTheCandidatesPastTheBudgetAreJudgedOnTheNextPass()
     {

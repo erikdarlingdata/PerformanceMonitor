@@ -26,8 +26,9 @@ public sealed class PlanInputOutcomeCacheTests
         public void Advance(TimeSpan by) => _now += by;
     }
 
-    private static PlanInputOutcomeCache.Key Pair(long latest, long best = 1, int serverId = 7, string database = "Db") =>
-        new(serverId, database, latest, best);
+    private static PlanInputOutcomeCache.Key Pair(
+        long latest, long best = 1, int serverId = 7, string database = "Db", string? latestHash = null, string? bestHash = null) =>
+        new(serverId, database, latest, best, latestHash, bestHash);
 
     [Fact]
     public void APairIsAnsweredOnlyForTheSameServerDatabaseAndBothPlanIds()
@@ -41,6 +42,20 @@ public sealed class PlanInputOutcomeCacheTests
         Assert.False(cache.TryGet(Pair(2, database: "Other"), out _));
         Assert.False(cache.TryGet(Pair(3), out _));
         Assert.False(cache.TryGet(Pair(2, best: 4), out _));
+    }
+
+    [Fact]
+    public void APairsHashesAreInItsKey_SoTheSameTwoPlanIdsUnderAnotherPairOfHashesAreAnotherPair()
+    {
+        var cache = new PlanInputOutcomeCache();
+        cache.Store(Pair(2, latestHash: "0xA", bestHash: "0xB"), PlanInputOutcome.DropValuesOnly);
+
+        Assert.True(cache.TryGet(Pair(2, latestHash: "0xA", bestHash: "0xB"), out var held));
+        Assert.Equal(PlanInputOutcome.DropValuesOnly, held);
+        Assert.False(cache.TryGet(Pair(2, latestHash: "0xA", bestHash: "0xC"), out _));
+        Assert.False(cache.TryGet(Pair(2, latestHash: "0xD", bestHash: "0xB"), out _));
+        Assert.False(cache.TryGet(Pair(2, latestHash: "0xB", bestHash: "0xA"), out _));
+        Assert.False(cache.TryGet(Pair(2), out _));
     }
 
     [Theory]

@@ -72,7 +72,7 @@ public partial class DuckDbFactCollector
         /// <summary>Answered from a skip entry: an earlier failure or withheld compare, under an hour ago.</summary>
         Skipped,
 
-        /// <summary>No plan source, or the detector's row has no plan id, so there was nothing to fetch.</summary>
+        /// <summary>No plan source, or the detector's row has no plan id, or both groups are one plan_id's two hashes (one stored plan cannot stand for the two), so there was nothing to fetch.</summary>
         NoPlanToFetch,
 
         /// <summary>A plan fetch ended with no plan, a timeout or a fault, on either plan.</summary>
