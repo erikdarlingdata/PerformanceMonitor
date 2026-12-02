@@ -203,11 +203,29 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedServerClockAsync();
+        /* #10250: empty means the collector ran, so the store holds a run of it, an old one outside the one-hour window. A server with no
+           run of the collector at all answers unavailable (the next test). */
+        await SeedRunsAsync("default_trace_events", WindowStart.AddDays(-9), WindowStart.AddDays(-8), everyMinutes: 60);
+        await SeedRunsAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(-1), everyMinutes: 1);
+
+        var root = Root(await TraceAsync(hoursBack: 1));
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        AssertNothingHeld(root.GetProperty("hints"), "default_trace_events");
+    }
+
+    /// <summary>#10250: a Default Trace collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
+    [Fact]
+    public async Task DefaultTrace_NoRunEverLogged_IsUnavailable_AndCarriesNoWindowNotice()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedServerClockAsync();
 
         var root = Root(await TraceAsync(hoursBack: 1));
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
-        /* #10250: nothing was ever collected here, so the answer is unavailable and carries no window notice. */
+        Assert.False(root.TryGetProperty("window_truncated", out _));
+        Assert.False(root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_truncated", out _));
     }
 
     /* ───────────────────────── get_wait_stats ───────────────────────── */

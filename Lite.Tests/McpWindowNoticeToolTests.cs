@@ -684,11 +684,29 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     public async Task GetWaitingTasks_AnEmptyOneHourWindow_WithNoRunInIt_IsNotCovered()
     {
         await _duckDb.InitializeFromTemplateAsync();
+        var now = DateTime.UtcNow;
+        /* #10250: empty means the collector ran, so the store holds a run of it, an old one outside the one-hour window. A server with no
+           run of the collector at all answers unavailable (the next test). */
+        await SeedLogRunsAsync("waiting_tasks", now.AddHours(-5), now.AddHours(-5), everyMinutes: 30);
+        await SeedLogRunsAsync("wait_stats", now.AddMinutes(-1), now.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
 
-        /* #10250: no run of the collector was ever logged here, so the answer is unavailable and carries no window notice. */
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        AssertNothingHeld(EmptyHints(root), "waiting_tasks");
+    }
+
+    /// <summary>#10250: a waiting_tasks collector with no logged run at all has collected nothing, so the empty window is unavailable, with no window notice.</summary>
+    [Fact]
+    public async Task GetWaitingTasks_NoRunEverLogged_IsUnavailable_AndCarriesNoWindowNotice()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+
+        var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
+
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.False(root.TryGetProperty("window_truncated", out _));
+        Assert.False(root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_truncated", out _));
     }
 
     /// <summary>
