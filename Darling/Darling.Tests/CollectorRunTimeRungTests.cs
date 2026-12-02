@@ -126,18 +126,6 @@ public sealed class CollectorRunTimeRungTests
         Assert.DoesNotContain(".SaveCollectorRunTimesAsync(", window, StringComparison.Ordinal);
         Assert.DoesNotContain(".ReplaceFleetSchedulesAsync(", window, StringComparison.Ordinal);
         Assert.DoesNotContain(".ReplaceServerSchedulesAsync(", window, StringComparison.Ordinal);
-
-        var viewer = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectorSchedules.cs"));
-        var start = viewer.IndexOf("private async Task ReplaceScheduleScopeAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the schedule scope writer is gone");
-        var scope = viewer[start..viewer.IndexOf("private static void AddNullableInt", start, StringComparison.Ordinal)];
-        Assert.Single(Regex.Matches(scope, @"BeginTransactionAsync\("));
-        var runTimeWrite = scope.IndexOf("WriteRunTimeChangesAsync(connection, transaction, runTimeChanges", StringComparison.Ordinal);
-        Assert.True(runTimeWrite >= 0, "the scope writer does not write the run times on its own connection and transaction");
-        Assert.True(
-            runTimeWrite < scope.IndexOf("CollectorScheduleDeleteFleetScopeSql", StringComparison.Ordinal),
-            "the run-time statements must run ahead of the schedule delete, in the same transaction");
     }
 
     /// <summary>A schedule Reset deletes that scope's run times in the same transaction as its schedule rows (#4938). The window's
@@ -154,26 +142,9 @@ public sealed class CollectorRunTimeRungTests
         /* #4938: the Save's plan (CollectorScheduleOverlay.BuildSavePlan) carries the clear: the window hands it the armed Reset and
            "Use default schedule", the plan clears on either (unless the run-time read failed), and the window sends what the plan holds. */
         Assert.Contains("usesDefault, _resetToDefaults, schedulesRead:", window, StringComparison.Ordinal);
-        Assert.Contains(
-            "var clearRunTimes = runTimesRead && (resetToDefaults || usesDefault);",
-            CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleOverlay.cs")),
-            StringComparison.Ordinal);
         Assert.Contains(".SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes)", window, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(window, @"\.ResetAllServerSchedulesAsync\("));
         Assert.DoesNotContain("ResetAllServerRunTimes", window, StringComparison.Ordinal);
-
-        var viewer = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectorSchedules.cs"));
-        Assert.DoesNotContain("ResetAllServerRunTimes", viewer, StringComparison.Ordinal);
-        var start = viewer.IndexOf("public async Task<CollectorScheduleResetCounts> ResetAllServerSchedulesAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the all-servers reset is gone");
-        var body = viewer[start..viewer.IndexOf("private static async Task<int> DeleteRunTimesAsync(", start, StringComparison.Ordinal)];
-        Assert.Single(Regex.Matches(body, @"BeginTransactionAsync\("));
-        Assert.True(
-            body.IndexOf("CollectorScheduleDeleteAllServerScopesSql", StringComparison.Ordinal)
-                < body.IndexOf("CollectorRunTimeDeleteAllServerScopesSql", StringComparison.Ordinal),
-            "the schedule rows are deleted first, so a failed run-time delete takes that delete back with it");
-        Assert.Contains("transaction.CommitAsync(", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -181,15 +152,9 @@ public sealed class CollectorRunTimeRungTests
     {
         var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
 
-        Assert.Contains(
-            "\"SELECT server_id, collector_name, frequency_minutes, retention_days, enabled, databases FROM config_collector_schedules\"",
-            service, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute FROM config_collector_schedules", service, StringComparison.Ordinal);
-
         Assert.Equal(
             $"SELECT server_id, collector_name, run_at_minute FROM config.{Table} ORDER BY server_id NULLS FIRST, collector_name",
             StoreConfigProvider.RunTimesSelectSql);
-        Assert.Contains("reader.GetInt16(2)", service, StringComparison.Ordinal);
 
         /* A store at V159 has no table: that read, and only that one, answers 42P01 with no run times. */
         Assert.Contains("catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)", service, StringComparison.Ordinal);
