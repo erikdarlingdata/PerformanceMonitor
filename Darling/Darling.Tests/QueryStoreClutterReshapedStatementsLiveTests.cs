@@ -111,13 +111,15 @@ public sealed class QueryStoreClutterReshapedStatementsLiveTests
 
     /// <summary>
     /// Three servers, three databases (gamma on the third server only), forty queries each with one to four plans and the last with eight (a
-    /// database needs at least twenty queries for its 95th percentile to sit below its maximum), and a spread key k that decides which arms
-    /// hold a plan.
+    /// database needs at least twenty queries for its 95th percentile to sit below its maximum), a spread key k that decides which arms
+    /// hold a plan, and a per-database shift dbo (hours) that moves a database's raw sightings later than its neighbours' on the same server, so
+    /// the databases of one server have different first collections and a plan of the later database can sit on either side of the earlier
+    /// database's first collection.
     /// </summary>
     private const string PlansCte = """
         WITH plans AS
         (
-            SELECT s, db, q, p, (s * 7 + q * 3 + p * 5) % 11 AS k
+            SELECT s, db, q, p, (s * 7 + q * 3 + p * 5) % 11 AS k, CASE db WHEN 'beta' THEN 3 WHEN 'gamma' THEN 7 ELSE 0 END AS dbo
             FROM generate_series(1, 3) AS s
             CROSS JOIN (VALUES ('alpha'), ('beta'), ('gamma')) AS d(db)
             CROSS JOIN generate_series(1, 40) AS q
@@ -147,7 +149,7 @@ INSERT INTO query_store_stats (collection_id, collection_time, server_id, server
 SELECT 900000000 + row_number() OVER (ORDER BY s, db, q, p, i), t, s, 'reshape-' || s, db, q, p, '0xQ' || q, '0xP' || p, 'SELECT 1', 10, 1000, 800, t
 FROM
 (
-    SELECT s, db, q, p, i, TIMESTAMP '2026-12-01 03:00' + ((k + i * 4 + s) % 14) * interval '1 hour' + (q * 3 + p) * interval '1 minute' + i * interval '7 minutes' AS t
+    SELECT s, db, q, p, i, TIMESTAMP '2026-12-01 03:00' + ((k + i * 4 + s) % 14 + dbo) * interval '1 hour' + (q * 3 + p) * interval '1 minute' + i * interval '7 minutes' AS t
     FROM plans CROSS JOIN generate_series(0, 2) AS i
     WHERE k IN (0, 1, 2, 5, 8) AND i < 1 + (k % 3)
 ) AS x", ct);
@@ -264,6 +266,9 @@ SELECT 1, DATE '2026-12-03', NULL, q, 1, TIMESTAMP '2026-12-03 04:00', TIMESTAMP
                     Assert.Contains(actual, r => r.Max > r.P95);
                     Assert.Equal(Servers.Length, actual.Select(r => r.ServerId).Distinct().Count());
                     Assert.Equal(3, actual.Select(r => r.Database).Distinct().Count());
+
+                    /* the databases of every server have different first collections, so the window of a first collection has to be per database */
+                    Assert.Equal(Servers.Length, actual.GroupBy(r => r.ServerId).Count(g => g.Select(r => r.First).Distinct().Count() > 1));
                 }
             }
         }
