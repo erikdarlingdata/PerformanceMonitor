@@ -264,6 +264,7 @@ public sealed class DarlingWedgedServerReportingTests
         var body = MethodBody(Worker(), "private void ReportStuckAnalysis(");
 
         Assert.Contains("_logger.LogError", body, StringComparison.Ordinal);
+        Assert.Contains("SkippedCycles", body, StringComparison.Ordinal);
 
         /* Backed off rather than repeated per cycle: a line every cycle forever is the spam that makes
            a log unreadable, and an unread log reports nothing. */

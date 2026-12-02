@@ -84,10 +84,16 @@ public sealed class BaselineDiscontinuityRenderTests
         }
     }
 
-    /// <summary>The service reads through the Storage reader (the live class below runs that half through a trend tool), and so does the viewer, so the two cannot diverge.</summary>
+    /// <summary>The service reads through the Storage reader — the viewer's door — so the two cannot diverge.</summary>
     [Fact]
     public void TheServiceReader_ForwardsToTheStorageReader()
     {
+        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingTrendReader.cs");
+        var start = source.IndexOf("GetBaselineDiscontinuitiesAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var body = source[start..source.IndexOf(';', start)];
+        Assert.Contains("BaselineDiscontinuityReader.ReadAsync(postgres, serverId, startUtc, endUtc, McpCommandDeadlines.ReadSeconds", body, StringComparison.Ordinal);
+
         var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Discontinuities.cs");
         Assert.Contains("BaselineDiscontinuityReader.ReadAsync(", viewer, StringComparison.Ordinal);
         Assert.Contains("ViewerCommandDeadlines.CurrentInteractiveReadSeconds", viewer, StringComparison.Ordinal);
