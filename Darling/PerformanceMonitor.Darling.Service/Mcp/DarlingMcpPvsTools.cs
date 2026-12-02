@@ -169,7 +169,7 @@ public sealed class DarlingMcpPvsTools
                 var noRows = PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync());
                 return McpHelpers.WithSecondaryReplicaNote(
                     await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
-                        McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), cancellationToken, noRows),
+                        McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), noRows, cancellationToken),
                     await SecondaryNoteAsync(null))!;
             }
 

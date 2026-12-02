@@ -205,14 +205,28 @@ ORDER BY lower(database_name), database_name";
     /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
     /// so the empty answer stands. Lite's twin is <c>McpRuntimePrecondition.NeverRanAsync</c>.
     /// </summary>
+    public static Task<string> NeverRanAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        CancellationToken cancellationToken = default) =>
+        NeverRanAsync(postgres, serverId, serverName, collectorName, answer, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/> for a read whose own empty sentence says more than the
+    /// generic never-ran one (get_pvs_stats, #7699): <paramref name="unavailableMessage"/> is the sentence the <c>unavailable</c> answer carries. Lite's
+    /// twin takes the same text as the optional last argument of <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// </summary>
     public static async Task<string> NeverRanAsync(
         NpgsqlDataSource postgres,
         int serverId,
         string serverName,
         string collectorName,
         string answer,
-        CancellationToken cancellationToken = default,
-        string? unavailableMessage = null)
+        string? unavailableMessage,
+        CancellationToken cancellationToken = default)
     {
         if (!McpHelpers.IsEmptyEnvelope(answer))
         {
