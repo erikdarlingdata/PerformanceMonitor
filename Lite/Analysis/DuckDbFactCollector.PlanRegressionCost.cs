@@ -574,7 +574,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>
     /// What one row of the window costs the cost statement, in microseconds (#9994). The slow-host lab regime (one DuckDB thread, the
-    /// lab process sharing its core with a busy loop) is the slowest host the lab has measured: its slowest statement ran at about 1.31
+    /// lab process sharing its core with a busy loop) is the slowest host the lab has measured: its slowest statement ran at about 1.37
     /// microseconds a row once the fixed cost (<see cref="PlanRegressionStatementFixedCost"/>) is taken out. 1.25 prices a row a little
     /// under that, and <see cref="PlanRegressionOneHoldTolerance"/> times the target leaves the rest: the largest read the estimate puts
     /// within it ends inside the 5 s the housekeeping writers wait at the slow-host lab rate, and on a faster host the estimate errs

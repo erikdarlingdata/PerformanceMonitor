@@ -183,7 +183,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     public void TheLargestReadTheFirstHoldTakesWhole_EndsInsideTheWritersBudget_AtTheSlowHostLabRate()
     {
         /* Microseconds a row, the fixed cost taken out: the slowest single statement of the slow-host lab regime. */
-        const double slowHostLabRowMicroseconds = 1.31;
+        const double slowHostLabRowMicroseconds = 1.37;
         var fixedCost = DuckDbFactCollector.PlanRegressionStatementFixedCost;
 
         /* The largest read the first hold takes whole, whatever the list and the source have already held, ends at that rate inside
