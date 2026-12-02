@@ -221,8 +221,10 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// process, while a transient first failure (a pool blip, the timeout) must not use up the warning a later permanent one
     /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name plus its inner
     /// exception's type name when it has one (a refused connect, a reset and a command timeout are all <see cref="NpgsqlException"/>,
-    /// so the type name alone would let an early pool blip use up the warning a lasting timeout needs), and the
-    /// group close's kinds are prefixed <c>group:</c> so they never use up the flush's. A failed autocommit DO ends its implicit
+    /// so the type name alone would let an early pool blip use up the warning a lasting timeout needs), and each kind is prefixed
+    /// with the step that failed, <c>open:</c> for the connection, <c>group:</c> for the group close and <c>flush:</c> for the flush
+    /// (an exhausted pool on open and a command timeout are both an <see cref="NpgsqlException"/> with a <see cref="TimeoutException"/>
+    /// inside, so they would otherwise share a kind), so one step's failure never uses up another's. A failed autocommit DO ends its implicit
     /// transaction, so the group close needs no <c>ROLLBACK</c>. Npgsql sends the statements of <see cref="FlushWalSql"/> as one
     /// batch with one Sync, not as a simple query: after a failed statement it skips the rest, including the <c>COMMIT</c>, and the
     /// connection is left in an aborted transaction block. The flush's failure and cancellation arms therefore send an explicit
@@ -236,12 +238,14 @@ internal static class QueryStoreIntervalFloorWarmUp
     internal static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
         NpgsqlConnection? connection = null;
+        var phase = FlushPhaseOpen;
         try
         {
             connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
             var elapsed = Stopwatch.StartNew();
             try
             {
+                phase = FlushPhaseGroup;
                 await using var closeGroup = new NpgsqlCommand(CloseGroupSql, connection) { CommandTimeout = FlushTimeoutSeconds };
                 await closeGroup.ExecuteNonQueryAsync(cancellationToken);
             }
@@ -249,9 +253,10 @@ internal static class QueryStoreIntervalFloorWarmUp
             {
                 /* Only the fix is lost: the flush below still helps on a quiet store. The failed autocommit DO has ended its
                    implicit transaction, so the connection needs no ROLLBACK. */
-                LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message, group: true);
+                LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message, FlushPhaseGroup);
             }
 
+            phase = FlushPhaseFlush;
             await using var flush = new NpgsqlCommand(FlushWalSql, connection) { CommandTimeout = FlushTimeoutSeconds };
             await flush.ExecuteNonQueryAsync(cancellationToken);
             logger?.LogInformation(
@@ -268,7 +273,7 @@ internal static class QueryStoreIntervalFloorWarmUp
         }
         catch (Exception ex)
         {
-            LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message);
+            LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message, phase);
             if (connection is not null)
             {
                 await RollbackBestEffortAsync(connection, logger);
@@ -296,7 +301,19 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// The kinds of flush failure already logged as a warning in this process (#10258), by <see cref="FlushFailureKind"/>. Never
+    /// The step of <see cref="FlushWalAsync"/> that opens the connection, the prefix of a failure's kind (#10258).
+    /// </summary>
+    internal const string FlushPhaseOpen = "open";
+
+    /// <summary>The group close step of <see cref="FlushWalAsync"/>.</summary>
+    internal const string FlushPhaseGroup = "group";
+
+    /// <summary>The flush step of <see cref="FlushWalAsync"/>.</summary>
+    internal const string FlushPhaseFlush = "flush";
+
+    /// <summary>
+    /// The kinds of flush failure already logged as a warning in this process (#10258), by <see cref="FlushFailureKind"/> prefixed
+    /// with the step. Never
     /// cleared in production: a failure that is permanent for the role or the server would warn on every retention pass, and a
     /// different kind that comes later (a transient one first, then a revoked grant) still gets its own warning.
     /// </summary>
@@ -315,14 +332,15 @@ internal static class QueryStoreIntervalFloorWarmUp
                 : ex.GetType().Name + ":" + ex.InnerException.GetType().Name;
 
     /// <summary>
-    /// The first failure of each kind in a process is a warning, later ones of that kind a debug line. A failed group close
-    /// (<paramref name="group"/>) has its own kinds, prefixed <c>group:</c>, and its own message: the WAL flush still runs after it.
+    /// The first failure of each kind in a process is a warning, later ones of that kind a debug line. The kind is prefixed with
+    /// the <paramref name="phase"/> (<c>open:</c>, <c>group:</c> or <c>flush:</c>). A failed group close has its own message: the
+    /// WAL flush still runs after it.
     /// </summary>
-    internal static void LogFlushFailure(ILogger? logger, Exception ex, string failure, bool group = false)
+    internal static void LogFlushFailure(ILogger? logger, Exception ex, string failure, string phase = FlushPhaseFlush)
     {
-        var kind = (group ? "group:" : string.Empty) + FlushFailureKind(ex);
+        var kind = phase + ":" + FlushFailureKind(ex);
         var first = _flushFailureKindsWarned.TryAdd(kind, 0);
-        if (group)
+        if (phase == FlushPhaseGroup)
         {
             if (first)
             {

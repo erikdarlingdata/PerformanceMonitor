@@ -93,7 +93,7 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
                     $"the synchronous_commit = on flush returned after {waited.Elapsed.TotalSeconds:0.0} s: the absent standby did not hold it");
             }
 
-            /* The product's flush: local never waits on a standby, so it commits at once. It is timed because a flush that regressed to
+            /* The product's flush: local never waits on a standby, so it commits at once. It is timed because a flush at
                `on` would return normally after the whole timeout (see above) and log the same success line with no warning. */
             var log = new CapturingTestLogger();
             var flushed = Stopwatch.StartNew();

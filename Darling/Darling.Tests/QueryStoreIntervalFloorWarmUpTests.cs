@@ -34,7 +34,9 @@ namespace Darling.Tests;
 /// failure and a cancel (logged, never thrown).</para>
 /// </summary>
 /* #1776 own-store: everything live here lives inside its own ScratchPostgres database, so it cannot race live
-   collection or any other class's tables. */
+   collection or any other class's tables. The class is in a collection that runs alone: the commit-log group test reads the
+   cluster-wide transaction id counter, which other classes' sessions move, and the failure-kind tests reset a process-wide set. */
+[Collection(QueryStoreIntervalFloorWarmUpCollection.Name)]
 public sealed class QueryStoreIntervalFloorWarmUpTests
 {
     private const string SkipReason =
@@ -308,7 +310,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             /* The drain, committed asynchronously like the run-record that follows it. Its commit LSN is the group's, and
                it is ahead of the flush position until something flushes the WAL. On a shared cluster another backend's
                synchronous commit, or the WAL writer, can flush it before the warm-up runs, and such a run proves nothing
-               (the unfixed warm-up passes it too). So the drain is repeated, from a reseeded table, until the commit is
+               (it cannot show the flush). So the drain is repeated, from a reseeded table, until the commit is
                still unflushed at the check, and the test skips only when five tries in a row were flushed. */
             const int MaxDrainAttempts = 5;
             var drainCommitLsn = string.Empty;
@@ -343,20 +345,22 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
                 unflushed = !await WalFlushedPastAsync(connection, drainCommitLsn, ct);
             }
 
+            await RunAfterDrainAsync(postgres, table, log, ct);
+
+            /* The warm-up's own flush ran. Whatever another backend flushed, a product that never flushes fails here, before
+               the skip below. */
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
+            Assert.True(
+                await WalFlushedPastAsync(connection, drainCommitLsn, ct),
+                $"the warm-up left the drain's commit (WAL position {drainCommitLsn}) unflushed; {log.Joined}");
+            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
+
             if (!unflushed)
             {
                 bodySucceeded = true;
                 Assert.Skip($"The drain's commit (last WAL position {drainCommitLsn}) was already flushed at the check in each of {MaxDrainAttempts} tries, by other backends' synchronous commits or the WAL writer, so this run cannot show whether the warm-up flushes it.");
             }
 
-            await RunAfterDrainAsync(postgres, table, log, ct);
-
-            /* The warm-up's own flush ran. Whatever another backend flushed, a product that never flushes fails here. */
-            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
-            Assert.True(
-                await WalFlushedPastAsync(connection, drainCommitLsn, ct),
-                $"the warm-up left the drain's commit (WAL position {drainCommitLsn}) unflushed; {log.Joined}");
-            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
             foreach (var serverId in ServerIds)
             {
                 var read = await FirstReadAsync(connection, table, serverId, ct);
@@ -500,6 +504,29 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
 
         QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "timeout again");
+
+        Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(1, log.CountAtLevel(LogLevel.Debug));
+    }
+
+    /// <summary>
+    /// #10258: an exhausted pool on open and a command timeout in the flush are both an <see cref="NpgsqlException"/> with a
+    /// <see cref="TimeoutException"/> inside. A pool blip on open must not use up the warning a lasting flush timeout needs, so
+    /// the same exception reported for the open step and for the flush step warns twice.
+    /// </summary>
+    [Fact]
+    public void TheSameFailure_InTheOpenStepAndTheFlushStep_WarnsOncePerStep()
+    {
+        QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+        var log = new CapturingTestLogger();
+        var timeout = new NpgsqlException("x", new TimeoutException());
+
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "open", QueryStoreIntervalFloorWarmUp.FlushPhaseOpen);
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "flush", QueryStoreIntervalFloorWarmUp.FlushPhaseFlush);
+
+        Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
+
+        QueryStoreIntervalFloorWarmUp.LogFlushFailure(log, timeout, "open again", QueryStoreIntervalFloorWarmUp.FlushPhaseOpen);
 
         Assert.Equal(2, log.CountAtLevel(LogLevel.Warning));
         Assert.Equal(1, log.CountAtLevel(LogLevel.Debug));
