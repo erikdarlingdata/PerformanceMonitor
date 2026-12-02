@@ -82,8 +82,6 @@ public static class PostgresConnectionOpen
         ArgumentNullException.ThrowIfNull(connection);
         var time = clock ?? TimeProvider.System;
         var connectionString = retimeSecondOpen ? connection.ConnectionString : null;
-        /* Read before the first open: the connection's host and port are not reliable once an open has failed. */
-        var endpoint = logger is null ? string.Empty : $"{connection.Host}:{connection.Port}";
         var started = time.GetTimestamp();
         try
         {
@@ -122,13 +120,13 @@ public static class PostgresConnectionOpen
                        The second open's own exception is not thrown, so its type and message are logged: they say which step the budget ended. */
                     logger?.LogDebug(
                         "The second open of the PostgreSQL connection to {Server} ended with the connect budget ({ErrorType}: {Error}). The first error is reported.",
-                        endpoint, second.GetType().Name, second.Message);
+                        ServerOf(connection), second.GetType().Name, second.Message);
                     ExceptionDispatchInfo.Capture(first).Throw();
                 }
 
                 logger?.LogWarning(
                     "Opening the PostgreSQL connection to {Server} lost its connection ({Error}). The second open succeeded.",
-                    endpoint, first.Message);
+                    ServerOf(connection), first.Message);
             }
             finally
             {
@@ -149,6 +147,17 @@ public static class PostgresConnectionOpen
     /// </summary>
     internal static string WithTimeout(string connectionString, TimeSpan remaining) =>
         new NpgsqlConnectionStringBuilder(connectionString) { Timeout = (int)Math.Ceiling(remaining.TotalSeconds) }.ConnectionString;
+
+    /// <summary>
+    /// The host and port of the connection string of <paramref name="connection"/>. <see cref="NpgsqlConnection.Host"/> and
+    /// <see cref="NpgsqlConnection.Port"/> are empty and 0 until a connection has been made, so they cannot name the server of an open that
+    /// failed. Only these two values leave the method, so no password and no other key reaches a log.
+    /// </summary>
+    private static string ServerOf(NpgsqlConnection connection)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(connection.ConnectionString);
+        return $"{settings.Host}:{settings.Port}";
+    }
 
     /// <summary>
     /// True when the second open ended because the budget did: a cancellation (the budget's token, bare or wrapped by Npgsql) or Npgsql's own
