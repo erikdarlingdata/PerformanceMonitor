@@ -111,7 +111,7 @@ internal sealed class TlsChainLab : IDisposable
         leafRequest.CertificateExtensions.Add(new X509AuthorityInformationAccessExtension(null, [$"{baseUrl}/ca.cer"], false));
         leafRequest.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([$"{baseUrl}/ca.crl"]));
         using var leafNoKey = leafRequest.Create(issuing.SubjectName, X509SignatureGenerator.CreateForECDsa(issuingKey), now.AddDays(-1), now.AddDays(10), Serial());
-        var leaf = Own(leafNoKey.CopyWithPrivateKey(leafKey));
+        var leaf = Own(ReloadWithUsableKey(leafNoKey.CopyWithPrivateKey(leafKey)));
 
         var issuingList = new CertificateRevocationListBuilder();
         if (revokeLeaf)
@@ -191,6 +191,19 @@ internal sealed class TlsChainLab : IDisposable
     {
         _owned.Add(certificate);
         return certificate;
+    }
+
+    /// <summary>
+    /// Reloads a certificate that carries an in-memory key from its PKCS#12 image. SChannel cannot use an in-memory key for the server
+    /// role, so without the reload the fake server's handshake fails on Windows; the reloaded key works on every platform and never
+    /// reaches a certificate store.
+    /// </summary>
+    private static X509Certificate2 ReloadWithUsableKey(X509Certificate2 withKey)
+    {
+        using (withKey)
+        {
+            return X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), null);
+        }
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, Func<TcpClient, Task> handle)
