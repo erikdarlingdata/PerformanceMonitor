@@ -1420,34 +1420,11 @@ WHERE hour < $1;";
             await failures.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        foreach (var hour in expired)
-        {
-            await using var rollup = new NpgsqlCommand(GcRollupSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
-            rollup.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hour });
-            await rollup.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        /* V221 (#6800): the hash-hourly rows below the floor, by the (hour, server_id) index, in the same transaction. By the floor and not
-           by `expired`: a pre-V221 build retires hours without deleting their rows here, and `expired` never names those hours again. */
-        await using (var hashHourly = new NpgsqlCommand(GcHashHourlySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            hashHourly.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
-            await hashHourly.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        /* V239 (#7146): the fleet rows below the floor, by the (collection_time) index, in the same transaction. By the floor, as the hash-hourly rows. */
-        await using (var fleet = new NpgsqlCommand(GcFleetSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            fleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
-            await fleet.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        /* V296 (#9280): the top-hourly rows below the floor, by the (hour, server_id) index, in the same transaction. By the floor, as the hash-hourly rows. */
-        await using (var topHourly = new NpgsqlCommand(GcTopHourlySql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
-        {
-            topHourly.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
-            await topHourly.ExecuteNonQueryAsync(cancellationToken);
-        }
+        /* #10222: the four rollup tables are day-partitioned (V330). A whole expired day goes with its partition (QueryStoreRollupPartitions.DropExpiredAsync, before
+           this cleanup), and a row delete is left only for what a partition drop cannot reach: the legacy table's rows below the floor while it exists, and the
+           DEFAULT partition's. By the floor and not by `expired`: a pre-V221 build retires hours without deleting their rows here, and `expired` never names those
+           hours again. A table that is still a plain table is deleted from directly. */
+        await QueryStoreRollupPartitions.DeleteBelowFloorAsync(connection, transaction, floor, CommandTimeoutSeconds, cancellationToken);
 
         /* V221 (#6800): the day table's rows, ledger rows and failure records of every day whose whole day is below the floor, in the same transaction. */
         await QueryStoreHashDaily.GcAsync(connection, transaction, floor, cancellationToken);
@@ -1908,6 +1885,10 @@ WHERE hour < $1;";
         var watch = options?.Watch ?? DeferralWatch.Shared;
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.ComposeRollup, cancellationToken);
+
+        /* #10222: the day partitions of the four rollup tables are created ahead of the clock and the expired ones dropped before the cleanup and the builds,
+           so a build never finds its day missing. The VALIDATE of the legacy bound runs in the background loop, never in this tick. */
+        await QueryStoreRollupPartitions.MaintainAsync(connection, nowUtc, retentionDays, logger, validate: false, cancellationToken);
         var removed = await GcAsync(connection, nowUtc, retentionDays, cancellationToken);
         var planned = await PlanAsync(connection, nowUtc, retentionDays, cancellationToken, options?.StoreNow);
         var plan = planned.Builds;

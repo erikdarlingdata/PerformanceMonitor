@@ -916,9 +916,8 @@ public static class PgTableTuning
              HOT and writes a new entry in every index on the table. An update that writes the same values can still be HOT when
              the page has room, and fillfactor 80 gives it that room.
            These are smaller, so 0.02 + 1000 starts cleanup after about 2% of the rows are dead. */
-        "ALTER TABLE collect.query_store_compose_stamp SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
-        "ALTER TABLE collect.query_store_compose_fleet SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
-        "ALTER TABLE collect.query_store_hash_hourly SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
+        /* #10222: query_store_compose_stamp, query_store_compose_fleet and query_store_hash_hourly are partitioned parents (V330), and a partitioned
+           parent refuses storage parameters. Each day partition is created with the same autovacuum settings (QueryStoreRollupPartitions.CreateDaySql). */
         "ALTER TABLE collect.query_store_hash_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_top_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.plan_regression_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",

@@ -941,6 +941,19 @@ END $$;";
     /// </summary>
     private static readonly string V173Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.CreateSql;
 
+    /// <summary>
+    /// V330 (#10222) - the four Query Store compose rollups become tables partitioned by day: <c>collect.query_store_compose_stamp</c>,
+    /// <c>query_store_compose_fleet</c>, <c>query_store_top_hourly</c> and <c>query_store_hash_hourly</c>. Retention then drops whole days instead of deleting every
+    /// row it ever inserted. <b>No row is copied, moved or scanned.</b> Each table is renamed to <c>X_legacy</c> with its index, an empty partitioned parent <c>X</c>
+    /// takes its name, the legacy table is attached as <c>MINVALUE..MAXVALUE</c> (the shape of <see cref="V171Sql"/>: the bound is implied by the column's NOT NULL,
+    /// so the attach scans nothing) and an empty DEFAULT partition is created beside it. The background loop bounds the legacy table, validates the bound and
+    /// promotes it, then creates the day partitions (<see cref="QueryStoreRollupPartitions"/>). None of the four tables has a unique index or an ON CONFLICT arm.
+    /// The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, V171's, because the rename takes ACCESS EXCLUSIVE; no collector writes during a rung.
+    /// An older build reads and deletes through the partitioned parent by row, which works, but its <c>ALTER TABLE ... SET (autovacuum_*)</c> on a partitioned
+    /// parent is refused: see the rollback list in the Darling README. <b>No Lite twin:</b> Lite has no PostgreSQL store.
+    /// </summary>
+    private static readonly string V330Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreRollupPartitions.MigrationBodySql;
+
     /* V258 (#7988): the Viewer-managed web access groups. The rung puts a trigger on config.server_tags and marks it ENABLE ALWAYS, which take
        strong locks on a table the Viewer edits, so it opens with the ladder's lock_timeout, V173's shape: a held lock fails the rung cleanly
        and the retry loop reports who holds it. */
@@ -4186,6 +4199,10 @@ END $$;";
         /* V329 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
            rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
         new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
+        /* V330 (#10222): the four Query Store compose rollups become day-partitioned tables, each old table attached whole as X_legacy (MINVALUE..MAXVALUE) with an empty
+           DEFAULT partition beside it. Catalog-only: no row moves. The background loop bounds, validates and promotes the legacy table and creates the day partitions.
+           An older build reads and deletes by row through the partitioned parent, but its autovacuum ALTER on the parent is refused: see the rollback list. */
+        new Migration(QueryStoreRollupPartitions.Version, "query-store-rollup-partitions", V330Sql),
     };
 
     /// <summary>

@@ -16,5 +16,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = DatabaseProtectionGroupDatabaseId.Version;
+    public const int SchemaVersion = QueryStoreRollupPartitions.Version;
 }

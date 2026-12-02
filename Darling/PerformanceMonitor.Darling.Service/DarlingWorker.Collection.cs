@@ -312,6 +312,13 @@ public sealed partial class DarlingWorker
            (QueryStoreSelfKeys explains the gate). Once per start, a no-op once the state row exists, and it never throws. */
         var queryStoreSelfKeys = QueryStoreSelfKeys.RunDelayedAsync(postgres, _logger, QueryStoreBackgroundIndexes.StartDelay, stoppingToken);
 
+        /* #10222: the four Query Store compose rollups are partitioned tables (V330 renames each to a legacy table and attaches it under a partitioned parent with
+           no rows scanned or moved). The background pass bounds each legacy table with a CHECK, VALIDATEs it (a read of the old rows under a lock that blocks no
+           writer), and promotes it, then creates the day partitions ahead and keeps the DEFAULT partition empty. It repeats every hour until shutdown, so a
+           VALIDATE that lost a lock is tried again, and it never throws. The tick runs the cheap steps (create ahead, drop expired) before it deletes. */
+        var queryStoreRollupPartitions = QueryStoreRollupPartitions.RunDelayedAsync(
+            postgres, _logger, QueryStoreBackgroundIndexes.StartDelay, DarlingRetention.QueryStoreIntervalWideRetentionDays, stoppingToken);
+
         /* #8967: the older attention rows. V277 swapped a populated plain collect.attention_events to collect.attention_events_legacy with a rename,
            and this copies the rows still inside retention into the new table in short, paced batches, then drops the legacy table. It runs
            whenever the legacy table exists, whatever the TimescaleDB mode, resumes at its last committed batch after a restart, never throws, and a
@@ -2211,6 +2218,9 @@ public sealed partial class DarlingWorker
 
         /* And the self-statement key backfill (#6750), which absorbs its own failures. */
         await queryStoreSelfKeys;
+
+        /* And the compose rollup partition pass (#10222), which absorbs its own failures. */
+        await queryStoreRollupPartitions;
 
         /* And the attention legacy copy (#8967), which absorbs its own failures. */
         await attentionLegacyCopy;

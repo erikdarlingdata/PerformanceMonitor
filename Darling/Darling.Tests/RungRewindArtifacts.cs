@@ -1082,7 +1082,31 @@ END $$;"),
         new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
         // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
         new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
+        // V330 (#10222): the four Query Store compose rollups are partitioned tables. It is the probe's newest sentinel, and the sentinel is the hash-hourly table being a partitioned parent.
+        // The rewind makes each of the four a plain table again, rows kept, and puts its one index back, so a re-run of V330 partitions them again. Safe on a store that never had them.
+        new(330, "hasQueryStoreRollupPartitions", RewindRollupPartitionsSql),
     ];
+
+    /* The four rollup tables as plain tables again, rows and index kept. A table that is not a partitioned parent is left alone. */
+    private const string RewindRollupPartitionsSql = @"DO $$
+DECLARE
+    t RECORD;
+BEGIN
+    FOR t IN SELECT * FROM (VALUES
+        ('query_store_compose_stamp', 'ix_query_store_compose_stamp_time_server', 'collection_time, server_id'),
+        ('query_store_compose_fleet', 'ix_query_store_compose_fleet_time', 'collection_time'),
+        ('query_store_top_hourly', 'ix_query_store_top_hourly_hour_server', 'hour, server_id'),
+        ('query_store_hash_hourly', 'ix_query_store_hash_hourly_hour_server', 'hour, server_id')) AS v (tbl, ix, cols)
+    LOOP
+        IF (SELECT c.relkind FROM pg_class AS c WHERE c.oid = to_regclass('collect.' || t.tbl)) = 'p' THEN
+            EXECUTE format('ALTER TABLE collect.%I RENAME TO %I', t.tbl, t.tbl || '_unpartitioned');
+            EXECUTE format('CREATE TABLE collect.%I (LIKE collect.%I INCLUDING DEFAULTS INCLUDING STORAGE)', t.tbl, t.tbl || '_unpartitioned');
+            EXECUTE format('INSERT INTO collect.%I SELECT * FROM collect.%I', t.tbl, t.tbl || '_unpartitioned');
+            EXECUTE format('DROP TABLE collect.%I', t.tbl || '_unpartitioned');
+            EXECUTE format('CREATE INDEX %I ON collect.%I (%s)', t.ix, t.tbl, t.cols);
+        END IF;
+    END LOOP;
+END $$;";
 
     /// <summary>
     /// Removes every probe sentinel above <paramref name="rungVersion"/>, newest first, so a store rewound to that rung reads as
