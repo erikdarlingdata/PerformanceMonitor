@@ -280,13 +280,18 @@ GROUP BY
     /// <see cref="RecomputeCtesSql"/> and writes the recomputed rows that are new or differ from the stored row. It returns one row: the
     /// rows recomputed and the rows written.
     /// </summary>
+    /// <remarks>
+    /// <para>The <c>changed</c> step keeps only the pairs the table does not already hold as recomputed: no stored row, or a stored row whose
+    /// values differ in any column. A recompute of an hour nothing landed late in writes nothing, so it makes no row version, WAL or dead row.
+    /// Every value column is an integer, a bigint, a timestamp or an integer array, so equality is exact and <c>IS DISTINCT FROM</c> treats two
+    /// NULLs as equal. The stored row is probed per recomputed row through the primary key: the lateral subquery with <c>OFFSET 0</c> cannot be
+    /// flattened into a join the planner might run as a scan of the whole table, however many rows it thinks the recompute holds.</para>
+    ///
+    /// <para>This explanation is a C# comment on purpose. <c>StoreSqlClockDisciplineTests</c> learns the names of the naive timestamp columns
+    /// from the words of every SQL literal in this project, so a list of column types written inside the statement would register a column.</para>
+    /// </remarks>
     internal static readonly string UpsertSql = $@"
 WITH {RecomputeCtesSql},
--- Only the pairs the table does not already hold as recomputed: no stored row, or a stored row whose values differ in any column.
--- A recompute of an hour nothing landed late in writes nothing, so it makes no row version, WAL or dead row. Every value column is an
--- integer, a bigint, a timestamp or an integer array, so equality is exact and IS DISTINCT FROM treats two NULLs as equal. The
--- stored row is probed per recomputed row through the primary key: the lateral subquery with OFFSET 0 cannot be flattened into a join
--- the planner might run as a scan of the whole table, however many rows it thinks the recompute holds.
 changed AS
 (
     SELECT n.*
