@@ -1497,6 +1497,7 @@
                             <DataGrid Grid.Row="2" x:Name="QueryStoreGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryStorePlanGridRowStyle}"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                      EnableColumnVirtualization="True"
                                       Sorting="QueryStoreGrid_Sorting">
                                 <DataGrid.Columns>
                                     <DataGridTemplateColumn Width="Auto" SortMemberPath="QueryTag">

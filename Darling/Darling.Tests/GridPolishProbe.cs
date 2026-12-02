@@ -114,22 +114,45 @@ internal static class GridPolishProbe
         return false;
     }
 
+    /// <summary>
+    /// #10111: a grid with column virtualization (the Query Store grid) realizes only the columns in the viewport, so a column past the right edge has
+    /// no header and no cell until it is scrolled into view. Each column is scrolled into view before it is read, and its left edge is reported from
+    /// the unscrolled grid, so a figure means the same with or without column virtualization.
+    /// </summary>
     private static List<Col> Read(DataGrid grid)
     {
         var found = new List<Col>();
-        var scrollable = (grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer)?.ScrollableWidth ?? 0;
+        var scroller = grid.Template?.FindName("DG_ScrollViewer", grid) as ScrollViewer;
+        var scrollable = scroller?.ScrollableWidth ?? 0;
+
         var all = ClippedTextProbe.Descendants(grid).ToList();
-        var row = all.OfType<DataGridRow>().OrderBy(r => r.GetIndex()).FirstOrDefault();
-        var cells = row is null ? new List<DataGridCell>() : ClippedTextProbe.Descendants(row).OfType<DataGridCell>().ToList();
-        foreach (var header in all.OfType<DataGridColumnHeader>().Where(h => h.Column is not null).OrderBy(h => h.Column.DisplayIndex))
+
+        foreach (var column in grid.Columns.OrderBy(c => c.DisplayIndex))
         {
+            var header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column));
+
+            if (header is null && column.Visibility == Visibility.Visible && grid.Items.Count > 0 && Window.GetWindow(grid) is { } window)
+            {
+                grid.ScrollIntoView(grid.Items[0], column);
+                ClippedTextProbe.Settle(window);
+                all = ClippedTextProbe.Descendants(grid).ToList();
+                header = all.OfType<DataGridColumnHeader>().FirstOrDefault(h => ReferenceEquals(h.Column, column));
+            }
+
+            if (header is null)
+            {
+                continue;
+            }
+
+            var row = all.OfType<DataGridRow>().OrderBy(r => r.GetIndex()).FirstOrDefault();
+            var cells = row is null ? new List<DataGridCell>() : ClippedTextProbe.Descendants(row).OfType<DataGridCell>().ToList();
             var buttons = ClippedTextProbe.Descendants(header).OfType<Button>().ToList();
             var texts = ClippedTextProbe.Descendants(header).OfType<TextBlock>().Where(b => b.Text.Length > 0 && !buttons.Any(x => IsInside(b, x))).ToList();
             var col = new Col
             {
                 Header = texts.FirstOrDefault()?.Text ?? header.Content?.ToString() ?? "",
                 Filter = ClippedTextProbe.Descendants(header).OfType<Button>().Any(b => b.Tag is string),
-                Left = header.TransformToAncestor(grid).Transform(new Point(0, 0)).X,
+                Left = header.TransformToAncestor(grid).Transform(new Point(0, 0)).X + (scroller?.HorizontalOffset ?? 0),
                 Width = header.ActualWidth,
                 Scrollable = scrollable,
             };
