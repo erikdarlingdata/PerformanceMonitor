@@ -357,4 +357,234 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Contains("found across a restart", setting.Description, StringComparison.Ordinal);
         });
     }
+
+    /// <summary>
+    /// A hot add: memory and cores moved between two snapshots that hold the SAME start time. It is ONE resize change dated at the capture that first showed it,
+    /// naming what moved. Alone it opens no request even when a measure moved (a duration here goes from 1 ms to 4 ms), and a watch that mixes it with another
+    /// change still opens one.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "moved_no_request", 0)]
+    [InlineData(true, "request_opened", 1)]
+    public async Task AResizeWithNoRestart_IsOneChangeDatedAtTheCapture_AndOpensNoRequestAlone(bool withSetting, string expectedResult, int expectedRequests)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var resizeCapture = h.Now.AddMinutes(-150);
+            var start = firstCapture.AddDays(-3);
+            await PropertiesAsync(h.Connection, firstCapture, start, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, resizeCapture, start, 131_072, 16, 0, ct);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+
+            var resize = Assert.Single(found);
+            Assert.Equal(ChangeWatchRestarts.ResizeKind, resize.Kind);
+            Assert.Equal("resize:" + Stamp(resizeCapture), resize.Key);
+            Assert.Equal(resizeCapture, resize.ChangeTimeUtc);
+            Assert.Contains("without a restart", resize.Description, StringComparison.Ordinal);
+            Assert.Contains("memory 65536 MB to 131072 MB, cores 8 to 16", resize.Description, StringComparison.Ordinal);
+
+            await SeedPlanCacheAsync(h.Connection, resizeCapture, "0xA1", 1_000, 4_000, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, withSetting ? new[] { resize, Setting(resizeCapture) } : new[] { resize }, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal(expectedResult, result);
+            Assert.Equal(expectedRequests, requests);
+            Assert.Contains(json.GetProperty("measures").EnumerateArray(),
+                m => m.GetProperty("measure").GetString() == "query_avg_duration_ms:Sales:0xA1" && m.GetProperty("moved").GetBoolean());
+        });
+    }
+
+    /// <summary>
+    /// A hot add and then a restart are two changes, a resize dated at the capture that showed it and a restart dated at the start time. The restart names only
+    /// what moved since the snapshot before it, so it names no resize when nothing moved with it and names the second resize when something did.
+    /// </summary>
+    [Theory]
+    [InlineData(131_072L, 16, "SQL Server restarted (instance start time", "resized")]
+    [InlineData(262_144L, 32, "and was resized: memory 131072 MB to 262144 MB, cores 16 to 32", "zzz")]
+    public async Task AHotAddFollowedByARestart_IsTwoChanges_AResizeThenARestart(long memoryAfterRestart, int coresAfterRestart, string expected, string absent)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-8);
+            var hotAdd = h.Now.AddHours(-5);
+            var restart = h.Now.AddHours(-3);
+            var start = firstCapture.AddDays(-3);
+            await PropertiesAsync(h.Connection, firstCapture, start, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, hotAdd, start, 131_072, 16, 0, ct);
+            await PropertiesAsync(h.Connection, restart.AddMinutes(2), restart, memoryAfterRestart, coresAfterRestart, 0, ct);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+
+            Assert.Equal(2, found.Count);
+            var resize = Assert.Single(found, c => c.Kind == ChangeWatchRestarts.ResizeKind);
+            Assert.Equal(hotAdd, resize.ChangeTimeUtc);
+            Assert.Contains("memory 65536 MB to 131072 MB, cores 8 to 16", resize.Description, StringComparison.Ordinal);
+            var restartChange = Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind);
+            Assert.Equal(restart, restartChange.ChangeTimeUtc);
+            Assert.Contains(expected, restartChange.Description, StringComparison.Ordinal);
+            Assert.DoesNotContain(absent, restartChange.Description, StringComparison.Ordinal);
+        });
+    }
+
+    private static async Task SeedAcrossAsync(NpgsqlConnection c, string kind, DateTime first, DateTime second, CancellationToken ct)
+    {
+        switch (kind)
+        {
+            case "trace_flag":
+                await ChangeWatchDetectionLiveTests.TraceFlagAsync(c, first, 4199, ct);
+                await ChangeWatchDetectionLiveTests.TraceFlagAsync(c, second, 4199, ct);
+                await ChangeWatchDetectionLiveTests.TraceFlagAsync(c, second, 3226, ct);
+                break;
+            case "database_config":
+                await ChangeWatchDetectionLiveTests.DatabaseConfigAsync(c, first, "Sales", 150, "FULL", ct);
+                await ChangeWatchDetectionLiveTests.DatabaseConfigAsync(c, second, "Sales", 160, "FULL", ct);
+                break;
+            default:
+                await ChangeWatchDetectionLiveTests.ScopedConfigAsync(c, first, "Sales", "MAXDOP", "0", ct);
+                await ChangeWatchDetectionLiveTests.ScopedConfigAsync(c, second, "Sales", "MAXDOP", "4", ct);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// A trace flag, a database setting and a database-scoped setting whose two captures straddle a restart are dated at the restart in Change Watch, the way a
+    /// server setting is, and say they were found across one. The key stays the capture's. With no restart between the captures each is dated at its capture and
+    /// says nothing about a restart.
+    /// </summary>
+    [Theory]
+    [InlineData("trace_flag", true)]
+    [InlineData("trace_flag", false)]
+    [InlineData("database_config", true)]
+    [InlineData("database_config", false)]
+    [InlineData("database_scoped_config", true)]
+    [InlineData("database_scoped_config", false)]
+    public async Task AChangeOfAnotherKindFoundAcrossARestart_IsDatedAtTheRestart(string kind, bool withRestart)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var restart = h.Now.AddHours(-3);
+            var secondCapture = restart.AddMinutes(5);
+            var start = firstCapture.AddDays(-3);
+            await SeedAcrossAsync(h.Connection, kind, firstCapture, secondCapture, ct);
+            await PropertiesAsync(h.Connection, firstCapture, start, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, secondCapture, withRestart ? restart : start, 65_536, 8, 0, ct);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+
+            var change = Assert.Single(found, c => c.Kind == kind);
+            Assert.EndsWith(Stamp(secondCapture), change.Key, StringComparison.Ordinal);
+            if (withRestart)
+            {
+                Assert.Equal(restart, change.ChangeTimeUtc);
+                Assert.Contains($"found across a restart at {ChangeWatchRestart.Minute(restart)} UTC (first captured at {ChangeWatchRestart.Minute(secondCapture)} UTC)",
+                    change.Description, StringComparison.Ordinal);
+                Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind);
+            }
+            else
+            {
+                Assert.Equal(secondCapture, change.ChangeTimeUtc);
+                Assert.DoesNotContain("restart", change.Description, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(found, c => c.Kind == ChangeWatchRestarts.Kind);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The week-earlier window. A duration that went from 1 ms to 4 ms is also 4 ms in the same hour a week earlier, so with that comparison measured the measure
+    /// does not move and the watch is flat. A restart after the week-earlier window began (three days before the change, or inside that window) and not in the
+    /// hour before or after leaves that comparison not measured with the restart as the reason: the measure is compared with the hour before alone, as it is
+    /// when the week-earlier window holds no rows, and it moves. A restart before that window began, or none, leaves the comparison as it is.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "flat", 0, false)]
+    [InlineData(-8 * 24 * 60, "flat", 0, false)]
+    [InlineData(-3 * 24 * 60, "request_opened", 1, true)]
+    [InlineData((-7 * 24 * 60) + 30, "request_opened", 1, true)]
+    public async Task ARestartInTheWeekEarlierSpan_LeavesThatComparisonNotMeasured_AndTheHourBeforeStillCompares(
+        int? restartMinutesFromChange, string expectedResult, int expectedRequests, bool weekNotMeasured)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await SeedPlanCacheAsync(h.Connection, change.AddDays(-7), "0xA1", 4_000, 4_000, ct);
+            DateTime? restart = null;
+            if (restartMinutesFromChange is { } offset)
+            {
+                restart = change.AddMinutes(offset);
+                await PropertiesAsync(h.Connection, restart.Value.AddHours(-6), restart.Value.AddDays(-3), 65_536, 8, 0, ct);
+                await PropertiesAsync(h.Connection, restart.Value.AddMinutes(2), restart.Value, 65_536, 8, 0, ct);
+            }
+
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal(expectedResult, result);
+            Assert.Equal(expectedRequests, requests);
+            var weekEntries = json.GetProperty("not_measured").EnumerateArray()
+                .Where(n => n.GetProperty("measure").GetString() == "query_avg_duration_ms (week earlier)").ToList();
+            if (weekNotMeasured)
+            {
+                var entry = Assert.Single(weekEntries);
+                Assert.Contains("restarted at " + ChangeWatchRestart.Minute(restart!.Value) + " UTC", entry.GetProperty("reason").GetString(), StringComparison.Ordinal);
+                var measure = Assert.Single(json.GetProperty("measures").EnumerateArray(), m => m.GetProperty("measure").GetString() == "query_avg_duration_ms:Sales:0xA1");
+                Assert.Equal(JsonValueKind.Null, measure.GetProperty("week_earlier").ValueKind);
+                Assert.True(measure.GetProperty("moved").GetBoolean());
+            }
+            else
+            {
+                Assert.Empty(weekEntries);
+                Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
+            }
+        });
+    }
+
+    /// <summary>
+    /// A server down for days, then a new start time, then the first capture. The restart, a server setting and a trace flag found across it are dated at the
+    /// start time, not at the last capture before the outage nor at the first one after it, even when the detect's mark is stale and read from the lookback. A
+    /// watch whose before window is inside the outage compares nothing and records no data, with the restart as the reason.
+    /// </summary>
+    [Fact]
+    public async Task ARestartAfterALongOutage_AndTheSettingsFoundAcrossIt_AreDatedAtTheStartTime()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var lastBefore = h.Now.AddDays(-5);
+            var start = h.Now.AddMinutes(-95);
+            var firstAfter = h.Now.AddMinutes(-70);
+            await ServerConfigAsync(h.Connection, lastBefore, MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, firstAfter, MemorySetting, 8192, ct);
+            await ChangeWatchDetectionLiveTests.TraceFlagAsync(h.Connection, lastBefore, 4199, ct);
+            await ChangeWatchDetectionLiveTests.TraceFlagAsync(h.Connection, firstAfter, 4199, ct);
+            await ChangeWatchDetectionLiveTests.TraceFlagAsync(h.Connection, firstAfter, 3226, ct);
+            await PropertiesAsync(h.Connection, lastBefore, lastBefore.AddDays(-9), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, firstAfter, start, 131_072, 16, 0, ct);
+            var marks = ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => h.Now - ChangeWatchPass.DetectLookback, StringComparer.Ordinal);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, marks, h.Now, ct);
+
+            Assert.Equal(3, found.Count);
+            Assert.All(found, c => Assert.Equal(start, c.ChangeTimeUtc));
+            Assert.Equal("restart:" + Stamp(start), Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind).Key);
+            Assert.EndsWith(Stamp(firstAfter), Assert.Single(found, c => c.Kind == "server_config").Key, StringComparison.Ordinal);
+            Assert.EndsWith(Stamp(firstAfter), Assert.Single(found, c => c.Kind == "trace_flag").Key, StringComparison.Ordinal);
+
+            await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
+            Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
+            Assert.Equal(start, (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single().FirstChangeUtc);
+            Assert.All(json.GetProperty("not_measured").EnumerateArray(),
+                n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(start) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
+        });
+    }
 }

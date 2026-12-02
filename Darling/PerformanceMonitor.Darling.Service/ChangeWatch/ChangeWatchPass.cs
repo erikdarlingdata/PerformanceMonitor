@@ -100,10 +100,10 @@ WITH dbs AS (
         LIMIT 1
     ) AS bb ON true
 )
-SELECT capture_time, database_name, configuration_name, value, prev_value, value_for_secondary, prev_secondary
+SELECT capture_time, database_name, configuration_name, value, prev_value, value_for_secondary, prev_secondary, prev_time
 FROM (
     SELECT c.capture_time, c.database_name, c.configuration_name, c.value, c.value_for_secondary,
-           LAG(c.value) OVER w AS prev_value, LAG(c.value_for_secondary) OVER w AS prev_secondary, row_number() OVER w AS rn
+           LAG(c.value) OVER w AS prev_value, LAG(c.value_for_secondary) OVER w AS prev_secondary, LAG(c.capture_time) OVER w AS prev_time, row_number() OVER w AS rn
     FROM v_database_scoped_config AS c
     JOIN base ON c.database_name IS NOT DISTINCT FROM base.database_name AND c.capture_time >= base.base_time
     WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.capture_time >= (SELECT min(base_time) FROM base)
@@ -471,15 +471,24 @@ WHERE after.hit IS NULL";
         DateTime Mark(string source) => Naive(marks[source]);
 
         var serverMark = Mark("server_config");
+        var databaseMark = Mark("database_config");
+        var scopedMark = Mark("database_scoped_config");
+        var flagMark = Mark("trace_flags");
 
-        /* #10253: the instance's restarts, from the server_properties snapshots. A restart is its own change, dated at the instance's start time. The read starts
-           at the older of the two marks, so a server setting found across a restart that an earlier detect already recorded still finds its restart. */
+        /* #10253: the instance's restarts and resizes, from the server_properties snapshots. A restart is its own change, dated at the instance's start time, and a
+           resize with no restart is its own change, dated at the capture that first shows it. The read starts at the oldest mark of the sources that date a change
+           across a restart, so a setting found across a restart that an earlier detect already recorded still finds its restart. */
         var propertiesMark = Mark("server_properties");
-        var restarts = await ChangeWatchRestarts.ReadAsync(
-            _readSource, serverId, propertiesMark < serverMark ? propertiesMark : serverMark, naiveEnd, _commandTimeoutSeconds, cancellationToken);
+        var (restarts, resizes) = await ChangeWatchRestarts.ReadBothAsync(
+            _readSource, serverId, new[] { propertiesMark, serverMark, databaseMark, scopedMark, flagMark }.Min(), naiveEnd, _commandTimeoutSeconds, cancellationToken);
         foreach (var restart in restarts.Where(r => r.SeenUtc > propertiesMark))
         {
             changes.Add(new ChangeWatchChange(restart.Key, ChangeWatchRestarts.Kind, Utc(restart.DatedUtc), restart.Description));
+        }
+
+        foreach (var resize in resizes.Where(r => r.SeenUtc > propertiesMark))
+        {
+            changes.Add(new ChangeWatchChange(resize.Key, ChangeWatchRestarts.ResizeKind, Utc(resize.SeenUtc), resize.Description));
         }
 
         foreach (var c in ConfigChangeDiff.DiffServerConfigChanges(
@@ -490,13 +499,11 @@ WHERE after.hit IS NULL";
                setting), and the capture that first shows it comes after the restart. In Change Watch it is dated at the restart and says it was found across
                one, so the watch's windows start where the instance did. The key stays the capture's, and ConfigChangeDiff and the config change tools date it
                at the capture as before. */
-            var across = c.PreviousCaptureTime is { } previous ? restarts.FirstOrDefault(r => r.DatedUtc > previous && r.DatedUtc <= c.ChangeTime) : null;
-            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", Utc(across?.DatedUtc ?? c.ChangeTime),
-                $"server setting {c.ConfigurationName}: {c.ChangeDescription}"
-                + (across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.DatedUtc)} UTC (first captured at {ChangeWatchRestart.Minute(c.ChangeTime)} UTC)")));
+            var across = RestartAcross(restarts, c.PreviousCaptureTime, c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"server_config:{c.ConfigurationName}:{Stamp(c.ChangeTime)}", "server_config", DatedAcross(across, c.ChangeTime),
+                $"server setting {c.ConfigurationName}: {c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}"));
         }
 
-        var databaseMark = Mark("database_config");
         foreach (var c in ConfigChangeDiff.DiffDatabaseConfigChanges(
                      await DarlingConfigHistoryReader.GetDatabaseConfigSnapshotsAsync(_readSource, serverId, DatabaseFilter.All, databaseMark, cancellationToken),
                      databaseMark, naiveEnd).Where(c => c.ChangeTime > databaseMark))
@@ -509,23 +516,30 @@ WHERE after.hit IS NULL";
             }
 
 
-            changes.Add(new ChangeWatchChange($"database_config:{c.DatabaseName}:{c.SettingName}:{Stamp(c.ChangeTime)}", "database_config", Utc(c.ChangeTime),
-                $"database {c.DatabaseName} {c.SettingName}: {c.ChangeDescription}", c.DatabaseName));
+            /* #10253: dated across a restart like a server setting. */
+            var across = RestartAcross(restarts, c.PreviousCaptureTime, c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"database_config:{c.DatabaseName}:{c.SettingName}:{Stamp(c.ChangeTime)}", "database_config", DatedAcross(across, c.ChangeTime),
+                $"database {c.DatabaseName} {c.SettingName}: {c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}", c.DatabaseName));
         }
 
         /* A trace_flags run that finds no flag stores no rows, so the last flag being turned off is in the run record only. */
-        var flagMark = Mark("trace_flags");
         var flagSnapshots = await DarlingConfigHistoryReader.GetTraceFlagSnapshotsAsync(_readSource, serverId, flagMark, cancellationToken);
         /* #6239 round 3, M1: the empty runs are read from the instant the snapshot read starts (its baseline capture), not from the mark, so an empty run
            between the baseline and the mark reaches the diff: a flag turned off and back on is seen, and a flag that was off is not reported off again. */
         var flagFloor = flagSnapshots.Count > 0 && flagSnapshots.Min(x => x.CaptureTime) < flagMark ? flagSnapshots.Min(x => x.CaptureTime) : flagMark;
         var emptyFlagRuns = await DarlingCollectorRunFactsReader.ReadEmptyTraceFlagRunsAsync(_readSource, serverId, flagFloor, naiveEnd, cancellationToken);
+        /* #10253: a flag change is dated across a restart like a server setting. The diff keeps no previous capture, so it is the capture before the change's, from
+           the same captures the diff compares (a run that stored flags and an empty run). A restart drops every flag turned on while the instance ran and applies
+           the startup parameters, and trace_flags is read again on a restart with server_config (#10166), so its first capture after one shows both. */
+        var flagCaptures = flagSnapshots.Select(s => s.CaptureTime).Concat(emptyFlagRuns).Distinct().OrderBy(t => t).ToList();
         foreach (var c in ConfigChangeDiff.DiffTraceFlagChanges(flagSnapshots, emptyFlagRuns, flagMark, naiveEnd).Where(c => c.ChangeTime > flagMark))
         {
-            changes.Add(new ChangeWatchChange($"trace_flag:{c.TraceFlag}:{Stamp(c.ChangeTime)}", "trace_flag", Utc(c.ChangeTime), c.ChangeDescription));
+            var across = RestartAcross(restarts, flagCaptures.Where(t => t < c.ChangeTime).Select(t => (DateTime?)t).LastOrDefault(), c.ChangeTime);
+            changes.Add(new ChangeWatchChange($"trace_flag:{c.TraceFlag}:{Stamp(c.ChangeTime)}", "trace_flag", DatedAcross(across, c.ChangeTime),
+                $"{c.ChangeDescription}{FoundAcross(across, c.ChangeTime)}"));
         }
 
-        await using (var command = Bind(_readSource.CreateCommand(ScopedConfigChangesSql), serverId, Mark("database_scoped_config"), naiveEnd))
+        await using (var command = Bind(_readSource.CreateCommand(ScopedConfigChangesSql), serverId, scopedMark, naiveEnd))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -533,8 +547,9 @@ WHERE after.hit IS NULL";
                 var time = reader.GetDateTime(0);
                 var database = reader.IsDBNull(1) ? "" : reader.GetString(1);
                 var setting = reader.IsDBNull(2) ? "" : reader.GetString(2);
-                changes.Add(new ChangeWatchChange($"database_scoped_config:{database}:{setting}:{Stamp(time)}", "database_scoped_config", Utc(time),
-                    $"database-scoped setting {setting} in {database}: changed from {(reader.IsDBNull(4) ? "(none)" : reader.GetString(4))} to {(reader.IsDBNull(3) ? "(none)" : reader.GetString(3))}",
+                var across = RestartAcross(restarts, reader.IsDBNull(7) ? null : reader.GetDateTime(7), time);
+                changes.Add(new ChangeWatchChange($"database_scoped_config:{database}:{setting}:{Stamp(time)}", "database_scoped_config", DatedAcross(across, time),
+                    $"database-scoped setting {setting} in {database}: changed from {(reader.IsDBNull(4) ? "(none)" : reader.GetString(4))} to {(reader.IsDBNull(3) ? "(none)" : reader.GetString(3))}{FoundAcross(across, time)}",
                     database));
             }
         }
@@ -612,6 +627,20 @@ WHERE after.hit IS NULL";
         return changes;
     }
 
+    /// <summary>
+    /// #10253: the restart a change straddles, or null: one dated after the capture before the change's capture and no later than it, so the capture that first
+    /// shows the change is the first one after the restart. A change with no previous capture has none.
+    /// </summary>
+    private static ChangeWatchRestart? RestartAcross(IReadOnlyList<ChangeWatchRestart> restarts, DateTime? previousCapture, DateTime capture) =>
+        previousCapture is { } previous ? restarts.FirstOrDefault(r => r.DatedUtc > previous && r.DatedUtc <= capture) : null;
+
+    /// <summary>#10253: when Change Watch dates a change found across <paramref name="across"/>: at the restart, else at its capture.</summary>
+    private static DateTime DatedAcross(ChangeWatchRestart? across, DateTime capture) => Utc(across?.DatedUtc ?? capture);
+
+    /// <summary>#10253: the words a change found across a restart carries after its own text, empty for a change with no restart between its two captures.</summary>
+    private static string FoundAcross(ChangeWatchRestart? across, DateTime capture) =>
+        across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.DatedUtc)} UTC (first captured at {ChangeWatchRestart.Minute(capture)} UTC)";
+
     /// <summary>Adds PlanSnapshotChangesSql's fourth parameter: the longest gap, in whole minutes, between two captures of a database that is still diffed.</summary>
     internal static NpgsqlCommand WithGapLimit(NpgsqlCommand command, TimeSpan gapLimit)
     {
@@ -678,6 +707,15 @@ WHERE after.hit IS NULL";
                 {
                     /* #6239 round 3, L9: an agent's own plan change under a change-watch request is recorded and measured, and opens no further request. */
                     await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultAgentChange, null, evaluation.ResultJson, cancellationToken);
+                    continue;
+                }
+
+                if (watch.Changes.Count > 0 && watch.Changes.All(c => ChangeWatchRestarts.IsInstanceEvent(c.Kind)))
+                {
+                    /* #10253: a resize with no restart (memory or cores moved) is recorded and measured, and alone it opens no request: the capacity moved, and a
+                       measure that moved with it is what the resize does. A watch that mixes it with any other change still does. A watch holding a restart never
+                       gets here, as nothing in it is compared. */
+                    await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultMovedNoRequest, null, evaluation.ResultJson, cancellationToken);
                     continue;
                 }
 

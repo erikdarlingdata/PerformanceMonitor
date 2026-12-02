@@ -45,20 +45,9 @@ internal sealed record ChangeWatchRestart(
             }
 
             text.Append(')');
-            var resized = new List<string>();
-            if (MemoryBeforeMb is { } memoryBefore && MemoryAfterMb is { } memoryAfter && memoryBefore != memoryAfter)
+            if (ResizeText(MemoryBeforeMb, MemoryAfterMb, CoresBefore, CoresAfter) is { } resized)
             {
-                resized.Add($"memory {memoryBefore.ToString(CultureInfo.InvariantCulture)} MB to {memoryAfter.ToString(CultureInfo.InvariantCulture)} MB");
-            }
-
-            if (CoresBefore is { } coresBefore && CoresAfter is { } coresAfter && coresBefore != coresAfter)
-            {
-                resized.Add($"cores {coresBefore.ToString(CultureInfo.InvariantCulture)} to {coresAfter.ToString(CultureInfo.InvariantCulture)}");
-            }
-
-            if (resized.Count > 0)
-            {
-                text.Append(" and was resized: ").Append(string.Join(", ", resized));
+                text.Append(" and was resized: ").Append(resized);
             }
 
             return text.ToString();
@@ -67,6 +56,40 @@ internal sealed record ChangeWatchRestart(
 
     /// <summary>The time as the change texts spell it, to the minute.</summary>
     internal static string Minute(DateTime time) => time.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>What moved between two snapshots in words (<c>memory 65536 MB to 131072 MB, cores 8 to 16</c>), or null when neither memory nor cores moved.</summary>
+    internal static string? ResizeText(long? memoryBeforeMb, long? memoryAfterMb, int? coresBefore, int? coresAfter)
+    {
+        var resized = new List<string>();
+        if (memoryBeforeMb is { } memoryBefore && memoryAfterMb is { } memoryAfter && memoryBefore != memoryAfter)
+        {
+            resized.Add($"memory {memoryBefore.ToString(CultureInfo.InvariantCulture)} MB to {memoryAfter.ToString(CultureInfo.InvariantCulture)} MB");
+        }
+
+        if (coresBefore is { } before && coresAfter is { } after && before != after)
+        {
+            resized.Add($"cores {before.ToString(CultureInfo.InvariantCulture)} to {after.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        return resized.Count > 0 ? string.Join(", ", resized) : null;
+    }
+}
+
+/// <summary>
+/// #10253: memory or cores moved between two <c>server_properties</c> snapshots that hold the SAME start time, a resize with no restart (a hot add). It is one
+/// change of its own, dated at the capture that first showed it (nothing says when between the two captures it happened), and a watch that holds only it
+/// records and measures and opens no request. A resize that came with a restart is never this: it is named in the restart's text.
+/// </summary>
+/// <param name="SeenUtc">The capture time of the first snapshot that showed the new memory or cores.</param>
+internal sealed record ChangeWatchResize(DateTime SeenUtc, long? MemoryBeforeMb, long? MemoryAfterMb, int? CoresBefore, int? CoresAfter)
+{
+    /// <summary>Stable per resize, so a later pass that reads the same snapshots records it once.</summary>
+    public string Key => ChangeWatchRestarts.ResizeKind + ":" + ChangeWatchPass.Stamp(SeenUtc);
+
+    /// <summary>One line in words, naming what moved.</summary>
+    public string Description =>
+        $"SQL Server was resized without a restart (first seen at {ChangeWatchRestart.Minute(SeenUtc)} UTC): "
+        + ChangeWatchRestart.ResizeText(MemoryBeforeMb, MemoryAfterMb, CoresBefore, CoresAfter);
 }
 
 /// <summary>
@@ -78,6 +101,12 @@ internal static class ChangeWatchRestarts
 {
     /// <summary>The change kind a restart is recorded under.</summary>
     public const string Kind = "restart";
+
+    /// <summary>The change kind a resize with no restart (memory or cores moved, the start time did not) is recorded under.</summary>
+    public const string ResizeKind = "resize";
+
+    /// <summary>A kind that records the instance itself changing (a restart or a resize), which opens no request alone.</summary>
+    internal static bool IsInstanceEvent(string kind) => kind is Kind or ResizeKind;
 
     /* $1 server_id, $2 the baseline bound and $3 the upper bound, both naive UTC. The read starts at the newest snapshot at or before $2, so the first
        snapshot after it has a previous one to differ from, and a snapshot without a start time is left out (nothing to compare). sqlserver_start_time is the
@@ -120,6 +149,30 @@ ORDER BY collection_time";
     }
 
     /// <summary>
+    /// The resizes between consecutive <paramref name="snapshots"/> that held the SAME start time, oldest first: memory or cores moved and the instance did not
+    /// restart (a hot add). Each is dated at the capture that first showed it. A pair whose start time differs is a restart (<see cref="Diff"/>), which names the
+    /// resize in its own text, so a resize is never recorded beside the restart that came with it, and a resize followed by a restart is two changes.
+    /// </summary>
+    internal static List<ChangeWatchResize> DiffResizes(IReadOnlyList<Snapshot> snapshots)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        var resizes = new List<ChangeWatchResize>();
+        Snapshot? previous = null;
+        foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
+        {
+            if (previous is not null && current.StartLocal == previous.StartLocal
+                && ChangeWatchRestart.ResizeText(previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount) is not null)
+            {
+                resizes.Add(new ChangeWatchResize(current.CollectionTime, previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount));
+            }
+
+            previous = current;
+        }
+
+        return resizes;
+    }
+
+    /// <summary>
     /// The restarts the snapshots captured up to <paramref name="upTo"/> show, found by reading from the snapshot at or before <paramref name="after"/>: a restart
     /// whose first snapshot is after <paramref name="after"/>. The caller filters by <see cref="ChangeWatchRestart.SeenUtc"/> or by <see cref="ChangeWatchRestart.DatedUtc"/>.
     /// A server with no snapshot that holds a start time has none.
@@ -129,7 +182,7 @@ ORDER BY collection_time";
     {
         ArgumentNullException.ThrowIfNull(source);
         await using var command = source.CreateCommand(SnapshotsSql);
-        return await ReadAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
+        return Diff(await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken));
     }
 
     /// <summary>The same read on an open connection, for a caller that holds one under its own session name.</summary>
@@ -138,10 +191,20 @@ ORDER BY collection_time";
     {
         ArgumentNullException.ThrowIfNull(connection);
         await using var command = new NpgsqlCommand(SnapshotsSql, connection);
-        return await ReadAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
+        return Diff(await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken));
     }
 
-    private static async Task<List<ChangeWatchRestart>> ReadAsync(
+    /// <summary>The restarts and the resizes with no restart that the snapshots in the same range show, from one read.</summary>
+    internal static async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadBothAsync(
+        NpgsqlDataSource source, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        await using var command = source.CreateCommand(SnapshotsSql);
+        var snapshots = await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
+        return (Diff(snapshots), DiffResizes(snapshots));
+    }
+
+    private static async Task<List<Snapshot>> ReadSnapshotsAsync(
         NpgsqlCommand command, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var snapshots = new List<Snapshot>();
@@ -160,6 +223,6 @@ ORDER BY collection_time";
                 reader.IsDBNull(5) ? null : reader.GetString(5)));
         }
 
-        return Diff(snapshots);
+        return snapshots;
     }
 }

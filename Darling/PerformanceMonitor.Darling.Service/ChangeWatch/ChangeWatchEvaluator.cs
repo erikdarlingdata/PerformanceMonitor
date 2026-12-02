@@ -593,11 +593,18 @@ HAVING sum(delta_execution_count) > 0";
 
         /* #10253: a restart inside the windows this watch compares splits them across two instances, the old one with a warm plan cache and the new one with an
            empty one, and a cold cache moves durations by itself. Nothing is compared across it, so every measure is recorded as not measured. */
-        if (await FirstRestartInWindowsAsync(connection, watch, beforeStart, afterEnd, cancellationToken) is { } restart)
+        var (restartInWindows, restartInWeekSpan) = await RestartsInComparedSpansAsync(connection, watch, weekStart, beforeStart, afterEnd, cancellationToken);
+        if (restartInWindows is { } restart)
         {
             return NotComparedAcrossRestart(watch, restart);
         }
 
+        /* #10253: a restart after the week-earlier window began, and not in the hour before or after, leaves the hour before and the hour after on one instance
+           and the week-earlier window on another or split. The week-earlier window is not read: every measure is compared with the hour before alone, as it is
+           when the week-earlier window holds no rows, and the result says the week-earlier half did not take part and why. The hour before is required (a
+           measure with no comparable hour before is not measured whatever the week-earlier window holds), and the week-earlier window only ever confirms. */
+        var weekAcrossRestart = restartInWeekSpan is not null;
+        var weekQueriesCompared = false;
         var measures = new List<ChangeWatchMeasure>();
         var notMeasured = new List<ChangeWatchNotMeasured>();
         var notes = new List<string>();
@@ -606,16 +613,26 @@ HAVING sum(delta_execution_count) > 0";
         /* Total wait time per second, over the time the wait collector actually covered in each window. */
         var waitAfter = await ReadRateAsync(connection, WaitSql, watch.ServerId, afterStart, afterEnd, cancellationToken);
         var waitBefore = await ReadRateAsync(connection, WaitSql, watch.ServerId, beforeStart, afterStart, cancellationToken);
-        var waitWeek = await ReadRateAsync(connection, WaitSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
-        hadData |= AddRateMeasure("total_wait_ms_per_second", "ms/s", waitAfter, afterSeconds, waitBefore, beforeSeconds, waitWeek, afterSeconds,
+        var waitWeek = weekAcrossRestart ? default : await ReadRateAsync(connection, WaitSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
+        var waitMeasured = AddRateMeasure("total_wait_ms_per_second", "ms/s", waitAfter, afterSeconds, waitBefore, beforeSeconds, waitWeek, afterSeconds,
             WaitMoved, window => $"the wait_stats collector stored no rows for this target in the {window} window", measures, notMeasured, notes);
+        hadData |= waitMeasured;
+        if (waitMeasured && restartInWeekSpan is { } waitRestart)
+        {
+            notMeasured.Add(WeekEarlierAcrossRestart("total_wait_ms_per_second", waitRestart));
+        }
 
         /* Average CPU. */
         var cpuAfter = await ReadRateAsync(connection, CpuSql, watch.ServerId, afterStart, afterEnd, cancellationToken);
         var cpuBefore = await ReadRateAsync(connection, CpuSql, watch.ServerId, beforeStart, afterStart, cancellationToken);
-        var cpuWeek = await ReadRateAsync(connection, CpuSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
-        hadData |= AddRateMeasure("avg_cpu_percent", "%", cpuAfter, afterSeconds, cpuBefore, beforeSeconds, cpuWeek, afterSeconds,
+        var cpuWeek = weekAcrossRestart ? default : await ReadRateAsync(connection, CpuSql, watch.ServerId, weekStart, weekEnd, cancellationToken);
+        var cpuMeasured = AddRateMeasure("avg_cpu_percent", "%", cpuAfter, afterSeconds, cpuBefore, beforeSeconds, cpuWeek, afterSeconds,
             CpuMoved, window => $"the cpu_utilization_stats collector stored no samples for this target in the {window} window", measures, notMeasured, notes);
+        hadData |= cpuMeasured;
+        if (cpuMeasured && restartInWeekSpan is { } cpuRestart)
+        {
+            notMeasured.Add(WeekEarlierAcrossRestart("avg_cpu_percent", cpuRestart));
+        }
 
         /* Query duration. A watch of plan or Query Store hint changes alone measures THAT query (Query Store's own runtime intervals, the source the duration
            trend reads, keyed by database and query_id); where Query Store has no usable intervals for it, the top 20 by total duration
@@ -668,7 +685,10 @@ HAVING sum(delta_execution_count) > 0";
                         continue;
                     }
 
-                    var queryWeek = await ReadQueryStoreAsync(connection, watch.ServerId, database, queryId, weekStart, weekEnd, false, cancellationToken);
+                    weekQueriesCompared = true;
+                    var queryWeek = weekAcrossRestart
+                        ? (Executions: 0L, ElapsedUs: 0d, Intervals: 0L)
+                        : await ReadQueryStoreAsync(connection, watch.ServerId, database, queryId, weekStart, weekEnd, false, cancellationToken);
                     var queryBeforeAvg = queryBefore.ElapsedUs / queryBefore.Executions;
                     var queryAfterAvg = queryAfter.ElapsedUs / queryAfter.Executions;
                     double? queryWeekAvg = queryWeek.Executions >= MinExecutions ? queryWeek.ElapsedUs / queryWeek.Executions : null;
@@ -716,7 +736,9 @@ HAVING sum(delta_execution_count) > 0";
                hash's other databases): no row cap there, the hashes bound the read and a pair outside the top list is never looked up. */
             var hashes = afterQueries.Keys.Select(k => k.QueryHash).Distinct(StringComparer.Ordinal).ToArray();
             var beforeQueries = await ReadQueriesAsync(connection, watch.ServerId, beforeStart, afterStart, hashes, scope, int.MaxValue, excluded, cancellationToken);
-            var weekQueries = await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, excluded, cancellationToken);
+            var weekQueries = weekAcrossRestart
+                ? new Dictionary<PlanCacheQueryKey, (long Executions, double ElapsedUs)>()
+                : await ReadQueriesAsync(connection, watch.ServerId, weekStart, weekEnd, hashes, scope, int.MaxValue, excluded, cancellationToken);
             var missingBefore = 0;
             var belowFloor = 0;
             foreach (var (key, after) in afterQueries)
@@ -735,6 +757,7 @@ HAVING sum(delta_execution_count) > 0";
                     continue;
                 }
 
+                weekQueriesCompared = true;
                 var beforeAvg = before.ElapsedUs / before.Executions;
                 var afterAvg = after.ElapsedUs / after.Executions;
                 double? weekAvg = weekQueries.TryGetValue(key, out var week) && week.Executions >= MinExecutions ? week.ElapsedUs / week.Executions : null;
@@ -772,26 +795,35 @@ HAVING sum(delta_execution_count) > 0";
             notes.Add(BelowFloorNote(belowAddedFloor));
         }
 
+        /* One entry for the duration measures, as they are one family: the week-earlier half is named once, and only when some query was compared with the hour before. */
+        if (weekQueriesCompared && restartInWeekSpan is { } queryRestart)
+        {
+            notMeasured.Add(WeekEarlierAcrossRestart("query_avg_duration_ms", queryRestart));
+        }
+
         return Complete(watch, measures, hadData, notes, notMeasured);
     }
 
     /// <summary>
-    /// #10253: the first restart of the target's instance that lies after the before window's start and no later than the after window's end, or null. It is
-    /// found from the watch's own restart changes and from the <c>server_properties</c> snapshots, so a restart that an earlier watch recorded, or that this watch
-    /// has no change for, still counts when it falls in the hour before the first change. A restart at or before the before window's start is not in the windows:
-    /// the baseline is wholly the new instance.
+    /// #10253: the earliest restart of the target's instance in each of the two spans a watch compares across, or null for a span with none. It is found from the
+    /// watch's own restart changes and from the <c>server_properties</c> snapshots, so a restart that an earlier watch recorded, or that this watch has no change
+    /// for, still counts. <c>InWindows</c> is a restart after the before window's start and no later than the after window's end: the hour before and the hour
+    /// after are on two instances, or one of them is split. <c>InWeekSpan</c> is a restart after the week-earlier window's start and no later than the before
+    /// window's start: the hour before and the hour after are on one instance and the week-earlier window is not (it lies before the restart, or the restart is
+    /// inside it). A restart at or before a span's start is not in it: that comparison is wholly the new instance.
     /// </summary>
-    internal async Task<DateTime?> FirstRestartInWindowsAsync(
-        NpgsqlConnection connection, ChangeWatchRow watch, DateTime beforeStart, DateTime afterEnd, CancellationToken cancellationToken)
+    internal async Task<(DateTime? InWindows, DateTime? InWeekSpan)> RestartsInComparedSpansAsync(
+        NpgsqlConnection connection, ChangeWatchRow watch, DateTime weekStart, DateTime beforeStart, DateTime afterEnd, CancellationToken cancellationToken)
     {
         var times = watch.Changes.Where(c => string.Equals(c.Kind, ChangeWatchRestarts.Kind, StringComparison.Ordinal)).Select(c => c.ChangeTimeUtc).ToList();
         /* A restart in the window is shown by a snapshot taken at or after it, so the read reaches a day past the window's end. */
-        foreach (var restart in await ChangeWatchRestarts.ReadAsync(connection, watch.ServerId, beforeStart, afterEnd.AddDays(1), _commandTimeoutSeconds, cancellationToken))
+        foreach (var restart in await ChangeWatchRestarts.ReadAsync(connection, watch.ServerId, weekStart, afterEnd.AddDays(1), _commandTimeoutSeconds, cancellationToken))
         {
             times.Add(DateTime.SpecifyKind(restart.DatedUtc, DateTimeKind.Utc));
         }
 
-        return times.Where(t => t > beforeStart && t <= afterEnd).Select(t => (DateTime?)t).Min();
+        return (times.Where(t => t > beforeStart && t <= afterEnd).Select(t => (DateTime?)t).Min(),
+                times.Where(t => t > weekStart && t <= beforeStart).Select(t => (DateTime?)t).Min());
     }
 
     /// <summary>
@@ -809,6 +841,15 @@ HAVING sum(delta_execution_count) > 0";
         };
         return Complete(watch, [], false, [], notMeasured);
     }
+
+    /// <summary>
+    /// #10253: the week-earlier comparison of one measure, not measured because the instance restarted after that window began. The hour before and the hour after
+    /// are on one instance, so the measure is still compared with the hour before (as it is when the week-earlier window holds no rows), and this entry says the
+    /// week-earlier half did not take part and why.
+    /// </summary>
+    internal static ChangeWatchNotMeasured WeekEarlierAcrossRestart(string measure, DateTime restartUtc) =>
+        new($"{measure} (week earlier)",
+            $"the SQL Server instance restarted at {ChangeWatchRestart.Minute(restartUtc)} UTC, after the week-earlier window began, and a restart empties the plan cache and can change the memory and cores, so the numbers from a week earlier are not compared with the after window");
 
     /// <summary>The queries of the top list that could not be compared, one entry per engine pass (#6234): none of their executions are in the before window, or fewer than <see cref="MinExecutions"/> in either window.</summary>
     internal static void AddQuerySkips(List<ChangeWatchNotMeasured> notMeasured, int top, int missingBefore, int belowFloor, string source)
