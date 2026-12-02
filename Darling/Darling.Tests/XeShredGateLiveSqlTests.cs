@@ -200,10 +200,11 @@ public sealed class XeShredGateLiveSqlTests
 
     /// <summary>
     /// #9518: on a server whose threshold is 0 the real batch, pointed at a session that exists and is running, reads the setting
-    /// and nothing of the session. The session's counter reads 0 there, which a batch that read it would stage and gate on, so
-    /// no staged state and no gate verdict is the proof it was not read. The run carries the off count and the batch still hands
-    /// the host its probe-failure result set. A server whose threshold is set (the leg's) is taken to 0 for the run with the admin
-    /// pair, and its configured threshold and <c>show advanced options</c> are put back whether the run passes or fails.
+    /// and nothing of the session. The reader keeps only the off count from the gate row when the threshold is 0, so the proof
+    /// that the session was not read is the gate row itself: its counter column is NULL, where a batch that read the running
+    /// session carries the session's own counter (0 on an empty ring buffer). The run carries the off count and the batch still
+    /// hands the host its probe-failure result set. A server whose threshold is set (the leg's) is taken to 0 for the run with the
+    /// admin pair, and its configured threshold and <c>show advanced options</c> are put back whether the run passes or fails.
     /// </summary>
     [Fact]
     public async Task BlockedProcessBatch_ThresholdZero_ReadsNothingOfTheSession()
@@ -266,6 +267,10 @@ public sealed class XeShredGateLiveSqlTests
                 Assert.DoesNotContain(context.Measurements, m => m.Label == BlockedProcessReportCollector.ShredGatedMeasurement);
                 Assert.Equal(1, context.Measurements.Single(m => m.Label == BlockedProcessReportCollector.ThresholdOffMeasurement).Value);
                 Assert.True(BlockedProcessThresholdOffNote.TryParse(CollectorMeasurementNote.Render(context.Measurements)));
+
+                /* ReadAsync leaves the reader on the gate row. Its first column is the session's own execution_count: NULL when the
+                   batch took the zero-threshold branch, the counter of the running session (0 on an empty ring buffer) when it read the session. */
+                Assert.True(reader.IsDBNull(0));
 
                 /* The host reads the probe-failure set next: present, and empty. */
                 Assert.True(await reader.NextResultAsync(ct));
