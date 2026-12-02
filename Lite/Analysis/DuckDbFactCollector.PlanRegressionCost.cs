@@ -595,30 +595,35 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal const double PlanRegressionOneHoldTolerance = 1.5;
 
-    /// <summary>The time the cost statement is estimated to take over <paramref name="rows"/> source rows: the fixed cost and a cost for every row.</summary>
-    internal static TimeSpan EstimatedStatement(long rows)
+    /// <summary>
+    /// The time the cost statement is estimated to take over <paramref name="rows"/> source rows: the fixed cost and a cost for every row,
+    /// times <paramref name="priceFactor"/> (<see cref="PlanRegressionHoldPrice"/>: 1 or more, so the estimate is never below the
+    /// row price's).
+    /// </summary>
+    internal static TimeSpan EstimatedStatement(long rows, double priceFactor = 1.0)
     {
-        var micros = Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds;
-        return PlanRegressionStatementFixedCost + (micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros));
+        var micros = (PlanRegressionStatementFixedCost.TotalMicroseconds + Math.Max(0, rows) * PlanRegressionStatementRowMicroseconds) * Math.Max(1.0, priceFactor);
+        return micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
     }
 
     /// <summary>
     /// Whether a read of <paramref name="rows"/> source rows, started after the hold had run for <paramref name="heldSoFar"/>, is
     /// expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times <paramref name="target"/>: every database goes into
-    /// the first hold, as one statement.
+    /// the first hold, as one statement. The estimate is scaled by <paramref name="priceFactor"/>.
     /// </summary>
-    internal static bool FitsOneHold(long rows, TimeSpan heldSoFar, TimeSpan target) =>
-        heldSoFar + EstimatedStatement(rows) <= target * PlanRegressionOneHoldTolerance;
+    internal static bool FitsOneHold(long rows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0) =>
+        heldSoFar + EstimatedStatement(rows, priceFactor) <= target * PlanRegressionOneHoldTolerance;
 
     /// <summary>
     /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994). Every listed row when the
-    /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement is expected to end inside <paramref name="target"/>,
-    /// counted from the start of the hold. Zero when even the fixed cost does not fit: the batch is then the largest database alone.
+    /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement, scaled by <paramref name="priceFactor"/>, is expected
+    /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit: the
+    /// batch is then the largest database alone.
     /// </summary>
-    internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target)
+    internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0)
     {
-        if (FitsOneHold(listedRows, heldSoFar, target)) return long.MaxValue;
-        var room = (target - heldSoFar - PlanRegressionStatementFixedCost).TotalMicroseconds;
+        if (FitsOneHold(listedRows, heldSoFar, target, priceFactor)) return long.MaxValue;
+        var room = (target - heldSoFar).TotalMicroseconds / Math.Max(1.0, priceFactor) - PlanRegressionStatementFixedCost.TotalMicroseconds;
         if (!(room > 0)) return 0;
         var rows = room / PlanRegressionStatementRowMicroseconds;
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
@@ -655,15 +660,19 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// The log line for a hold of the two-window read that ran past its target (#9994): the rows it read, the time it was estimated to
     /// take and the time it took, so the writers' park tail and a trip of the housekeeping guard can be read against the estimate.
+    /// A price scaled by <paramref name="priceFactor"/> above 1 (<see cref="PlanRegressionHoldPrice"/>) says so at the end of the line.
     /// </summary>
-    internal static string DescribeHoldPastTarget(string serverName, int serverId, int hold, long rows, TimeSpan estimated, TimeSpan actual, TimeSpan target)
+    internal static string DescribeHoldPastTarget(
+        string serverName, int serverId, int hold, long rows, TimeSpan estimated, TimeSpan actual, TimeSpan target, double priceFactor = 1.0)
     {
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        var scaled = priceFactor > 1.0 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", price factor {priceFactor:0.00}") : "";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"Plan regression cost read hold {hold} for {serverName} (server {serverId}) ran past its target of {Ms(target)} ms: {rows} source rows, estimated {Ms(estimated)} ms, actual {Ms(actual)} ms");
+            $"Plan regression cost read hold {hold} for {serverName} (server {serverId}) ran past its target of {Ms(target)} ms: {rows} source rows, estimated {Ms(estimated)} ms, actual {Ms(actual)} ms{scaled}");
     }
 
     private static readonly AsyncLocal<List<string>?> s_holdLines = new();
+    private static readonly AsyncLocal<List<bool>?> s_holdLinesUnderReadLock = new();
 
     /// <summary>A test seam, per async flow: collects the lines <see cref="DescribeHoldPastTarget"/> wrote on this flow from here on.</summary>
     internal static List<string> CaptureHoldLinesForTests()
@@ -672,6 +681,25 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         s_holdLines.Value = lines;
         return lines;
     }
+
+    /// <summary>
+    /// The same capture, and for each line written whether the writing thread held the store's read lock at that moment, in
+    /// <paramref name="underReadLock"/>: a line is written with no read lock held.
+    /// </summary>
+    internal static List<string> CaptureHoldLinesForTests(List<bool> underReadLock)
+    {
+        s_holdLinesUnderReadLock.Value = underReadLock;
+        return CaptureHoldLinesForTests();
+    }
+
+    private static readonly AsyncLocal<TimeSpan?> s_firstHeldBefore = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a compare read's first hold counts as already spent when its statement starts, in place of
+    /// the time it has spent, so a test can say how much of the target a read's first hold has left without timing anything. Null
+    /// for the time the hold has spent, as in production.
+    /// </summary>
+    internal static void SetFirstHoldSpentForTests(TimeSpan? spent) => s_firstHeldBefore.Value = spent;
 
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
         rows.OrderByDescending(r => key(r).LostCpu)
@@ -738,8 +766,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var first = true;
         var listedRows = 0L;
         var firstEstimatedHold = TimeSpan.Zero;
+        var firstHeldBefore = TimeSpan.Zero;
+        var firstPriceFactor = 1.0;
         var firstPriced = false;
         var holds = 0;
+        var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
+        var overrunLines = new List<string>();
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -759,14 +791,30 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first);
         }
 
-        /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take. */
-        void ReportHold(long rows, TimeSpan estimated, TimeSpan actual)
+        /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
+           WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
+           against the time the row price gives it, whatever factor the hold was priced with, moves the store's price factor: up for a
+           hold past its target that ran slower than its price, back toward 1 for any other. */
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor)
         {
             holds++;
-            if (!firstBatchInListHold || actual <= target) return;
-            var line = DescribeHoldPastTarget(context.ServerName, context.ServerId, holds, rows, estimated, actual, target);
-            AppLogger.Info("DuckDbFactCollector", line);
-            s_holdLines.Value?.Add(line);
+            if (!firstBatchInListHold) return;
+            var pastTarget = actual > target;
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, pastTarget);
+            if (!pastTarget) return;
+            overrunLines.Add(DescribeHoldPastTarget(
+                context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
+        }
+
+        void WriteHoldLines()
+        {
+            foreach (var line in overrunLines)
+            {
+                AppLogger.Info("DuckDbFactCollector", line);
+                s_holdLines.Value?.Add(line);
+                s_holdLinesUnderReadLock.Value?.Add(DuckDbInitializer.IsReadLockHeldForTests);
+            }
+            overrunLines.Clear();
         }
 
         {
@@ -798,15 +846,21 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                     async source =>
                     {
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
-                        var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                        /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
+                           statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
+                        if (listedRows == 0) return new List<T>();
+                        var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
                         firstPriced = true;
-                        budget = FirstBatchRows(listedRows, heldBefore, target);
+                        /* The row price scaled by what the store's earlier holds taught it: 1 until a hold ran past its target. */
+                        firstPriceFactor = holdPrice!.Factor;
+                        firstHeldBefore = heldBefore;
+                        budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
                         /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
                         if (pending.Count == 0 && onlyDatabases is null) batch = null;
                         var covered = batch is null ? listedRows : batchRows;
-                        firstEstimatedHold = heldBefore + EstimatedStatement(covered);
+                        firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
                         firstCovered = covered;
                         return await readOne(connection, batch, source);
                     },
@@ -817,11 +871,13 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             time.Held = Stopwatch.GetElapsedTime(heldFrom);
             if (firstPriced)
             {
-                time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held);
-                ReportHold(firstCovered, firstEstimatedHold, time.Held);
+                time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor);
             }
             if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
+
+        WriteHoldLines();
 
         while (first || pending.Count > 0)
         {
@@ -832,33 +888,37 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (!first) betweenReads?.Invoke();
             first = false;
 
-            var waitStarted = Stopwatch.GetTimestamp();
-            using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
-            var heldFrom = Stopwatch.GetTimestamp();
-            time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);
-            using var connection = duckDb.CreateConnection();
-            await connection.OpenAsync(context.CancellationToken);
+            {
+                var waitStarted = Stopwatch.GetTimestamp();
+                using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
+                var heldFrom = Stopwatch.GetTimestamp();
+                time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);
+                using var connection = duckDb.CreateConnection();
+                await connection.OpenAsync(context.CancellationToken);
 
-            var statementFrom = Stopwatch.GetTimestamp();
-            /* What the hold has spent when its statement starts: the connection open and, for a reduced read, the source build. The
-               estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
-               statement, as the first hold's do. */
-            var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
-            rows.AddRange(reducedWindows is null
-                ? await readOne(connection, batch, null)
-                : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows,
-                    source =>
-                    {
-                        heldBefore = Stopwatch.GetElapsedTime(heldFrom);
-                        return readOne(connection, batch, source);
-                    },
-                    context.CancellationToken));
-            time.Statement += Stopwatch.GetElapsedTime(statementFrom);
-            var held = Stopwatch.GetElapsedTime(heldFrom);
-            if (held > time.Held) time.Held = held;
-            ReportHold(batchRows, heldBefore + EstimatedStatement(batchRows), held);
-            budget = NextBatchRows(batchRows, held, target);
+                var statementFrom = Stopwatch.GetTimestamp();
+                /* What the hold has spent when its statement starts: the connection open and, for a reduced read, the source build. The
+                   estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
+                   statement, as the first hold's do. */
+                var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                rows.AddRange(reducedWindows is null
+                    ? await readOne(connection, batch, null)
+                    : await QueryStoreReducedSource.RunAsync(
+                        connection, duckDb, plan, context.ServerId, reducedWindows,
+                        source =>
+                        {
+                            heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                            return readOne(connection, batch, source);
+                        },
+                        context.CancellationToken));
+                time.Statement += Stopwatch.GetElapsedTime(statementFrom);
+                var held = Stopwatch.GetElapsedTime(heldFrom);
+                if (held > time.Held) time.Held = held;
+                ReportHold(batchRows, heldBefore, held, 1.0);
+                budget = NextBatchRows(batchRows, held, target);
+            }
+
+            WriteHoldLines();
         }
 
         return (rows, time);
@@ -1115,8 +1175,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     {
         if (pricing is not { } p) return "";
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
+        var scaled = p.PriceFactor > 1.0 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" times a price factor of {p.PriceFactor:0.00}") : "";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $", first hold priced from {p.ListedRows} listed rows at {PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {Ms(PlanRegressionStatementFixedCost)} ms: " +
+            $", first hold priced from {p.ListedRows} listed rows at {PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {Ms(PlanRegressionStatementFixedCost)} ms{scaled}: " +
             $"estimated hold {Ms(p.EstimatedHold)} ms, actual hold {Ms(p.ActualHold)} ms");
     }
 

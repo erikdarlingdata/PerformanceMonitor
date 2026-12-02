@@ -433,9 +433,9 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// <summary>
     /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
     /// estimate is priced from), the estimated hold (the time held before the statement plus the statement's estimate, per row) and the
-    /// first hold's actual time.
+    /// first hold's actual time. The estimate is scaled by <c>PriceFactor</c> (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
     /// </summary>
-    internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold);
+    internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold, double PriceFactor = 1.0);
 
     /// <summary>
     /// A test seam: runs after the failures read has let go of the store's read lock and before the cost read asks for it, so a

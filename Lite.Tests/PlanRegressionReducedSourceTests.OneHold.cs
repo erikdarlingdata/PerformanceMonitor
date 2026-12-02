@@ -24,7 +24,8 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// The pair read of the windows ending two hours ago and now, as the compare makes it (the first batch under the list's hold),
     /// beside one statement over every raw row of every database.
     /// </summary>
-    private static async Task<PairRead> ReadPairInTheListHoldAsync(DuckDbInitializer store, TimeSpan holdTarget)
+    private static async Task<PairRead> ReadPairInTheListHoldAsync(
+        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null)
     {
         var token = TestContext.Current.CancellationToken;
         var context = Context(Now);
@@ -49,6 +50,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             (connection, databases, source) =>
             {
                 statements++;
+                batches?.Add(databases);
                 return DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, databases, both, first, second, source);
             },
             () => lockReleases++, null, holdTarget, both,

@@ -200,6 +200,9 @@ public partial class DuckDbInitializer : IDisposable
        from inside the code under test (see OnArchiveViewRebuildForTests), not from a thread of its own. */
     internal static bool IsWriteLockHeldForTests => s_dbLock.IsWriteLockHeld;
 
+    /* Test seam (#9994): whether the calling thread holds the read lock, read from inside the code under test as the one above is. */
+    internal static bool IsReadLockHeldForTests => s_dbLock.IsReadLockHeld;
+
     /* Test seam (#5371): how many threads are parked waiting for a read lock right now. A test that holds the write lock reads it
        to know a read has reached the lock wait, instead of sleeping and hoping the pool started it. */
     internal static int WaitingReadCountForTests => s_dbLock.WaitingReadCount;

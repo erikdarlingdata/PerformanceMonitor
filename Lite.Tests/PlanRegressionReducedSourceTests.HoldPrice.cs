@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>
+/// #9994: a compare's first hold learns from an overrun, and what it logs is written once its read lock is let go. The reads here
+/// say how much of its target the first hold has spent when its statement starts
+/// (<see cref="DuckDbFactCollector.SetFirstHoldSpentForTests"/>), so what the first hold takes is decided by the rows the list returns
+/// and the price factor, and no clock decides it. The price factor itself is judged in <see cref="PlanRegressionHoldPriceTests"/>.
+/// </summary>
+public sealed partial class PlanRegressionReducedSourceTests
+{
+    /// <summary>A target the three databases of the store fit whole at the row price (about 250 ms) and not at three times it.</summary>
+    private static readonly TimeSpan SmallHoldTarget = TimeSpan.FromMilliseconds(300);
+
+    private async Task<DuckDbInitializer> NewStoreOfThreeDatabasesAsync()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(5, "Db3", 350_000));
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        return store;
+    }
+
+    /// <summary>
+    /// A hold that ran past its target at more than twice its price makes the next call's first hold take fewer rows, and holds that
+    /// fit move the factor back. The first call is priced at 1 and takes every database in one statement. After an overrun recorded at
+    /// 3.5 times the price, the same read's first hold takes the largest database alone, with the same rows in the end. A read whose
+    /// holds all fit takes the factor one step back toward 1 for its one hold, and never below it.
+    /// </summary>
+    [Fact]
+    public async Task AnOverrunAboveTwo_MakesTheNextCallsFirstHoldTakeFewerRows_AndAFittingHoldMovesItBack()
+    {
+        var store = await NewStoreOfThreeDatabasesAsync();
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
+        try
+        {
+            var price = PlanRegressionHoldPrice.For(store);
+
+            var plainBatches = new List<IReadOnlyList<string>?>();
+            var plain = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, plainBatches);
+            var plainPricing = Assert.NotNull(plain.Time.FirstBatch);
+            Assert.Equal(1.0, plainPricing.PriceFactor);
+            Assert.True(DuckDbFactCollector.FitsOneHold(plainPricing.ListedRows, TimeSpan.Zero, SmallHoldTarget));
+            Assert.Equal(1, plain.Statements);
+            /* Not vacuous: every database in the one statement, which the read lists as null, and the regressed queries of all three. */
+            Assert.Null(Assert.Single(plainBatches));
+            Assert.Equal(["Db1", "Db2", "Db3"], plain.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
+
+            /* A hold that ran past its target at 3.5 times its price. */
+            Assert.True(price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), pastTarget: true) >= 3.5);
+            var scaledBatches = new List<IReadOnlyList<string>?>();
+            var scaled = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, scaledBatches);
+            var scaledPricing = Assert.NotNull(scaled.Time.FirstBatch);
+            Assert.True(scaledPricing.PriceFactor >= 3.5);
+            Assert.Equal(plainPricing.ListedRows, scaledPricing.ListedRows);
+            Assert.False(DuckDbFactCollector.FitsOneHold(scaledPricing.ListedRows, TimeSpan.Zero, SmallHoldTarget, scaledPricing.PriceFactor));
+            Assert.True(scaled.Statements > 1);
+            var firstBatch = scaledBatches[0];
+            Assert.NotNull(firstBatch);
+            Assert.Single(firstBatch);
+            Assert.Equal(plain.Rows, scaled.Rows);
+
+            /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1. */
+            var before = price.Factor;
+            var fits = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
+            Assert.Equal(1, fits.Statements);
+            Assert.Equal(1.0 + (before - 1.0) * PlanRegressionHoldPrice.FitDecay, price.Factor, 9);
+            Assert.True(price.Factor < before);
+            Assert.True(price.Factor >= 1.0);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+    }
+
+    /// <summary>
+    /// The lines a read's holds log past their target are written once each hold's read lock is let go: the log sink never runs under
+    /// the store's read lock. The first hold's line says the price factor it was priced at, and a hold priced at 1 says none. A target of
+    /// zero puts every hold past it.
+    /// </summary>
+    [Fact]
+    public async Task TheLinesOfHoldsPastTheirTarget_AreWrittenAfterEachHoldsReadLockIsLetGo_AndNameThePriceFactor()
+    {
+        var store = await NewStoreOfThreeDatabasesAsync();
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
+        try
+        {
+            PlanRegressionHoldPrice.For(store).Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), pastTarget: true);
+            var underReadLock = new List<bool>();
+            var lines = DuckDbFactCollector.CaptureHoldLinesForTests(underReadLock);
+
+            var read = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
+
+            Assert.True(read.Statements > 1);
+            Assert.Equal(read.Statements, lines.Count);
+            Assert.Equal(lines.Count, underReadLock.Count);
+            Assert.All(underReadLock, held => Assert.False(held, "a hold's line was written while the writing thread held the store's read lock"));
+            Assert.EndsWith(", price factor 3.00", lines[0], StringComparison.Ordinal);
+            Assert.All(lines.Skip(1), line => Assert.DoesNotContain("price factor", line, StringComparison.Ordinal));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+    }
+
+    /// <summary>
+    /// A window with no database to read runs no statement: the list names none, so no row of the window is one the statement could
+    /// return, and the hold ends after the list. No first hold is priced.
+    /// </summary>
+    [Fact]
+    public async Task AWindowWithNoRegularRun_RunsNoStatement_AndPricesNoHold()
+    {
+        var store = await NewStoreAsync();
+
+        var read = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
+
+        Assert.Equal(0, read.Statements);
+        Assert.Empty(read.Rows);
+        Assert.Empty(read.Full);
+        Assert.Null(read.Time.FirstBatch);
+        Assert.Equal(0, read.LockReleases);
+    }
+}
