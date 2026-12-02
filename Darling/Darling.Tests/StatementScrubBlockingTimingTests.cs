@@ -303,7 +303,47 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.NotNull(RateFailure("reports", baselines, Runs(4, 0.060, 0.060, 0.060, 0.060, 0.060)));
     }
 
+    /// <summary>A run past the hang backstop fails the alternation as it ends: the runs after it never start.</summary>
+    [Fact]
+    public async Task ARunPastTheHangBackstop_StopsTheAlternationAtOnce()
+    {
+        var calls = 0;
+        Task<TimedRun> Time(int bytes)
+        {
+            calls++;
+            var megabytes = bytes / 1_000_000.0;
+            return Task.FromResult(
+                calls == 2 ? new TimedRun(HangBackstopSeconds, megabytes, 1, new StatementScrubRecordingWriter()) : Synthetic(0.01, megabytes));
+        }
+
+        var failure = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(
+            () => AlternateAsync(Time, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs));
+
+        Assert.Equal(2, calls);
+        Assert.Contains("pair 1", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("4.00 MB run took 60.00 s, past the 60 s hang backstop", failure.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The load that the load test sizes from its first base run is three times that run's rate per megabyte, the
+    /// floor when the rate is under it and the cap when a stall pushed the rate past it.</summary>
+    [Fact]
+    public void TheLoadSizedFromTheFirstBaseRun_NeverExceedsThreeTimesTheCap()
+    {
+        Assert.Equal(3 * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
+        Assert.Equal(3 * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
+        Assert.Equal(3 * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
+    }
+
     // ---- the statistic on real runs ------------------------------------------------------------------------------
+
+    /// <summary>The wait after each row of the load the load test applies, from its first base run: three times that run's
+    /// rate per megabyte, never under the floor and never over <see cref="LoadSizingRateCapSecondsPerMegabyte"/>, spread over
+    /// its rows.</summary>
+    private static double LoadPerRow(TimedRun firstBaseline)
+    {
+        var rate = Math.Min(Math.Max(firstBaseline.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
+        return 3 * rate * firstBaseline.Megabytes / firstBaseline.Count;
+    }
 
     /// <summary>Busy-waits <paramref name="seconds"/>: a stand-in for another process taking the processor.</summary>
     private static void Spin(double seconds)
@@ -340,8 +380,7 @@ public sealed class StatementScrubBlockingTimingTests
             var run = await TimeBprAsync(bytes, load);
             if (loadPerRow == 0)
             {
-                var rate = Math.Min(Math.Max(run.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
-                loadPerRow = 3 * rate * run.Megabytes / run.Count;
+                loadPerRow = LoadPerRow(run);
             }
 
             return run;
