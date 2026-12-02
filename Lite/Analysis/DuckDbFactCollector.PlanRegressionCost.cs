@@ -1153,6 +1153,32 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal Action? ComparePairReadWaitsForGateForTests { get; set; }
 
+    /// <summary>
+    /// The steps a compare's read of both windows passes before its cost statement is in flight (#9994), in the order it passes them.
+    /// </summary>
+    internal enum ComparePairReadStep
+    {
+        Started,
+        WindowsResolved,
+        KeepChecked,
+        ArchiveReadStarted,
+        ArchiveReadEnded,
+        GateAsked,
+        GateTaken,
+    }
+
+    /// <summary>
+    /// A test seam: runs as a compare's read of both windows reaches each of its <see cref="ComparePairReadStep"/>s, holding no store
+    /// lock (#9994), so a test that waits for the read can say which step it last reached. Null in production.
+    /// </summary>
+    internal Action<ComparePairReadStep>? ComparePairReadStepReachedForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: how many compares hold the gate of this store's compare cost reads now (#9994), one while a compare holds it or has
+    /// left it taken, else none.
+    /// </summary>
+    internal int ComparePairReadGateHoldersForTests => s_pairReadGates.TryGetValue(_duckDb, out var gate) ? 1 - gate.CurrentCount : 0;
+
     private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
     {
         Task<TimeSpan>? failuresRead = null;
@@ -1161,22 +1187,28 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         try
         {
             var readStarted = Stopwatch.GetTimestamp();
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.Started);
             var firstScan = await ResolvePlanRegressionCostWindowAsync(first);
             var secondScan = await ResolvePlanRegressionCostWindowAsync(second);
             var firstKey = CostKeepKey(first, firstScan);
             var secondKey = CostKeepKey(second, secondScan);
             if (first.ServerId != second.ServerId || firstKey.Secondaries != secondKey.Secondaries || firstKey == secondKey) return false;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.WindowsResolved);
 
             var keep = CostKeep;
             if (keep.Holds(firstKey) || keep.Holds(secondKey)) return false;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.KeepChecked);
 
             var both = new PlanRegressionCostWindow(
                 firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
 
             /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
             gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateAsked);
             if (!gate.Wait(0))
             {
                 ComparePairReadWaitsForGateForTests?.Invoke();
@@ -1184,6 +1216,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             }
 
             gateTaken = true;
+            ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateTaken);
 
             /* A compare that waited for the gate may find the call ahead of it has stored one of its windows: the keep is checked again
                here, and the read then returns as the keep-hit path does, with no statement. The gate is let go in the finally. */

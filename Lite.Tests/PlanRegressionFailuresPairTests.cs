@@ -655,6 +655,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         using var aheadInFlight = new ManualResetEventSlim();
         using var letTheAheadGo = new ManualResetEventSlim();
         using var behindParked = new ManualResetEventSlim();
+        var aheadSteps = new StepTrace();
+        ahead.ComparePairReadStepReachedForTests = aheadSteps.Reached;
         ahead.ComparePairReadInFlightForTests = () =>
         {
             aheadInFlight.Set();
@@ -664,7 +666,10 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
 
         var (first, second) = (Window(FirstEnd), Window(SecondEnd));
         var aheadRead = Task.Run(() => ahead.ReadPlanRegressionCostForBothAsync(first, second));
-        Assert.True(aheadInFlight.Wait(HangGuard), "the first compare never started its read");
+        /* The wait ends when the read reaches its in-flight seam or ends without it, whichever is first, so a read that ended early is
+           reported at once and one that stalls is bounded by the same guard. */
+        var aheadReached = WaitHandle.WaitAny([aheadInFlight.WaitHandle, ((IAsyncResult)aheadRead).AsyncWaitHandle], HangGuard) == 0;
+        Assert.True(aheadReached, $"the first compare never started its read: {DescribeAStalledRead(ahead, aheadRead, aheadSteps)}");
         var behindRead = Task.Run(() => behind.ReadPlanRegressionCostForBothAsync(first, second));
         Assert.True(behindParked.Wait(HangGuard), "the second compare never waited for the gate");
         letTheAheadGo.Set();
@@ -675,6 +680,38 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.Equal(0, behind.PlanRegressionCostStatementRunsForTests);
         Assert.True(ahead.ComparePairReadGateIsFreeForTests);
     }
+
+    /// <summary>The steps a compare's read of both windows reached, in the order it reached them, for the message of a wait that failed.</summary>
+    private sealed class StepTrace
+    {
+        private readonly object _gate = new();
+        private readonly List<DuckDbFactCollector.ComparePairReadStep> _steps = [];
+
+        internal void Reached(DuckDbFactCollector.ComparePairReadStep step)
+        {
+            lock (_gate) _steps.Add(step);
+        }
+
+        internal string Describe()
+        {
+            lock (_gate)
+            {
+                return _steps.Count == 0 ? "none" : $"{_steps[^1]} (reached {string.Join(", ", _steps)})";
+            }
+        }
+    }
+
+    /// <summary>
+    /// What a read that never reached its in-flight seam was doing: the last step it reached before the seam, what its task is
+    /// (running, or what it ended with), whether the store's gate of compare reads is held and by how many, how many reads wait for the
+    /// store, who holds the store, and how busy the thread pool is.
+    /// </summary>
+    private string DescribeAStalledRead(DuckDbFactCollector collector, Task<bool> read, StepTrace steps) =>
+        $"last step {steps.Describe()}, read {(read.IsCompleted ? (read.IsFaulted ? "faulted " + read.Exception!.GetBaseException().GetType().Name : read.IsCanceled ? "cancelled" : "returned " + read.Result) : "still running")}, " +
+        $"gate {(collector.ComparePairReadGateIsFreeForTests ? "free" : "held")} with {collector.ComparePairReadGateHoldersForTests} holder(s), " +
+        $"reads waiting for the store {_duckDb.WaitingReaderCountForTests}, " +
+        $"holders [{StoreLockTimeoutException.FormatHolders(StoreLockHolders.Snapshot()).ReplaceLineEndings(" | ")}], " +
+        $"pool threads {ThreadPool.ThreadCount} with {ThreadPool.PendingWorkItemCount} work items pending";
 
     /// <summary>
     /// A fresh price for the store (factor 1, no overrun noted) on a clock the test holds still. The compare's reads note and read this
