@@ -2864,20 +2864,29 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// #9147: the rollup mid of a raw top-procedures window, or null to read raw alone. The mid is the whole hours that start after
     /// <paramref name="startUtc"/> (a bucket stamped at the window's start would hold a row the raw bound excludes) and end at or
-    /// before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the interval-honest successor serves it:
+    /// before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the interval-honest successor serves it,
+    /// or its io hourly sibling where that reaches as far back into the mid (<see cref="RollupCoverage.IoHourlyFor"/>, #10226):
     /// the legacy rollup keeps the first-collection rows raw leaves out, so a stitch that names it, or a successor floor after the
     /// mid's start, reads raw. Reads has no column in that rollup, so a reads ranking reads raw as before.
     /// </summary>
     internal static HourlyMid? PlanProceduresHourlyMid(RollupAvailability rollups, RollupCoverage coverage, TopRanking ranking, DateTime startUtc, DateTime endUtc)
     {
-        const string view = TimescaleSupport.ProcedureStatsIntervalHourlyView;
-        if (ranking == TopRanking.Reads || !rollups.ProcedureGrainIntervalHourly
-            || coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        const string interval = TimescaleSupport.ProcedureStatsIntervalHourlyView;
+        if (ranking == TopRanking.Reads || !rollups.ProcedureGrainIntervalHourly)
         {
             return null;
         }
 
         var midStart = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+
+        /* #10226: the io hourly holds the same buckets and the same columns as the interval view, so the mid reads it where it reaches as far
+           back into the mid as the interval view does. Its floor, its ceiling and its hole scan are its own. */
+        var view = coverage.IoHourlyFor(interval, midStart);
+        if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        {
+            return null;
+        }
+
         var limit = endUtc < ceiling ? endUtc : ceiling;
         var midEnd = new DateTime(limit.Year, limit.Month, limit.Day, limit.Hour, 0, 0, DateTimeKind.Unspecified);
         if (floor > midStart || midEnd - midStart < MinHourlyMid)
@@ -2886,8 +2895,8 @@ internal static partial class DarlingDataReader
         }
 
         var relation = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsHourlyView, "f", midStart, RollupCoverage.StitchTier.Hourly);
-        return string.Equals(relation, $"collect.{view} AS f", StringComparison.Ordinal)
-            ? new HourlyMid(relation, view, midStart, midEnd)
+        return string.Equals(relation, $"collect.{interval} AS f", StringComparison.Ordinal)
+            ? new HourlyMid($"collect.{view} AS f", view, midStart, midEnd)
             : null;
     }
 

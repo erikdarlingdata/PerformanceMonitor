@@ -2891,6 +2891,36 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         => SuccessorDailyOf(successorHourly) ?? throw new InvalidOperationException($"{successorHourly} has no successor daily in {nameof(SupersededDailyRollups)}.");
 
     /// <summary>
+    /// The interval-honest hourlies whose READ can move to the io hourly sibling (#10226): <see cref="CreateQueryStatsIoHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIoHourlySql"/> repeat every column of <see cref="CreateQueryStatsIntervalHourlySql"/> and
+    /// <see cref="CreateProcedureStatsIntervalHourlySql"/> (same dimensions, same <c>WHERE</c>, same names) and add the three I/O sums, so a
+    /// reader that selects interval columns reads the io relation by changing the relation name only. The two views are separate
+    /// materializations of the same raw groups, which is why a store pays for both refreshes until every reader and the daily tier follow.
+    /// A reader asks <see cref="RollupCoverage.IoHourlyFor"/>, which answers the io relation only where it holds as much of the window as
+    /// the interval view does (<see cref="PrefersSuccessor"/>) and the interval view everywhere else.
+    /// </summary>
+    public static readonly (string IntervalHourly, string IoHourly)[] IoSupersededHourlyRollups =
+    {
+        (QueryStatsIntervalHourlyView,     QueryStatsIoHourlyView),
+        (ProcedureStatsIntervalHourlyView, ProcedureStatsIoHourlyView),
+    };
+
+    /// <summary>The io hourly sibling of <paramref name="intervalHourly"/> (<see cref="IoSupersededHourlyRollups"/>), or <c>null</c> for any
+    /// other relation.</summary>
+    public static string? IoSuccessorOf(string intervalHourly)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, intervalHourly, StringComparison.Ordinal))
+            {
+                return io;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// THE SUPPLY RULE (#3653), pure so the tests can walk it, and shared: <c>PgBaselineProvider</c> applies it
     /// per metric against one server's reach into the baseline supplies, and
     /// <see cref="RollupCoverage.HourlyRelationFor"/> applies it against a store's materialized floors for the
@@ -19539,6 +19569,39 @@ public sealed class RollupCoverage
     /// <see cref="StitchedRelationSql"/> instead.</summary>
     public string HourlyRelationNameFor(string legacyHourly, DateTime windowStartUtc) =>
         HourlyRelationFor(legacyHourly, windowStartUtc);
+
+    /// <summary>
+    /// #10226: the relation a reader of <paramref name="intervalHourly"/> (<see cref="TimescaleSupport.QueryStatsIntervalHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalHourlyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io
+    /// hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, same columns and same rows, plus the I/O sums) when this store
+    /// has it, it has materialized, and it reaches at least as far back into the window as the interval view does
+    /// (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two measured floors), otherwise <paramref name="intervalHourly"/> itself.
+    ///
+    /// <para>The caller has already decided that the interval view serves the window, by <see cref="StitchedRelationSql"/> answering exactly that
+    /// relation, so this changes the name and nothing else: the window, the buckets read and the ceiling bound stay the ones the caller
+    /// derived, except that the ceiling and the hole scan belong to the relation named (<see cref="CeilingOf"/>,
+    /// <see cref="TimescaleSupport.RollupCoverageProbeTargets"/>). An io view that is absent or empty is never named, so a store whose
+    /// service predates the io hourly, or whose io hourly has not refreshed yet, reads what it reads today. An io view that starts later
+    /// than the interval view for this window loses to it for the same reason.</para>
+    /// </summary>
+    public string IoHourlyFor(string intervalHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        var io = TimescaleSupport.IoSuccessorOf(intervalHourly);
+        if (io is null || !_availability.Has(io) || FloorOf(io) is null)
+        {
+            return intervalHourly;
+        }
+
+        return TimescaleSupport.PrefersSuccessor(
+                legacyExists: _availability.Has(intervalHourly),
+                legacyOldest: FloorOf(intervalHourly),
+                successorOldest: FloorOf(io),
+                windowStart: windowStartUtc)
+            ? io
+            : intervalHourly;
+    }
 
     /// <summary>
     /// #5329: the materialization ceiling of the relation that serves the END of an hourly window over
