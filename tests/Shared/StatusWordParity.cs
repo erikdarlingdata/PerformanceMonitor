@@ -69,6 +69,15 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
+        /* #10204 fourth batch, part B. Left out: get_alert_history (reads the alert log, which no collector writes), get_daily_summary, get_daily_summary_range and
+           get_server_summary (each rolls up the newest rows of every collector and the collection log, not one collector's state), audit_config (answers the
+           word no_config_data on both products, outside the status vocabulary, see the PR body). */
+        new("get_pvs_stats", "pvs_stats", NoArgs),
+        new("get_query_pileups", "query_snapshots", NoArgs),
+        new("get_load_by_caller", "query_snapshots", NoArgs),
+        new("get_trace_flags", "trace_flags", NoArgs),
+        new("get_active_queries", "query_snapshots", NoArgs),
+
         /* #10204 third batch, part B: 11 more shared reads whose empty answer reads collector state. */
         new("get_file_io_stats", "file_io_stats", NoArgs),
         new("get_memory_clerks", "memory_clerks", NoArgs),
@@ -211,6 +220,11 @@ internal static class StatusWordParity
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
+        ["get_pvs_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_pileups"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_load_by_caller"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_trace_flags"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_active_queries"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_file_io_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_clerks"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_memory_grants"] = ["unavailable", "unavailable", "precondition", "unavailable"],
