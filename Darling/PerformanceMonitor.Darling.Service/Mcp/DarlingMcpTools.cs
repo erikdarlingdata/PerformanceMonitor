@@ -937,12 +937,12 @@ public sealed class DarlingMcpTools
 
                 if (pgRecommendations.Count == 0)
                 {
-                    return JsonSerializer.Serialize(new
-                    {
-                        server = resolved.DisplayName,
-                        status = "no_config_data",
-                        message = "No PostgreSQL configuration facts this pass. The pg_server_config collector may not have run yet; get_collection_health says whether it is running and get_pg_server_config shows the raw snapshot if one exists."
-                    }, McpHelpers.JsonOptions);
+                    /* #10204: the word here was no_config_data, outside the status vocabulary. A named skip on the pg_server_config collector's
+                       newest run is the answer, else unavailable: no facts this pass is not an all-clear. No engine question comes first, because
+                       pg_server_config runs on every PostgreSQL engine. */
+                    return await DarlingRuntimePrecondition.StatusOrUnavailableAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_server_config",
+                        "No PostgreSQL configuration facts this pass. The pg_server_config collector may not have run yet; get_collection_health says whether it is running and get_pg_server_config shows the raw snapshot if one exists.",
+                        cancellationToken);
                 }
 
                 /* The host's physical memory, when a PG_HOST_MEMORY-family fact is in hand — Aurora reports it
@@ -1100,12 +1100,11 @@ public sealed class DarlingMcpTools
                 /* Same engine question get_server_config asks on its miss: an engine that never collects
                    server_config (Azure SQL Database) gets the permanent-gap answer, not "may not have run yet". */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
-                    ?? JsonSerializer.Serialize(new
-                    {
-                        server = resolved.DisplayName,
-                        status = "no_config_data",
-                        message = "No configuration data found. The config collector may not have run yet."
-                    }, McpHelpers.JsonOptions);
+                    /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_server_config gives it. The word the
+                       rest of the answer carried, no_config_data, was outside the status vocabulary. A store with no config rows is not an
+                       all-clear, so it is unavailable, as it is in get_server_config. Lite's twin. */
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
+                    ?? McpHelpers.Status("unavailable", "No configuration data found. The config collector may not have run yet.");
             }
 
             return JsonSerializer.Serialize(new

@@ -1360,7 +1360,6 @@
     "PerformanceMonitorLite.Tests.WindowResumeGuardTests": 0,
     "PerformanceMonitorLite.Tests.WindowStartEdgeReadTests": 0.34,
     "PerformanceMonitorLite.Tests.WindowedReadServerClockTests": 0.22,
-    "PerformanceMonitorLite.Tests.XeSessionHealthTests": 0,
-    "PerformanceMonitorLite.Tests.XeSessionPermissionLogLevelTests": 0
+    "PerformanceMonitorLite.Tests.XeSessionHealthTests": 0
   }
 }

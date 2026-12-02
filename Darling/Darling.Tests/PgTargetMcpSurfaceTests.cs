@@ -151,9 +151,6 @@ public sealed class PgTargetMcpSurfaceTests
         Assert.DoesNotContain("\"not_collected\"", whole, StringComparison.Ordinal);
         Assert.DoesNotContain("get_pg_logging_audit", whole, StringComparison.Ordinal);
 
-        /* The zero-fact case keeps its own envelope: no facts is not a refusal, and it names the health read. */
-        Assert.Contains("\"no_config_data\"", whole, StringComparison.Ordinal);
-
         /* The ToolRecommendations arm sits ahead of every SQL Server prefix arm. */
         var pgArm = tools.IndexOf("if (PgTargetFactKeys.IsPgKey(key))", StringComparison.Ordinal);
         var badActorArm = tools.IndexOf("else if (key.StartsWith(\"BAD_ACTOR_\", StringComparison.OrdinalIgnoreCase))", StringComparison.Ordinal);
