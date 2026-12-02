@@ -184,7 +184,8 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
                only once that finally has run. */
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
 
-            /* A refusal: a case the credential-statement check cannot pass refuses the whole download. */
+            /* A case with a credential statement: the check withholds the statement, the download is still served, and no work file
+               remains. */
             gate.BeforeSend = null;
             var risky = await InvestigationFeedbackExportLiveTests.CaseAsync(
                 owner, store, InvestigationFeedbackLiveTests.ServerId, InvestigationFeedbackLiveTests.ServerName, "resources", 2, ct,
@@ -195,9 +196,9 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             Assert.Empty(Left(folder));
 
-            /* The refusal is the credential-statement check's own answer, a 500: not the 429 of a gate still held (the wait before the send
-               shows it was free) and not the 403 of a seat or a login the export refuses. */
-            Assert.Equal(500, refused.Status);
+            /* The statement is withheld and the download is served: a 200, not the 429 of a gate still held (the wait before the send shows
+               it was free) and not the 403 of a seat or a login the export refuses. */
+            Assert.Equal(200, refused.Status);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
