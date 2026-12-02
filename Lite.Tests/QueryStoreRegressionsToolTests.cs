@@ -368,6 +368,57 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.DoesNotContain("aged out", message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #10212: the collector's newest run is asked only where the window holds no measured answer. Both sides collected with nothing
+    /// regressed is measured, so a newest <c>query_store</c> run that was refused does not replace it with <c>precondition</c>, read
+    /// live or replayed with <c>as_of</c>. Darling's twin has the same tests.
+    /// </summary>
+    [Fact]
+    public async Task TheAllClear_IsNotReplacedByAPreconditionFromTheNewestRun_LiveOrReplayed()
+    {
+        var service = new LocalDataService(_duckDb);
+        var baseNow = Truncate(DateTime.UtcNow);
+
+        /* Live: a capture older than the seven-day lookback so the baseline is covered in full, a baseline row, a recent row. */
+        await SeedAsync(baseNow.AddDays(-9), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3, queryId: 99);
+        await SeedAsync(baseNow.AddDays(-3), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+        await SeedAsync(baseNow.AddMinutes(-30), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+
+        /* Replayed: the same shape ending two days back, the oldest row before its baseline's start. */
+        var asOf = baseNow.AddDays(-2);
+        await SeedAsync(asOf.AddDays(-9), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 6, queryId: 98);
+        await SeedAsync(asOf.AddDays(-3), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 5, queryId: 97);
+        await SeedAsync(asOf.AddMinutes(-30), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 4, queryId: 97);
+
+        await SeedRunAsync("SUCCESS", baseNow.AddMinutes(-30));
+        await SeedRunAsync("PERMISSIONS", baseNow.AddMinutes(-1));
+
+        var live = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        Assert.Equal("empty", live.GetProperty("status").GetString());
+        Assert.StartsWith("No query on ", live.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        var replayed = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24, as_of: ReplayAsOf(baseNow, 2)));
+        Assert.Equal("empty", replayed.GetProperty("status").GetString());
+        Assert.StartsWith("No query on ", replayed.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>One run of the <c>query_store</c> collector with the given status, for the read that asks the newest outcome (#10212).</summary>
+    private async Task SeedRunAsync(string status, DateTime collectionTime)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+VALUES ($1, $2, $3, 'query_store', $4, $5, 5)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
+        cmd.Parameters.Add(new DuckDBParameter { Value = status });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private static string ReplayAsOf(DateTime now, int daysBack) =>
         now.AddDays(-daysBack).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
 

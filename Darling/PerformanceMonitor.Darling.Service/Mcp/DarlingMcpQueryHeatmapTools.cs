@@ -298,19 +298,21 @@ public sealed class DarlingMcpQueryHeatmapTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,
         McpWindowNotice notice, DatabaseFilter databaseFilter, CancellationToken cancellationToken)
     {
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip is the answer, asked before
-           any window notice or healthy-empty message. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). Lite's twin does the same. */
         if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } engineGap)
         {
             return engineGap;
         }
 
-        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
+        var (hasAny, hasInWindow) = await DarlingQueryHeatmapReader.GetCoverageAsync(postgres, serverId, start, end, cancellationToken);
+
+        /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
+           is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
+           asked before the window notice, the healthy-empty message and the unavailable text. Lite's twin. */
+        if (!(hasAny && hasInWindow) && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_stats", cancellationToken) is { } precondition)
         {
             return precondition;
         }
-
-        var (hasAny, hasInWindow) = await DarlingQueryHeatmapReader.GetCoverageAsync(postgres, serverId, start, end, cancellationToken);
 
         if (!hasAny)
         {

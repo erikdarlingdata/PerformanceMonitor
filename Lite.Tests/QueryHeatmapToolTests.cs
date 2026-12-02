@@ -133,6 +133,26 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
     }
 
     /// <summary>
+    /// #10212: an idle grid (collected, every capture at zero executions) is a measured answer, so a newest <c>query_stats</c> run that was
+    /// refused does not replace it with <c>precondition</c>. Darling's twin has the same test.
+    /// </summary>
+    [Fact]
+    public async Task AnIdleGrid_IsNotReplacedByAPreconditionFromTheNewestRun()
+    {
+        var service = new LocalDataService(_duckDb);
+        var baseNow = Truncate(DateTime.UtcNow);
+        await SeedAsync(baseNow.AddMinutes(-40), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
+        await SeedAsync(baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
+        await SeedCollectionLogAsync("query_stats", "SUCCESS", baseNow.AddMinutes(-30));
+        await SeedCollectionLogAsync("query_stats", "PERMISSIONS", baseNow.AddMinutes(-1));
+
+        var idle = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
+
+        Assert.Equal("empty", idle.GetProperty("status").GetString());
+        Assert.Contains("zero execution delta", idle.GetProperty("message").GetString()!, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The grid itself, on the viewer's own 5-minute bins.
     /// <para>The seed is floored to the hour, and that is not tidiness: time_bucket aligns bins to the origin,
     /// so an unfloored "three hours ago" lands at an arbitrary minute and the three rows below straddle a

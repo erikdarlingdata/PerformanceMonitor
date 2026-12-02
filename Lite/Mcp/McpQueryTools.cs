@@ -962,16 +962,11 @@ public sealed class McpQueryTools
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
         string[]? databases, DateTime? floor, DateTime baselineStart, bool replay, bool readHasBaseline, bool readHasRecent)
     {
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (Query Store off, a refused
-           grant) is the answer, asked before any window notice or healthy-empty message. Darling's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run comes later, only where the window holds no
+           measured answer: an all-clear or a missing side read from the window's rows is not replaced by today's run. Darling's twin does the same. */
         if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_store", awsRdsKind: AwsRdsKind.None) is { } engineGap)
         {
             return engineGap;
-        }
-
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_store") is { } precondition)
-        {
-            return precondition;
         }
 
         /* The anchor is threaded in rather than resolved again: the coverage probe answers "does a BEFORE
@@ -985,6 +980,14 @@ public sealed class McpQueryTools
 
         if (!hasBaseline && !hasRecent)
         {
+            /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
+               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
+               below, because the newest run describes the server now and not the window. Darling's twin. */
+            if (!replay && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_store") is { } precondition)
+            {
+                return precondition;
+            }
+
             /* #6877: a window that ENDS before the kept data starts (an as_of replay) is not a server that has stored nothing yet: when
                Query Store rows were being stored before the window, the window's data may have aged out. Say that, with the window-floor hints,
                and leave out the first-interval answer, which describes the server now and not the window. Twin of Darling's. */
@@ -1266,21 +1269,23 @@ public sealed class McpQueryTools
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
         bool filtered)
     {
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip is the answer, asked before
-           any window notice or healthy-empty message. Darling's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). Darling's twin does the same. */
         if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, "query_stats", awsRdsKind: AwsRdsKind.None) is { } engineGap)
         {
             return engineGap;
         }
 
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_stats") is { } precondition)
-        {
-            return precondition;
-        }
-
         /* The anchor is threaded in rather than resolved again: the probe answers "was anything collected
            in THIS window", and a window it computed for itself would be a different one. */
         var (hasAny, hasInWindow) = await dataService.GetQueryHeatmapCoverageAsync(serverId, hours_back, asOfUtc: windowEnd);
+
+        /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
+           is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
+           asked before the window notice, the healthy-empty message and the unavailable text. Darling's twin. */
+        if (!(hasAny && hasInWindow) && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_stats") is { } precondition)
+        {
+            return precondition;
+        }
 
         if (!hasAny)
         {

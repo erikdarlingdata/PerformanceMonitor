@@ -369,16 +369,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, DateTime baselineStart, int hours_back,
         DatabaseFilter databases, McpWindowNotice notice, DarlingQueryStoreRegressionReader.RegressionSpans? tableSpans, DateTime? rawDataStart, bool replay, CancellationToken cancellationToken)
     {
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (Query Store off, a refused
-           grant) is the answer, asked before any window notice or healthy-empty message. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run comes later, only where the window holds no
+           measured answer: an all-clear or a missing side read from the window's rows is not replaced by today's run. Lite's twin does the same. */
         if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } engineGap)
         {
             return engineGap;
-        }
-
-        if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
-        {
-            return precondition;
         }
 
         /* #6750: when the table read reached below raw's floor, the two questions are asked of the table that served the cost arms, over
@@ -395,6 +390,14 @@ public sealed class DarlingMcpQueryStoreRegressionTools
 
         if (!hasBaseline && !hasRecent)
         {
+            /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
+               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
+               below, because the newest run describes the server now and not the window. Lite's twin. */
+            if (!replay && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
+            {
+                return precondition;
+            }
+
             /* #6877: a window that ENDS before the kept data starts (an as_of replay) is not a server that has stored nothing yet: when
                the server was being collected before the window, its data was stored and aged out. Say that, with the window-floor hints,
                and leave out the first-interval answer, which describes the server now and not the window. */

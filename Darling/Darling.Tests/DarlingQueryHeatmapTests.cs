@@ -650,6 +650,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
             Db, queryHash, 60, deltaExec, 0L, deltaElapsed, 0L, 0L, "SELECT * FROM dbo.Widgets");
 
+    /// <summary>One <c>query_stats</c> collector run, for the read that asks the collector's newest outcome (#10212).</summary>
+    private static async Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, DateTime collectionTime, string? error) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, 'query_stats', $3, 12, $4, 5, $5 FROM collection_log",
+            ServerId, ServerName, DarlingMcpTestData.Naive(collectionTime), status, error);
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ServerId);
@@ -873,6 +880,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             Assert.True(filtered.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("a database_name filter matching nothing collected", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.DoesNotContain("Nothing in the part of the window", filtered.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #10212: an idle grid (collected, every capture at zero executions) is a measured answer, so a newest <c>query_stats</c> run that was
+    /// refused does not replace it with <c>precondition</c>.
+    /// </summary>
+    [Fact]
+    public async Task AnIdleGrid_IsNotReplacedByAPreconditionFromTheNewestRun_AgainstDevPostgres()
+    {
+        await WithServerAsync(async (connection, postgres, baseNow, ct) =>
+        {
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-40), "0xIDLE1", deltaExec: 0, deltaElapsed: 999_000);
+            await SeedAsync(connection, ct, baseNow.AddMinutes(-30), "0xIDLE2", deltaExec: 0, deltaElapsed: 999_000);
+            await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-30), null);
+            await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW SERVER STATE permission was denied.");
+
+            var idle = Root(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(postgres, ServerName, 24));
+
+            Assert.Equal("empty", idle.GetProperty("status").GetString());
+            Assert.StartsWith($"Query stats WERE collected for {ServerName} in the last 24 hours, but no capture recorded an execution", idle.GetProperty("message").GetString()!, StringComparison.Ordinal);
         });
     }
 
