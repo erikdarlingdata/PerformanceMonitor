@@ -937,9 +937,11 @@ public sealed class DarlingMcpTools
 
                 if (pgRecommendations.Count == 0)
                 {
-                    /* #10204: the word here was no_config_data, outside the status vocabulary. A named skip on the pg_server_config collector's
-                       newest run is the answer first, then unavailable: no facts this pass is not an all-clear. */
-                    return await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_server_config", cancellationToken)
+                    /* #10204: the word here was no_config_data, outside the status vocabulary. The engine question comes first, as in every read
+                       that asks both, then a named skip on the pg_server_config collector's newest run, then unavailable: no facts this pass is
+                       not an all-clear. */
+                    return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_server_config", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_server_config", cancellationToken)
                         ?? McpHelpers.Status("unavailable", "No PostgreSQL configuration facts this pass. The pg_server_config collector may not have run yet; get_collection_health says whether it is running and get_pg_server_config shows the raw snapshot if one exists.");
                 }
 
