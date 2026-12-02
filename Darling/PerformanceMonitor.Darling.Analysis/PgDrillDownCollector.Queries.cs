@@ -684,7 +684,7 @@ WHERE digest = ANY($1)";
         return text;
     }
 
-    public static string RegressedQueriesSql => RegressedQueriesHead + RegressedQueriesRawMiddle + RegressedQueriesTail;
+    public static string RegressedQueriesSql => RegressedQueriesHead + RegressedQueriesRawMiddle + RegressedQueriesTail.Replace("/*PAIRS*/", RegressedQueriesRawPairs, StringComparison.Ordinal);
 
     /// <summary>
     /// A regressed-queries statement for a pass anchored at an instant (<c>AnalysisContext.AsOfUtc</c>): each read of Query
@@ -709,7 +709,7 @@ WHERE digest = ANY($1)";
     /// are shared constants, so the two cannot drift. It runs when the fact read the table this pass
     /// (<see cref="AnalysisContext.PlanRegressionReadsIntervalTable"/>), so it reproduces what the fact reported.
     /// </summary>
-    public static string RegressedQueriesTableSql => RegressedQueriesHead + RegressedQueriesTableMiddle + RegressedQueriesTail;
+    public static string RegressedQueriesTableSql => RegressedQueriesHead + RegressedQueriesTableMiddle + RegressedQueriesTail.Replace("/*PAIRS*/", RegressedQueriesTablePairs, StringComparison.Ordinal);
 
     /// <summary>The de-skew and PSP-signature CTEs, shared by both regressed-queries reads (#3953 split).</summary>
     private static string RegressedQueriesHead => @"
@@ -855,6 +855,8 @@ plan_dedup AS
         MAX(last_execution_time) AS last_exec
     FROM deduped
     WHERE rn = 1
+    -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
+    AND   query_plan_hash IS NOT NULL
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execution_count) >= 25
 ),
@@ -891,6 +893,8 @@ plan_dedup AS
     AND   collection_time >= $7
     AND   first_execution_time >= $7
     AND   ($5::text[] IS NULL OR (database_name = ANY($5::text[]) AND query_id = ANY($6::bigint[])))
+    -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
+    AND   query_plan_hash IS NOT NULL
     /*SEC*/
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execution_count) >= 25
@@ -982,24 +986,10 @@ scored AS
       AND x.database_name = l.database_name
       AND x.query_id = l.query_id
     WHERE l.query_plan_hash <> b.query_plan_hash
-)
-SELECT
-    database_name,
-    query_id,
-    latest_plan_hash,
-    latest_cpu,
-    latest_dur,
-    best_plan_hash,
-    best_plan_id,
-    best_cpu,
-    best_dur,
-    regression_factor,
-    query_text,
-    replica_role,
-    parameter_sensitivity_creation_time_local,
-    best_plan_last_seen,
-    (SELECT offset_minutes FROM svr) AS offset_minutes,
-    (SELECT time_zone_id FROM svr) AS time_zone_id
+),
+top_five AS
+(
+SELECT *
 FROM scored
 WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000
@@ -1015,7 +1005,133 @@ AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
 -- #9353: then the row's own key, as the fact's statement ends, so rows that tie on both keys come out in one order and the same five stay.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role NULLS LAST
-LIMIT 5";
+LIMIT 5
+)
+SELECT
+    t.database_name,
+    t.query_id,
+    t.latest_plan_hash,
+    t.latest_cpu,
+    t.latest_dur,
+    t.best_plan_hash,
+    " + RegressedQueriesBestPlanIdSql + @" AS best_plan_id,
+    t.best_cpu,
+    t.best_dur,
+    t.regression_factor,
+    t.query_text,
+    t.replica_role,
+    t.parameter_sensitivity_creation_time_local,
+    t.best_plan_last_seen,
+    (SELECT offset_minutes FROM svr) AS offset_minutes,
+    (SELECT time_zone_id FROM svr) AS time_zone_id,
+    " + RegressedQueriesBestPlanForceableSql + @" AS best_plan_forceable,
+    " + RegressedQueriesBestPlanWithheldSql + @" AS best_plan_withheld_reason,
+    pick.reused AS best_plan_id_shared
+FROM top_five AS t
+" + RegressedQueriesBestPlanLookup + @"
+-- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role NULLS LAST";
+
+    /// <summary>
+    /// The force target of the best plan, picked for the five output rows only (#10260). plan_dedup keeps one plan_id per hash group
+    /// (the newest id, <c>MAX(plan_id)</c>), which is a wrong target when that id is also the id of another hash group of the query: Query
+    /// Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so one plan_id can
+    /// stand for two plans in the window, and a force by that id names the plan the id holds now, not the best plan. The lookup reads the
+    /// (plan_id, hash) pairs of the query on the replica the row was measured on (<c>/*PAIRS*/</c>, one keyed read of the route's own
+    /// source per output row), and takes a plan_id of the best hash that no other hash group holds, the one whose hash group was seen
+    /// newest first (ids restart from 1, so the live generation is the newest), and not one whose plan map hash is known and differs from
+    /// the best hash (the map holds the hash the id has now). When none remains there is no force target: <c>best_plan_id</c> is 0,
+    /// <c>best_plan_forceable</c> false, and <c>best_plan_withheld_reason</c> says whether the id is held by another hash group
+    /// (<c>plan_id_reused</c>) or the map names another hash for it (<c>plan_hash_moved</c>). A best hash with no pair at all (its rows
+    /// gone between the two reads) keeps plan_dedup's id, as before. No array state travels through the hash groups, and the raw
+    /// <c>deduped</c> CTE is not read twice.
+    /// </summary>
+    private const string RegressedQueriesBestPlanLookup = @"CROSS JOIN LATERAL
+(
+    SELECT
+        COUNT(*) AS hash_groups,
+        (array_agg(g.plan_id ORDER BY g.last_seen DESC NULLS LAST, g.plan_id DESC) FILTER (WHERE g.plan_hashes = 1 AND NOT g.moved))[1] AS plan_id,
+        COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
+    FROM
+    (
+        SELECT
+            p.plan_id,
+            p.query_plan_hash,
+            p.last_seen,
+            COUNT(p.query_plan_hash) OVER (PARTITION BY p.plan_id) AS plan_hashes,
+            (m.plan_hash IS NOT NULL AND upper(m.plan_hash) <> upper(p.query_plan_hash)) AS moved
+        FROM
+        (
+            /*PAIRS*/
+        ) AS p
+        LEFT JOIN collect.query_store_plan_map AS m
+          ON  m.server_id = $1
+          AND m.database_name = t.database_name
+          AND m.plan_id = p.plan_id
+    ) AS g
+    WHERE g.query_plan_hash = t.best_plan_hash
+) AS pick";
+
+    private const string RegressedQueriesBestPlanIdSql = "CASE WHEN pick.hash_groups > 0 THEN COALESCE(pick.plan_id, 0) ELSE t.best_plan_id END";
+
+    private const string RegressedQueriesBestPlanForceableSql = "(pick.hash_groups = 0 OR pick.plan_id IS NOT NULL)";
+
+    private const string RegressedQueriesBestPlanWithheldSql =
+        "CASE WHEN pick.hash_groups > 0 AND pick.plan_id IS NULL THEN CASE WHEN pick.reused THEN 'plan_id_reused' ELSE 'plan_hash_moved' END END";
+
+    /// <summary>The (plan_id, hash, newest run) pairs of the raw route's source for one output row, in the raw twin's own bounds.</summary>
+    private const string RegressedQueriesRawPairs = @"SELECT s.plan_id, s.query_plan_hash, MAX(s.last_execution_time) AS last_seen
+            FROM v_query_store_stats AS s
+            WHERE s.server_id = $1
+            AND   s.execution_type_desc = 'Regular'
+            AND   s.database_name = t.database_name
+            AND   s.query_id = t.query_id
+            AND   s.replica_role IS NOT DISTINCT FROM t.replica_role
+            AND   s.last_execution_time >= $2
+            AND   collection_time >= $2 - interval '1 day'
+            GROUP BY s.plan_id, s.query_plan_hash";
+
+    /// <summary>The same pairs from the interval table, in the table twin's own bounds.</summary>
+    private const string RegressedQueriesTablePairs = @"SELECT s.plan_id, s.query_plan_hash, MAX(s.last_execution_time) AS last_seen
+            FROM query_store_interval_latest AS s
+            WHERE s.server_id = $1
+            AND   s.database_name = t.database_name
+            AND   s.query_id = t.query_id
+            AND   s.replica_role IS NOT DISTINCT FROM t.replica_role
+            AND   s.last_execution_time >= $2
+            AND   collection_time >= $7
+            AND   s.first_execution_time >= $7
+            GROUP BY s.plan_id, s.query_plan_hash";
+
+    /// <summary>
+    /// The same pairs for the daily route: the built days' totals and the live rows of the interval table, split as the route's plan_dedup
+    /// splits them (a built day keeps only the rows below its watermark in the totals).
+    /// </summary>
+    private const string RegressedQueriesDailyPairs = @"SELECT u.plan_id, u.query_plan_hash, MAX(u.last_seen) AS last_seen
+            FROM
+            (
+                SELECT d.plan_id, d.query_plan_hash, d.last_exec AS last_seen
+                FROM plan_regression_daily AS d
+                WHERE d.server_id = $1::integer
+                AND   d.day = ANY($8::date[])
+                AND   d.database_name = t.database_name
+                AND   d.query_id = t.query_id
+                AND   d.replica_role IS NOT DISTINCT FROM t.replica_role
+
+                UNION ALL
+
+                SELECT q.plan_id, q.query_plan_hash, q.last_execution_time
+                FROM query_store_interval_latest AS q
+                WHERE q.server_id = $1::integer
+                AND   q.database_name = t.database_name
+                AND   q.query_id = t.query_id
+                AND   q.replica_role IS NOT DISTINCT FROM t.replica_role
+                AND   q.last_execution_time >= $2::timestamp
+                AND   q.collection_time >= $7::timestamp
+                AND   q.first_execution_time >= $9::timestamp
+                AND   q.first_execution_time >= COALESCE(($10::timestamp[])[array_position($8::date[], q.last_execution_time::date)], '-infinity'::timestamp)
+            ) AS u
+            GROUP BY u.plan_id, u.query_plan_hash";
 
     /// <summary>
     /// The regressed-queries read over the per-day totals for the closed days and the interval table for the rest (#5794):
@@ -1059,7 +1175,7 @@ LIMIT 5";
     /// table, where it drives a nested loop into <c>ux_plan_regression_daily</c>. NULL offenders are not supported (an empty
     /// list would read nothing): the caller runs <see cref="RegressedQueriesTableSql"/> then.</para>
     /// </summary>
-    public static string RegressedQueriesDailySql => RegressedQueriesHead + RegressedQueriesDailyMiddle + RegressedQueriesDailyTail;
+    public static string RegressedQueriesDailySql => RegressedQueriesHead + RegressedQueriesDailyMiddle + RegressedQueriesDailyTail.Replace("/*PAIRS*/", RegressedQueriesDailyPairs, StringComparison.Ordinal);
 
     /// <summary>The daily twin's offender pairs and <c>plan_dedup</c> (#5794).</summary>
     private const string RegressedQueriesDailyMiddle = @"offender AS
@@ -1122,7 +1238,8 @@ plan_dedup AS
         -- every row), as in the fact's read.
         WHERE l.first_execution_time >= COALESCE(($10::timestamp[])[array_position($8::date[], l.last_execution_time::date)], '-infinity'::timestamp)
     ) AS u
-    WHERE TRUE
+    -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
+    WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
     GROUP BY u.database_name, u.query_id, u.replica_role, u.query_plan_hash
     HAVING SUM(u.execs) >= 25
@@ -1204,7 +1321,7 @@ SELECT
     t.latest_cpu,
     t.latest_dur,
     t.best_plan_hash,
-    t.best_plan_id,
+    " + RegressedQueriesBestPlanIdSql + @" AS best_plan_id,
     t.best_cpu,
     t.best_dur,
     t.regression_factor,
@@ -1241,8 +1358,13 @@ SELECT
     ) AS parameter_sensitivity_creation_time_local,
     t.best_plan_last_seen,
     (SELECT offset_minutes FROM svr) AS offset_minutes,
-    (SELECT time_zone_id FROM svr) AS time_zone_id
+    (SELECT time_zone_id FROM svr) AS time_zone_id,
+    " + RegressedQueriesBestPlanForceableSql + @" AS best_plan_forceable,
+    " + RegressedQueriesBestPlanWithheldSql + @" AS best_plan_withheld_reason,
+    pick.reused AS best_plan_id_shared
 FROM top_five AS t
+-- #10260: the best plan's force target, from the pairs of the route's own source (RegressedQueriesBestPlanLookup says how it is picked).
+" + RegressedQueriesBestPlanLookup + @"
 -- query_hash for the five output rows only: the newest row of the latest plan's group over the table twin's bounds, one
 -- seek of the (server_id, database_name, query_id, first_execution_time) index per row.
 LEFT JOIN LATERAL
@@ -1445,7 +1567,13 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     clock, reader.IsDBNull(12) ? null : reader.GetDateTime(12), pspWindowStart),
                 /* #3953: when the best plan last ran (naive UTC), appended so the ordinals above are untouched.
                    The force-plan bot's age gate and the advice's age read it. */
-                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13)
+                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13),
+                /* #10260: whether the best plan has a force target, and when it has none why (plan_id_reused or plan_hash_moved), appended so
+                   the ordinals above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared is true when another plan_id of
+                   the best hash is also the id of a different plan, so the card can say the id it names was picked from among them. */
+                best_plan_forceable = reader.IsDBNull(16) || reader.GetBoolean(16),
+                best_plan_withheld_reason = reader.IsDBNull(17) ? "" : reader.GetString(17),
+                best_plan_id_shared = !reader.IsDBNull(18) && reader.GetBoolean(18)
             });
         }
 

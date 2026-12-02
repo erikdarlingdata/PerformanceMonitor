@@ -54,6 +54,9 @@ public sealed class PlanRegressionDrillDownReuseLiveTests
     /// <summary>The fact's own cap (<c>LIMIT 20</c>).</summary>
     private const int FactCap = 20;
 
+    /// <summary>The drill-down's own cap (<c>LIMIT 5</c>): the rows whose best plan's force target is looked up.</summary>
+    private const int OutputRows = 5;
+
     /// <summary>The query that regressed on both replicas of an AG (two fact rows, one offender).</summary>
     private const long TwoReplicaQueryId = RegressedQueries;
 
@@ -150,8 +153,12 @@ public sealed class PlanRegressionDrillDownReuseLiveTests
                 var restricted = await QueryStoreRowsReadAsync(connection, periodStart, periodEnd, pass.PlanRegressionOffenders, ct);
                 var whole = await QueryStoreRowsReadAsync(connection, periodStart, periodEnd, offenders: null, ct);
 
-                Assert.Equal(RowsFor(expectedOffenders), restricted);
-                Assert.Equal(TotalRows, whole);
+                /* #10260: the force target of each of the five output rows is looked up by key in the rows of its own (database, query,
+                   replica), RowsPerRegressedQueryReplica rows each, on top of the dedup's read of the offenders' rows. The dedup's own read is
+                   still the offenders only (restricted) or every row (whole). */
+                var lookup = OutputRows * RowsPerRegressedQueryReplica;
+                Assert.Equal(RowsFor(expectedOffenders) + lookup, restricted);
+                Assert.Equal(TotalRows + lookup, whole);
             }
 
             bodySucceeded = true;

@@ -496,6 +496,28 @@ public static class FactRemediation
     public static IReadOnlyList<ForcePlanTarget> ExtractPlanRegressionTargets(AnalysisFinding finding)
     {
         var targets = new List<ForcePlanTarget>();
+        foreach (var slot in ExtractPlanRegressionSlots(finding))
+        {
+            if (slot.WithheldReason is null)
+                targets.Add(slot.Target);
+        }
+
+        return targets;
+    }
+
+    /// <summary>
+    /// One query's slot in the force-plan list (#10260): the row that won it by the replica preference above, whether its best plan has a
+    /// force target, and why not when it has none. A query whose best plan has none (<c>best_plan_forceable</c> false, the id names more
+    /// than the best plan or the plan map holds another hash for it) still holds its slot, so a secondary replica's row for the same
+    /// query cannot take it and put a statement on the primary's regression; the row renders its reason and no statement, and
+    /// <see cref="ExtractPlanRegressionTargets"/> leaves it out. <see cref="IdShared"/> is true when another plan_id of the best hash is
+    /// the id of a different plan, so the id this row names was chosen from among them.
+    /// </summary>
+    private sealed record PlanRegressionSlot(ForcePlanTarget Target, string? WithheldReason, bool IdShared);
+
+    private static List<PlanRegressionSlot> ExtractPlanRegressionSlots(AnalysisFinding finding)
+    {
+        var targets = new List<PlanRegressionSlot>();
 
         if (finding?.DrillDown is null ||
             !finding.DrillDown.TryGetValue("regressed_queries", out var raw) ||
@@ -521,7 +543,7 @@ public static class FactRemediation
            of the PLAN_REGRESSION fact, so the first target is the fact's lead offender. Upgrading a query to its primary row changes WHICH plan is forced, never
            where the query sits in the list. */
         var order = new List<(string Database, long QueryId)>();
-        var winners = new Dictionary<(string Database, long QueryId), ForcePlanTarget>();
+        var winners = new Dictionary<(string Database, long QueryId), PlanRegressionSlot>();
         var scanned = 0;
 
         foreach (var row in element.EnumerateArray())
@@ -532,7 +554,10 @@ public static class FactRemediation
             var database = GetString(row, "database");
             var queryId = GetInt64(row, "query_id");
             var bestPlanId = GetInt64(row, "best_plan_id");
-            if (string.IsNullOrEmpty(database) || queryId <= 0 || bestPlanId <= 0)
+            /* #10260: a row the drill-down marks not forceable (best_plan_forceable false) has no plan_id to force, yet it is a row of its
+               query like any other and takes the slot by the same rule below. A row without the field is forceable, as every row was. */
+            var withheld = row.TryGetProperty("best_plan_forceable", out var forceable) && forceable.ValueKind == JsonValueKind.False;
+            if (string.IsNullOrEmpty(database) || queryId <= 0 || (!withheld && bestPlanId <= 0))
                 continue;
 
             var key = (database, queryId);
@@ -543,7 +568,7 @@ public static class FactRemediation
                the incumbent is not — the whole preference, in one condition. Everything else (a second
                secondary, a worse primary row, a repeat) leaves the incumbent alone, which preserves
                #1850's "first wins" among rows of equal standing. */
-            if (isIncumbent && !(IsPrimaryReplicaRow(replicaRole) && !IsPrimaryReplicaRow(incumbent!.ReplicaRole)))
+            if (isIncumbent && !(IsPrimaryReplicaRow(replicaRole) && !IsPrimaryReplicaRow(incumbent!.Target.ReplicaRole)))
                 continue;
 
             /* The cap counts DISTINCT queries, as it always has. Applied only to a query that does not
@@ -555,21 +580,25 @@ public static class FactRemediation
                 order.Add(key);
 
             var bestPlanLastSeen = GetDateTime(row, "best_plan_last_seen");
-            winners[key] = new ForcePlanTarget(
-                Database: database,
-                QueryId: queryId,
-                PlanId: bestPlanId,
-                BestPlanHash: GetString(row, "best_plan_hash"),
-                LatestPlanHash: GetString(row, "latest_plan_hash"),
-                LatestCpuPerExecUs: GetDouble(row, "latest_cpu_per_exec_us"),
-                BestCpuPerExecUs: GetDouble(row, "best_cpu_per_exec_us"),
-                RegressionFactor: GetDouble(row, "regression_factor"),
-                ReplicaRole: string.IsNullOrEmpty(replicaRole) ? null : replicaRole,
-                ParameterSensitivityCoFired: GetBool(row, "parameter_sensitivity_cofired"),
-                BestPlanLastSeenUtc: bestPlanLastSeen,
-                BestPlanAgeDays: bestPlanLastSeen is DateTime seen && finding.TimeRangeEnd is DateTime windowEnd
-                    ? Math.Max(0.0, (windowEnd - seen).TotalDays)
-                    : null);
+            var reason = GetString(row, "best_plan_withheld_reason");
+            winners[key] = new PlanRegressionSlot(
+                new ForcePlanTarget(
+                    Database: database,
+                    QueryId: queryId,
+                    PlanId: withheld ? 0 : bestPlanId,
+                    BestPlanHash: GetString(row, "best_plan_hash"),
+                    LatestPlanHash: GetString(row, "latest_plan_hash"),
+                    LatestCpuPerExecUs: GetDouble(row, "latest_cpu_per_exec_us"),
+                    BestCpuPerExecUs: GetDouble(row, "best_cpu_per_exec_us"),
+                    RegressionFactor: GetDouble(row, "regression_factor"),
+                    ReplicaRole: string.IsNullOrEmpty(replicaRole) ? null : replicaRole,
+                    ParameterSensitivityCoFired: GetBool(row, "parameter_sensitivity_cofired"),
+                    BestPlanLastSeenUtc: bestPlanLastSeen,
+                    BestPlanAgeDays: bestPlanLastSeen is DateTime seen && finding.TimeRangeEnd is DateTime windowEnd
+                        ? Math.Max(0.0, (windowEnd - seen).TotalDays)
+                        : null),
+                withheld ? (string.IsNullOrEmpty(reason) ? PlanIdReused : reason) : null,
+                GetBool(row, "best_plan_id_shared"));
         }
 
         foreach (var key in order)
@@ -577,6 +606,23 @@ public static class FactRemediation
 
         return targets;
     }
+
+    /// <summary>The reason a best plan has no force target when the id it would be forced by is also the id of another plan of the query (#10260).</summary>
+    public const string PlanIdReused = "plan_id_reused";
+
+    /// <summary>The reason a best plan has no force target when the plan map holds another hash than the best plan's for every id it has (#10260).</summary>
+    public const string PlanHashMoved = "plan_hash_moved";
+
+    /// <summary>The card's words for a best plan that has no force target (#10260). One line, no statement follows it.</summary>
+    private static string WithheldForceText(string reason) => reason switch
+    {
+        PlanHashMoved => "the plan map holds another plan hash for every plan_id the best plan ran under, so a force by plan_id would name a different plan",
+        _ => "every plan_id the best plan ran under is also the plan_id of a different plan of this query (Query Store renumbers its ids from the start after a clear or a restore), so a force by plan_id would name the wrong plan",
+    };
+
+    /// <summary>The comment above a statement whose plan_id was picked from among ids that name more than one plan (#10260). A copied statement has no other guard.</summary>
+    private const string PlanIdSharedNote =
+        "-- Note: another plan_id of this best plan is also the plan_id of a different plan of this query. This plan_id names the best plan only, but check it against sys.query_store_plan before running the statement.";
 
     /// <summary>
     /// Thin renderer over <see cref="ExtractPlanRegressionTargets"/>. The output
@@ -595,18 +641,37 @@ public static class FactRemediation
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? states,
         string? stateUnavailableReason)
     {
-        var targets = ExtractPlanRegressionTargets(finding);
-        if (targets.Count == 0)
+        var slots = ExtractPlanRegressionSlots(finding);
+        if (slots.Count == 0)
             return null;
 
         var sb = new StringBuilder();
         var emitted = 0;
         var eligible = 0;
+        var withheldRows = 0;
 
-        foreach (var target in targets)
+        foreach (var slot in slots)
         {
+            var target = slot.Target;
             if (emitted > 0)
                 sb.AppendLine();
+
+            /* #10260: a best plan with no force target is named with its reason and followed by no statement. */
+            if (slot.WithheldReason is { } withheldReason)
+            {
+                withheldRows++;
+                sb.AppendLine($"-- Database: {OneLine(target.Database)}");
+                sb.AppendLine($"-- query_id = {target.QueryId}, no plan_id is offered as a force: {WithheldForceText(withheldReason)}");
+                if (!string.IsNullOrEmpty(target.LatestPlanHash))
+                    sb.AppendLine($"--   latest plan hash: {OneLine(target.LatestPlanHash)} (cpu/exec {target.LatestCpuPerExecUs.ToString("N0", CultureInfo.InvariantCulture)} us)");
+                if (!string.IsNullOrEmpty(target.BestPlanHash))
+                    sb.AppendLine($"--   best plan hash:   {OneLine(target.BestPlanHash)}   (cpu/exec {target.BestCpuPerExecUs.ToString("N0", CultureInfo.InvariantCulture)} us)");
+                sb.AppendLine($"--   regression factor: {target.RegressionFactor:F1}x");
+                if (!string.IsNullOrEmpty(target.ReplicaRole))
+                    sb.AppendLine($"--   measured on replica: {OneLine(target.ReplicaRole)}");
+                emitted++;
+                continue;
+            }
 
             /* #8542: a target the store's state blocks is described and named, never handed over as a statement. */
             var blockers = BlockersFor(target, states);
@@ -615,6 +680,8 @@ public static class FactRemediation
             sb.AppendLine(blockers.Count == 0
                 ? $"-- query_id = {target.QueryId}, forcing plan_id = {target.PlanId}"
                 : $"-- query_id = {target.QueryId}, best plan_id = {target.PlanId} (not offered as a force)");
+            if (slot.IdShared)
+                sb.AppendLine(PlanIdSharedNote);
             if (!string.IsNullOrEmpty(target.LatestPlanHash))
                 sb.AppendLine($"--   latest plan hash: {OneLine(target.LatestPlanHash)} (cpu/exec {target.LatestCpuPerExecUs.ToString("N0", CultureInfo.InvariantCulture)} us)");
             if (!string.IsNullOrEmpty(target.BestPlanHash))
@@ -646,7 +713,10 @@ public static class FactRemediation
 
         var body = sb.ToString().TrimEnd();
         if (eligible == 0)
-            body = NoEligibleForceTarget + Environment.NewLine + Environment.NewLine + body;
+        {
+            /* The state-blocked line is true only when a state blocked a target; a card of withheld rows alone says its own. */
+            body = (withheldRows == emitted ? NoForceTargetWithheld : NoEligibleForceTarget) + Environment.NewLine + Environment.NewLine + body;
+        }
 
         return WithStateNotRead(body, states, stateUnavailableReason);
     }
@@ -655,6 +725,11 @@ public static class FactRemediation
     /// (#8542): the text then carries no force statement at all.</summary>
     public const string NoEligibleForceTarget =
         "-- No force statement is offered: the store's forcing state blocks every target below.";
+
+    /// <summary>The line a force-plan remediation opens with when every query's best plan has no force target (#10260): the text then
+    /// carries no force statement at all.</summary>
+    public const string NoForceTargetWithheld =
+        "-- No force statement is offered: no plan_id names the best plan of any query below by itself.";
 
     /// <summary>How a force-plan remediation says the store's forcing state does not stand behind a
     /// statement (#8542): one comment line that starts with this. It opens the text when the state could
