@@ -206,4 +206,138 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         foreach (var run in runs)
             Assert.Equal(runs[0], run);
     }
+
+    private async Task<List<object>> ReadDrillDownRowsAsync()
+    {
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync(
+            System.Threading.CancellationToken.None,
+            new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart),
+            new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14)));
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        return (await DrillDownCollector.ReadRegressedQueriesAsync(connection, context, plan, databases: null)).Select(r => r.Item).ToList();
+    }
+
+    private static JsonElement RowOf(List<object> rows, long queryId) =>
+        JsonSerializer.SerializeToElement(rows).EnumerateArray().Single(r => r.GetProperty("query_id").GetInt64() == queryId);
+
+    /// <summary>The finding the card is built from: the drill-down's own rows, rendered by the one renderer both apps share.</summary>
+    private static string Render(List<object> rows) =>
+        FactRemediation.GenerateForFinding(new AnalysisFinding
+        {
+            FindingId = 1,
+            AnalysisTime = Now,
+            ServerId = ServerId,
+            ServerName = "TestSrv",
+            DatabaseName = "Db1",
+            TimeRangeStart = Now.AddHours(-4),
+            TimeRangeEnd = Now,
+            Severity = 1.6,
+            Confidence = 1.0,
+            Category = "queries",
+            StoryPath = "PLAN_REGRESSION",
+            StoryPathHash = "hash_PLAN_REGRESSION",
+            StoryText = "story",
+            RootFactKey = "PLAN_REGRESSION",
+            DrillDown = new Dictionary<string, object> { ["regressed_queries"] = rows },
+        }) ?? "";
+
+    /// <summary>
+    /// Query 3: plan 8 carries the cheap hash 0xAAA in an old interval and the costly hash 0xBBB in a newer one, and plan 7 carries 0xAAA alone.
+    /// The best hash is 0xAAA. Plan 8 is also the id of the 0xBBB plan, so a force by 8 can name the costly plan, and it is the larger id: the
+    /// best plan's own id is 7, and the card says that it was picked from among ids another hash also holds.
+    /// </summary>
+    private void SeedASharedIdThatIsTheNewest()
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        foreach (var sql in new[]
+        {
+            Row(plan: 7, hash: "0xAAA", interval: 3, collected: Old.AddHours(3).AddMinutes(1), lastExec: Old.AddHours(3), executions: 100, cpu: 20_000, query: 3),
+            Row(plan: 8, hash: "0xAAA", interval: 4, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 3),
+            Row(plan: 8, hash: "0xBBB", interval: 14, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 3),
+        })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_NamesTheBestHashsOwnPlanId_NotTheLargerIdAnotherHashShares_AndTheCardNotesItWasPicked()
+    {
+        SeedASharedIdThatIsTheNewest();
+        var rows = await ReadDrillDownRowsAsync();
+
+        var row = RowOf(rows, 3);
+        Assert.Equal("0xAAA", row.GetProperty("best_plan_hash").GetString());
+        Assert.Equal(7L, row.GetProperty("best_plan_id").GetInt64());
+        Assert.True(row.GetProperty("best_plan_forceable").GetBoolean());
+        Assert.Equal("", row.GetProperty("best_plan_withheld_reason").GetString());
+        Assert.True(row.GetProperty("best_plan_id_shared").GetBoolean());
+
+        /* Through the shared renderer: the statement forces the best plan's own id, and the note beside it says the id was picked from among
+           ids that name more than one plan. */
+        var sql = Render(rows);
+        Assert.Contains("-- query_id = 3, forcing plan_id = 7", sql, StringComparison.Ordinal);
+        Assert.Contains("is also the plan_id of a different plan of this query", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("forcing plan_id = 8", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_WithholdsATargetWhoseEveryIdAnotherHashShares_AndTheCardNamesNoPlanId()
+    {
+        Seed(onePlanId: true);
+        var rows = await ReadDrillDownRowsAsync();
+
+        /* Query 2 has one plan_id, 5, that carries both hashes: the best hash has no id of its own to force by. */
+        var row = RowOf(rows, 2);
+        Assert.Equal("0xAAA", row.GetProperty("best_plan_hash").GetString());
+        Assert.Equal(0L, row.GetProperty("best_plan_id").GetInt64());
+        Assert.False(row.GetProperty("best_plan_forceable").GetBoolean());
+        Assert.Equal("plan_id_reused", row.GetProperty("best_plan_withheld_reason").GetString());
+        Assert.True(row.GetProperty("best_plan_id_shared").GetBoolean());
+
+        var sql = Render(rows);
+        Assert.Contains("-- query_id = 2, no plan_id is offered as a force", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("-- query_id = 2, forcing plan_id", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("@query_id = 2", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_ARowWhoseIdsAreEachOneHashsAlone_IsForceableAndNotMarkedShared()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            /* Query 4: plan 9 carries the cheap hash alone and plan 10 the costly hash alone. */
+            foreach (var sql in new[]
+            {
+                Row(plan: 9, hash: "0xAAA", interval: 5, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 4),
+                Row(plan: 10, hash: "0xBBB", interval: 15, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 4),
+            })
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        var rows = await ReadDrillDownRowsAsync();
+
+        var row = RowOf(rows, 4);
+        Assert.Equal(9L, row.GetProperty("best_plan_id").GetInt64());
+        Assert.True(row.GetProperty("best_plan_forceable").GetBoolean());
+        Assert.Equal("", row.GetProperty("best_plan_withheld_reason").GetString());
+        Assert.False(row.GetProperty("best_plan_id_shared").GetBoolean());
+
+        var sql2 = Render(rows);
+        Assert.Contains("-- query_id = 4, forcing plan_id = 9", sql2, StringComparison.Ordinal);
+        Assert.DoesNotContain("is also the plan_id of a different plan of this query", sql2, StringComparison.Ordinal);
+    }
 }

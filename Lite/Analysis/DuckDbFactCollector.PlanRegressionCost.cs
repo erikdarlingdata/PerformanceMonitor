@@ -252,6 +252,8 @@ plan_dedup AS
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
     FROM plan_agg
+    -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
+    WHERE query_plan_hash IS NOT NULL
     GROUP BY " + Pair("win, ") + @"database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),

@@ -715,8 +715,40 @@ plan_dedup AS
         SUM(dur_per_exec * execs) / NULLIF(SUM(execs), 0) AS dur_per_exec,
         MAX(last_exec) AS last_exec
     FROM plan_agg
+    -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
+    WHERE query_plan_hash IS NOT NULL
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
+),
+plan_pick AS
+(
+    -- #10260: the plan_id a force names for each hash group, chosen from this read's own rows (Lite has no plan map to ask). A plan_id that
+    -- carries two hashes of its query on a replica names more than one plan (Query Store renumbers its ids after a clear, a restore or a
+    -- database recreate), so a force by it can name the wrong plan: it is not offered for the hash. plan_id is the newest id of the hash
+    -- that no other hash holds, NULL when none remains; reused is true when some id of the hash is held by another hash. A group with no
+    -- hash is not a plan, so it does not make an id shared.
+    SELECT
+        g.database_name,
+        g.query_id,
+        g.replica_role,
+        g.query_plan_hash,
+        COUNT(*) AS hash_groups,
+        arg_max(g.plan_id, (g.last_exec, g.plan_id)) FILTER (WHERE g.plan_hashes = 1) AS plan_id,
+        COALESCE(bool_or(g.plan_hashes > 1), FALSE) AS reused
+    FROM
+    (
+        SELECT
+            database_name,
+            query_id,
+            replica_role,
+            plan_id,
+            query_plan_hash,
+            last_exec,
+            COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, replica_role, plan_id) AS plan_hashes
+        FROM plan_agg
+    ) AS g
+    WHERE g.query_plan_hash IS NOT NULL
+    GROUP BY g.database_name, g.query_id, g.replica_role, g.query_plan_hash
 ),
 ranked AS
 (
@@ -741,7 +773,11 @@ compared AS
         l.cpu_per_exec AS latest_cpu,
         l.dur_per_exec AS latest_dur,
         b.query_plan_hash AS best_plan_hash,
-        b.plan_id AS best_plan_id,
+        -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash (best_plan_forceable says so).
+        CASE WHEN COALESCE(pk.hash_groups, 0) > 0 THEN COALESCE(pk.plan_id, 0) ELSE b.plan_id END AS best_plan_id,
+        (COALESCE(pk.hash_groups, 0) = 0 OR pk.plan_id IS NOT NULL) AS best_plan_forceable,
+        CASE WHEN pk.hash_groups > 0 AND pk.plan_id IS NULL THEN 'plan_id_reused' END AS best_plan_withheld_reason,
+        COALESCE(pk.reused, FALSE) AS best_plan_id_shared,
         b.cpu_per_exec AS best_cpu,
         b.dur_per_exec AS best_dur,
         -- #3953 parity with Darling: when the best plan last ran, which the shared force-plan remediation and
@@ -778,6 +814,11 @@ compared AS
       AND b.query_id = l.query_id
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
       AND b.cheapness = 1
+    LEFT JOIN plan_pick AS pk
+      ON  pk.database_name = b.database_name
+      AND pk.query_id = b.query_id
+      AND pk.replica_role IS NOT DISTINCT FROM b.replica_role
+      AND pk.query_plan_hash = b.query_plan_hash
     WHERE l.recency = 1
     AND   l.query_plan_hash <> b.query_plan_hash
 )
@@ -799,7 +840,11 @@ SELECT
     svr.offset_minutes AS server_offset_minutes,
     svr.time_zone_id AS server_time_zone_id,
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
-    lost_cpu_us
+    lost_cpu_us,
+    -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
+    best_plan_forceable,
+    best_plan_withheld_reason,
+    best_plan_id_shared
 FROM compared
 CROSS JOIN svr
 WHERE regression_factor >= 2
@@ -872,7 +917,13 @@ LIMIT 5";
                         PlanCreationClock.ClockFrom(reader, 14, 15), Convert.ToDateTime(reader.GetValue(12)), context.TimeRangeStart),
                 /* #3953 parity with Darling: when the best plan last ran, appended so the ordinals above are
                    untouched. */
-                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13))
+                best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : Convert.ToDateTime(reader.GetValue(13)),
+                /* #10260, as Darling's drill-down: whether the best plan has a force target, and when it has none why, appended so the ordinals
+                   above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared is true when another plan_id of the best hash
+                   is also the id of a different plan, so the card can say the id it names was picked from among them. */
+                best_plan_forceable = reader.IsDBNull(17) || reader.GetBoolean(17),
+                best_plan_withheld_reason = reader.IsDBNull(18) ? "" : reader.GetString(18),
+                best_plan_id_shared = !reader.IsDBNull(19) && reader.GetBoolean(19)
             },
             new DuckDbFactCollector.PlanRegressionRankKey(
                 LostCpu: reader.IsDBNull(16) ? double.NegativeInfinity : Convert.ToDouble(reader.GetValue(16)),

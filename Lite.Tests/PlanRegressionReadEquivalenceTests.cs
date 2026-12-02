@@ -172,6 +172,16 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
            not the biggest count. Collection time ranks before the count. */
         Query(11, "SELECT 11 FROM dbo.newest", "SELECT 11 FROM dbo.newest", 290_000, hotDigest: false);
         _statements.Add(Row(11, 112, "0xCOSTLY112", 11, Recent.AddMinutes(3), Recent, 25, 120_000, text: "SELECT 11 FROM dbo.newest"));
+        /* 12 (#10260): one plan_id, 121, that carries two hashes: the cheap 0xAAA12 in the older intervals and the costly 0xBBB12 in the newer.
+           Each hash is its own plan, costed on its own rows; one cost for the plan_id would blend them and find no regression. */
+        PlanGroup(12, 121, "0xAAA12", 20_000, Old, 1);
+        PlanGroup(12, 121, "0xBBB12", 300_000, Recent.AddMinutes(-30), 11);
+        /* 13 (#10260): a plan_id, 131, that mixes rows with no hash and rows with one: its NULL-hash rows are the cheapest in the query and its
+           hashed rows the costliest, and plan 132 carries the cheap hash 0xCHEAP13. A group with no hash is not a plan, so the compare is 0xCOSTLY13
+           against 0xCHEAP13; the NULL rows are not a plan that could be the best, and they add nothing to plan 131's hashed cost. */
+        PlanGroup(13, 132, "0xCHEAP13", 20_000, Old, 1);
+        PlanGroup(13, 131, null, 10_000, Old.AddHours(2), 5);
+        PlanGroup(13, 131, "0xCOSTLY13", 300_000, Recent.AddMinutes(-20), 11);
 
         var dims = new[] { "SELECT 1 FROM dbo.tie1", "SELECT 3 FROM dbo.replica", "SELECT 4 FROM dbo.forced", "SELECT 5 FROM dbo.samehash", "EXEC sp_flush_commit_table_on_demand 1000", "SELECT 9" };
         Execute(dims.Select(DimRow).ToArray());
@@ -212,8 +222,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         /* The comparison is not vacuous: every regressed query is there, with the text its rows hold, and nothing else. */
         var byKey = reference.ToDictionary(c => (c.DatabaseName, c.QueryId));
         Assert.Equal(
-            new[] { ("Db1", 1L), ("Db1", 2L), ("Db1", 3L), ("Db1", 4L), ("Db1", 5L), ("Db1", 6L), ("Db1", 8L), ("Db1", 10L), ("Db1", 11L), ("Db2", 8L) }.OrderBy(k => k),
+            new[] { ("Db1", 1L), ("Db1", 2L), ("Db1", 3L), ("Db1", 4L), ("Db1", 5L), ("Db1", 6L), ("Db1", 8L), ("Db1", 10L), ("Db1", 11L), ("Db1", 12L), ("Db1", 13L), ("Db2", 8L) }.OrderBy(k => k),
             byKey.Keys.OrderBy(k => k));
+        /* #10260: a plan_id with two hashes is compared on its two hashes (query 12), and a plan_id that mixes NULL and non-NULL hashes is compared
+           on its hashed plans alone (query 13). The hashes are the two groups' own. */
+        Assert.Equal(("0xBBB12", "0xAAA12"), (byKey[("Db1", 12)].LatestHash, byKey[("Db1", 12)].BestHash));
+        Assert.Equal(121L, byKey[("Db1", 12)].LatestPlanId);
+        Assert.Equal(121L, byKey[("Db1", 12)].BestPlanId);
+        Assert.Equal(("0xCOSTLY13", "0xCHEAP13"), (byKey[("Db1", 13)].LatestHash, byKey[("Db1", 13)].BestHash));
+        Assert.Equal(300_000d, byKey[("Db1", 13)].LatestCpu, 3);
         Assert.Equal("SELECT 1 FROM dbo.tie1", byKey[("Db1", 1)].QueryText);
         Assert.Equal("SELECT 2 FROM dbo.nullcount", byKey[("Db1", 2)].QueryText);
         Assert.Equal("SELECT 8 FROM dbo.archiveonly", byKey[("Db1", 8)].QueryText);
@@ -250,13 +267,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
     }
 
     /// <summary>
-    /// #9681: the statement reads the dedup of a query's rows only when the query has two distinct non-NULL plan hashes. A query whose
-    /// newest plan group has a NULL hash, beside two non-NULL groups, keeps all its rows (the NULL ones too), so the newest group is still
-    /// the NULL one and `compared` finds no candidate, as before. A read that dropped the NULL-hash rows would see the costly group as the
-    /// newest and report the query.
+    /// #9681, #10260: the statement reads the dedup of a query's rows only when the query has two distinct non-NULL plan hashes. A group with no
+    /// hash is not a plan (Darling's reads leave it out of plan_dedup too): a query whose newest rows carry no hash, beside two hashed groups, is
+    /// compared on its two hashed plans, and the costly one is its latest plan. Before #10260 the NULL-hash group took the newest rank and
+    /// `compared` found no candidate, because a NULL hash is never different from another; a read that keeps the NULL group in plan_dedup is
+    /// red here.
     /// </summary>
     [Fact]
-    public async Task AQueryWhoseNewestPlanGroupHasNoHash_StaysNoCandidate_BesideARegressedOne()
+    public async Task AQueryWhoseNewestRowsHaveNoHash_IsComparedOnItsHashedPlans_BesideARegressedOne()
     {
         PlanGroup(20, 201, "0xCHEAP201", 20_000, Old, 1);
         PlanGroup(20, 202, "0xCOSTLY202", 300_000, Recent.AddMinutes(-60), 11);
@@ -267,9 +285,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         var reference = await ReadAsync(ReferenceSql);
         var shipped = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql);
 
-        Assert.DoesNotContain(reference, c => c.QueryId == 20);
+        var compared = Assert.Single(shipped, c => c.QueryId == 20);
+        Assert.Equal(("0xCOSTLY202", "0xCHEAP201"), (compared.LatestHash, compared.BestHash));
         Assert.Contains(shipped, c => c.QueryId == 21);
-        Assert.DoesNotContain(shipped, c => c.QueryId == 20);
         Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
     }
 
@@ -642,6 +660,7 @@ plan_dedup AS
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
     FROM plan_agg
+    WHERE query_plan_hash IS NOT NULL
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
