@@ -214,7 +214,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             Assert.DoesNotContain(FirstStatementMarker, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(ThirdStatementMarker, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
             /* The text is the blocked statement and nothing else; the server may or may not keep the statement's closing semicolon in the cut. */
-            Assert.Equal(blockedStatement, row.BlockedSqlText.Trim().TrimEnd(';'));
+            Assert.Equal(blockedStatement, (row.BlockedSqlText ?? string.Empty).Trim().TrimEnd(';'));
 
             await running.WaitAsync(TimeSpan.FromSeconds(40), ct);
             await waiting.WaitAsync(TimeSpan.FromSeconds(40), ct);
