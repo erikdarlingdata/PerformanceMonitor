@@ -267,6 +267,25 @@ public sealed class InvestigationFeedbackLiveTests
                 return (status, string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text));
             }, ct), arm: arm, managedStore: managedStore);
 
+    /// <summary>The longest a step waits for the investigation export gate to be given back: the same 15 s the limits tests wait for
+    /// the work file to go.</summary>
+    internal static readonly TimeSpan ExportGateWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Waits for <paramref name="gate"/> to be free. The export route gives its one-export gate back in a finally that runs after the work
+    /// file is deleted and, for a client that goes away, after the client's own call has returned, so a request sent the moment the
+    /// file is gone can still be told 429 "already running". A step that needs the next export not to be told busy calls this first,
+    /// bounded at <see cref="ExportGateWait"/>; it fails naming the gate when the gate is still held (#10284).
+    /// </summary>
+    internal static Task ExportGateIsFreeAsync(InvestigationExportGate gate, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(gate);
+        return TestWait.UntilAsync(
+            () => !gate.IsRunning,
+            "the investigation export gate to be free (InvestigationExportGate.IsRunning stays true: the export route's finally has not given the gate back)",
+            ExportGateWait, ct);
+    }
+
     /// <summary>The same harness with the answer's raw bytes. <paramref name="seat"/> is what the sign-in middleware would have stored for the
     /// request (null: no sign-in is configured, so nothing is stored); <paramref name="dataDetail"/> is the level the dashboard started with;
     /// <paramref name="configureStore"/> runs on the scratch store before the routes start.</summary>

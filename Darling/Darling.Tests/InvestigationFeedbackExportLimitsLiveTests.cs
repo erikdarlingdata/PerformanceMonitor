@@ -108,6 +108,7 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
 
             /* The gate is free again once the first is done. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = null;
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
             Assert.Empty(Left(folder));
@@ -134,12 +135,17 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             Assert.Equal(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
             Assert.Empty(Left(folder));
 
-            /* A failure after the file exists. */
+            /* A failure after the file exists: the route answers 500. A gate still held answers 429, which is also not 200, so the status
+               is what shows the export got past the gate and failed. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = () => throw new IOException("the connection went bad");
-            Assert.NotEqual(200, (await Send("GET", "/api/investigation-export", null, null)).Status);
+            var failed = await Send("GET", "/api/investigation-export", null, null);
+            Assert.NotEqual(200, failed.Status);
+            Assert.Equal(500, failed.Status);
             Assert.Empty(Left(folder));
 
             /* A client that goes away while the file is being sent. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
             gate.BeforeSend = () =>
             {
                 lifetime!.Abort();
@@ -164,6 +170,10 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             Assert.Empty(Left(folder));
 
+            /* The route gives the gate back after it deletes the file, and the aborted client has already gone: the next export is sent
+               only once that finally has run. */
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+
             /* A refusal: a case the credential-statement check cannot pass refuses the whole download. */
             gate.BeforeSend = null;
             var risky = await InvestigationFeedbackExportLiveTests.CaseAsync(
@@ -176,6 +186,7 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
 
             /* And the gate was given back each time: the next export is not told busy. */
             Assert.NotEqual(429, refused.Status);
+            await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
         }, gate, null, http => lifetime = http.Features.Get<IHttpRequestLifetimeFeature>());
 
         if (Directory.Exists(folder))
