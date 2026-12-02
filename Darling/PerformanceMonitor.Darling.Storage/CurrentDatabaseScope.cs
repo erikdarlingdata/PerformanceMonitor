@@ -104,6 +104,89 @@ public static class CurrentDatabaseScope
         }
     }
 
+    /// <summary>
+    /// #10247: the newest <c>database_states</c> snapshot at or before <c>$3</c> (and newer than <c>$2</c>, the horizon floor), reduced to the
+    /// databases that snapshot records in a state other than ONLINE (OFFLINE, RESTORING, SUSPECT and the rest): <c>$1</c> server_id. A NULL state
+    /// is unknown, never "not online". Same shape as <see cref="QueryStoreBackfillState.NewestSnapshotAtOrBeforeSql"/>, and the same index read.
+    /// </summary>
+    public const string NewestNotOnlineAtOrBeforeSql =
+        "SELECT database_name, collection_time FROM database_states WHERE server_id = $1 AND collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3) AND state_desc IS NOT NULL AND state_desc <> 'ONLINE'";
+
+    /// <summary>
+    /// #10247: the databases the server's newest <c>database_states</c> snapshot at or before <paramref name="asOfUtc"/> records as not ONLINE,
+    /// with the snapshot's own time, for a read of collected per-database facts that must stop counting a database nobody can query (the identity
+    /// capacity scans of a database set OFFLINE stay in the store for the whole window). Null when none is not online, and when the snapshot is
+    /// unknown (none stored, older than <see cref="SnapshotHorizon"/> before <paramref name="asOfUtc"/>, or the read failed): missing data
+    /// never clears a finding. Never throws except for cancellation.
+    /// </summary>
+    public static async Task<Snapshot?> ReadNotOnlineAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand(NewestNotOnlineAtOrBeforeSql);
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(asOfUtc - SnapshotHorizon, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified));
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            DateTime takenAt = default;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(0))
+                {
+                    names.Add(reader.GetString(0));
+                    takenAt = reader.GetDateTime(1);
+                }
+            }
+
+            return names.Count == 0 ? null : new Snapshot(names, takenAt);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            WarnFailOpen(logger, "not-online database_states read", serverId, ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// #10247: true when <paramref name="notOnline"/> (<see cref="ReadNotOnlineAsync"/>) names <paramref name="databaseName"/> and the fact being
+    /// judged was stamped no later than the snapshot. A fact stamped after it was collected from a database that was ONLINE then (the collector
+    /// scans only ONLINE databases), so the database may be back and the fact stays.
+    /// </summary>
+    public static bool IsNotOnline(Snapshot? notOnline, string? databaseName, DateTime? factTime)
+        => notOnline is not null && databaseName is not null && notOnline.Databases.Contains(databaseName)
+           && !(factTime is { } time && time > notOnline.TakenAt);
+
+    /// <summary>
+    /// #10247: <see cref="OmitDroppedAsync"/>'s twin for a database the server holds but nobody can query: <paramref name="rows"/> without the rows
+    /// of a database the newest snapshot at or before <paramref name="asOfUtc"/> records as not ONLINE, unless the row is stamped after the snapshot
+    /// (<paramref name="timeOf"/>). One <see cref="ReadNotOnlineAsync"/> per distinct server. A server whose snapshot is unknown keeps its rows.
+    /// </summary>
+    public static async Task<List<T>> OmitNotOnlineAsync<T>(
+        NpgsqlDataSource postgres, List<T> rows, Func<T, int> serverOf, Func<T, string?> databaseOf, DatabaseFilter filter,
+        DateTime asOfUtc, Func<T, DateTime?>? timeOf = null, ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        if (!filter.IsAll || rows.Count == 0)
+        {
+            return rows;
+        }
+
+        var sets = new Dictionary<int, Snapshot?>();
+        foreach (var row in rows)
+        {
+            var serverId = serverOf(row);
+            if (!sets.ContainsKey(serverId))
+            {
+                sets[serverId] = await ReadNotOnlineAsync(postgres, serverId, asOfUtc, logger, cancellationToken);
+            }
+        }
+
+        return rows.FindAll(row => !IsNotOnline(sets[serverOf(row)], databaseOf(row), timeOf?.Invoke(row)));
+    }
+
     /// <summary>True when <paramref name="current"/> is known and does not name <paramref name="databaseName"/>.
     /// Ordinal, as the backfill's check is.</summary>
     public static bool IsDropped(IReadOnlySet<string>? current, string? databaseName)

@@ -5505,7 +5505,9 @@ internal sealed class DarlingSelfAlertEvaluator
             token => DarlingIdentityCapacityReader.ReadNewestScansAsync(
                 postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, cancellationToken: token),
             serverId, IdentityCapacityReadName, cancellationToken);
-        return read.HasScan ? read : null;
+        /* #10247: a read whose every scanned database was left out (set OFFLINE, or dropped) still judged them, and judged them clean, so an open
+           alert for them clears. A window with no scan at all judges nothing. */
+        return read.HasScan || read.Omitted.Count > 0 ? read : null;
     }
 
     /// <summary>

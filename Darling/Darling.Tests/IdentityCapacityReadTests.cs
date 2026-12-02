@@ -780,7 +780,7 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
     /// <summary>#7547: a dropped database keeps its last marker and a full column for the 7-day window. Every surface (the tool and the web panel behind it,
     /// the Viewer card, the alert's narrow read and the fleet tile) must stop counting it once the server's newest database snapshot no longer names it.</summary>
     [Fact]
-    public async Task ADroppedDatabase_StopsCountingAndListing_ButAnOfflineOneAndANewOneStay_AndANamedDatabaseIsAnswered()
+    public async Task ADroppedDatabase_StopsCountingAndListing_ButANewOneStays_AndANamedDatabaseIsAnswered()
     {
         var now = DateTime.UtcNow;
         var scanAt = now.AddDays(-2);
@@ -792,15 +792,11 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             await Column(c, ct, "Gone", "Full", "int", 10, "2147483647", "1", "1", 100.0, scanAt);
             await Marker(c, ct, DataId, DataServer, "Sales", scanAt);
             await Column(c, ct, "Sales", "Orders", "int", 10, "1600000000", "1", "1", 74.5, scanAt);
-            /* Offline now: still on the server, so still listed. */
-            await Marker(c, ct, DataId, DataServer, "Parked", scanAt);
-            await Column(c, ct, "Parked", "Audit", "int", 10, "2000000000", "1", "1", 93.1, scanAt);
             /* Created after the snapshot was taken, then scanned: not in the snapshot yet, but its marker is newer than it. */
             await Marker(c, ct, DataId, DataServer, "Fresh", now.AddMinutes(-5));
             await Column(c, ct, "Fresh", "Id", "int", 10, "1600000000", "1", "1", 74.5, now.AddMinutes(-5));
             await State(c, ct, "Gone", "ONLINE", now.AddDays(-3));
             await State(c, ct, "Sales", "ONLINE", snapshotAt);
-            await State(c, ct, "Parked", "OFFLINE", snapshotAt);
         }, async (postgres, ct) =>
         {
             var start = now.AddHours(-168);
@@ -808,27 +804,160 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             var narrow = await DarlingIdentityCapacityReader.ReadNewestScansAsync(postgres, DataId, DatabaseFilter.All, start, now, 30, cancellationToken: ct);
             foreach (var read in new[] { full, narrow })
             {
-                Assert.Equal(new[] { "Fresh", "Parked", "Sales" }, read.Databases.Select(d => d.DatabaseName).ToArray());
+                Assert.Equal(new[] { "Fresh", "Sales" }, read.Databases.Select(d => d.DatabaseName).ToArray());
                 Assert.DoesNotContain(read.Columns, x => x.DatabaseName == "Gone");
-                Assert.Equal(3, read.Columns.Count);
+                Assert.Equal(2, read.Columns.Count);
             }
 
-            /* The Viewer card and the fleet tile count Sales, Parked and Fresh, not Gone's 100 percent column too. */
+            /* The Viewer card and the fleet tile count Sales and Fresh, not Gone's 100 percent column too. */
             await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(_storeConnectionString);
             var viewerCard = await viewer.GetIdentityCapacityCardAsync(DataId, now, ct);
-            Assert.Equal(3, viewerCard!.ColumnsAtBar);
+            Assert.Equal(2, viewerCard!.ColumnsAtBar);
             var fleet = await DarlingFleetReader.ReadIdentityCapacityAsync(postgres, now, ct);
-            Assert.Equal(3, fleet[DataId].ColumnsAtBar);
-            Assert.Equal("Parked", fleet[DataId].WorstDatabase);
+            Assert.Equal(2, fleet[DataId].ColumnsAtBar);
 
             /* The tool's databases_scanned. */
             var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
-            Assert.Equal(3, tool.GetProperty("summary").GetProperty("databases_scanned").GetInt32());
+            Assert.Equal(2,tool.GetProperty("summary").GetProperty("databases_scanned").GetInt32());
 
             /* A caller that names the database asks about its history and gets it. */
             var named = await DarlingIdentityCapacityReader.ReadAsync(postgres, DataId, DatabaseFilter.One("Gone"), start, now, 30, cancellationToken: ct);
             Assert.Equal(new[] { "Gone" }, named.Databases.Select(d => d.DatabaseName).ToArray());
             Assert.Single(named.Columns);
+        });
+    }
+
+    /// <summary>
+    /// #10247: a database set OFFLINE after its last scan keeps that scan as its newest for the whole window (the collector scans only ONLINE
+    /// databases), so its full column kept warning. Every surface leaves it out once the newest state snapshot records it as not ONLINE: the tool and
+    /// the web panel behind it, the Viewer card, the alert's narrow read and the fleet tile. A scan stamped after the snapshot stays (the database may be
+    /// back), a database the newest run could not scan for another reason (a skip row) keeps its last answer, and a database that is ONLINE again stays.
+    /// </summary>
+    [Fact]
+    public async Task AnOfflineDatabase_StopsCountingAndListing_OnEverySurface_ButANewerScan_ASkippedOne_AndOneBackOnlineStay()
+    {
+        var now = DateTime.UtcNow;
+        var scanAt = now.AddDays(-2);
+        var snapshotAt = now.AddMinutes(-10);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Parked", scanAt);
+            await Column(c, ct, "Parked", "Audit", "int", 10, "2147483647", "1", "1", 100.0, scanAt);
+            await Marker(c, ct, DataId, DataServer, "Sales", scanAt);
+            await Column(c, ct, "Sales", "Orders", "int", 10, "1600000000", "1", "1", 74.5, scanAt);
+            /* Scanned (so ONLINE) after the snapshot that says OFFLINE: the database may be back. */
+            await Marker(c, ct, DataId, DataServer, "Back", now.AddMinutes(-5));
+            await Column(c, ct, "Back", "Id", "int", 10, "1600000000", "1", "1", 74.5, now.AddMinutes(-5));
+            /* The newest run could not enter it: a skip row is not a scan, so its last scan is still its answer. */
+            await Marker(c, ct, DataId, DataServer, "Denied", scanAt);
+            await Column(c, ct, "Denied", "Log", "int", 10, "1700000000", "1", "1", 79.2, scanAt);
+            await Skip(c, ct, "Denied", IdentityCapacityCollector.SkipNoAccess, now.AddHours(-1));
+            /* OFFLINE earlier, ONLINE again in the newest snapshot. */
+            await Marker(c, ct, DataId, DataServer, "Returned", scanAt);
+            await Column(c, ct, "Returned", "Id", "int", 10, "1800000000", "1", "1", 83.8, scanAt);
+            await State(c, ct, "Returned", "OFFLINE", now.AddDays(-1));
+            await State(c, ct, "Returned", "ONLINE", snapshotAt);
+            await State(c, ct, "Parked", "ONLINE", now.AddDays(-3));
+            await State(c, ct, "Parked", "OFFLINE", snapshotAt);
+            await State(c, ct, "Sales", "ONLINE", snapshotAt);
+            await State(c, ct, "Back", "OFFLINE", snapshotAt);
+            await State(c, ct, "Denied", "ONLINE", snapshotAt);
+        }, async (postgres, ct) =>
+        {
+            var start = now.AddHours(-168);
+            var full = await DarlingIdentityCapacityReader.ReadAsync(postgres, DataId, DatabaseFilter.All, start, now, 30, cancellationToken: ct);
+            var narrow = await DarlingIdentityCapacityReader.ReadNewestScansAsync(postgres, DataId, DatabaseFilter.All, start, now, 30, cancellationToken: ct);
+            foreach (var read in new[] { full, narrow })
+            {
+                Assert.Equal(new[] { "Back", "Denied", "Returned", "Sales" }, read.Databases.Select(d => d.DatabaseName).ToArray());
+                Assert.DoesNotContain(read.Columns, x => x.DatabaseName == "Parked");
+                Assert.Equal(4, read.Columns.Count);
+                Assert.Equal(new[] { "Parked" }, read.Omitted.ToArray());
+            }
+
+            await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(_storeConnectionString);
+            var viewerCard = await viewer.GetIdentityCapacityCardAsync(DataId, now, ct);
+            Assert.Equal(4, viewerCard!.ColumnsAtBar);
+            var fleet = await DarlingFleetReader.ReadIdentityCapacityAsync(postgres, now, ct);
+            Assert.Equal(4, fleet[DataId].ColumnsAtBar);
+            Assert.NotEqual("Parked", fleet[DataId].WorstDatabase);
+
+            var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
+            Assert.Equal(4, tool.GetProperty("summary").GetProperty("databases_scanned").GetInt32());
+
+            /* A caller that names the database asks about its history and gets it. */
+            var named = await DarlingIdentityCapacityReader.ReadAsync(postgres, DataId, DatabaseFilter.One("Parked"), start, now, 30, cancellationToken: ct);
+            Assert.Equal(new[] { "Parked" }, named.Databases.Select(d => d.DatabaseName).ToArray());
+            Assert.Single(named.Columns);
+        });
+    }
+
+    /// <summary>#10247: a database that is not ONLINE and has no scan in the window is not listed as "not yet scanned" because an older config capture
+    /// still calls it ONLINE: the collector never scans it, so it would wait forever.</summary>
+    [Fact]
+    public async Task AnOfflineDatabaseWithNoScan_IsNeverListedAsNotYetScanned()
+    {
+        var now = DateTime.UtcNow;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ConfigRow(c, ct, "Parked", "ONLINE", now.AddDays(-20));
+            await ConfigRow(c, ct, "Sales", "ONLINE", now.AddDays(-20));
+            await State(c, ct, "Parked", "OFFLINE", now.AddMinutes(-10));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-10));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingIdentityCapacityReader.ReadAsync(postgres, DataId, DatabaseFilter.All, now.AddHours(-168), now, 30, cancellationToken: ct);
+            Assert.Equal(new[] { "Sales" }, read.Unscanned.Select(d => d.DatabaseName).ToArray());
+        });
+    }
+
+    /// <summary>#10247: with no usable state snapshot (older than its horizon) nothing is left out: missing data never clears a warning.</summary>
+    [Fact]
+    public async Task AStateSnapshotOlderThanItsHorizon_LeavesTheOfflineDatabasesLastScanAlone()
+    {
+        var now = DateTime.UtcNow;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Parked", now.AddDays(-2));
+            await Column(c, ct, "Parked", "Audit", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-2));
+            await State(c, ct, "Parked", "OFFLINE", now.AddHours(-10));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingIdentityCapacityReader.ReadNewestScansAsync(postgres, DataId, DatabaseFilter.All, now.AddHours(-168), now, 30, cancellationToken: ct);
+            Assert.Equal(new[] { "Parked" }, read.Databases.Select(d => d.DatabaseName).ToArray());
+            Assert.Single(read.Columns);
+            Assert.Empty(read.Omitted);
+        });
+    }
+
+    /// <summary>#10247: the alert. A database at its bar raises "Identity Capacity", the database is set OFFLINE, and the next pass clears the alert through
+    /// the normal path even when that database was the only one scanned (the read is then empty of scans, but it judged the database).</summary>
+    [Fact]
+    public async Task TheAlert_ForAColumnOnADatabaseSetOffline_ClearsThroughTheNormalPath_EvenWhenItWasTheOnlyScannedDatabase()
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Parked", now.AddDays(-2));
+            await Column(c, ct, "Parked", "Audit", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-2));
+            await State(c, ct, "Parked", "ONLINE", now.AddMinutes(-40));
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+            Assert.Empty(h.History.Records);
+
+            await using (var connection = new NpgsqlConnection(_storeConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await State(connection, ct, "Parked", "OFFLINE", now.AddMinutes(-10));
+            }
+
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            var cleared = Assert.Single(h.History.Records);
+            Assert.Equal("Identity Capacity Cleared", cleared.MetricName);
         });
     }
 
