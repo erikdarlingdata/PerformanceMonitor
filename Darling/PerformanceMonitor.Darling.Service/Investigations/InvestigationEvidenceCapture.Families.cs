@@ -125,7 +125,12 @@ WITH deduped AS (
       AND first_execution_time <= $4
     GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
 ), plans AS (
-    SELECT database_name, query_id, plan_id, any_value(query_plan_hash)::text AS query_plan_hash,
+    -- The hash of the plan_id's newest row, ties on the hash (#10200): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids.
+    -- The pick is the second element of the largest (time text, hash) pair, a plain max over text[] the planner can hash-aggregate: the time is a fixed-width digit
+    -- string ('' for a NULL time, below every date) and the hash carries COLLATE ""C"", so a tie breaks on the hash's bytes. A NULL hash is never picked.
+    -- One level: the deduped input leaves its aggregate already in plan order, so this group by streams over it, and a second level would break that order and sort again.
+    SELECT database_name, query_id, plan_id,
+           ((max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2])::text AS query_plan_hash,
            SUM(execution_count) AS executions,
            SUM(avg_cpu_time_us * execution_count)::double precision / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,

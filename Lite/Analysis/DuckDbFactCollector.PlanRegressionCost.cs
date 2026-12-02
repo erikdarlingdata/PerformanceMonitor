@@ -200,7 +200,12 @@ plan_agg AS
         plan_id,
         replica_role," + Pair(@"
         win,") + @"
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash (the same pick as Darling's reads), so a NULL time ranks last and a NULL hash is
+        -- skipped (PlanIdHashPickSql). One plan_id can carry two hashes: Query Store renumbers its ids from the start after a clear, a restore or
+        -- a drop and recreate of a same-named database, so rows of two generations share a (database, query_id, plan_id), and a plan can change
+        -- its content under its id (the plan fetch's hash_stale case). plan_dedup groups by this value, so an arbitrary pick would move the
+        -- plan's executions between its hash groups from run to run (#10200).
+        " + PlanIdHashPickSql.Expression + @" AS query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
         SUM(avg_duration_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS dur_per_exec,

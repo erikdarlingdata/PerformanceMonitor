@@ -684,7 +684,9 @@ plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        any_value(query_plan_hash) AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash, as the PLAN_REGRESSION fact picks it (#10200; PlanIdHashPickSql): a plan_id can
+        -- carry two hashes (Query Store renumbers its ids after a clear, a restore or a database recreate), and plan_dedup groups by this value.
+        " + PlanIdHashPickSql.Expression + @" AS query_plan_hash,
         any_value(query_hash) AS query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
