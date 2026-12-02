@@ -1053,7 +1053,7 @@ cand_plans AS
                     AND c.query_id = a.query_id
                     AND c.replica_role IS NOT DISTINCT FROM a.replica_role)
 ),
-latest_plan AS
+latest_plan AS MATERIALIZED
 (
     -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. A plan_id that no other
     -- hash group holds comes first (#10260), then the group's newest-run plan stands for the latest group and its most-executed plan
@@ -1061,6 +1061,9 @@ latest_plan AS
     -- of the 100 candidates at most, and not by an ordered array_agg inside plan_dedup, which would sort and run a per-group
     -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, replica), so one
     -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec sorts first on a DESC order.
+    -- MATERIALIZED, here and in best_plan: each is referenced once, so it would otherwise run as a subquery on the inner side of
+    -- the join to the candidates, which the planner estimates at one row, and so once per candidate, each run joining every candidate
+    -- to its plans. Materialized, it runs once.
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c
@@ -1071,7 +1074,7 @@ latest_plan AS
       AND a.query_plan_hash = c.latest_hash
     ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC, a.plan_id DESC
 ),
-best_plan AS
+best_plan AS MATERIALIZED
 (
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
