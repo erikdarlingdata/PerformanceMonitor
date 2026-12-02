@@ -61,7 +61,7 @@ public static class ChangeWatchHintSource
     private const string Prefix = " [hint source ";
 
     /// <summary>The collector's <c>source_desc</c> as <see cref="CeFeedback"/> or <see cref="Other"/>, matched on the source and never on the hint text, ignoring case.</summary>
-    public static string Normalize(string? raw) => Other;
+    public static string Normalize(string? raw) => string.Equals(raw?.Trim(), CeFeedback, StringComparison.OrdinalIgnoreCase) ? CeFeedback : Other;
 
     /// <summary>The suffix a hint change description ends with.</summary>
     public static string Suffix(string? raw) => Normalize(raw) == CeFeedback ? $"{Prefix}{CeFeedback}: set by the engine]" : $"{Prefix}{Other}]";
