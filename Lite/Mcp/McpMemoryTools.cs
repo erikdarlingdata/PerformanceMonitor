@@ -124,6 +124,13 @@ public sealed class McpMemoryTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats");
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",

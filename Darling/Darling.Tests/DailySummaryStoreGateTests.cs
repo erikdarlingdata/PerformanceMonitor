@@ -107,7 +107,7 @@ public sealed class DailySummaryStoreGateTests
         Assert.True(visit.IsCompleted, "the visit waited for the probe");
         Assert.True(beside.IsCompleted, "the second visit waited for the probe");
         Assert.Equal(RollupAvailability.All, (await visit).Rollups);
-        await WaitUntilAsync(() => probe.Calls == 2);
+        await TestWait.UntilAsync(() => probe.Calls == 2, "the second probe call", TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
         Assert.Equal(2, probe.Calls);
 
         /* The probe lands and the next visit routes on its answer. */
@@ -137,7 +137,7 @@ public sealed class DailySummaryStoreGateTests
 
         var later = now + ComposeStoreAvailability.StaleServeLimit + TimeSpan.FromMinutes(1);
         var visit = Read(store, web, probe, () => later).AsTask();
-        await WaitUntilAsync(() => probe.Calls == 2);
+        await TestWait.UntilAsync(() => probe.Calls == 2, "the second probe call", TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
         Assert.False(visit.IsCompleted, "an answer older than the limit was served without waiting for the probe");
 
         gate.SetResult(Second);
@@ -160,13 +160,5 @@ public sealed class DailySummaryStoreGateTests
 
         var answer = await Read(store, web, probe, () => now);
         Assert.Equal(RollupAvailability.All, answer.Rollups);
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        for (var i = 0; i < 400 && !condition(); i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
     }
 }

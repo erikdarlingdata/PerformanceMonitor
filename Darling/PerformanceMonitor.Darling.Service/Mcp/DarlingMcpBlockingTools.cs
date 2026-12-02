@@ -100,7 +100,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking"), Description("Blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: raise limit or narrow the window, not widen hours_back. dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. wait_time_ms is milliseconds; last_tran/last_batch stamps are de-skewed to event_time. budget_truncated: the 32 KB budget cut the page.<<GUIDE>>Gets blocking events captured by the blocked process report extended event (plus the always-on DMV blocking-snapshot fallback), NEWEST FIRST. Shows the blocked and blocking sessions, wait types, wait times, and query text for both. Use this first for a quick overview, then use get_blocked_process_xml for deep analysis of prolonged blocking. A row with has_report_xml false (a DMV snapshot) has no XML, so skip get_blocked_process_xml for it. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, events_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or narrow hours_back (or anchor as_of) before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. With dedup_key the read scans the window for the fingerprint BEFORE limit applies (so a matching incident is never lost to the cap), up to a stated scan ceiling: rows_examined is how many rows were fingerprinted and scan_truncated says whether the window held more than the scan could reach. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. blocked_sql_text/blocking_sql_text are a preview by default (*_truncated marks the cut rows): pass full_text for the whole text on every row; a dedup_key call always gets the whole text regardless of full_text. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated.")]
+    [McpServerTool(Name = "get_blocking"), Description("Blocked process report XE + DMV fallback events, newest first, window ends at as_of. not_collected wins if the engine can't run blocked_process_report; empty means none in the window, or none collected in it. limit caps ROWS, not hours_back: raise limit or narrow the window, not widen hours_back. dedup_key scans the whole window before limit, up to a stated ceiling (rows_examined/scan_truncated); a no-match answer is still empty. wait_time_ms is milliseconds; last_tran/last_batch stamps are de-skewed to event_time. budget_truncated: the 32 KB budget cut the page.<<GUIDE>>Gets blocking events captured by the blocked process report extended event (plus the always-on DMV blocking-snapshot fallback), NEWEST FIRST. Shows the blocked and blocking sessions, wait types, wait times, and query text for both. Use this first for a quick overview, then use get_blocked_process_xml for deep analysis of prolonged blocking. A row with self_wait true is a parallel query waiting on its own session (same spid on both sides), not blocking: it is listed and marked, and left out of get_blocking_trend, get_blocking_stats, get_daily_summary and the fleet counts; self_wait_count is how many the page holds. A row with has_report_xml false (a DMV snapshot) has no XML, so skip get_blocked_process_xml for it. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: hours_back is the window you ASKED for, events_returned is how many rows you GOT, truncated says the window held more than limit, and oldest_returned_event_time / newest_returned_event_time bound the page you are looking at. Because the page is a contiguous newest-first slice, oldest_returned_event_time IS how far back this read reached, on a server blocking steadily, a 24-hour request at the default limit is answered by the newest few minutes, and nothing in the rows themselves says so. When truncated is true, raise limit or narrow hours_back (or anchor as_of) before drawing a conclusion about the window; widening hours_back cannot help, because the cap is on rows, not time. With dedup_key the read scans the window for the fingerprint BEFORE limit applies (so a matching incident is never lost to the cap), up to a stated scan ceiling: rows_examined is how many rows were fingerprinted and scan_truncated says whether the window held more than the scan could reach. Every timestamp here is UTC: event_time already was, and the six blocked_/blocking_ last_tran/last_batch stamps are de-skewed from the monitored server's local clock by this read, so comparing them against event_time to see whether a transaction predates the block is direct. blocked_sql_text/blocking_sql_text are a preview by default (*_truncated marks the cut rows): pass full_text for the whole text on every row; a dedup_key call always gets the whole text regardless of full_text. On a DMV-snapshot row (source 'DMV snapshot') the head blocker's evidence is stored too; an XE report row has blocking_open_transaction_count from the report itself (null on older rows) and the rest only when a DMV-snapshot row for the same sessions in the same minute was folded in, else null: blocking_login_time is when its session signed in (UTC, so a later kill can check it is the same session), blocking_last_request_end_time is when its last request ended (UTC; with blocking_status sleeping it is how long the head has been idle), blocking_open_transaction_count is its open transactions, and blocking_tran_log_bytes_used is the exact transaction log bytes those transactions have used, summed over every database (0 means it has written no log, so a kill rolls back nothing; null means no transaction row). dedup_key: Optional alert fingerprint (the alert's Dedup Key). When supplied, returns only the incident with that key: paste it straight from an alert or ticket instead of scanning the window. The key is scoped to the server's display name and the incident's involved objects. The fingerprint scan runs over the window BEFORE limit, up to the scan ceiling the payload reports as rows_examined / scan_truncated.")]
     public static Task<string> GetBlocking(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -299,6 +299,8 @@ public sealed class DarlingMcpBlockingTools
                 blocked_priority = r.BlockedPriority,
                 blocking_priority = r.BlockingPriority,
                 has_report_xml = r.HasReportXml,
+                /* #10168: a parallel query waiting on its own session. Listed, not dropped, and marked by the rule the counting reads filter with. */
+                self_wait = r.SelfWait,
                 /* #5236: which of the row's two stored plans exist, for the web grid's plan buttons (the XML itself is
                    get_blocking_plan_xml's, on demand). Written only when true: a false is a null here and the per-row strip
                    below drops it, so a row with no plan carries neither key. */
@@ -341,6 +343,8 @@ public sealed class DarlingMcpBlockingTools
                         stamps bound the INCIDENT rather than the reach; the scan fields below carry the reach.
                     */
                     events_returned = kept,
+                    /* #10168: how many of the kept rows are self-waits, so a page of them does not read as blocking the counting reads call quiet. */
+                    self_wait_count = page.Take(kept).Count(r => r.SelfWait),
                     truncated = truncated || kept < page.Count,
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
@@ -774,7 +778,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocked_process_xml"), Description("Gets the raw blocked process report XML from extended events, NEWEST FIRST. Contains full detail about both the blocked and blocking sessions for deep analysis. Only rows that CARRY a report (the XE capture; the DMV fallback never has one) are counted against limit; reports_returned, truncated and oldest_returned_event_time / newest_returned_event_time describe the page the same way get_blocking does, and truncated means the window held more reports than limit. event_time is UTC, but stamps inside the XML (lasttranstarted, lastbatchstarted, lastbatchcompleted) are on the monitored server's clock.")]
+    [McpServerTool(Name = "get_blocked_process_xml"), Description("Gets the raw blocked process report XML from extended events, NEWEST FIRST. Contains full detail about both the blocked and blocking sessions for deep analysis. Only rows that CARRY a report (the XE capture; the DMV fallback never has one) are counted against limit; reports_returned, truncated and oldest_returned_event_time / newest_returned_event_time describe the page the same way get_blocking does, and truncated means the window held more reports than limit. event_time is UTC, but stamps inside the XML (lasttranstarted, lastbatchstarted, lastbatchcompleted) are on the monitored server's clock. A report with self_wait true is a parallel query waiting on its own session, not blocking (left out of the counting reads); self_wait_count is how many the page holds.")]
     public static Task<string> GetBlockedProcessXml(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -850,6 +854,7 @@ public sealed class DarlingMcpBlockingTools
                 blocked_spid = r.BlockedSpid,
                 blocking_spid = r.BlockingSpid,
                 wait_time_ms = r.WaitTimeMs,
+                self_wait = r.SelfWait,
                 blocked_process_report_xml = r.BlockedProcessReportXml
             }).ToList();
 
@@ -876,6 +881,8 @@ public sealed class DarlingMcpBlockingTools
                 /* #3541 A3: the page bounds, on get_blocking's names. truncated means "more reports WITH
                    XML in the window than limit". */
                 reports_returned = fitCount,
+                /* #10168: how many of the returned reports are a parallel query waiting on its own session (see get_blocking). */
+                self_wait_count = page.Count(r => r.SelfWait),
                 truncated = truncated || leftOut > 0,
                 /* #7545: the row-limit fact alone, for a page that must tell "the window held more than limit" from "the size target left some
                    out" (truncated is true for either). The web page's capped-list note reads it. */
@@ -888,7 +895,7 @@ public sealed class DarlingMcpBlockingTools
                 left_out_count = leftOut,
                 left_out_reports = allReports.Skip(fitCount).Take(20).Select(r => new
                 {
-                    r.event_time, r.database_name, r.blocked_spid, r.blocking_spid, r.wait_time_ms
+                    r.event_time, r.database_name, r.blocked_spid, r.blocking_spid, r.wait_time_ms, r.self_wait
                 }).ToList(),
                 size_note = leftOut > 0
                     ? $"{leftOut} of the {CountText.Plural(allReports.Count, "report")} this page selected {(leftOut == 1 ? "was" : "were")} left out so the answer stays within about 32 KB; a report is never cut mid-way, so each one returned is whole. left_out_reports lists the ones left out (first 20). Fetch one by calling again with as_of set to its event_time (hours_back wide enough to reach it) and limit 1, or narrow with database_name."
@@ -1167,6 +1174,13 @@ public sealed class DarlingMcpBlockingTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */

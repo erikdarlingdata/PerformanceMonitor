@@ -542,7 +542,9 @@ public sealed class ProductiveZeroBandingTests
     [Fact]
     public void AnActivitySourcedCollector_ReadsHealthyAt71Hours_AndIsFlaggedAt73()
     {
-        foreach (var name in CollectorHealthClassifier.ActivitySourcedCollectorNamesForPinning)
+        /* #10167: running_jobs is activity-sourced AND zero-is-normal, so a zero tail is never a stop for it. */
+        foreach (var name in CollectorHealthClassifier.ActivitySourcedCollectorNamesForPinning
+            .Where(n => !CollectorHealthClassifier.IsZeroNormalCollector(n)))
         {
             var quiet = ProducedThenStopped();
             quiet.CollectorName = name;
@@ -564,6 +566,61 @@ public sealed class ProductiveZeroBandingTests
             Assert.Equal(CollectorHealthClassifier.Warning, stopped.HealthStatus);
             Assert.Contains("has recorded SUCCESS with zero rows on 4,380 runs since", stopped.AnyRegressionFinding!, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// #10167: running_jobs caught one job mid-run four days ago and has read empty on 1,200 successful runs since, because
+    /// Agent jobs finish in seconds and a five-minute snapshot rarely lands on one. That is the normal reading and not a
+    /// stop. The same history on a collector that is not zero-is-normal (waiting_tasks, activity-sourced the same way) still is.
+    /// </summary>
+    [Fact]
+    public void AZeroIsNormalCollector_WithAnOldProductiveRunAndManyEmptyRuns_IsNotStopped()
+    {
+        CollectorHealth Row(string name)
+        {
+            var row = ProducedThenStopped();
+            row.CollectorName = name;
+            row.LastProductiveTime = Now.AddHours(-96);
+            row.EffectiveFrequencyMinutes = 5;
+            row.TrailingZeroRowSuccessRuns = 1_200;
+            return row;
+        }
+
+        var jobs = Row("running_jobs");
+        Assert.False(jobs.ProducedThenStopped);
+        Assert.False(jobs.AnyRegression);
+        Assert.Equal(CollectorHealthClassifier.Healthy, jobs.HealthStatus);
+        Assert.Null(jobs.AnyRegressionFinding);
+
+        var waiting = Row("waiting_tasks");
+        Assert.True(waiting.ProducedThenStopped);
+        Assert.Equal(CollectorHealthClassifier.Warning, waiting.HealthStatus);
+
+        foreach (var name in CollectorHealthClassifier.ZeroIsNormalCollectorNamesForPinning)
+        {
+            Assert.False(Row(name).ProducedThenStopped, name);
+        }
+    }
+
+    /// <summary>
+    /// #10167: the zero-is-normal exemption is about empty runs only. A running_jobs collector whose runs fail (a lost msdb
+    /// read) has no zero-row success streak and still bands on its failures.
+    /// </summary>
+    [Fact]
+    public void AZeroIsNormalCollector_WhoseRecentRunsFailed_StillShowsTheFailure()
+    {
+        var row = ProducedThenStopped();
+        row.CollectorName = "running_jobs";
+        row.LastProductiveTime = Now.AddHours(-96);
+        row.TotalRuns = 315;
+        row.SuccessCount = 0;
+        row.ErrorCount = 315;
+        row.CurrentStatus = "ERROR";
+        row.LastSuccessTime = Now.AddHours(-30);
+        row.LastNonSkipTime = Now.AddMinutes(-1);
+        row.TrailingZeroRowSuccessRuns = 0;
+
+        Assert.NotEqual(CollectorHealthClassifier.Healthy, row.HealthStatus);
     }
 
     /// <summary>

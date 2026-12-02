@@ -670,27 +670,33 @@ ORDER BY h.bucket;";
     /// plan against the same horizon, then build each planned hour in its own transaction, newest first. An hour that fails is logged and the loop
     /// goes on; the next tick plans it again. A prune slice that fails is logged and ends the prune for the tick, and the plan and builds go on. Once <see cref="MaxPruneDuration"/> has passed no further slice starts, and once
     /// <see cref="MaxTickDuration"/> has passed no further hour starts and the planned hours left are reported as deferred.
-    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>.
+    /// <paramref name="retentionDays"/> is the collector's retention for <c>query_stats</c>. <paramref name="pacerFactory"/> paces the prune's slices.
+    /// With <paramref name="buildPacerFactory"/> the WAL the store wrote across each built hour goes to the pacer it builds after the hour commits, so
+    /// ticks that run one after another hold the retention purge's share of the checkpoint budget. Null builds unpaced, which is how the hourly
+    /// tick runs its one tick.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         var clock = Stopwatch.StartNew();
-        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken, pacerFactory);
+        return RunTickAsync(dataSource, nowUtc, retentionDays, logger, () => clock.Elapsed, cancellationToken, pacerFactory, buildPacerFactory);
     }
 
-    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken, Func{CancellationToken, Task{IBatchWalPacer?}}?)"/> with the
+    /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken, Func{CancellationToken, Task{IBatchWalPacer?}}?, Func{CancellationToken, Task{IBatchWalPacer?}}?)"/> with the
     /// elapsed time since the tick began supplied by <paramref name="elapsed"/>, read before each slice and each hour starts.</summary>
     public static async Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null)
+        Func<CancellationToken, Task<IBatchWalPacer?>>? pacerFactory = null,
+        Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(elapsed);
 
         int hoursBuilt = 0, serverHours = 0, failed = 0, started = 0;
+        DateTime? oldestHour = null, newestHour = null;
         string? pruneFailure = null;
 
         await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.QueryStatsHostHourly, cancellationToken);
@@ -703,6 +709,7 @@ ORDER BY h.bucket;";
                     slice.From, slice.To, ex.Message);
             });
         var plan = await PlanBuildsAsync(connection, nowUtc, horizonDays, cancellationToken);
+        var buildPacer = plan.Count > 0 && buildPacerFactory is not null ? await buildPacerFactory(cancellationToken) : null;
 
         foreach (var item in plan)
         {
@@ -712,10 +719,19 @@ ORDER BY h.bucket;";
             }
 
             started++;
+            var walBefore = buildPacer is null ? null : await buildPacer.ReadWalPositionAsync(connection, cancellationToken);
             try
             {
                 await BuildHourAsync(connection, item.ServerIds, item.Bucket, nowUtc, cancellationToken);
                 hoursBuilt++;
+                if (oldestHour is null || item.Bucket < oldestHour)
+                {
+                    oldestHour = item.Bucket;
+                }
+                if (newestHour is null || item.Bucket > newestHour)
+                {
+                    newestHour = item.Bucket;
+                }
                 serverHours += item.ServerIds.Length;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -724,11 +740,24 @@ ORDER BY h.bucket;";
                 logger.LogWarning(ex, "Query stats host hourly rollup: building hour {Hour:yyyy-MM-dd HH}:00 for {Servers} server(s) failed and is retried next tick: {Message}",
                     item.Bucket, item.ServerIds.Length, ex.Message);
             }
+
+            if (buildPacer is not null)
+            {
+                await buildPacer.AfterBatchAsync(connection, walBefore, cancellationToken);
+            }
         }
 
         var deferred = plan.Count - started;
-        logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
-            hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        if (hoursBuilt > 0)
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) ({OldestHour:yyyy-MM-dd HH}:00 to {NewestHour:yyyy-MM-dd HH}:00) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, oldestHour, newestHour, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
+        else
+        {
+            logger.LogInformation("Query stats host hourly rollup: built {Hours} hour(s) for {ServerHours} server-hour(s), failed {Failed}, deferred {Deferred}, removed {Removed} row(s), {ElapsedMs} ms",
+                hoursBuilt, serverHours, failed, deferred, removed, (long)elapsed().TotalMilliseconds);
+        }
         return new TickResult(hoursBuilt, serverHours, failed, deferred, removed, pruneFailure);
     }
 }

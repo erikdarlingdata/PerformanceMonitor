@@ -35,7 +35,9 @@ namespace Darling.Tests;
 /// <item>a cursor kept in the store carries over to a new state, as after a restart, and one that does not fit starts the
 /// table at its first key;</item>
 /// <item>the Query Store text's three-column key is covered slice by slice across servers and databases, with its cursor
-/// carried from state to state through the store.</item>
+/// carried from state to state through the store;</item>
+/// <item>a stamp with no dimension row inside a slice moves no slice bound and is neither adopted nor changed, read from
+/// the two statements run slice by slice (#10025).</item>
 /// </list>
 /// The clock is the test's: it advances one second each time it is read, and a slice reads it twice, so every slice takes
 /// one second and a budget is a count of slices. The timeout is forced by a lock the test holds and releases when the
@@ -105,6 +107,111 @@ public sealed class LivenessAdoptSliceLiveTests
         Assert.Equal(
             23L,
             await CountAsync(connection, $"SELECT count(*) FROM collect.{dimTable} AS d JOIN {seenTable} AS s ON s.digest = d.digest AND s.last_seen = d.last_seen", ct));
+    }
+
+    /// <summary>
+    /// #10025: a dimension's stamp table can hold a stamp with no dimension row until the GC deletes it. Such a stamp sits
+    /// inside a slice's key range and changes nothing: the slice still ends at the Nth dimension key, the insert still writes
+    /// the stamps of exactly the dimension rows that have none, and the stamp with no row stays as it was.
+    /// </summary>
+    [Theory]
+    [InlineData(PayloadDimensions.QueryTextDimTable)]
+    [InlineData(PayloadDimensions.QueryPlanDimTable)]
+    public async Task AStampWithNoDimensionRow_InsideASlice_MovesNoSliceBound_AndIsNeitherAdoptedNorChanged(string dimTable)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var seenTable = PayloadDimensionSeen.TableName(dimTable);
+        var lastSeen = WholeSecondNow().AddHours(-1);
+        var loneStamp = lastSeen.AddMinutes(-7);
+
+        /* Twelve rows the trigger stamps. Four lose their stamp row: the second, fifth, seventh and twelfth key in key order. */
+        await InsertRowsAsync(connection, dimTable, first: 1, last: 12, lastSeen, ct);
+        var keys = await DigestsInKeyOrderAsync(connection, $"SELECT digest FROM collect.{dimTable} ORDER BY digest", ct);
+        Assert.Equal(12, keys.Count);
+        var unstamped = new[] { 1, 4, 6, 11 };
+        foreach (var i in unstamped)
+        {
+            await ExecuteAsync(connection, $"DELETE FROM {seenTable} WHERE digest = $1", ct, Bytea(keys[i]));
+        }
+
+        /* Four stamps with no dimension row, each one bit from a dimension key, so each sorts next to that key and inside a
+           slice: two of them next to a key that has no stamp row. */
+        var lone = new[] { 1, 3, 6, 8 }.Select(i => OneBitFrom(keys[i])).ToList();
+        foreach (var digest in lone)
+        {
+            await ExecuteAsync(connection, $"INSERT INTO {seenTable} (digest, last_seen) VALUES ($1, $2)", ct, Bytea(digest), loneStamp);
+        }
+
+        /* Three slices of five dimension keys. Each ends at the fifth dimension key after its cursor and counts dimension keys
+           only, and each insert writes the stamps of the dimension keys without one in its range. */
+        var slice = PayloadDimensionSeen.AdoptSlice(dimTable);
+        var cutoff = lastSeen.AddDays(-30);
+        byte[]? cursor = null;
+        var expectedUpper = new[] { keys[4], keys[9], keys[11] };
+        var expectedKeys = new[] { 5L, 5L, 2L };
+        var expectedAdopted = new[] { 2, 1, 1 };
+        for (var i = 0; i < 3; i++)
+        {
+            byte[] upper;
+            long counted;
+            await using (var upperKey = new NpgsqlCommand(slice.UpperKeySql(cursor is not null), connection))
+            {
+                if (cursor is not null)
+                {
+                    upperKey.Parameters.Add(Bytea(cursor));
+                }
+
+                upperKey.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 5 });
+                await using var reader = await upperKey.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct), $"slice {i + 1} found no key");
+                upper = (byte[])reader.GetValue(0);
+                counted = reader.GetInt64(1);
+            }
+
+            Assert.Equal(Hex(expectedUpper[i]), Hex(upper));
+            Assert.Equal(expectedKeys[i], counted);
+
+            await using (var insert = new NpgsqlCommand(slice.InsertSql(cursor is not null), connection))
+            {
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = cutoff });
+                if (cursor is not null)
+                {
+                    insert.Parameters.Add(Bytea(cursor));
+                }
+
+                insert.Parameters.Add(Bytea(upper));
+                Assert.Equal(expectedAdopted[i], await insert.ExecuteNonQueryAsync(ct));
+            }
+
+            cursor = upper;
+        }
+
+        /* Every dimension row has its stamp row, stamped with its own stamp, and the four stamps with no row are as they were. */
+        Assert.Empty(await MissingAsync(connection, dimTable, ct));
+        Assert.Equal(
+            12L,
+            await CountAsync(connection, $"SELECT count(*) FROM collect.{dimTable} AS d JOIN {seenTable} AS s ON s.digest = d.digest AND s.last_seen = d.last_seen", ct));
+        Assert.Equal(16L, await CountAsync(connection, $"SELECT count(*) FROM {seenTable}", ct));
+        var loneNow = await DigestsInKeyOrderAsync(
+            connection,
+            $"SELECT s.digest FROM {seenTable} AS s WHERE NOT EXISTS (SELECT 1 FROM collect.{dimTable} AS d WHERE d.digest = s.digest) ORDER BY s.digest",
+            ct);
+        Assert.Equal(lone.Select(Hex).Order(StringComparer.Ordinal).ToArray(), loneNow.Select(Hex).Order(StringComparer.Ordinal).ToArray());
+        await using var stamps = new NpgsqlCommand($"SELECT count(*) FROM {seenTable} WHERE digest = ANY($1) AND last_seen = $2", connection);
+        stamps.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = lone.ToArray() });
+        stamps.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = loneStamp });
+        Assert.Equal(4L, (long)(await stamps.ExecuteScalarAsync(ct))!);
+    }
+
+    /// <summary>A digest that differs from <paramref name="key"/> in its last bit, so it sorts beside it.</summary>
+    private static byte[] OneBitFrom(byte[] key)
+    {
+        var neighbour = (byte[])key.Clone();
+        neighbour[^1] ^= 1;
+        return neighbour;
     }
 
     [Fact]
@@ -241,7 +348,7 @@ public sealed class LivenessAdoptSliceLiveTests
         var first = NewState();
         await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 30, livenessAdopt: first);
         Assert.Equal(Hex(keys[4]), Hex((byte[])Assert.Single(first.CursorOf(seenTable)!)));
-        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[4] }), await StoredCursorAsync(connection, seenTable, ct));
+        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[4] }), await StoredCursorAsync(connection, seenTable, 1, ct));
 
         /* The second key, behind the cursor, and the eighth, ahead of it, lose their stamp rows. A new state reads the cursor
            back and covers keys six to ten: the row ahead gets its stamp row, the one behind does not. */
@@ -252,7 +359,7 @@ public sealed class LivenessAdoptSliceLiveTests
         await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, logger: null, ct, retentionDaysFor: _ => 30, livenessAdopt: second);
         Assert.Equal(new[] { Hex(behind) }, (await MissingAsync(connection, dimTable, ct)).Select(Hex).ToArray());
         Assert.Equal(Hex(keys[9]), Hex((byte[])Assert.Single(second.CursorOf(seenTable)!)));
-        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[9] }), await StoredCursorAsync(connection, seenTable, ct));
+        Assert.Equal(LivenessAdoptState.EncodeCursor(new object[] { keys[9] }), await StoredCursorAsync(connection, seenTable, 1, ct));
 
         /* A stored cursor that is not a cursor starts the table at its first key and fails nothing: the row behind is adopted. */
         await ExecuteAsync(
@@ -332,7 +439,7 @@ public sealed class LivenessAdoptSliceLiveTests
                 Assert.Null(cursor);
             }
 
-            Assert.Equal(LivenessAdoptState.EncodeCursor(cursor), await StoredCursorAsync(connection, seenTable, ct));
+            Assert.Equal(LivenessAdoptState.EncodeCursor(cursor), await StoredCursorAsync(connection, seenTable, 3, ct));
         }
 
         /* Every text has its seen row, stamped with the text row's own stamp, and no text was retired. */
@@ -344,6 +451,98 @@ public sealed class LivenessAdoptSliceLiveTests
                 $"SELECT count(*) FROM collect.query_store_text AS t JOIN {seenTable} AS s "
                 + "ON s.server_id = t.server_id AND s.database_name = t.database_name AND s.query_id = t.query_id AND s.last_seen = t.last_seen",
                 ct));
+    }
+
+    /// <summary>
+    /// #10140: a slice inside one server and one database has a cursor and an upper key that share their leading columns,
+    /// and PostgreSQL estimates a row comparison from its leading column alone, so each range reads as about one row. The
+    /// statement must not depend on that estimate: the executed plan reads the liveness table's primary key once for the
+    /// whole slice, never once per source key, and the slice's missing keys are adopted.
+    /// </summary>
+    [Fact]
+    public async Task ASliceInsideOneServerAndDatabase_ReadsTheLivenessPrimaryKeyOnce_AndAdoptsTheMissingKeys()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        const string seenTable = QueryStoreTextSeen.TableName;
+        var lastSeen = WholeSecondNow().AddHours(-1);
+
+        /* Six thousand texts in one server and one database, each stamped by the trigger. Every thousandth loses its seen row:
+           the slice from query id 500 up to 4500 holds four of them, and the two past it stay missing. */
+        await ExecuteAsync(
+            connection,
+            "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen) "
+            + "SELECT 7, 'one_database', q, 'SELECT ' || q, $1 FROM generate_series(1, 6000) AS q",
+            ct, lastSeen);
+        await ExecuteAsync(connection, $"DELETE FROM {seenTable} WHERE query_id % 1000 = 0", ct);
+        await ExecuteAsync(connection, "ANALYZE collect.query_store_text", ct);
+        await ExecuteAsync(connection, $"ANALYZE {seenTable}", ct);
+        Assert.Equal(
+            new[] { "7/one_database/1000", "7/one_database/2000", "7/one_database/3000", "7/one_database/4000", "7/one_database/5000", "7/one_database/6000" },
+            await TextKeysAsync(connection, MissingTextsSql, ct));
+
+        /* The statement runs under EXPLAIN ANALYZE, which executes it, with a cursor and an upper key that differ only in the
+           query id. */
+        var slice = QueryStoreTextSeen.AdoptSlice;
+        string plan;
+        await using (var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + slice.InsertSql(hasCursor: true), connection))
+        {
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = lastSeen.AddDays(-30) });
+            AddTextKey(explain, 500);
+            AddTextKey(explain, 4500);
+            plan = (string)(await explain.ExecuteScalarAsync(ct))!;
+        }
+
+        /* Every scan of the seen table's primary key in the executed plan has one loop. A plan that re-reads the range once per
+           source key shows a count of source keys instead. */
+        var livenessRelation = seenTable[(seenTable.IndexOf('.', StringComparison.Ordinal) + 1)..];
+        var loops = new List<long>();
+        using (var document = System.Text.Json.JsonDocument.Parse(plan))
+        {
+            CollectLoops(document.RootElement[0].GetProperty("Plan"), livenessRelation, loops);
+        }
+
+        Assert.NotEmpty(loops);
+        Assert.True(loops.All(count => count == 1), $"Actual Loops of the scans of {livenessRelation}: [{string.Join(", ", loops)}]\n{plan}");
+
+        /* The four missing keys inside the slice have their seen rows, stamped with the text row's own stamp, and the two past
+           the upper key are still missing. */
+        Assert.Equal(new[] { "7/one_database/5000", "7/one_database/6000" }, await TextKeysAsync(connection, MissingTextsSql, ct));
+        Assert.Equal(
+            4L,
+            await CountAsync(
+                connection,
+                $"SELECT count(*) FROM collect.query_store_text AS t JOIN {seenTable} AS s "
+                + "ON s.server_id = t.server_id AND s.database_name = t.database_name AND s.query_id = t.query_id AND s.last_seen = t.last_seen "
+                + "WHERE t.query_id IN (1000, 2000, 3000, 4000)",
+                ct));
+    }
+
+    /// <summary>Adds the three bind values of one text key in server one, database 'one_database' and the given query id.</summary>
+    private static void AddTextKey(NpgsqlCommand command, long queryId)
+    {
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 7 });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "one_database" });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = queryId });
+    }
+
+    /// <summary>Collects the Actual Loops of every plan node that scans <paramref name="relation"/>, below <paramref name="node"/>.</summary>
+    private static void CollectLoops(System.Text.Json.JsonElement node, string relation, List<long> loops)
+    {
+        if (node.TryGetProperty("Relation Name", out var name) && name.GetString() == relation)
+        {
+            loops.Add(node.GetProperty("Actual Loops").GetInt64());
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                CollectLoops(child, relation, loops);
+            }
+        }
     }
 
     [Fact]
@@ -400,14 +599,20 @@ public sealed class LivenessAdoptSliceLiveTests
     private static string TextKey(int serverId, string databaseName, long queryId) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{serverId}/{databaseName}/{queryId}");
 
-    /// <summary>The adopt cursor the store holds for <paramref name="livenessTable"/>, or null when it holds none.</summary>
-    private static async Task<string?> StoredCursorAsync(NpgsqlConnection connection, string livenessTable, CancellationToken ct)
+    /// <summary>
+    /// The adopt cursor the store holds for <paramref name="livenessTable"/> in the form <see cref="LivenessAdoptState.EncodeCursor"/>
+    /// writes, or null when it holds no row. The stored value also carries the rows the cycle under way has adopted, and the
+    /// cursor is read out of it.
+    /// </summary>
+    private static async Task<string?> StoredCursorAsync(NpgsqlConnection connection, string livenessTable, int keyColumnCount, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
             "SELECT state_value FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = $2", connection);
         command.Parameters.AddWithValue(LivenessAdoptState.CursorStateCollectorName);
         command.Parameters.AddWithValue(livenessTable);
-        return await command.ExecuteScalarAsync(ct) as string;
+        return await command.ExecuteScalarAsync(ct) is string stored
+            ? LivenessAdoptState.EncodeCursor(LivenessAdoptState.DecodeProgress(stored, keyColumnCount).Cursor)
+            : null;
     }
 
     /// <summary>A clock that reads one second later each time. A slice reads it at its start and at its end, so it takes one second.</summary>
@@ -465,11 +670,8 @@ public sealed class LivenessAdoptSliceLiveTests
         return (string)status!;
     }
 
-    private static DateTime WholeSecondNow()
-    {
-        var now = DateTime.UtcNow;
-        return new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
-    }
+    /* The live clock (#5608): this file reads a plan, so its seeded stamps come from the one clock a live test seeds against. */
+    private static DateTime WholeSecondNow() => LiveClock.Now();
 
     private static string Hex(byte[] digest) => Convert.ToHexString(digest);
 

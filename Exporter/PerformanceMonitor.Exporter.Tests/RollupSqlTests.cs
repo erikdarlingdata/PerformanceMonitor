@@ -317,6 +317,77 @@ public class RollupSqlTests
         Assert.Contains(column, ColumnsOf(connection, RollupSql.Build(specName)).Keys);
     }
 
+    // -- group_id is part of the AG rollup's key; a NULL last sample is the last value. --
+
+    [Fact]
+    public void The_ag_database_replica_states_key_has_every_column_of_the_change_grain_key()
+    {
+        var changeKey = OptionalTables.TryGet("ag_database_replica_states")!.Change!.Key;
+        var rollupKey = RollupSql.Specs["ag_database_replica_states_hourly"].Key.Prepend("server_name").ToHashSet();
+
+        Assert.All(changeKey, column => Assert.Contains(column, rollupKey));
+    }
+
+    [Fact]
+    public void Two_availability_groups_with_one_name_database_and_replica_roll_up_to_two_rows()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("sqlserver-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.ag_database_replica_states LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, group_id, redo_queue_size)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'ag', 'db', 'rep', 'group-1', 10),
+                (2, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'ag', 'db', 'rep', 'group-2', 20)
+            """);
+
+        Assert.Equal(2, RowCount(connection, RollupSql.Build("ag_database_replica_states_hourly")));
+    }
+
+    [Fact]
+    public void A_null_last_sample_is_the_last_value_not_the_last_non_null_one()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("sqlserver-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.ag_database_replica_states LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, group_id,
+                             redo_queue_size, synchronization_state_desc)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 'ag', 'db', 'rep', 'g', 5, 'SYNCHRONIZED'),
+                (2, TIMESTAMP '2026-09-28 10:20:00', 1, 'srv1', 'ag', 'db', 'rep', 'g', NULL, NULL)
+            """);
+
+        var sql = RollupSql.Build("ag_database_replica_states_hourly");
+        var row = Row1(connection, sql);
+        var columns = ColumnsOf(connection, sql);
+
+        Assert.Null(row[columns["redo_queue_size_last"]]);
+        Assert.Null(row[columns["synchronization_state_desc"]]);
+        Assert.Equal(5L, ToLong(row[columns["redo_queue_size_avg"]]));
+    }
+
+    [Fact]
+    public void A_counter_whose_last_sample_is_null_reports_a_null_last_and_the_first_value_still_comes_from_the_first_sample()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.pg_database_stats LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, database_name, xact_commit)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 'db1', 100),
+                (2, TIMESTAMP '2026-09-28 10:20:00', 1, 'srv1', 'db1', NULL)
+            """);
+
+        var sql = RollupSql.Build("pg_database_stats_hourly");
+        var row = Row1(connection, sql);
+        var columns = ColumnsOf(connection, sql);
+
+        Assert.Equal(100L, ToLong(row[columns["xact_commit_first"]]));
+        Assert.Null(row[columns["xact_commit_last"]]);
+    }
+
     // -- CountFalse (pg_replication_slot_stats_hourly.inactive_samples). --
 
     [Fact]

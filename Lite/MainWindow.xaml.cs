@@ -238,6 +238,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        /* #9853: the phases of this constructor, in the start-up timeline the store open reports. */
+        Helpers.StartupTimeline.MarkPhase("MainWindow InitializeComponent");
         _windowState.Attach(this);
         LoadOverviewSortMode();
         /* #8221: a card's band brushes are read from the theme when it is bound, so a theme change binds the cards again. */
@@ -278,7 +280,9 @@ public partial class MainWindow : Window
         _muteRuleService = new MuteRuleService(
             new DuckDbMuteRuleStore(_databaseInitializer),
             new AppLoggerAdapter<MuteRuleService>());
+        Helpers.StartupTimeline.MarkPhase("MainWindow alert, investigation and mute services");
         _serverManager = new ServerManager(App.SharedConfigDirectory, logger: new AppLoggerAdapter<ServerManager>());
+        Helpers.StartupTimeline.MarkPhase("ServerManager load");
         /* #5750: the scoped notification routes. Any route, tag or server edit invalidates the cache, which starts one
            background reload (see NotificationRouteCache); a read that still finds it stale reloads on the calling thread.
            Task.Run keeps that reload off the UI thread's synchronization context. */
@@ -338,6 +342,7 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
         ServerTabControl.SelectionChanged += ServerTabControl_SelectionChanged;
+        Helpers.StartupTimeline.MarkPhase("MainWindow route store, profile and schedule managers, timers");
     }
 
     /// <summary>
@@ -350,12 +355,11 @@ public partial class MainWindow : Window
     /// </summary>
     public void RestoreFromTray()
     {
-        Show();
-        ShowInTaskbar = true;
         /* #9735: a minimized window goes back to the state it had before it was minimized (Maximized by default),
            because forcing Normal brings a maximized window back at its declared 1200x700, past the edge of a small
-           screen. A window that is not minimized keeps its state. */
-        WindowState = _windowState.RestoreTarget(WindowState);
+           screen. A window that is not minimized keeps its state. #9886: the window is shown first and the state is
+           applied after it, with the handle restored when it is still minimized. */
+        _windowState.ShowRestored(this);
         Activate();
     }
 
@@ -458,9 +462,16 @@ public partial class MainWindow : Window
         try
         {
             StatusText.Text = "Initializing database...";
+            Helpers.StartupTimeline.MarkPhase(Helpers.StartupTimeline.LoadedPhase(App.IsHeadless));
 
             // Initialize the DuckDB database
             await NotificationRouteCache.InitializeStoreThenConfigureAsync(() => InitializeStoreAsync(), _routeLoader);
+            Helpers.StartupTimeline.MarkPhase("store schema check, migrations and sentinel open");
+            /* #9853: the one line that names every start-up phase. Null after the first report, so a store reset logs nothing. */
+            if (Helpers.StartupTimeline.Report() is { } startupPhases)
+            {
+                AppLogger.Info("Startup", startupPhases);
+            }
 
             /* #7812: a rebuild that left the new database without the old data says where the old file went. */
             if (_databaseInitializer.RebuildOutcome is { } rebuild)
@@ -584,6 +595,9 @@ public partial class MainWindow : Window
                 analysisNotificationService,
                 new AppLoggerAdapter<CollectionBackgroundService>(),
                 _scheduleManager);
+
+            /* #9885: the parse cache get_object_usage reads is warmed only while the MCP server is up, so a Lite with MCP off pays nothing. */
+            _backgroundService.ObjectUsageWarmEnabled = () => _mcpService != null;
 
             // Start background collection.
             // Off the UI thread on purpose: DuckDB.NET is synchronous and Lite has no
@@ -862,7 +876,7 @@ public partial class MainWindow : Window
         _trayService?.ShowNotification(
             "Update Available",
             $"Performance Monitor Lite {version} is available. Click About in the left sidebar to install it. "
-                + "that updates in place and keeps your data.",
+                + "The update installs in place and keeps your data.",
             Hardcodet.Wpf.TaskbarNotification.BalloonIcon.Info);
     }
 

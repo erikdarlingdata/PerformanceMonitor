@@ -3409,6 +3409,14 @@ LIMIT 1";
                     server.Config.DisplayName);
             }
 
+            /* #10166: the same signal re-reads the instance's on-load snapshots (build, CU, cores, memory, settings, trace flags). */
+            if (RearmInstanceSnapshotsOnRestart(server, result.Measurements))
+            {
+                _logger.LogInformation(
+                    "[{Server}] The instance's identity moved (a restart or a failover): its build, settings and trace flags are read again on the next pass",
+                    server.Config.DisplayName);
+            }
+
             /* #2851: the server-scoped phase split rides its OWN line, for the same reason #2811's fetch
                sub-splits do — the line above is parsed by tooling outside this repo, and "don't break the
                parser" outranks "one line to grep". Gated on the MEASURED flag rather than on a value being
@@ -3762,6 +3770,19 @@ LIMIT 1";
 
             _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: log_destination carries no stderr-format file for this target",
                 server.Config.DisplayName, collectorName);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
+        catch (AzureDatabaseGrantMissingException ex)
+        {
+            /* #10202: every Azure database this per-database collector read answered empty because the monitoring user lacks VIEW DEFINITION
+               there (a database that did return rows is left alone, and a partial loss is a note on a SUCCESS run, as for any failed database).
+               The grant is the monitored server's to give and the next run uses it, so PERMISSIONS, with the sentence that names the GRANT. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: {Message}",
+                server.Config.DisplayName, collectorName, ex.Message);
 
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,

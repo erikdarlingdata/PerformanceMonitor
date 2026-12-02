@@ -369,31 +369,52 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5479: how many servers the fleet self-alert pass evaluates at once, given the sweep width: the smaller of the
-    /// width and half of <see cref="DailyRunPoolReserve"/> (so at most 4). The pass is nothing but store reads, and they
-    /// run beside the sweep bodies and the daily runs, which <see cref="DailyRunCapFor"/> already counts. Those reads are
-    /// the alert reads the reserve is documented to cover, so the pass spends at most half of it and the web viewer's and
-    /// the MCP tools' reads always keep the other half. A pool of 24 with a sweep width of 16 runs 16 bodies, the pass at
-    /// 4, and a daily-run cap of 1: 21 of 24, with 3 left. The same pass at the full width of 16 would need 33.
+    /// #10164: the most servers the two alert passes evaluate at once between them.
     /// </summary>
-    internal static int SelfAlertPassWidthFor(int sweepWidth) =>
-        Math.Max(1, Math.Min(StoreConfigProvider.ClampConcurrentSweeps(sweepWidth), DailyRunPoolReserve / 2));
+    internal const int MaxAlertPassBudget = 16;
+
+    /// <summary>
+    /// #5479, #10164: how many servers the two per-server alert passes (the self-alert step and the engine pass) evaluate
+    /// at once between them, given the store pool's size and the sweep width. The passes are nothing but store reads, and
+    /// they run beside the sweep bodies and the daily runs, which <see cref="DailyRunCapFor"/> already counts. The reads
+    /// are the alert reads <see cref="DailyRunPoolReserve"/> is documented to cover, so the passes always leave half of
+    /// the reserve to the web viewer's and the MCP tools' reads and take only the pool headroom beyond what is already
+    /// spoken for: the pool, less the sweep width, less the daily-run cap, less half the reserve. That is never below
+    /// half the reserve (4, the width before #10164), never above <see cref="MaxAlertPassBudget"/> and never above the
+    /// sweep width. Fixed at 4, the passes ran a 69-server fleet 2 at a time and overran their 30 s cadence on every pass.
+    /// A pool of 24 with a sweep width of 9 has a daily-run cap of 7 and a budget of 4, unchanged. A pool of 100 with a
+    /// sweep width of 16 has a daily-run cap of 16 and a budget of 16. A pool of 24 with a sweep width of 16 has a
+    /// daily-run cap of 1 and only 3 of headroom, so the budget floors at 4: 21 of 24 held, with 3 left. A null pool
+    /// size (pooling off) bounds nothing, so the width is the sweep width capped at 4, as before.
+    /// </summary>
+    internal static int SelfAlertPassWidthFor(int? poolMaxSize, int sweepWidth)
+    {
+        var sweep = StoreConfigProvider.ClampConcurrentSweeps(sweepWidth);
+        var share = DailyRunPoolReserve / 2;
+        if (poolMaxSize is not { } poolMax)
+        {
+            return Math.Min(sweep, share);
+        }
+
+        var headroom = (long)poolMax - sweep - DailyRunCapFor(poolMax, sweep) - share;
+        return (int)Math.Min(sweep, Math.Clamp(headroom, share, MaxAlertPassBudget));
+    }
 
     /// <summary>
     /// #5642: how many servers the engine's alert reads (and the pileup finding) run at once. The self-alert step and the
     /// engine pass are two single-flight passes that can overlap when an engine pass outlasts a cadence, so they split
     /// the <see cref="SelfAlertPassWidthFor"/> budget instead of each taking all of it: the engine pass takes half
-    /// (at least one), <see cref="SelfAlertStepWidthFor"/> takes the rest. At the widest setting that is 2 and 2 of the
-    /// 4 the pool's alert share allows, so the web viewer's and the MCP tools' half of the reserve stays free. The one
-    /// exception is a sweep width of 1: the budget is 1, both widths floor to 1, and the two passes hold 2 connections.
+    /// (at least one), <see cref="SelfAlertStepWidthFor"/> takes the rest. A budget of 4 is 2 and 2, and a budget of 16
+    /// is 8 and 8, so the web viewer's and the MCP tools' half of the reserve stays free. The one exception is a sweep
+    /// width of 1: the budget is 1, both widths floor to 1, and the two passes hold 2 connections.
     /// </summary>
-    internal static int AlertEnginePassWidthFor(int sweepWidth) =>
-        Math.Max(1, SelfAlertPassWidthFor(sweepWidth) / 2);
+    internal static int AlertEnginePassWidthFor(int? poolMaxSize, int sweepWidth) =>
+        Math.Max(1, SelfAlertPassWidthFor(poolMaxSize, sweepWidth) / 2);
 
     /// <summary>#5642: how many servers the self-alert step (Collection Stopped and its siblings, the custom rules) runs
     /// at once: what <see cref="AlertEnginePassWidthFor"/> leaves of the <see cref="SelfAlertPassWidthFor"/> budget.</summary>
-    internal static int SelfAlertStepWidthFor(int sweepWidth) =>
-        Math.Max(1, SelfAlertPassWidthFor(sweepWidth) - AlertEnginePassWidthFor(sweepWidth));
+    internal static int SelfAlertStepWidthFor(int? poolMaxSize, int sweepWidth) =>
+        Math.Max(1, SelfAlertPassWidthFor(poolMaxSize, sweepWidth) - AlertEnginePassWidthFor(poolMaxSize, sweepWidth));
 
     /// <summary>
     /// #4999: the largest number of connections the store's data source will hold open, read from the connection
@@ -449,6 +470,7 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal void ApplyDailyRunCap(int? poolMaxSize, int sweepWidth)
     {
+        _storePoolMaxSize = poolMaxSize;
         var cap = DailyRunCapFor(poolMaxSize, sweepWidth);
         var changed = _dailyRunPermits.SetCap(cap);
         if (_dailyRunCapLogged && !changed)
@@ -1474,6 +1496,7 @@ public sealed partial class DarlingWorker
         var remaining = _registryState.Read()?.Servers;
         bool TraceOn(int otherId) => StoreConfigProvider.ResolveSchedule("long_query_completions", otherId, _scheduleOverrides).Enabled;
         bool SchemaOn(int otherId) => SchemaObjectsOn(otherId);
+        bool AttentionOn(int otherId) => StoreConfigProvider.ResolveSchedule("attention", otherId, _scheduleOverrides).Enabled;
         foreach (var removed in removedServers)
         {
             using var sessionDrop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -1490,7 +1513,9 @@ public sealed partial class DarlingWorker
                 sessionDrop.Token,
                 SchemaOn,
                 token => LongQueryTraceInstanceGuardFor(
-                    removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)));
+                    removed.Runtime.ServerId, remaining, SchemaOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)),
+                token => LongQueryTraceInstanceGuardFor(
+                    removed.Runtime.ServerId, remaining, AttentionOn, (otherId, carrier) => runner.GetCollectorStateAsync(otherId, carrier, token)));
         }
     }
 

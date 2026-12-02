@@ -261,9 +261,7 @@ public sealed class ListenerTlsFailedStartTests
         try
         {
             await host.StartAsync(Ct);
-            Assert.True(
-                await WaitUntilAsync(() => rig.State.Read() is null, TimeSpan.FromSeconds(10)),
-                "the disabled listener's kept verdict was never released");
+            await TestWait.UntilAsync(() => rig.State.Read() is null, "the disabled listener's kept verdict to be released", TimeSpan.FromSeconds(10), Ct);
 
             await rig.Sweep(e, DarlingWorker.BuildWebTlsCertReport(rig.State.Read()));
             var resolution = Assert.Single(h.History.Records);
@@ -380,22 +378,6 @@ public sealed class ListenerTlsFailedStartTests
         var web = new DarlingWebHostService(
             NullLogger<DarlingWebHostService>.Instance, new WebRuntimeState(), new CollectorRuntimeState(), webState);
         return (new Rig(webState, web.DisposeFailedStartAsync, (e, report) => e.ApplyWebTlsCertificateAsync(report, Ct)), web);
-    }
-
-    private static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            if (condition())
-            {
-                return true;
-            }
-
-            await Task.Delay(20, Ct);
-        }
-
-        return condition();
     }
 
     /// <summary>A darling.json in a temp directory that <c>DARLING_CONFIG</c> names for the scope's life (the hosts read

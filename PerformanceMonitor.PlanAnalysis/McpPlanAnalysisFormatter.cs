@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using PerformanceMonitor.Common;
 
@@ -205,9 +206,19 @@ public static class McpPlanAnalysisFormatter
                     var exchange = n.HasActualStats && IsExchange(n);
                     return (Node: n, Exchange: exchange, SelfMs: n.HasActualStats && !exchange ? PlanAnalyzer.GetOperatorOwnElapsedMs(n) : (long?)null);
                 });
+                /* PerformanceStudio#741: SQL Server lowers an operator's subtree cost to the statement cost, so
+                   an estimated plan's capped operator, and the parent that subtracts it, have a cost_percent of 0
+                   that is no measurement. Ranking by it would put a node whose real cost is the largest in the
+                   plan last, so on a cost ranking they are not ranked and are listed apart, with the reason,
+                   as not_ranked_cost_unknown. A plan with runtime statistics ranks by own time, which every
+                   node has, so nothing is listed apart there. */
+                var costUnknown = hasActuals
+                    ? new List<(PlanNode Node, bool Exchange, long? SelfMs)>()
+                    : ranked.Where(r => r.Node.OperatorCostUnknown).ToList();
+                var rankedCount = allNodes.Count - costUnknown.Count;
                 var topOps = (hasActuals
                         ? ranked.OrderByDescending(r => r.SelfMs ?? -1).ThenByDescending(r => r.Node.ActualElapsedMs)
-                        : ranked.OrderByDescending(r => r.Node.CostPercent))
+                        : ranked.Where(r => !r.Node.OperatorCostUnknown).OrderByDescending(r => r.Node.CostPercent))
                     .Take(TopOperatorCap)
                     .Select(r =>
                     {
@@ -218,6 +229,9 @@ public static class McpPlanAnalysisFormatter
                             physical_op = n.PhysicalOp,
                             logical_op = n.LogicalOp,
                             cost_percent = n.CostPercent,
+                            /* PerformanceStudio#741: set when cost_percent is 0 because the operator's own cost cannot
+                               be told, not because it is free. Omitted from the JSON when null. */
+                            cost_note = OperatorCostNote.For(n),
                             /* #8377: EstimateRows is the optimizer's estimate for one execution and ActualRows is the
                                total across every execution, so the pair alone reads an inner-side operator as a
                                misestimate. expected_rows is the figure to set beside actual_rows:
@@ -242,7 +256,8 @@ public static class McpPlanAnalysisFormatter
                             seek_predicates = McpHelpers.Truncate(n.SeekPredicates, 500),
                             warning_count = n.Warnings.Count
                         };
-                    });
+                    })
+                    .ToList();
 
                 var statsStatus = !s.HasQueryPlan ? "no_query_plan" : s.HasStatsUsage ? "recorded" : "not_in_plan";
                 var statsRows = s.StatsUsage
@@ -351,10 +366,23 @@ public static class McpPlanAnalysisFormatter
                     },
                     operators_ranked_by = hasActuals ? RankedBySelfElapsed : RankedByEstimatedCostPercent,
                     operators_cap = TopOperatorCap,
-                    operators_returned = Math.Min(allNodes.Count, TopOperatorCap),
+                    operators_returned = topOps.Count,
                     total_operators = allNodes.Count,
-                    truncated = allNodes.Count > TopOperatorCap,
+                    truncated = rankedCount > TopOperatorCap,
                     top_operators = topOps,
+                    /* PerformanceStudio#741: the operators of an estimated plan that are not in top_operators because
+                       their own cost is unknown. A null here is removed from the JSON below, so the key is absent
+                       when there are none or the ranking is by own time. */
+                    not_ranked_cost_unknown = costUnknown.Count == 0
+                        ? null
+                        : costUnknown.Select(r => new
+                        {
+                            node_id = r.Node.NodeId,
+                            physical_op = r.Node.PhysicalOp,
+                            logical_op = r.Node.LogicalOp,
+                            object_name = r.Node.ObjectName,
+                            reason = OperatorCostNote.NotRankedReason(r.Node)
+                        }).ToList(),
                     /* #8147: the statistics the optimizer loaded while compiling (the plan does not say which drove the estimates). Ordered by modification
                        count, truncation observed against the whole list. */
                     statistics_status = statsStatus,
@@ -388,7 +416,36 @@ public static class McpPlanAnalysisFormatter
             statements
         };
 
-        return JsonSerializer.Serialize(result, McpHelpers.JsonOptions);
+        return OmitUnsetCostKeys(JsonSerializer.SerializeToNode(result, McpHelpers.JsonOptions)!)
+            .ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// Removes the two keys that exist only when an operator's own cost is unknown (PerformanceStudio#741):
+    /// <c>cost_note</c> on a <c>top_operators</c> row and <c>not_ranked_cost_unknown</c> on a statement. Every
+    /// other key keeps its null, as before, so a payload for a plan without a capped cost is unchanged.
+    /// </summary>
+    private static JsonNode OmitUnsetCostKeys(JsonNode payload)
+    {
+        if (payload["statements"] is not JsonArray statements)
+            return payload;
+
+        foreach (var statement in statements.OfType<JsonObject>())
+        {
+            if (statement["not_ranked_cost_unknown"] is null)
+                statement.Remove("not_ranked_cost_unknown");
+
+            if (statement["top_operators"] is not JsonArray rows)
+                continue;
+
+            foreach (var row in rows.OfType<JsonObject>())
+            {
+                if (row["cost_note"] is null)
+                    row.Remove("cost_note");
+            }
+        }
+
+        return payload;
     }
 
     /// <summary>

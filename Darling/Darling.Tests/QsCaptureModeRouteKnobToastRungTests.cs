@@ -547,6 +547,8 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_alert_settings DROP COLUMN IF EXISTS analysis_uncorroborated_route");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.store_metrics DROP COLUMN IF EXISTS toast_bytes, DROP COLUMN IF EXISTS toast_live_bytes, DROP COLUMN IF EXISTS checkpoint_write_ms, DROP COLUMN IF EXISTS checkpoint_sync_ms, DROP COLUMN IF EXISTS checkpoints_requested");
 
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 137");
             /* Every rung from this one up, not literally one: V138 (#3691) landed above it, and its two
                nullable columns are re-added by the same climb (IF NOT EXISTS, so the store keeps them). */

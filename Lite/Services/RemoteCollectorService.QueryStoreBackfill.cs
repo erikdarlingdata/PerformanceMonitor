@@ -610,11 +610,66 @@ public partial class RemoteCollectorService
         using var delete = connection.CreateCommand();
         delete.CommandText =
             "DELETE FROM query_store_stats AS t WHERE t.server_id = $1 AND t.database_name = $2 AND t.collection_time = $3 " +
-            $"AND EXISTS (SELECT 1 FROM query_store_stats AS o WHERE o.collection_id < t.collection_id AND {string.Join(" AND ", same)})";
+            $"AND EXISTS (SELECT 1 FROM query_store_stats AS o WHERE o.collection_id < t.collection_id AND {string.Join(" AND ", same)}) " +
+            "RETURNING t.execution_type_desc";
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = databaseName });
         delete.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = stamp });
-        return delete.ExecuteNonQuery();
+
+        /* #9994 part 2: the copies' pending rows go in the same transaction as the copies, so no refresh merges a row the store no longer holds.
+           The caller's read lock keeps the refresh out until then. */
+        using (var begin = connection.CreateCommand())
+        {
+            begin.CommandText = "BEGIN TRANSACTION";
+            begin.ExecuteNonQuery();
+        }
+
+        try
+        {
+            var removed = 0;
+            var removedRegular = 0;
+            using (var deleted = delete.ExecuteReader())
+            {
+                while (deleted.Read())
+                {
+                    removed++;
+                    if (!deleted.IsDBNull(0) && string.Equals(deleted.GetString(0), "Regular", StringComparison.Ordinal))
+                    {
+                        removedRegular++;
+                    }
+                }
+            }
+
+            var removedPending = PerformanceMonitorLite.Database.QueryStoreIntervalNewest.RemovePendingCopies(connection, serverId, databaseName, stamp);
+
+            /* A Regular copy with no pending row was already merged into the newest table by a refresh (an earlier pass wrote the same stamp
+               and a refresh ran before this removal). The newest table now names a collection_id the store no longer holds, and the cost
+               statement's text lookup uses it. Not ready until a rebuild: it is rare, so no per-key repair. */
+            if (removedRegular > removedPending)
+            {
+                PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReady(connection);
+            }
+
+            using var commit = connection.CreateCommand();
+            commit.CommandText = "COMMIT";
+            commit.ExecuteNonQuery();
+            return removed;
+        }
+        catch
+        {
+            try
+            {
+                using var rollback = connection.CreateCommand();
+                rollback.CommandText = "ROLLBACK";
+                rollback.ExecuteNonQuery();
+            }
+            catch (DuckDB.NET.Data.DuckDBException)
+            {
+                /* no transaction left to roll back */
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Binds a CollectorQuery's parameters onto a SqlCommand — Lite's slice commands share

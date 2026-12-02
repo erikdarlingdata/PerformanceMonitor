@@ -57,7 +57,7 @@ public sealed class TopRankingTwoPassTests
         var sql = Sql(name);
         Assert.Single(Regex.Matches(sql, Regex.Escape(Anchor)));
         Assert.Contains(Anchor + " AS rank_metric", sql, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(sql, @"SUM\(\w+\) AS rank_cpu"));
+        Assert.Single(Regex.Matches(sql, @"SUM\((?:CAST\()?\w+(?: AS double precision\))?\) AS rank_cpu"));
     }
 
     [Theory]

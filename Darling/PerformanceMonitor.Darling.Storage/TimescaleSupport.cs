@@ -7416,9 +7416,10 @@ WITH NO DATA";
            and the retention list cannot drift apart. HourlyRefreshPhaseOrder appends them from the same list,
            so every view here has a slot on the phase grid. */
         .Concat(BaselineAggregates.Select(a => Staged(a.CreateSql, a.View, () => AddHourlyRefreshPolicySql(a.View))))
-        /* #3893: the off-grid aggregates, LAST - raw-sourced, so no ordering requirement - each with its own
-           policy builder rather than a tier flag, because they take neither tier's policy (no grid minute, no
-           daily window). See OffGridAggregates. */
+        /* #3893: the off-grid aggregates, LAST, each with its own policy builder rather than a tier flag, because
+           they take neither tier's policy (no derived grid minute, no daily window). Most are raw-sourced; the two
+           hourly sample-count children (#9960) are hierarchical from interval hourlies created above, which LAST
+           satisfies. See OffGridAggregates. */
         .Concat(OffGridAggregates.Select(a => Staged(a.CreateSql, a.View, a.PolicySql)))
         /* #3653 LC: the six FROZEN legacy rollups, LAST like the off-grid ones — raw- or hourly-sourced, so no
            ordering requirement against anything above. A NULL policy rather than a builder: the loop below
@@ -9382,6 +9383,11 @@ AND   j.hypertable_name = '{relation}'";
             (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
             (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
 
+            /* #9960: the hourly sample-count children are LEAVES (#1757's rule): their one reader is the hour ledger guard, so Coverage names
+               the aggregate itself, and each keeps its parent's horizon. */
+            (Relation: IntervalHourlySampleCounts.QueryStatsView,     DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.QueryStatsView }),
+            (Relation: IntervalHourlySampleCounts.ProcedureStatsView, DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { IntervalHourlySampleCounts.ProcedureStatsView }),
+
             /* The corrected Query Store tier (#1849, extended by #1869).
 
                L1 has THREE consumers. Two because the corrected daily is its SIBLING rather than the corrected
@@ -10857,19 +10863,25 @@ AND   j.hypertable_name = '{relation}'";
 
     /// <summary>
     /// One aggregate's compression order: its own bucket column descending, the read order of every trend query, except
-    /// <see cref="QueryStoreStatsCorrectedHourlyView"/> and <see cref="QueryStoreStatsCorrectedDailyView"/>, which order by <c>query_hash</c> first (#8570, #9284). The Query Store reads behind the
+    /// <see cref="QueryStoreStatsCorrectedHourlyView"/>, <see cref="QueryStoreStatsCorrectedDailyView"/> and the two plan cache dailies, which order by <c>query_hash</c> first (#8570, #9284, #10007). The Query Store reads behind the
     /// fleet summary and the top list aggregate one query across days; ordered by hash, that query's hours share a compressed batch and the
     /// batch metadata on <c>query_hash</c> skips the rest. Measured on a seven-day rig store: 19,751 buffers to 4,956 for the Query Store
     /// statement, against 47 to 139 buffers for a one-hour server-wide trend read of one compressed day. A store compressed before this
     /// order existed is moved to it by V279. <see cref="QueryStoreStatsCorrectedDailyView"/> takes the same order (#9284): the fleet summary's
     /// <c>mid</c> arm reads one hash over its compressed daily chunks, and without the hash in the order a chunk with no bloom filter
     /// decompresses every batch. A store compressed before this order existed is moved to it by V294.
+    /// The plan cache dailies, <see cref="QueryStatsIntervalDailyView"/> and <see cref="QueryStatsDailyView"/>, take it too (#10007): the plan cache
+    /// statement's <c>mid</c> arm reads one hash over them, and in the bucket order the <c>query_hash</c> bloom filter passes about one batch per server and
+    /// day, each decompressing a batch of other hashes to keep one row. A store compressed before this order existed is moved to it by
+    /// <see cref="PlanCacheDailyCompressionOrder"/>.
     /// </summary>
     public static string AggregateCompressionOrderByFor(string view)
     {
         var bucket = AggregateBucketColumnFor(AggregateCompressionTargetFor(view).CreateSql);
         return string.Equals(view, QueryStoreStatsCorrectedHourlyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
             ? $"query_hash, {bucket} DESC"
             : $"{bucket} DESC";
     }
@@ -12418,6 +12430,14 @@ LEFT JOIN LATERAL (
         /// <summary>#5808: where a cold measure says which view it measured and why (the service log). Null logs nothing.</summary>
         public ILogger? Logger;
 
+        /// <summary>#10098 test seam: awaited with a view's name just before the calling thread measures that view, so a test
+        /// counts the inline measures and holds them. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? InlineMeasureHook;
+
+        /// <summary>#10098 test seam: awaited with a view's name just before the background drain measures that view, so a test
+        /// holds the drain. Null in production.</summary>
+        public Func<string, CancellationToken, Task>? DrainMeasureHook;
+
         /// <summary>#5808: when the chunk-catalog read started failing (null while it succeeds), and when that failure was
         /// last logged at Warning.</summary>
         public DateTime? CatalogFailingSince;
@@ -12429,7 +12449,19 @@ LEFT JOIN LATERAL (
         /// <summary>#5808: views whose floor measure failed, keyed by view: the identity it failed on, how many times in a
         /// row, when the next try is due (<see cref="RollupFloorRetryDelay"/>), and whether the repeat was logged.</summary>
         public readonly Dictionary<string, RollupFloorFailure> Failing = new(StringComparer.Ordinal);
+
+        /// <summary>#10239: each legacy daily's newest bucket that holds a row, keyed by view (see <see cref="ReadLegacyDailyLastBucketsAsync"/>).</summary>
+        public readonly Dictionary<string, LegacyLastBucketEntry> LastBuckets = new(StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// #10239: one legacy daily's measured newest bucket and what it was measured against: the materialization hypertable and
+    /// database (a dropped and re-created aggregate or database is a new identity) and the aggregate's materialization ceiling
+    /// at the measure (a refresh moves it, so a legacy that took a new day is measured again). <see cref="LastBucket"/> is null
+    /// when the measure failed, which is retried after <see cref="RollupFloorRetryDelay"/> of one failure.
+    /// </summary>
+    internal readonly record struct LegacyLastBucketEntry(
+        string? MaterializationHypertable, long DatabaseOid, DateTime? Ceiling, DateTime? LastBucket, DateTime MeasuredAtUtc);
 
     /// <summary>#5808: one view's run of failed floor measures (see <see cref="RollupFloorCache.Failing"/>).</summary>
     internal readonly record struct RollupFloorFailure(RollupChunkIdentity Identity, int Count, DateTime RetryAt, bool Warned);
@@ -12669,7 +12701,30 @@ LEFT JOIN LATERAL (
     /// </summary>
     internal static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken = default)
-        => MeasureRollupCoverageAsync(dataSource, availability, now, cancellationToken);
+        => MeasureRollupCoverageAsync(dataSource, availability, now, null, cancellationToken);
+
+    /// <summary>
+    /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
+    /// stitch reads each one's interval successor. The wait rollups are read for their existence alone (<see cref="RollupAvailability"/>),
+    /// so no floor of theirs is needed. A probe that measures these four inline leaves every other cold view for the caller that
+    /// reads it.
+    /// </summary>
+    public static IReadOnlyCollection<string> DailySummaryFloorViews
+        => new[] { QueryStatsHourlyView, QueryStatsDailyView, QueryStatsIntervalHourlyView, QueryStatsIntervalDailyView };
+
+    /// <summary>
+    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
+    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
+    /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
+    /// <see cref="RollupCoverage.PendingViews"/>, and the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no
+    /// all-views caller caches it. The next caller that reads that view finds it not held and measures it on its own call. A view
+    /// outside the set that serves a last floor, or is aged, is queued for its re-measure as for any caller. The probe changes the
+    /// store's shared floor state only by floors it measured. Null measures every cold view inline, the behavior of the overload
+    /// without the set.
+    /// </summary>
+    public static Task<RollupCoverage> DetectRollupCoverageAsync(
+        NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
+        => MeasureRollupCoverageAsync(dataSource, availability, DateTime.UtcNow, inlineViews, cancellationToken);
 
     /// <summary>
     /// The coverage cycle behind <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>.
@@ -12701,7 +12756,7 @@ LEFT JOIN LATERAL (
     /// database, and refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
     /// </summary>
     private static async Task<RollupCoverage> MeasureRollupCoverageAsync(
-        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
     {
         if (dataSource is null)
         {
@@ -12946,47 +13001,63 @@ LEFT JOIN LATERAL (
 
         /* The one inline cold path: a cold view with no floor to serve (a store's first probe, before the warm-up lands; a
            view that was empty and now has rows; a new view; a changed hypertable or database) is measured on the calling
-           thread, one statement per view, to completion. #5818: it had a 5 s budget, and a view the budget did not reach
+           thread, one statement per view (up to RollupColdMeasureParallelism of them at once, #10098), to completion. #5818: it had a 5 s budget, and a view the budget did not reach
            was served a null floor, which routes a past-horizon window to raw as if raw covered it and makes the hourly
            route's empty answer say the rollup materialized nothing; under CI load the first probe ran out of it. Which
            kind of nothing a read found must not depend on a clock, so only the caller's token stops it. A view served
-           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). The drain runs on the caller's data source,
+           its last floor is left to the drain, and so is one the drain holds or whose retry is not due (pending). A caller that reads
+           the floors of a set measures those inline and leaves every other cold view alone. The drain runs on the caller's data source,
            so a caller that disposes it right after the probe would otherwise never see the floor land. */
-        if (cold.Any(j => !lastFloor.Contains(j.View)))
+        if (cold.Any(j => !lastFloor.Contains(j.View) && (inlineViews is null || inlineViews.Contains(j.View))))
         {
             ILogger? inlineLogger;
             HashSet<string> held;
+            Func<string, CancellationToken, Task>? inlineHook;
             lock (cache.Lock)
             {
                 inlineLogger = cache.Logger;
                 held = RollupFloorViewsHeld(cache, cold);
+                inlineHook = cache.InlineMeasureHook;
             }
 
-            foreach (var job in cold.ToArray())
-            {
-                /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), or
-                   its last measure failed and its retry is not due. */
-                if (lastFloor.Contains(job.View) || held.Contains(job.View))
-                {
-                    continue;
-                }
+            /* Served its last floor (the drain re-measures it), the drain already holds it (queued or measuring), its last
+               measure failed and its retry is not due, or (#10098) the caller reads no floor of it: it stays cold, and the
+               answer is pending. */
+            var inlineJobs = cold
+                .Where(job => !lastFloor.Contains(job.View)
+                    && !held.Contains(job.View)
+                    && (inlineViews is null || inlineViews.Contains(job.View)))
+                .ToArray();
 
-                try
+            /* #10098: up to RollupColdMeasureParallelism views at once, each on its own connection from the same data source.
+               A cold first probe costs about the slowest view, not the sum of them. Results are applied after every measure
+               finished, so the plain dictionaries below are never written from two threads. */
+            foreach (var measure in await MeasureColdRollupFloorsAsync(dataSource, cache, inlineJobs, inlineLogger, inlineHook, cancellationToken))
+            {
+                if (measure.Failure is null)
                 {
-                    var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, inlineLogger, cancellationToken);
-                    cold.Remove(job);
-                    newEntries[job.View] = entry;
+                    cold.Remove(measure.Job);
+                    newEntries[measure.Job.View] = measure.Entry!.Value;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                else
                 {
-                    RecordRollupFloorFailure(cache, job, ex, inlineLogger);
+                    RecordRollupFloorFailure(cache, measure.Job, measure.Failure, inlineLogger);
                 }
             }
         }
 
+        /* A caller that reads the floors of a set queues no cold view outside it that has no last floor to serve (#10098). Such a
+           view stays cold and unqueued, so a caller that reads it finds it not held and measures it on its own call. Queued
+           behind the serial drain it would be held and skipped by every all-views probe until the drain reached it, and each of
+           those probes would route on a null floor. A view that serves a last floor is queued as ever: it has a floor to route
+           on while the drain re-measures it. */
+        var queued = inlineViews is null
+            ? cold
+            : cold.Where(job => inlineViews.Contains(job.View) || lastFloor.Contains(job.View)).ToList();
+
         /* Always: with nothing new to queue it still restarts a drain that stopped on a disposed data source with work
            left in the queue. */
-        EnqueueRollupFloorWork(dataSource, cache, cold.Concat(aged), rawAged ? now : null, databaseOid);
+        EnqueueRollupFloorWork(dataSource, cache, queued.Concat(aged), rawAged ? now : null, databaseOid);
 
         /* Every view still in cold has no floor measured against the identity the catalog reports now: either none (its
            floor is not known yet) or its LAST floor, from a chunk that changed. Both answers are pending, so neither
@@ -13044,7 +13115,161 @@ LEFT JOIN LATERAL (
             }
         }
 
-        return new RollupCoverage(floors, rawOldest, availability, ceilings) { FloorsPending = floorsPending };
+        var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
+
+        return new RollupCoverage(floors, rawOldest, availability, ceilings)
+        {
+            FloorsPending = floorsPending,
+            PendingViews = cold.Select(job => job.View).ToArray(),
+            LastBuckets = lastBuckets,
+        };
+    }
+
+    /// <summary>
+    /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
+    /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
+    /// hand a day to a legacy that ends before it. Only a legacy that has a floor beside a successor daily that exists is read,
+    /// because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
+    /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
+    /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
+    /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
+    /// <see cref="RollupFloorRetryDelay"/> of one failure. A caller that reads the floors of <paramref name="inlineViews"/> only
+    /// does not measure a view outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and
+    /// serves what is cached.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadLegacyDailyLastBucketsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupAvailability availability,
+        Dictionary<string, DateTime> floors,
+        Dictionary<string, DateTime> ceilings,
+        Dictionary<string, RollupChunkIdentity>? chunksNow,
+        long databaseOid,
+        IReadOnlyCollection<string>? inlineViews,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var (legacyDaily, successorDaily, _) in SupersededDailyRollups)
+        {
+            if (!availability.Has(legacyDaily) || !availability.Has(successorDaily) || !floors.ContainsKey(legacyDaily))
+            {
+                continue;
+            }
+
+            string? hypertable = null;
+            var oid = databaseOid;
+            if (chunksNow is not null && chunksNow.TryGetValue(legacyDaily, out var identity))
+            {
+                hypertable = identity.MaterializationHypertable;
+                oid = identity.DatabaseOid;
+            }
+
+            DateTime? ceiling = ceilings.TryGetValue(legacyDaily, out var ceilingValue) ? ceilingValue : null;
+            LegacyLastBucketEntry entry;
+            bool held;
+            lock (cache.Lock)
+            {
+                held = cache.LastBuckets.TryGetValue(legacyDaily, out entry);
+            }
+
+            var current = held
+                && (chunksNow is null
+                    || (string.Equals(entry.MaterializationHypertable, hypertable, StringComparison.Ordinal)
+                        && entry.DatabaseOid == oid
+                        && entry.Ceiling == ceiling))
+                && (entry.LastBucket is not null || now - entry.MeasuredAtUtc < RollupFloorRetryDelay(1));
+            if (!current)
+            {
+                if (chunksNow is null || (inlineViews is not null && !inlineViews.Contains(legacyDaily)))
+                {
+                    if (held && entry.LastBucket is DateTime stale)
+                    {
+                        lastBuckets[legacyDaily] = stale;
+                    }
+
+                    continue;
+                }
+
+                DateTime? measured = null;
+                try
+                {
+                    await using var command = dataSource.CreateCommand($"SELECT max(bucket) FROM collect.{legacyDaily}");
+                    command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                    measured = await command.ExecuteScalarAsync(cancellationToken) is DateTime bucket ? bucket : null;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _ = ex;
+                }
+
+                entry = new LegacyLastBucketEntry(hypertable, oid, ceiling, measured, now);
+                lock (cache.Lock)
+                {
+                    cache.LastBuckets[legacyDaily] = entry;
+                }
+            }
+
+            if (entry.LastBucket is DateTime last)
+            {
+                lastBuckets[legacyDaily] = last;
+            }
+        }
+
+        return lastBuckets;
+    }
+
+    /// <summary>#10098: how many cold rollup floors the calling thread measures at once. Each measure rents its own connection, so
+    /// the bound is also the connections one coverage probe holds for them.</summary>
+    internal const int RollupColdMeasureParallelism = 4;
+
+    /// <summary>One inline floor measure's outcome: the entry it wrote, or the failure it hit (never a cancellation, which propagates).</summary>
+    private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
+
+    /// <summary>
+    /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
+    /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
+    /// propagates once every started measure has ended. A view's failure is returned for the caller to record, and does not stop
+    /// the others. <paramref name="hook"/> is awaited with each view's name just before its measure, inside the bound.
+    /// </summary>
+    private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
+        NpgsqlDataSource dataSource,
+        RollupFloorCache cache,
+        RollupFloorJob[] jobs,
+        ILogger? logger,
+        Func<string, CancellationToken, Task>? hook,
+        CancellationToken cancellationToken)
+    {
+        if (jobs.Length == 0)
+        {
+            return Array.Empty<ColdFloorMeasure>();
+        }
+
+        using var gate = new SemaphoreSlim(RollupColdMeasureParallelism);
+        var measures = jobs.Select(async job =>
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (hook is not null)
+                {
+                    await hook(job.View, cancellationToken);
+                }
+
+                var entry = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, cancellationToken);
+                return new ColdFloorMeasure(job, entry, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new ColdFloorMeasure(job, null, ex);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToArray();
+
+        return await Task.WhenAll(measures);
     }
 
     /// <summary>#5808: the views in <paramref name="jobs"/> the inline path must not measure: queued for the drain, being
@@ -13514,6 +13739,28 @@ LEFT JOIN LATERAL (
         }
     }
 
+    /// <summary>#10098 test seam: sets the hook a store's inline measures await before each view, or clears it with null.</summary>
+    internal static void UseRollupFloorInlineHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.InlineMeasureHook = hook;
+        }
+    }
+
+    /// <summary>#10098 test seam: sets the hook the store's background drain awaits before it measures each view, or clears it with null.</summary>
+    internal static void UseRollupFloorDrainHook(NpgsqlDataSource dataSource, Func<string, CancellationToken, Task>? hook)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var cache = RollupFloorCaches.GetOrAdd(RollupStoreKey(dataSource), static _ => new RollupFloorCache());
+        lock (cache.Lock)
+        {
+            cache.DrainMeasureHook = hook;
+        }
+    }
+
     /// <summary>#5808 test seam: the store's background drain, or a completed task when none has run.</summary>
     internal static Task RollupFloorDrainFor(NpgsqlDataSource dataSource)
     {
@@ -13592,10 +13839,12 @@ LEFT JOIN LATERAL (
             RollupFloorJob job = default;
             DateTime? rawAt = null;
             ILogger? logger;
+            Func<string, CancellationToken, Task>? drainHook;
             var drained = false;
             lock (cache.Lock)
             {
                 logger = cache.Logger;
+                drainHook = cache.DrainMeasureHook;
                 if (cache.RawPendingAt is DateTime at)
                 {
                     rawAt = at;
@@ -13654,6 +13903,11 @@ LEFT JOIN LATERAL (
                     }
 
                     continue;
+                }
+
+                if (drainHook is not null)
+                {
+                    await drainHook(job.View, CancellationToken.None);
                 }
 
                 var measured = await MeasureOneRollupFloorAsync(dataSource, cache, job, logger, CancellationToken.None);
@@ -15014,7 +15268,8 @@ WITH NO DATA";
     /// <summary>
     /// Continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates that are on NONE of the
     /// three registry lists — no grid minute, no compression target — each paired with its own policy builder
-    /// (#3893). The sweep appends them LAST (raw-sourced, no ordering requirement). Grants: none of their own,
+    /// (#3893). The sweep appends them LAST, after every hourly aggregate, so a member built from one (the #9960 sample-count children)
+    /// finds its parent. Grants: none of their own,
     /// exactly like every other aggregate in <c>collect</c> — the roles reach them through
     /// <c>DarlingManagedRoles</c>' <c>GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp</c> (re-run every
     /// start) and its <c>ALTER DEFAULT PRIVILEGES ... IN SCHEMA collect</c> grant to admin/viewer.
@@ -15029,6 +15284,11 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
+        /* #9960: the hourly sample-count children of the two interval hourlies, read by the hour ledger guard. Hierarchical, so they follow
+           their parents, which HourlyAggregates creates first. Off the grid's derived layout: each policy names its own minute after its
+           parent's slot (IntervalHourlySampleCounts), so adding them moves no grid, compression or tail minute. */
+        (IntervalHourlySampleCounts.CreateQueryStatsSql, IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.AddQueryStatsRefreshPolicySql),
+        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
     };
 
     /// <summary>
@@ -15530,6 +15790,11 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// hourly check starts it again.</summary>
     internal const int PerfmonRegroupFailureLimit = 3;
 
+    /// <summary>Rewrites of one chunk a busy lock may cost before the drain stops trying it for the life of the process (#10007): the probe that
+    /// found a reader on the chunk, or a decompress that rolled back at its final lock, each count. A held chunk would otherwise be tried at every
+    /// hourly start.</summary>
+    internal const int PerfmonRegroupLostRewriteLimit = 3;
+
     /// <summary>
     /// How many times the compress half of one chunk's re-group is tried (#5574). By then the decompress has committed, so
     /// the chunk is uncompressed and a busy lock is worth a short retry; after the last try the chunk is left for the
@@ -15615,8 +15880,11 @@ ORDER BY c.range_start DESC";
     /// <summary>The wait between two tries of the compress half (see <see cref="PerfmonRegroupCompressAttempts"/>).</summary>
     internal static readonly TimeSpan PerfmonRegroupCompressRetryDelay = TimeSpan.FromSeconds(5);
 
-    /// <summary>A compressed perfmon_stats chunk inside the reach that was compressed with another grouping.</summary>
-    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy);
+    /// <summary>A compressed chunk inside the reach that was compressed with other settings than its hypertable now has: a perfmon_stats
+    /// chunk compressed with another grouping (#5574), or (#10007) an aggregate's chunk compressed in its old order, whose
+    /// <paramref name="Table"/> is the aggregate's view name and whose <paramref name="Wanted"/> is the hypertable's settings. A null
+    /// <paramref name="Wanted"/> is perfmon_stats's wanted grouping, <see cref="PerfmonStatsChunkSegmentBy"/>.</summary>
+    internal readonly record struct PerfmonRegroupCandidate(string Chunk, string? OldSegmentBy, string Table = PerfmonStatsTable, string? Wanted = null);
 
     /// <summary>What <see cref="RegroupPerfmonChunkAsync"/> did to one chunk.</summary>
     internal enum PerfmonRegroupChunkResult
@@ -15666,7 +15934,8 @@ ORDER BY c.range_start DESC";
 
     /// <summary>One candidates read: its status, the chunks (empty unless <see cref="PerfmonRegroupReadStatus.Candidates"/>),
     /// and the reason or error text for the other two.</summary>
-    internal readonly record struct PerfmonRegroupRead(PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail);
+    internal readonly record struct PerfmonRegroupRead(
+        PerfmonRegroupReadStatus Status, IReadOnlyList<PerfmonRegroupCandidate> Candidates, string? Detail, IReadOnlyList<string>? LeftOutNoCompressionPolicy = null);
 
     /// <summary>The configured fleet retention of the perfmon collector in days, or <c>null</c> when it could not be read
     /// (#5574). The drain clamps its reach to it.</summary>
@@ -15781,11 +16050,21 @@ ORDER BY c.range_start DESC";
     /// line). Needs room for the whole chunk uncompressed plus its indexes, and writes it to the WAL, for the length of one
     /// chunk.</para>
     ///
+    /// <para><b>A marker for the chunk the drain left behind (#10046).</b> The decompress transaction also writes a row to
+    /// <c>collect.collector_state</c> (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's
+    /// quoted name as the key, and the table and grouping as the value), so the marker commits exactly when the decompress commits and rolls back with it. The
+    /// compress half (<see cref="CompressRegroupedChunkAsync"/>) deletes it in the transaction that compresses the chunk. A chunk the compress half left
+    /// uncompressed therefore keeps its marker, and the drain's next start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), which is the
+    /// only way the drain takes a chunk it did not just decompress: a chunk decompressed by anyone else has no marker and stays as it is. A marker that
+    /// outlives its chunk, because retention dropped the chunk or the compression policy compressed it, is deleted by the next start's read. After a
+    /// rollback to a build that never reads the markers a stray marker is harmless, and the next start of this build deletes it.</para>
+    ///
     /// <para>Never throws, except for cancellation.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
         NpgsqlConnection connection, ILogger? logger, PerfmonRegroupCandidate candidate, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        Func<string, Task>? afterDecompress = null, TimeSpan? compressRetryDelay = null)
     {
         if (connection is null)
         {
@@ -15794,15 +16073,55 @@ ORDER BY c.range_start DESC";
 
         var chunk = candidate.Chunk;
         var clock = Stopwatch.StartNew();
+
+        /* #10007: the probe. The decompress takes ACCESS EXCLUSIVE at its END, and a reader that holds the chunk then rolls the whole
+           decompress back (minutes of work, and a heap that grows with each try). A short transaction that takes the same lock first, behind
+           the same lock timeout, finds that reader for the price of the wait. The lock is released at the commit, never held through the
+           work (#5574 measured 54 s of read waits that way). A test that passes a lock timeout is aiming the statement cap at a held chunk,
+           so it skips the probe, which would end the wait at the lock timeout. */
+        if (lockTimeoutOverride is null)
+        {
+            var probed = await TryRunBoundedDdlAsync(
+                connection,
+                async transaction =>
+                {
+                    /* The chunk's name came out of the catalog already quoted by format('%I.%I'), so it is safe to splice. */
+                    using var probe = new NpgsqlCommand($"LOCK TABLE {chunk} IN ACCESS EXCLUSIVE MODE", connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                    await probe.ExecuteNonQueryAsync(cancellationToken);
+                },
+                logger, $"re-grouping {candidate.Table} chunk {chunk} (probe)", cancellationToken,
+                recordBusyStreak: false, distinguishTimeoutAndMissing: true);
+            if (probed != BoundedDdlOutcome.Applied)
+            {
+                return new PerfmonRegroupChunkOutcome(
+                    probed switch
+                    {
+                        BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
+                        BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
+                        BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "probe", cancellationToken, candidate.Table),
+                        _ => PerfmonRegroupChunkResult.Failed,
+                    },
+                    0, clock.Elapsed);
+            }
+        }
+
         var decompressed = await TryRunBoundedDdlAsync(
             connection,
             async transaction =>
             {
+                /* The marker goes in first, so the decompress's closing ACCESS EXCLUSIVE lock is not held for one more statement. It commits with the
+                   decompress or not at all. */
+                using var mark = new NpgsqlCommand(LeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                mark.Parameters.AddWithValue(chunk);
+                mark.Parameters.AddWithValue(candidate.Table);
+                mark.Parameters.AddWithValue(candidate.Wanted ?? PerfmonStatsChunkSegmentBy);
+                await mark.ExecuteNonQueryAsync(cancellationToken);
+
                 using var decompress = new NpgsqlCommand("SELECT decompress_chunk($1::regclass)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                 decompress.Parameters.AddWithValue(chunk);
                 await decompress.ExecuteNonQueryAsync(cancellationToken);
             },
-            logger, $"re-grouping perfmon_stats chunk {chunk} (decompress)", cancellationToken,
+            logger, $"re-grouping {candidate.Table} chunk {chunk} (decompress)", cancellationToken,
             distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
         if (decompressed != BoundedDdlOutcome.Applied)
@@ -15812,10 +16131,16 @@ ORDER BY c.range_start DESC";
                 {
                     BoundedDdlOutcome.LockBusy => PerfmonRegroupChunkResult.LockBusy,
                     BoundedDdlOutcome.TimedOut => PerfmonRegroupChunkResult.TimedOut,
-                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken),
+                    BoundedDdlOutcome.RelationMissing => await ResolveMissingRelationAsync(connection, logger, chunk, "decompress", cancellationToken, candidate.Table),
                     _ => PerfmonRegroupChunkResult.Failed,
                 },
                 0, clock.Elapsed);
+        }
+
+        if (afterDecompress is not null)
+        {
+            /* The test seam (#10007): runs with the decompress committed and the compress half still to come. */
+            await afterDecompress(chunk);
         }
 
         long rows = -1;
@@ -15827,15 +16152,15 @@ ORDER BY c.range_start DESC";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not count the rows of perfmon_stats chunk {Chunk} before compressing it again: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not count the rows of {Table} chunk {Chunk} before compressing it again: {Message}", candidate.Table, chunk, ex.Message);
         }
 
-        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride);
+        var compressResult = await CompressRegroupedChunkAsync(connection, logger, chunk, PerfmonRegroupCompressAttempts, compressRetryDelay ?? PerfmonRegroupCompressRetryDelay, cancellationToken, statementTimeoutSeconds, lockTimeoutOverride, candidate.Table, candidate.Wanted);
         if (compressResult == PerfmonRegroupChunkResult.Regrouped)
         {
             logger?.LogInformation(
-                "TimescaleDB: re-grouped perfmon_stats chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574)",
-                chunk, rows, candidate.OldSegmentBy ?? "(none)", PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
+                "TimescaleDB: re-grouped {Table} chunk {Chunk} ({Rows} rows) from '{Old}' to '{New}' in {ElapsedMs} ms (#5574, #10007)",
+                candidate.Table, chunk, rows, candidate.OldSegmentBy ?? "(none)", candidate.Wanted ?? PerfmonStatsChunkSegmentBy, clock.ElapsedMilliseconds);
         }
 
         return new PerfmonRegroupChunkOutcome(compressResult, rows, clock.Elapsed);
@@ -15850,34 +16175,33 @@ ORDER BY c.range_start DESC";
     /// anything and counts as Failed too.
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> ResolveMissingRelationAsync(
-        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken, string table = PerfmonStatsTable)
     {
         bool? listed;
         try
         {
             using var read = new NpgsqlCommand(
                 @"SELECT EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c
-WHERE c.hypertable_schema = 'collect' AND c.hypertable_name = 'perfmon_stats'
-AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
+WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             read.Parameters.AddWithValue(chunk);
             listed = (bool?)await read.ExecuteScalarAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for perfmon_stats chunk {Chunk}: {Message}", chunk, ex.Message);
+            logger?.LogDebug("TimescaleDB: could not re-read the chunk catalog for {Table} chunk {Chunk}: {Message}", table, chunk, ex.Message);
             listed = null;
         }
 
         if (listed == false)
         {
-            logger?.LogDebug("TimescaleDB: perfmon_stats chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", chunk, half);
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} no longer exists ({Half} half; retention dropped it), so it is not re-grouped (#5574)", table, chunk, half);
             return PerfmonRegroupChunkResult.Gone;
         }
 
         logger?.LogWarning(
-            "TimescaleDB: the {Half} of perfmon_stats chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
-            half, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
+            "TimescaleDB: the {Half} of {Table} chunk {Chunk} reported that a relation does not exist, but {Catalog}, so this is a failure and not a chunk that retention dropped (#5574)",
+            half, table, chunk, listed == true ? "the chunk catalog still lists the chunk" : "the chunk catalog could not be read to tell");
         return PerfmonRegroupChunkResult.Failed;
     }
 
@@ -15891,6 +16215,14 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// at its next run. <c>if_not_compressed</c> makes a policy run that got there first a success, not an error.
     /// A cancellation (the service stopping) leaves the chunk the same way, says so at Information, and propagates.
     ///
+    /// <para><b>The extra try (#10046).</b> <paramref name="extraTry"/> marks the call the drain makes for a chunk an earlier re-group left uncompressed
+    /// (one attempt). A chunk still busy then logs Debug instead of the Warning, since the re-group that left it has said so, and any other failure
+    /// returns <see cref="PerfmonRegroupChunkResult.Failed"/>, so the caller can leave the chunk alone instead of repeating a compression that failed.</para>
+    ///
+    /// <para><b>The marker.</b> Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the transaction that runs
+    /// <c>compress_chunk</c>, so a chunk compressed here, or one the policy had already compressed (<c>if_not_compressed</c> is then a no-op and the delete still runs),
+    /// keeps none, and a try that rolls back leaves it for the next start.</para>
+    ///
     /// <para><b>Only a busy lock is retried</b> (55P03, behind that lock timeout): any other error, a statement that ran
     /// into its cap included, ends the tries at once, because a second try of a compression that just failed (or ran
     /// 30 minutes) is another whole compression. The busy tries are not fed to <see cref="BusyStreaks"/>: three tries inside
@@ -15898,8 +16230,10 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        int statementTimeoutSeconds = PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null,
+        string table = PerfmonStatsTable, string? wanted = null, bool extraTry = false)
     {
+        wanted ??= PerfmonStatsChunkSegmentBy;
         try
         {
             for (var attempt = 1; attempt <= attempts; attempt++)
@@ -15911,8 +16245,14 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                         using var compress = new NpgsqlCommand("SELECT compress_chunk($1::regclass, if_not_compressed => true)", connection, transaction) { CommandTimeout = statementTimeoutSeconds };
                         compress.Parameters.AddWithValue(chunk);
                         await compress.ExecuteNonQueryAsync(cancellationToken);
+
+                        /* #10046: the chunk is compressed (or was already, when the policy got there first), so it keeps no marker. The delete commits
+                           with the compression and rolls back with it. */
+                        using var unmark = new NpgsqlCommand(DeleteLeftUncompressedMarkerSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+                        unmark.Parameters.AddWithValue(chunk);
+                        await unmark.ExecuteNonQueryAsync(cancellationToken);
                     },
-                    logger, $"re-grouping perfmon_stats chunk {chunk} (compress)", cancellationToken,
+                    logger, $"re-grouping {table} chunk {chunk} (compress)", cancellationToken,
                     recordBusyStreak: false, distinguishTimeoutAndMissing: true, lockTimeoutOverride: lockTimeoutOverride);
 
                 if (compressed == BoundedDdlOutcome.Applied)
@@ -15921,7 +16261,7 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                 }
 
                 if (compressed == BoundedDdlOutcome.RelationMissing
-                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken) == PerfmonRegroupChunkResult.Gone)
+                    && await ResolveMissingRelationAsync(connection, logger, chunk, "compress", cancellationToken, table) == PerfmonRegroupChunkResult.Gone)
                 {
                     /* Retention dropped the chunk between the two halves: there is nothing for the policy to compress, and
                        nothing failed (a chunk the catalog still lists is the Warning above, and stays uncompressed). */
@@ -15933,9 +16273,11 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
                     /* Not a busy lock (an error, the cap, a relation error on a chunk that still exists): the line above says
                        why, and the chunk is the compression policy's. */
                     logger?.LogInformation(
-                        "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574)",
-                        chunk, compressed, PerfmonStatsChunkSegmentBy);
-                    return PerfmonRegroupChunkResult.LeftUncompressed;
+                        "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping and compressing it again did not work ({Outcome}), so it stays uncompressed until the compression policy compresses it with '{New}' at its next run (#5574, #10007: the drain only touches a table that has that policy)",
+                        table, chunk, compressed, wanted);
+
+                    /* The extra try (#10046) reports a compression that failed as Failed, so its caller does not repeat a compression that just failed or ran into its cap. */
+                    return extraTry ? PerfmonRegroupChunkResult.Failed : PerfmonRegroupChunkResult.LeftUncompressed;
                 }
 
                 if (attempt < attempts)
@@ -15947,15 +16289,322 @@ AND format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
         catch (OperationCanceledException)
         {
             logger?.LogInformation(
-                "TimescaleDB: the service is stopping with perfmon_stats chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
-                chunk, PerfmonStatsChunkSegmentBy);
+                "TimescaleDB: the service is stopping with {Table} chunk {Chunk} decompressed; the compression policy compresses it again with '{New}' at its next run (#5574)",
+                table, chunk, wanted);
             throw;
         }
 
-        logger?.LogWarning(
-            "TimescaleDB: perfmon_stats chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
-            chunk, attempts, PerfmonStatsChunkSegmentBy);
+        if (!extraTry)
+        {
+            logger?.LogWarning(
+                "TimescaleDB: {Table} chunk {Chunk} was decompressed for re-grouping but could not be compressed again after {Attempts} tries, so it stays uncompressed until the compression policy compresses it with '{New}' at its next run; reads of it use the heap and its indexes meanwhile (#5574)",
+                table, chunk, attempts, wanted);
+        }
+        else
+        {
+            /* The extra try for a chunk an earlier re-group left uncompressed (#10046) runs at every start, so a chunk someone holds for hours would
+               be a Warning an hour. The re-group that left it already logged the Warning. */
+            logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} is still busy, so it is left uncompressed for the next start (#10046)", table, chunk);
+        }
+
         return PerfmonRegroupChunkResult.LeftUncompressed;
+    }
+
+    /* ---------------- aggregate chunk recompress (#10007) ---------------- */
+
+    /// <summary>
+    /// How many days back the aggregate recompress reaches (#10007): the rollup trend reads' reach
+    /// (<c>WebReadReach.RollupTrendHours</c>, 90 days), so a daily chunk older than the oldest window any read asks for is left as it is.
+    /// An aggregate with a retention policy reaches <see cref="AggregateRecompressRetentionMarginDays"/> less than its <c>drop_after</c> when that is shorter.
+    /// </summary>
+    public const int AggregateRecompressReachDays = 90;
+
+    /// <summary>A chunk that retention drops within this many days is not rewritten (#10007): a rewrite takes minutes to hours per chunk, the drain
+    /// reaches the chunks newest first, and a busy lock can skip a chunk for several hourly starts, so a chunk a week from its drop is not worth the
+    /// disk work.</summary>
+    public const int AggregateRecompressRetentionMarginDays = 7;
+
+    /// <summary>The version, whether the aggregate order history, the per-chunk settings view and the per-hypertable settings view
+    /// exist, in one round trip. <c>to_regclass</c> answers NULL rather than raising on a store without them.</summary>
+    private const string AggregateRecompressStateSql = @"
+SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaledb'),
+       to_regclass('collect.aggregate_compression_order_history') IS NOT NULL,
+       to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL,
+       to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL";
+
+    /// <summary>
+    /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
+    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
+    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days, $2 the clock (a <c>timestamptz</c> bind), $3 the
+    /// retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each chunk's OWN settings are read, as
+    /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
+    /// it. The catalog is the whole record: a chunk recompressed in the hypertable's settings equals them and is no candidate. A compressed
+    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and the aggregate's
+    /// retention <c>drop_after</c> less $3 days (a hypertable with no policy has only $1).
+    ///
+    /// <para><b>Both job lookups are by the aggregate's VIEW name</b> (<c>j.hypertable_schema = 'collect' AND j.hypertable_name = m.view_name</c>), because
+    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view, never under its materialization hypertable (trap #3610;
+    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a SCHEDULED compression policy job (a paused one, <c>scheduled = false</c>, compresses nothing until someone arms it again, so it counts as none): a
+    /// chunk the drain decompresses and then cannot compress again is left uncompressed for that policy, so an aggregate without one (a frozen
+    /// daily, whose policy V324 removes once it is drained) is left out by the reader, which names it once.</para>
+    /// </summary>
+    private const string AggregateRecompressCandidatesSql = @"
+WITH applied AS (
+    SELECT DISTINCT h.view_name
+    FROM collect.aggregate_compression_order_history AS h
+    WHERE h.outcome = 'applied'
+),
+mat AS (
+    SELECT a.view_name,
+           ca.materialization_hypertable_schema AS mat_schema,
+           ca.materialization_hypertable_name AS mat_name,
+           to_regclass(format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)) AS relid
+    FROM applied AS a
+    JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = a.view_name
+)
+SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
+       m.view_name,
+       CASE WHEN s.chunk IS NULL THEN NULL ELSE 'segmentby ' || coalesce(s.segmentby, '(none)') || ', orderby ' || coalesce(s.orderby, '(none)') END,
+       'segmentby ' || coalesce(hs.segmentby, '(none)') || ', orderby ' || coalesce(hs.orderby, '(none)'),
+       EXISTS (SELECT 1
+               FROM timescaledb_information.jobs AS cj
+               WHERE cj.proc_name = 'policy_compression'
+               AND   cj.hypertable_schema = 'collect'
+               AND   cj.scheduled
+               AND   cj.hypertable_name::text = m.view_name::text)
+FROM mat AS m
+JOIN timescaledb_information.hypertable_compression_settings AS hs
+  ON hs.hypertable = m.relid
+JOIN timescaledb_information.chunks AS c
+  ON c.hypertable_schema = m.mat_schema AND c.hypertable_name = m.mat_name
+LEFT JOIN timescaledb_information.chunk_compression_settings AS s
+  ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
+LEFT JOIN LATERAL (
+    SELECT (j.config->>'drop_after')::interval AS drop_after
+    FROM timescaledb_information.jobs AS j
+    WHERE j.proc_name = 'policy_retention'
+    AND   j.hypertable_schema = 'collect'
+    AND   j.hypertable_name::text = m.view_name::text
+    LIMIT 1
+) AS r ON true
+WHERE c.is_compressed
+AND   c.range_end > $2::timestamptz - LEAST(make_interval(days => $1), r.drop_after - make_interval(days => $3))
+AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM hs.orderby)
+ORDER BY c.range_start DESC";
+
+    /// <summary>
+    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In this order: a TimescaleDB below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed with compressed chunks, so there is nothing to
+    /// recompress to), no order history (a store before V279 has no aggregate whose order was changed), and no per-chunk or no per-hypertable
+    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>: without them an old chunk cannot be told from a new one). An unknown
+    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives. There is no "hypertable not yet in the wanted
+    /// settings" reason as perfmon has: a candidate is a chunk that differs from the hypertable's own current settings, so a recompress can only
+    /// write what the hypertable has, and an aggregate whose ALTER never applied has no <c>applied</c> row.
+    /// </summary>
+    internal static string? AggregateRecompressBlockedReason(Version? timescaleVersion, bool hasHistory, bool hasPerChunkSettingsView, bool hasPerHypertableSettingsView)
+    {
+        if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
+        {
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so no aggregate chunk was compressed in an older order";
+        }
+
+        if (!hasHistory)
+        {
+            return "this store has no collect.aggregate_compression_order_history, so no aggregate's compression order was changed";
+        }
+
+        if (!hasPerChunkSettingsView || !hasPerHypertableSettingsView)
+        {
+            return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings or hypertable_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's settings cannot be compared with its hypertable's";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The compressed chunks of every aggregate whose compression order was changed that still carry their old settings, newest first
+    /// (#10007), in the shape of <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means converged), the gate
+    /// (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without TimescaleDB is blocked, never read.
+    /// </summary>
+    internal static async Task<PerfmonRegroupRead> ReadAggregateRecompressCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var candidates = new List<PerfmonRegroupCandidate>();
+        var noPolicy = new List<string>();
+        try
+        {
+            Version? version;
+            bool hasHistory;
+            bool hasChunkView;
+            bool hasHypertableView;
+            using (var state = new NpgsqlCommand(AggregateRecompressStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
+            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, candidates, "the state query returned no row");
+                }
+
+                if (reader.IsDBNull(0))
+                {
+                    return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, "TimescaleDB is not installed");
+                }
+
+                version = ParseTimescaleVersion(reader.GetString(0));
+                hasHistory = !reader.IsDBNull(1) && reader.GetBoolean(1);
+                hasChunkView = !reader.IsDBNull(2) && reader.GetBoolean(2);
+                hasHypertableView = !reader.IsDBNull(3) && reader.GetBoolean(3);
+            }
+
+            var blocked = AggregateRecompressBlockedReason(version, hasHistory, hasChunkView, hasHypertableView);
+            if (blocked is not null)
+            {
+                logger?.LogDebug("TimescaleDB: aggregate chunks are not recompressed now: {Reason} (#10007)", blocked);
+                return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
+            }
+
+            using var find = new NpgsqlCommand(AggregateRecompressCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            find.Parameters.AddWithValue(reachDays);
+            find.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, DateTime.UtcNow);
+            find.Parameters.AddWithValue(AggregateRecompressRetentionMarginDays);
+            await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                if (!chunks.GetBoolean(4))
+                {
+                    /* #10007: no compression policy, so a chunk this drain could not compress again would stay uncompressed for good. */
+                    var view = chunks.GetString(1);
+                    if (!noPolicy.Contains(view))
+                    {
+                        noPolicy.Add(view);
+                    }
+
+                    continue;
+                }
+
+                candidates.Add(new PerfmonRegroupCandidate(
+                    chunks.GetString(0), chunks.IsDBNull(2) ? null : chunks.GetString(2), chunks.GetString(1), chunks.IsDBNull(3) ? null : chunks.GetString(3)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* The drain logs this one (a Warning the first time in the process, then Debug), so it is not logged here. */
+            return new PerfmonRegroupRead(PerfmonRegroupReadStatus.ReadFailed, new List<PerfmonRegroupCandidate>(), ex.Message);
+        }
+
+        return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null, noPolicy);
+    }
+
+    /* ---------------- chunks a re-group left uncompressed (#10046) ---------------- */
+
+    /// <summary>The most chunks one start tries to compress again for a job: the read is one statement, the list is cut at newest first, and the rest
+    /// wait for the next start. A backlog of uncompressed chunks is the compression policy's to work off: the drain takes only the chunks it
+    /// decompressed itself, which are the ones a rewrite of its own could not compress again.</summary>
+    internal const int LeftUncompressedSweepLimit = 16;
+
+    /// <summary>The <c>collect.collector_state</c> owner of the markers the drain writes for the chunks it decompresses (#10046), under server 0.</summary>
+    internal const string LeftUncompressedMarkerOwner = "regroup_left_uncompressed";
+
+    /// <summary>
+    /// The marker of a chunk the drain has decompressed (#10046): $1 the chunk's quoted name (the state key), $2 the table the drain-level lines
+    /// name (the hypertable, or the aggregate's view), $3 the grouping the compress writes, the last two as a JSON object in the state value.
+    /// It runs inside the decompress transaction, so it commits with the decompress and rolls back with it.
+    /// </summary>
+    private const string LeftUncompressedMarkerSql = $@"
+INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
+VALUES (0, '{LeftUncompressedMarkerOwner}', $1, jsonb_build_object('table', $2::text, 'wanted', $3::text)::text, now() AT TIME ZONE 'UTC')
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>Deletes a chunk's marker ($1 the chunk's quoted name). It runs inside the transaction that compresses the chunk.</summary>
+    private const string DeleteLeftUncompressedMarkerSql = $@"
+DELETE FROM collect.collector_state
+WHERE server_id = 0 AND collector_name = '{LeftUncompressedMarkerOwner}' AND state_key = $1";
+
+    /// <summary>A chunk of one of the drain's tables that it decompressed and has not compressed again (#10046): the chunk, the table name the
+    /// drain-level lines use, and the settings the compress writes, as the Warning of the compress half names them.</summary>
+    internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
+
+    /// <summary>
+    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job ($1 true), newest first, at most
+    /// $2 (#10046). A chunk is in the list when it has a marker (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed: a chunk
+    /// without a marker, one an operator decompressed or one no re-group ever touched, is never in it. A marker whose chunk is compressed (the compression
+    /// policy got there) or gone (retention dropped it) is deleted by the same statement, through a data-modifying CTE, so the markers do not pile up.
+    ///
+    /// <para>The marker is the whole eligibility. The compression policy's <c>compress_after</c> and its job are not read: the chunk was compressed
+    /// when the drain took it, so it is past the policy's age, and the drain compresses it in the same grouping the policy would. The chunk's own
+    /// hypertable is found by the marker's table (a perfmon_stats marker names the hypertable, an aggregate marker its view, whose materialization
+    /// hypertable the continuous aggregate catalog gives), so the chunk catalog is read for those hypertables only, and not at all when there is no marker.</para>
+    /// </summary>
+    private const string LeftUncompressedSql = $@"
+WITH m AS MATERIALIZED (
+    SELECT s.state_key, s.state_value::jsonb AS v
+    FROM collect.collector_state AS s
+    WHERE s.server_id = 0 AND s.collector_name = '{LeftUncompressedMarkerOwner}'
+    AND   ((s.state_value::jsonb->>'table') = '{PerfmonStatsTable}') <> $1
+),
+live AS (
+    SELECT m.state_key, m.v, c.range_start, c.is_compressed
+    FROM m
+    LEFT JOIN timescaledb_information.continuous_aggregates AS ca
+      ON ca.view_schema = 'collect' AND ca.view_name = m.v->>'table'
+    JOIN timescaledb_information.chunks AS c
+      ON c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')
+     AND c.hypertable_name = COALESCE(ca.materialization_hypertable_name, m.v->>'table')
+     AND format('%I.%I', c.chunk_schema, c.chunk_name) = m.state_key
+    WHERE EXISTS (SELECT 1 FROM m)
+),
+stale AS (
+    DELETE FROM collect.collector_state AS d
+    USING m
+    WHERE d.server_id = 0 AND d.collector_name = '{LeftUncompressedMarkerOwner}' AND d.state_key = m.state_key
+    AND   NOT EXISTS (SELECT 1 FROM live AS l WHERE l.state_key = m.state_key AND NOT l.is_compressed)
+    RETURNING d.state_key
+)
+SELECT l.state_key, l.v->>'table', l.v->>'wanted'
+FROM live AS l
+WHERE NOT l.is_compressed
+ORDER BY l.range_start DESC
+LIMIT $2";
+
+    /// <summary>
+    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job (<paramref name="aggregates"/> false) or the
+    /// aggregate job: one statement through <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>), which also deletes the markers
+    /// whose chunk is compressed or gone. A chunk left by an earlier process or by a cancelled compress half is found as well as one left by this run,
+    /// because the marker is durable. Returns an empty list when the read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
+    /// </summary>
+    internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
+        NpgsqlConnection connection, ILogger? logger, bool aggregates, CancellationToken cancellationToken)
+    {
+        if (connection is null)
+        {
+            throw new ArgumentNullException(nameof(connection));
+        }
+
+        var found = new List<LeftUncompressedChunk>();
+        try
+        {
+            using var read = new NpgsqlCommand(LeftUncompressedSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
+            read.Parameters.AddWithValue(aggregates);
+            read.Parameters.AddWithValue(LeftUncompressedSweepLimit);
+            await using var chunks = await read.ExecuteReaderAsync(cancellationToken);
+            while (await chunks.ReadAsync(cancellationToken))
+            {
+                found.Add(new LeftUncompressedChunk(chunks.GetString(0), chunks.GetString(1), chunks.GetString(2)));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug("TimescaleDB: could not read the {Job} chunks left uncompressed (#10046): {Message}", aggregates ? "aggregate" : "perfmon_stats", ex.Message);
+            return new List<LeftUncompressedChunk>();
+        }
+
+        return found;
     }
 
     /* ---------------- compression-job self-heal (#1581) ---------------- */
@@ -18920,6 +19569,44 @@ public sealed class RollupCoverage
         _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
 
     /// <summary>
+    /// #10239: the newest bucket each LEGACY daily of <see cref="TimescaleSupport.SupersededDailyRollups"/> holds a row for,
+    /// measured in the coverage probe (<see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>)
+    /// and cached with the floors. A legacy daily stopped taking new days at the #3653 freeze, so this value does not move once
+    /// measured. A view that was not measured (empty, absent, or a probe that could not read it) is absent, and
+    /// <see cref="LastBucketOf"/> answers null: "the legacy end is unknown". <see cref="DailyStitchBoundary"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> LastBuckets { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>#10239: <paramref name="caggView"/>'s newest bucket that holds a row (see <see cref="LastBuckets"/>), or null when unknown.</summary>
+    public DateTime? LastBucketOf(string caggView) =>
+        LastBuckets.TryGetValue(caggView, out var last) ? last : null;
+
+    /// <summary>
+    /// #10239: THE DAILY STITCH BOUNDARY, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c>, where <c>D</c> is the successor daily's
+    /// floor, <c>E = ceilDay(successor hourly floor)</c> and <c>L</c> is the legacy daily's newest day
+    /// (<paramref name="legacyLastBucket"/>, unknown reads as <c>D</c>: the legacy holds the first day). One function behind
+    /// <see cref="StitchedRelationSql"/> and <see cref="StitchFloor"/>, so the two cannot disagree on the arithmetic.
+    ///
+    /// <para>Days below <c>F_d</c> read from the legacy daily and days at or after it from the successor daily. The legacy supplies
+    /// the days below <c>D</c> (the successor daily lacks them) and at most day <c>D</c> itself, the successor's first day, which is
+    /// partial when the successor hourly's first bucket sat mid-day and stays on the legacy side while the legacy holds it. It never
+    /// supplies a day after <c>D</c>, so the boundary cannot pass the legacy's last day. <c>E</c> is the only input that moves, because the
+    /// successor hourly's retention drops its oldest buckets, and it is capped at <c>D + 1 day</c>: an unrolled store keeps
+    /// <c>E</c> exactly (<c>E</c> is <c>D</c> or <c>D + 1 day</c> there), and a rolled store holds <c>D + 1 day</c> at every
+    /// roll depth instead of following <c>E</c> into the days the frozen legacy lacks. A legacy that ends before <c>D</c> (<c>L &lt; D</c>)
+    /// gives <c>D</c>: the successor daily's first day reads from the successor daily instead of coming back empty.</para>
+    /// </summary>
+    internal static DateTime DailyStitchBoundary(DateTime successorDailyFloor, DateTime successorHourlyFloor, DateTime? legacyLastBucket)
+    {
+        var ceilDay = successorHourlyFloor == successorHourlyFloor.Date ? successorHourlyFloor : successorHourlyFloor.Date.AddDays(1);
+        var firstDayEnd = successorDailyFloor.AddDays(1);
+        var legacyEnd = legacyLastBucket is DateTime last ? last.Date.AddDays(1) : firstDayEnd;
+        var cap = firstDayEnd < legacyEnd ? firstDayEnd : legacyEnd;
+        var reach = ceilDay < cap ? ceilDay : cap;
+        return successorDailyFloor > reach ? successorDailyFloor : reach;
+    }
+
+    /// <summary>
     /// #5808: true when at least one present rollup has no floor measured against its current identity, so the
     /// background drain is still measuring it. Either it has none (the drain held it when the probe ran, or its
     /// measure failed): it answers a null floor from <see cref="FloorOf"/>, which routes as a null floor always has (to
@@ -18930,6 +19617,21 @@ public sealed class RollupCoverage
     /// and gets the measured floor once the drain lands it.
     /// </summary>
     public bool FloorsPending { get; init; }
+
+    /// <summary>
+    /// #10098: the views behind <see cref="FloorsPending"/>, the ones with no floor measured against their current identity. A
+    /// caller that reads the floors of some views only asks <see cref="FloorsPendingFor"/>, so a view it does not read that the
+    /// drain is still measuring does not make its answer pending. Empty when nothing is pending, and also for a coverage built
+    /// with <see cref="FloorsPending"/> alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
+    /// </summary>
+    public IReadOnlyCollection<string> PendingViews { get; init; } = Array.Empty<string>();
+
+    /// <summary>#10098: whether any of <paramref name="views"/> still has no floor measured against its current identity.</summary>
+    public bool FloorsPendingFor(IReadOnlyCollection<string> views)
+    {
+        ArgumentNullException.ThrowIfNull(views);
+        return FloorsPending && (PendingViews.Count == 0 || PendingViews.Any(view => views.Contains(view)));
+    }
 
     /// <summary>
     /// THE HOURLY-TIER RELATION for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
@@ -19248,10 +19950,12 @@ public sealed class RollupCoverage
     /// once, for any F between the successor's true floor and the legacy's frozen ceiling — a cached probe
     /// that is slightly stale is still safe.</para>
     ///
-    /// <para><b>The daily boundary</b> is <c>F_d = max(FloorOf(successorDaily), ceilDay(FloorOf(successorHourly)))</c>:
-    /// the later of the successor daily's own floor and the first WHOLE day after the successor hourly's first
-    /// bucket. Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
-    /// the split, so the daily stitch never reports a partial day as if it were whole. If the successor daily
+    /// <para><b>The daily boundary</b> is <see cref="DailyStitchBoundary"/>, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c> with
+    /// <c>D</c> the successor daily's floor, <c>E = ceilDay(FloorOf(successorHourly))</c> and <c>L</c> the legacy daily's newest day
+    /// (<see cref="LastBucketOf"/>). Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
+    /// the split, so the daily stitch never reports a partial day as if it were whole. The boundary never passes <c>D + 1 day</c>:
+    /// the successor hourly's retention drops its oldest buckets, <c>E</c> moves with it, and a boundary that followed <c>E</c> past the
+    /// frozen legacy's last day would read days from the side that lacks them (#10239). If the successor daily
     /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
     /// inert until both exist, which is exactly LB's job.</para>
     ///
@@ -19337,9 +20041,7 @@ public sealed class RollupCoverage
                 return legacyOnly;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         if (boundary <= windowStartUtc)
@@ -19428,9 +20130,7 @@ public sealed class RollupCoverage
                 return null;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = DailyStitchBoundary(successorFloor.Value, successorHourlyFloor.Value, LastBucketOf(legacy));
         }
 
         return boundary <= windowStartUtc ? null : boundary;

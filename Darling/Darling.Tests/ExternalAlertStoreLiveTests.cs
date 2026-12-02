@@ -126,7 +126,7 @@ public sealed class ExternalAlertStoreLiveTests
             var drains = new[] { DrainAsync(a, "host-a:1"), DrainAsync(b, "host-b:2") };
             try
             {
-                await WaitUntilAsync(async () => await ScalarAsync(seed, ClaimGateWaitersSql, ct) == "2", "both claimers to wait on the claim lock", ct);
+                await TestWait.UntilAsync(async () => await ScalarAsync(seed, ClaimGateWaitersSql, ct) == "2", "both claimers to wait on the claim lock", TimeSpan.FromSeconds(Deadline), ct);
             }
             finally
             {
@@ -486,28 +486,6 @@ public sealed class ExternalAlertStoreLiveTests
     {
         await using var command = new NpgsqlCommand(sql, connection);
         await command.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <summary>
-    /// Returns once <paramref name="condition"/> holds, asking the store again every 50 ms. The wait is on the store's
-    /// observed state, not on elapsed time; the class deadline bounds it only so a state that never arrives fails the fact,
-    /// naming <paramref name="what"/>, instead of hanging the run.
-    /// </summary>
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition, string what, CancellationToken ct)
-    {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        bound.CancelAfter(TimeSpan.FromSeconds(Deadline));
-        while (!await condition())
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), bound.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                Assert.Fail($"waited {Deadline} s for {what}");
-            }
-        }
     }
 
     private static async Task<int> AddSourceAsync(NpgsqlConnection connection, string name, CancellationToken ct) =>

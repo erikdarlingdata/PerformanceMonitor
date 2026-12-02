@@ -424,7 +424,12 @@ public static class StallWaitProbePolicy
     /// a smaller one. The second exclusion is by wait TYPE, and it is the shared <c>IgnoredWaitDefaults.All</c>
     /// set and nothing else (#5267): the availability-group health check runs <c>sp_server_diagnostics</c> on
     /// an ordinary connection (<c>is_user_process = 1</c>), so its <c>SP_SERVER_DIAGNOSTICS_SLEEP</c> idle wait
-    /// outranked every real wait on an availability-group server. That list is the one both SKUs already agree
+    /// outranked every real wait on an availability-group server. The same session also waits in
+    /// <c>PREEMPTIVE_SP_SERVER_DIAGNOSTICS</c>, which is not on that list, and a field probe named it the top
+    /// user-task wait for a stall it could not have caused (#10021). So the one place the idle flag is
+    /// computed also marks idle any wait type matching <c>%SP_SERVER_DIAGNOSTICS%</c>, the match the
+    /// long-running-query alert read and the who-drove-it reader already use. The shared set itself is
+    /// unchanged because it feeds wait statistics in both products. That list is the one both SKUs already agree
     /// is idle, and it holds none of the starvation, lock, latch or IO waits (<c>SOS_SCHEDULER_YIELD</c>,
     /// <c>THREADPOOL</c>, <c>ASYNC_NETWORK_IO</c> and the lock, latch and IO waits still rank). It does hold
     /// a few XE-target and cluster-API waits (<c>XE_FILE_TARGET_TVF</c>, <c>PREEMPTIVE_XE_GETTARGETSTATE</c>,
@@ -541,7 +546,8 @@ WITH waiting AS
             CASE WHEN owt.wait_type IN
             (
                 <<idle-wait-list>>
-            ) THEN 1 ELSE 0 END
+            )
+            OR owt.wait_type LIKE N'%SP_SERVER_DIAGNOSTICS%' THEN 1 ELSE 0 END
     FROM sys.dm_os_waiting_tasks AS owt
     LEFT JOIN sys.dm_exec_sessions AS es
       ON es.session_id = owt.session_id

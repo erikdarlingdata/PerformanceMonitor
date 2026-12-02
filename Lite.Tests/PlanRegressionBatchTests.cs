@@ -39,6 +39,7 @@ public sealed class PlanRegressionBatchTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _duckDb.InitializeFromTemplateAsync().GetAwaiter().GetResult();
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
     }
 
     public void Dispose()
@@ -136,6 +137,7 @@ WHERE r.q <= d.n";
         var reads = 1;
         var collector = new DuckDbFactCollector(_duckDb)
         {
+            CostKeep = new PlanRegressionCostKeep(),
             PlanRegressionHoldTargetForTests = TimeSpan.FromSeconds(targetSeconds),
             AfterPlanRegressionDatabaseReadForTests = () => reads++,
         };
@@ -184,7 +186,7 @@ WHERE r.q <= d.n";
     {
         Seed();
         var writes = 0;
-        var collector = new DuckDbFactCollector(_duckDb) { PlanRegressionHoldTargetForTests = TimeSpan.Zero };
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHoldTargetForTests = TimeSpan.Zero };
         collector.AfterPlanRegressionDatabaseReadForTests = () =>
         {
             /* A long wait, as ArchiveSpanReadTests uses (#9564): the write lock is one lock for the whole test process, so another

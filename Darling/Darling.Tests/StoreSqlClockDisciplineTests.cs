@@ -126,12 +126,18 @@ public sealed class StoreSqlClockDisciplineTests
     /// <c>QueryTagSightingWriter.cs:UpsertSql</c> is waived on its column TYPE (#8979):
     /// <c>query_tag_sightings.last_seen</c> is <c>timestamptz</c> (<c>QueryTagSchema.cs</c>), so its
     /// <c>now()</c> comparison has no session time zone shift. The scan keys on names, and
-    /// <c>last_seen</c> is naive in other tables.
+    /// <c>last_seen</c> is naive in other tables. <c>QueryTagSightingStamps.cs:StampSql</c> is waived on the same
+    /// ground (#10099): it compares <c>last_seen</c> of <c>query_tag_sightings</c> and of
+    /// <c>query_tag_sighting_stamps</c>, both <c>timestamptz</c>, with <c>statement_timestamp()</c>, the statement's own start. It is not
+    /// <c>now()</c>, the start of the transaction, because the stamp has to follow its gate's grant: the purge's barrier
+    /// (<c>QueryTagSightingStamps.cs:RestampBarrierClockSql</c>, a <c>clock_timestamp()</c> read under the move lock, no column
+    /// compared) orders a stamp against its clock by that grant, and nothing bounds the time between a transaction's start and its gate.
     /// </summary>
     private static readonly HashSet<string> Waived = new(StringComparer.Ordinal)
     {
         "DarlingModuleMap.cs:RefreshSql",
         "QueryTagSightingWriter.cs:UpsertSql",
+        "QueryTagSightingStamps.cs:StampSql",
     };
 
     [Fact]

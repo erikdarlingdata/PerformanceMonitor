@@ -311,7 +311,7 @@ public sealed class TopTextLookupPlanLiveTests
         var connectionString = scratch.ConnectionString;
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
         var cleanup = string.Format(CultureInfo.InvariantCulture,
-            "DELETE FROM query_stats WHERE server_id = {0}; DELETE FROM query_text_dim WHERE query_text LIKE '%a5299-plan%'; DELETE FROM servers WHERE server_id = {0}", serverId);
+            "DELETE FROM query_stats WHERE server_id = {0}; DELETE FROM query_text_dim_seen WHERE digest IN (SELECT digest FROM query_text_dim WHERE query_text LIKE '%a5299-plan%'); DELETE FROM query_text_dim WHERE query_text LIKE '%a5299-plan%'; DELETE FROM servers WHERE server_id = {0}", serverId);
 
         using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);

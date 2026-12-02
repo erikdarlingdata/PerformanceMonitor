@@ -47,6 +47,20 @@ public class StoreConnectionFactoryTests
         nowUtc: new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc));
 
     [Fact]
+    public void Every_store_session_is_pinned_to_UTC_whatever_the_connection_string_says()
+    {
+        var options = BuildOptions(120);
+
+        var fromParts = StoreConnectionFactory.BuildConnectionStringBuilder(options, "password");
+        var fromString = StoreConnectionFactory.BuildFromConnectionString(
+            options, "Host=h;Username=u;Password=p;Database=d;Timezone=Europe/Berlin");
+
+        Assert.Equal("UTC", fromParts.Timezone);
+        Assert.Equal("UTC", fromString.Timezone);
+        Assert.Contains("Timezone=UTC", fromString.ConnectionString, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildConnectionStringBuilder_applies_the_given_statement_timeout_to_the_startup_options_and_command_timeout()
     {
         // H9 item 4: the per-statement timeout (docs/store-read-budget.md §6, "sized to one slice") is applied

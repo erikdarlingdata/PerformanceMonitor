@@ -45,7 +45,9 @@ internal sealed record SlowReadRecord(
     int? InFlight = null,
     long? WaitMs = null,
     string? Caller = null,
-    long? ReplyBytes = null);
+    long? ReplyBytes = null,
+    int? ConnectionOpens = null,
+    int? ConnectionOpenMs = null);
 
 /// <summary>
 /// The slow-read record's write path (#5097). The three recorders (the MCP tool filter, the <c>/api/read/*</c> loop
@@ -81,8 +83,8 @@ public sealed class SlowReadLog
     internal const string InsertSql = @"
 INSERT INTO collect.slow_reads
 (read_time, surface, route, outcome, total_ms, server_id, window_start, window_end, arguments, arguments_truncated,
- source, source_reason, statements, statement_count, statements_truncated, error_class, row_count, in_flight, wait_ms, caller, reply_bytes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21);";
+ source, source_reason, statements, statement_count, statements_truncated, error_class, row_count, in_flight, wait_ms, caller, reply_bytes, connection_opens, connection_open_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23);";
 
     internal const string PurgeSql = @"
 DELETE FROM collect.slow_reads WHERE read_time < $1;";
@@ -143,6 +145,13 @@ WHERE slow_read_id IN
     internal bool ShouldRecord(ReadOutcome outcome, long totalMs) =>
         totalMs >= ThresholdMs || outcome is ReadOutcome.Timeout or ReadOutcome.Error or ReadOutcome.Limit;
 
+    /// <summary>#9879: the recording rule, and also a read whose scope noted it left something out for time
+    /// (<see cref="ReadScope.NoteLeftOutForTime"/>), whatever its length and with its outcome unchanged: an on-demand analysis pass
+    /// that answered with a family or stage cut ends under the threshold by design, and the row is the only record of what it spent
+    /// its time on.</summary>
+    internal bool ShouldRecord(ReadOutcome outcome, long totalMs, ReadScope? scope) =>
+        ShouldRecord(outcome, totalMs) || scope is { LeftOutForTime: true };
+
     /// <summary>Decides, builds and enqueues one record. Never throws. <paramref name="caller"/> (#5793) is the finished
     /// caller string from <see cref="ReadCaller"/>, never the request. <paramref name="replyBytes"/> (#9433) is the size in bytes of the reply the
     /// caller received, null when the surface cannot say.</summary>
@@ -160,7 +169,7 @@ WHERE slow_read_id IN
                 Harm.Record(StoreHarmKind.HostReadDeadline, route, DateTime.UtcNow, totalMs);
             }
 
-            if (!ShouldRecord(outcome, totalMs))
+            if (!ShouldRecord(outcome, totalMs, scope))
             {
                 return;
             }
@@ -243,7 +252,8 @@ WHERE slow_read_id IN
             argumentsJson,
             argumentsTruncated,
             scope.Source,
-            scope.SourceReason,
+            /* #9879: a read kept because it left something out for time says so when no reader noted a reason of its own. */
+            scope.SourceReason ?? (scope.LeftOutForTime ? PerformanceMonitor.Analysis.FamilyTimeBudget.Reason : null),
             statements.ToJsonString(),
             scope.StatementTotal,
             statementsTruncated,
@@ -252,7 +262,11 @@ WHERE slow_read_id IN
             scope.InFlightAtStart,
             scope.WaitMs,
             caller,
-            replyBytes is { } bytes ? Math.Max(bytes, 0) : null);
+            replyBytes is { } bytes ? Math.Max(bytes, 0) : null,
+            /* #9923: a physical connection open is not a statement, so the opens a read waited on are counted beside the statements. NULL where the scope
+               did not capture, so a read that captured and opened nothing (0) differs from one that never looked. */
+            scope.CaptureStatements ? scope.ConnectionOpens : null,
+            scope.CaptureStatements ? (int)Math.Min(int.MaxValue, Math.Round(scope.ConnectionOpenMs, MidpointRounding.AwayFromZero)) : null);
     }
 
     /// <summary>The arguments as stored, one policy for every surface: the server name replaced by its id, the window
@@ -553,6 +567,8 @@ WHERE slow_read_id IN
                 insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)record.WaitMs ?? DBNull.Value });
                 insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)record.Caller ?? DBNull.Value });
                 insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)record.ReplyBytes ?? DBNull.Value });
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)record.ConnectionOpens ?? DBNull.Value });
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)record.ConnectionOpenMs ?? DBNull.Value });
                 await insert.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
             }
 

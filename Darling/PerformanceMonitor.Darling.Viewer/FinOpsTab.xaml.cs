@@ -226,6 +226,7 @@ public partial class FinOpsTab : UserControl
             return;
         }
 
+        _chartHelper.ForgetUserViews(); // #10090: another server's data is not the view the user zoomed
         ApplyServerGate();
 
         /* A new server invalidates any open Storage Growth / Locking drill (their breadcrumbs + detail views

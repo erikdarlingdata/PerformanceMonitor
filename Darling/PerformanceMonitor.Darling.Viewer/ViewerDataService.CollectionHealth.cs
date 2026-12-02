@@ -363,7 +363,8 @@ public sealed partial class ViewerDataService
     /// (<see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/>). One refused, then successful since, is not counted. One
     /// refused on every run and never successful is, and so is one that succeeded earlier and has been refused on every run since
     /// (a revoked grant), from its first refused run. A collector the server's engine does not run (<c>EngineGated</c>) is never
-    /// counted, as Lite's badge has it. Reads the shared fleet-by-server rollup (#4226), no read of its own.
+    /// counted, as Lite's badge has it. Reads the same 7-day aggregate as the fleet-by-server read (#4226), filtered to this one server
+    /// (<see cref="ReadServerCollectionHealthForBadgeAsync"/>, #10111).
     ///
     /// <para>The fleet rows carry no last-refusal time: the hourly aggregate behind them does not hold one, and adding it means
     /// rebuilding that aggregate. <see cref="CollectorHealthRow.LastRunTime"/> stands in for it, and only the rule's own
@@ -375,12 +376,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, CancellationToken cancellationToken = default)
     {
-        var byServer = await GetFleetCollectionHealthByServerAsync(cancellationToken);
-        if (!byServer.TryGetValue(serverId, out var rows))
-        {
-            return 0;
-        }
-
+        var rows = await ReadServerCollectionHealthForBadgeAsync(serverId, cancellationToken);
         var denied = 0;
         foreach (var row in rows)
         {
@@ -392,6 +388,56 @@ public sealed partial class ViewerDataService
         }
 
         return denied;
+    }
+
+    /// <summary>
+    /// #10111: the one server's rows of <see cref="FleetCollectionHealthByServerSql"/> (or its rollup-composed form), for the tab header's count. Opening one
+    /// server's tab used to wait on the fleet-wide read, which groups every server's 7 days of the log (the shared 20 s cache of
+    /// <see cref="GetFleetCollectionHealthByServerAsync"/> is for the Overview cards and the status bar, which want every server). The statement is
+    /// wrapped and filtered on <c>server_id</c>, a grouping column, so PostgreSQL pushes the filter into every part of the statement and no other server's
+    /// rows are read. The count needs only the 14 aggregate columns and the engine gate, not the cadence, trailing-run and quiet-run follow-ups the
+    /// fleet read adds for the cards, so none run. The rollup plan, the work memory scope and the row mapper are the fleet read's own.
+    /// </summary>
+    private async Task<List<CollectorHealthRow>> ReadServerCollectionHealthForBadgeAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var engineGatedServers = await FleetEngineGatedCollectors.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var gatedNames = engineGatedServers.GetValueOrDefault(serverId);
+        var windowStart = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
+        var headEnd = CollectionHealthRollupSupport.CeilingHour(windowStart);
+        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(_dataSource, headEnd, cancellationToken);
+        var composedSql = plan.Usable
+            ? (plan.HoleHours.Count > 0
+                ? CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthByServerSql, plan.HoleHours)
+                : FleetCollectionHealthByServerComposedSql)
+            : null;
+        /* The composed statement takes $2 (and $3 for hole hours), the raw one only $1: the filter is the next number. */
+        var serverParameter = plan.Usable ? (plan.HoleHours.Count > 0 ? 4 : 3) : 2;
+        var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id = ${serverParameter}";
+
+        var rows = new List<CollectorHealthRow>();
+        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        await using var command = workMemScope.CreateCommand(sql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
+        if (plan.Usable)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
+            if (plan.HoleHours.Count > 0)
+            {
+                command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = plan.HoleHours as DateTime[] ?? plan.HoleHours.ToArray() });
+            }
+        }
+
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = MapFleetByServerRow(reader);
+            row.EngineGated = gatedNames is not null && gatedNames.Contains(row.CollectorName);
+            rows.Add(row);
+        }
+
+        return rows;
     }
 
     /// <summary>

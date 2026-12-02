@@ -276,6 +276,8 @@ public partial class RemoteCollectorService
             PerfmonCounterOverride = GetPerfmonCounterOverride(),
             /* #4961: the long-query definition reads this install's own session, so its context carries the name. */
             LongQuerySessionName = definition is LongQueryCompletionsCollector ? LongQuerySessionName() : null,
+            /* #9895: the client-timeout read names this install's own session on every engine; the Azure per-database loop sets it again, to the same name. */
+            AlwaysOnSessionName = definition is AttentionCollector ? AlwaysOnOwnSessionName(AlwaysOnXeSessionKind.Attention) : null,
             /* #9529: only query_snapshots reads it. The scheduled run reuses the plans it holds. The live snapshot
                button builds its own command with no context, so it holds nothing and fetches under the cap. */
             SnapshotPlanCache = _snapshotPlanCache,
@@ -353,6 +355,10 @@ public partial class RemoteCollectorService
                that matters is in the collected set or the skipped one. Mirrors Darling. */
             var failedDatabases = new List<string>();
 
+            /* #10202: the grant probe's accounting. master's missing grant is not a failed database, and the run is all-failed
+               when every user database lacks it. Mirrors Darling. */
+            var grantFanout = new AzureGrantFanout();
+
             /* #1875: this path reads the trailing probe-failure set once PER DATABASE, so the note and the
                log cap are decided for the cycle after the loop rather than inside it — see
                CycleProbeFailures for why neither generalizes from the single-read plain path. */
@@ -370,6 +376,7 @@ public partial class RemoteCollectorService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 attempted++;
+                grantFanout.Attempted(databaseName);
 
                 /* #2150: THE path the field report is on — Azure SQL DB collects query_store per database
                    here, not through the enumerated driver, so the wall-clock ceiling has to be applied on
@@ -697,12 +704,20 @@ public partial class RemoteCollectorService
                        rethrow it as an ERROR run. The same arm the shared driver has. */
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 }
+                catch (Exception ex) when (AzureGrantFanout.IsMastersMissingGrant(databaseName, ex))
+                {
+                    /* #10202: master holds no user objects there, so its missing grant hides nothing and is no failure: not counted
+                       as a failed database, not as an attempt, and not in the note. Mirrors Darling. */
+                    attempted--;
+                    FoldFailedSlice(sqlSlice, sliceFolded, ref sqlMs);
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {
                     /* OOM is filtered OUT of this per-database skip and propagates: it is fatal, not a
                        routine one-database miss. */
                     failed++;
                     failedDatabases.Add(databaseName);
+                    grantFanout.Failed(databaseName, ex);
                     /* #6312: a connection failure outranks the others, so an outage (a firewall rule, a paused database)
                        is not reported as the missing XE session some other database answered first. */
                     firstFailure = AzureSweepScope.PreferConnectionFailure(firstFailure, ex, SqlErrorNumbersOf);
@@ -749,7 +764,9 @@ public partial class RemoteCollectorService
                cycle recorded SUCCESS with zero rows, the silent-empty shape this codebase keeps paying
                for (#1506's empty-list finding, #1535's invisible sessions). Rethrow the first failure so
                RunCollectorAsync classifies it (PERMISSIONS / transient / ERROR) instead. */
-            if (attempted > 0 && failed == attempted && firstFailure is not null)
+            /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
+            var allFailed = attempted > 0 && failed == attempted ? firstFailure : grantFanout.EveryUserDatabaseLacksGrant;
+            if (allFailed is not null)
             {
                 _logger?.LogWarning("{Collector} failed in all {Count} database(s) on '{Server}'; surfacing the first failure",
                     definition.Name, attempted, server.DisplayName);
@@ -758,7 +775,7 @@ public partial class RemoteCollectorService
                    one-database server whose Query Store read timed out names that database in slowest_item. Darling
                    carries it on the exception (CollectorFaultFanout); Lite's row already reads this slot. */
                 telemetry.Fanout = fanout.Result;
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstFailure).Throw();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(allFailed).Throw();
             }
         }
         else
@@ -1720,6 +1737,14 @@ public partial class RemoteCollectorService
 
         try
         {
+            /* #9994 part 2: this write never reaches TextDimensionWriter.Publish, so its Query Store rows skip the pending table the
+               newest-row refresh merges. Say so first: the store is not ready until a rebuild reads them from the hot table, and a refresh
+               waits for the digest columns before it rebuilds. Marked before the write so a crash between the two cannot leave rows missing. */
+            if (string.Equals(definition.TargetTable, "query_store_stats", StringComparison.Ordinal))
+            {
+                PerformanceMonitorLite.Database.QueryStoreIntervalNewest.MarkNotReadyIfReady(duckConnection);
+            }
+
             using (var appender = duckConnection.CreateAppender(definition.TargetTable))
             {
                 AppendRows(appender, definition, rows, serverId, serverName, collectionTime, context, ref rowsWritten);

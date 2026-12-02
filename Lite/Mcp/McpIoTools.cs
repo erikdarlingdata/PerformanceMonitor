@@ -135,6 +135,14 @@ public sealed class McpIoTools
                     return gated;
                 }
 
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = McpHelpers.WithDatabase(
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
+                if (precondition != null)
+                {
+                    return precondition;
+                }
+
                 var everCollected = await dataService.HasAnyFileIoStatAsync(resolved.ServerId);
 
                 /* A scoped read that found nothing is first a question about the NAME — Darling's twin's rule. */

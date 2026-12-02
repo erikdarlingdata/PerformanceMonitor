@@ -116,28 +116,15 @@ public sealed class DarlingMcpSessionToolsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #5235: the wait_type filter is a predicate in the <c>population</c> CTE, beside database_name and blocking_only,
-    /// so the <c>COUNT(*) OVER ()</c> behind total_snapshots and truncated, and the <c>LIMIT</c>, are measured on the
-    /// filtered rows. A predicate moved to the outer SELECT would shrink the page and leave the count at the whole
-    /// window. It is an <c>upper()</c> equality (one value, so a % or _ in the input is literal) that also takes the
-    /// name with a trailing space, which an older collector stored.
+    /// #5235: the wait_type filter is an <c>upper()</c> equality (one value, so a % or _ in the input is literal) that also
+    /// takes the name with a trailing space, which an older collector stored. Where it sits in the population (count and page
+    /// alike) is covered by the live tests that read the count and the page against the same filter.
     /// </summary>
     [Fact]
-    public void ActiveQueriesSql_FiltersWaitTypeInThePopulation_BeforeTheCount()
+    public void ActiveQueriesSql_FiltersWaitTypeWithAnUpperEquality_NotALike()
     {
         var sql = DarlingSessionReader.ActiveQueriesSql;
-        const string predicate = "($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))";
-        var predicateAt = sql.IndexOf(predicate, StringComparison.Ordinal);
-        Assert.True(predicateAt >= 0, "the wait_type predicate is not in the statement");
-
-        var populationAt = sql.IndexOf("population AS (", StringComparison.Ordinal);
-        var blockingAt = sql.IndexOf("(NOT $6::boolean OR w.blocking_session_id > 0 OR h.session_id IS NOT NULL)", StringComparison.Ordinal);
-        var countAt = sql.IndexOf("COUNT(*) OVER ()", StringComparison.Ordinal);
-        var limitAt = sql.IndexOf("LIMIT $4", StringComparison.Ordinal);
-        Assert.True(populationAt >= 0 && populationAt < blockingAt && blockingAt < predicateAt,
-            "the wait_type predicate must sit in the population CTE's WHERE, after database_name and blocking_only");
-        Assert.True(predicateAt < countAt && countAt < limitAt,
-            "the wait_type predicate must be applied before the population count and the cap, or they count the unfiltered window");
+        Assert.Contains("($7::text IS NULL OR upper(w.wait_type) IN (upper($7), upper($7) || ' '))", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("wait_type LIKE", sql, StringComparison.OrdinalIgnoreCase);
     }
 

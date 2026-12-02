@@ -82,25 +82,6 @@ public sealed class OverviewCollectionHealthRollupRoutingTests
         Assert.Contains("ApplyScheduledFrequencies(", source.Substring(fetchStart, fetchEnd - fetchStart), StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #4226's second pass: the server-tab badge (<c>ViewerServerTab.UpdatePermissionDeniedBadgeAsync</c>) must
-    /// not scan <c>collection_log</c> itself: it takes its count from the shared fleet-by-server rollup read.
-    /// </summary>
-    [Fact]
-    public void TheServerTabBadge_ReadsTheFleetByServerRollup_NotItsOwnRawScan()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs");
-
-        var methodStart = source.IndexOf("public async Task<int> GetPermissionDeniedCollectorCountAsync", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "GetPermissionDeniedCollectorCountAsync has moved or been renamed — update this pin's anchor.");
-
-        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
-        var methodBody = source.Substring(methodStart, methodEnd - methodStart);
-
-        Assert.Contains("GetFleetCollectionHealthByServerAsync", methodBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("CreateCommand(", methodBody, StringComparison.Ordinal);
-    }
-
     /// <summary>The new fleet-by-server raw statement is shaped for
     /// <see cref="CollectionHealthRollupSupport.ComposeFleetSql"/>: fourteen columns (#4812 appended the newest run note), <c>server_id</c> first,
     /// grouped by <c>server_id, collector_name</c>, scoped to <c>server_id &lt;&gt; 0</c> — the fleet-maintenance

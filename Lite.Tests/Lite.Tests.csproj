@@ -72,6 +72,18 @@
     <Compile Include="..\Darling\Darling.Tests\StatementScrubCanary.cs" Link="StatementScrubCanary.cs" />
     <!-- #5602 (was #5559's WpfStaGate): the one shared STA thread every WPF test body runs on, and the gate that keeps one body in at a time. -->
     <Compile Include="..\Darling\Darling.Tests\StaTestThread.cs" Link="StaTestThread.cs" />
+    <!-- #10143: the plan analysis parity cases run against both apps; the plan helper and fixtures are the Darling.Tests ones. -->
+    <Compile Include="..\Darling\Darling.Tests\PlanAnalysisParity10143Tests.cs" Link="PlanAnalysisParity10143Tests.cs" />
+    <Compile Include="..\Darling\Darling.Tests\CappedCostPlans.cs" Link="CappedCostPlans.cs" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\capped-key-lookup-cost.sqlplan" Link="Fixtures\OriginPlans\capped-key-lookup-cost.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\convert_implicit_plan.sqlplan" Link="Fixtures\OriginPlans\convert_implicit_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\eager_index_spool_plan.sqlplan" Link="Fixtures\OriginPlans\eager_index_spool_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\key_lookup_plan.sqlplan" Link="Fixtures\OriginPlans\key_lookup_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\memory_grant_wait_plan.sqlplan" Link="Fixtures\OriginPlans\memory_grant_wait_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\serially-parallel.sqlplan" Link="Fixtures\OriginPlans\serially-parallel.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\spill_plan.sqlplan" Link="Fixtures\OriginPlans\spill_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\table_variable_plan.sqlplan" Link="Fixtures\OriginPlans\table_variable_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Darling\Darling.Tests\Fixtures\OriginPlans\udf_plan.sqlplan" Link="Fixtures\OriginPlans\udf_plan.sqlplan" CopyToOutputDirectory="PreserveNewest" />
     <!-- #8395: fails a test that changes the process-wide theme from a parallel collection; StaTestThread.cs calls it around every body. -->
     <Compile Include="..\Darling\Darling.Tests\ApplicationThemeGuard.cs" Link="ApplicationThemeGuard.cs" />
     <!-- #8433: the first body of a process that merges and removes a theme dictionary is failed by the guard; a child process proves it against this suite's own host. -->
@@ -85,6 +97,8 @@
     <!-- #8266: samples a rendered chart for its gridline-against-plot contrast, shared so both apps are held to the one rule. -->
     <Compile Include="..\Darling\Darling.Tests\GridlineContrast.cs" Link="GridlineContrast.cs" />
     <Compile Include="..\Darling\Darling.Tests\GridColumnLayoutProbe.cs" Link="GridColumnLayoutProbe.cs" />
+    <!-- #9992: reads the uFlags and szTip the tray library last sent the shell for an icon, shared so both apps are held to the one rule. -->
+    <Compile Include="..\Darling\Darling.Tests\TrayIconTipProbe.cs" Link="TrayIconTipProbe.cs" />
     <!-- #8223: reads a rendered grid's columns, headers, cells and filter buttons, shared so both apps are held to the one rule. -->
     <Compile Include="..\Darling\Darling.Tests\GridPolishProbe.cs" Link="GridPolishProbe.cs" />
     <!-- #6138: finds the Settings inputs a screen reader cannot name, shared so both apps are held to the one rule. -->
@@ -97,10 +111,14 @@
     <Compile Include="..\Darling\Darling.Tests\TimingTestScanner.cs" Link="TimingTestScanner.cs" />
     <!-- #5943: TestWait (WaitUntil, Elapse) and AnchorClock, the replacements for Thread.Sleep and for reading the clock twice. Its own tests stay in Darling.Tests. -->
     <Compile Include="..\Darling\Darling.Tests\TestTimeHelpers.cs" Link="TestTimeHelpers.cs" />
+    <!-- #10075: TestWait.UntilAsync, the async wait whose timeout names what never came true. -->
+    <Compile Include="..\Darling\Darling.Tests\TestWait.cs" Link="TestWait.cs" />
     <!-- #5596: the test that proves this process runs with the WPF exit switch on (the switch itself is declared above), so both suites check their own process. -->
     <Compile Include="..\Darling\Darling.Tests\WpfExitSwitchTests.cs" Link="WpfExitSwitchTests.cs" />
     <!-- The UI smoke walk's seed guard (tools/ui-smoke-wpf is not a test shard), compiled here so its tests run with this suite. -->
     <Compile Include="..\tools\ui-smoke-wpf\LiteSeedGuard.cs" Link="LiteSeedGuard.cs" />
+    <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
+    <Compile Include="..\tests\Shared\StatusWordParity.cs" Link="StatusWordParity.cs" />
   </ItemGroup>
 
   <ItemGroup>

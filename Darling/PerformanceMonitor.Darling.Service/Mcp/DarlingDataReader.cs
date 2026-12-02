@@ -1777,19 +1777,24 @@ internal static partial class DarlingDataReader
     /// <c>$CEIL$</c> becomes <c>AND f.bucket &lt; $8</c> or nothing. <c>$IOSUMS$</c> (#5329) is the three reads/writes
     /// sums on <c>query_stats_io_hourly</c> and typed NULLs on the stitched relation. <c>min_dop</c> and host-object grouping need columns only raw carries, so
     /// a read that sets either never reaches this const (it is forced to raw) and it takes no $6, $7 or $8.
+    /// <para>#10111: every sum in the ranking pass is added as double precision, as <c>ViewerDataService.BuildTopQueriesHourlySql</c>'s are
+    /// (the rollup's sum columns are numeric, and a wide window groups hundreds of thousands of keys, so the numeric states made the
+    /// aggregate's rows wide enough to spill). A double holds every whole number to 2^53 exactly, so a total at or under it equals the numeric
+    /// sum's, and the casts back to bigint keep the page's column types. The reader passes <c>floatSums: true</c> to
+    /// <see cref="TopRankings.Apply"/> and <see cref="TopRankings.HourlyIoFloatSums"/> for the same reason.</para>
     /// </summary>
     public static readonly string TopQueriesHourlySql = $"""
         WITH ranked AS MATERIALIZED (
             SELECT
                 database_name,
                 query_hash,
-                CAST(SUM(execution_count_sum) AS bigint) AS total_executions,
-                CAST(SUM(worker_time_sum) AS bigint) AS total_cpu_us,
-                CAST(SUM(elapsed_time_sum) AS bigint) AS total_elapsed_us,
+                CAST(SUM(CAST(execution_count_sum AS double precision)) AS bigint) AS total_executions,
+                CAST(SUM(CAST(worker_time_sum AS double precision)) AS bigint) AS total_cpu_us,
+                CAST(SUM(CAST(elapsed_time_sum AS double precision)) AS bigint) AS total_elapsed_us,
                 MAX(sql_handle) AS sql_handle,
                 $IOSUMS$,
                 $RANK$ AS rank_metric,
-                SUM(worker_time_sum) AS rank_cpu
+                SUM(CAST(worker_time_sum AS double precision)) AS rank_cpu
             FROM $FROM$
             WHERE server_id = $1
             AND   bucket >= $2
@@ -1798,7 +1803,7 @@ internal static partial class DarlingDataReader
            {DatabaseFilter.ExcludeClause("database_name", 7)}
             /*TAG:hash:query_hash*/
             GROUP BY database_name, query_hash
-            HAVING (SUM(execution_count_sum) > 0 OR SUM(elapsed_time_sum) > 0)
+            HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
             ORDER BY rank_metric DESC NULLS LAST, rank_cpu DESC NULLS LAST, database_name, query_hash
             /* #5313: $6 is the candidate limit (top plus five on the first round, larger when the WAITFOR trim left
                the page short) - see TopQueriesSql. The final LIMIT stays $4. */
@@ -2277,9 +2282,9 @@ internal static partial class DarlingDataReader
         var fromClause = coverage.StitchedRelationSql(
             io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
             "f", startUtc, RollupCoverage.StitchTier.Hourly);
-        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io)
+        var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io, floatSums: true)
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
-            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
+            .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
             .Replace(CeilingPlaceholder, ceiling is null ? "" : CeilingClause(8), StringComparison.Ordinal);
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
@@ -2295,7 +2300,11 @@ internal static partial class DarlingDataReader
         {
             var page = new List<TopQueryRow>();
             var candidateCount = 0;
-            await using var command = postgres.CreateCommand(sql);
+            /* #10111: the planner over-counts the rows through the Gather on a wide window and keeps a serial plan, so the read runs in a
+               short transaction at a lower parallel_tuple_cost (never lower than the store's own, and work_mem is left alone). One per
+               round, on the connection the read uses, ended after the reader closes. */
+            await using var parallelScope = await CollectionHealthRollupSupport.OpenParallelTupleCostReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            await using var command = parallelScope.CreateCommand(sql);
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             AddWindow(command, serverId, startUtc, endUtc);
             AddInt(command, top);
@@ -3503,12 +3512,108 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopDailyTableSql"/>'s days, <c>[S, E)</c> of <c>query_store_top_daily</c>, as
     /// <see cref="QueryStoreTopDailyLeadingEdgeSql"/> is for the leading edge. $8 <c>S</c>, $9 <c>E</c>.
     /// </summary>
-    private const string QueryStoreTopDailyDaysSql = """
+    private const string QueryStoreTopDailyDaysSql = $"""
             FROM query_store_top_daily
             WHERE server_id = $1
-            AND   day >= $8::date
-            AND   day < $9::date
+            AND   {QueryStoreTopDailyDayRangeSql}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        """;
+
+    /// <summary>The days predicate of <see cref="QueryStoreTopDailyDaysSql"/>: the one range <c>[$8, $9)</c>. It is the form a span past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> days keeps, and the text <see cref="WithDayArms"/> replaces.</summary>
+    internal const string QueryStoreTopDailyDayRangeSql = "day >= $8::date AND day < $9::date";
+
+    /// <summary>
+    /// The most whole days <see cref="WithDayArms"/> writes as one arm each: two months of day arms. A longer span keeps the one range,
+    /// because the OR arms are planned together and a span that long is read from the daily table by a plan the single range serves.
+    /// </summary>
+    internal const int QueryStoreTopDailyMaxDayArms = 62;
+
+    /// <summary>
+    /// The days predicate as one half-open range arm per whole day of <c>[$8, $9)</c>, <c>(day &gt;= $8 + i AND day &lt; $8 + i + 1)</c>.
+    /// PostgreSQL 18 folds <c>day = d1 OR day = d2</c> into <c>day = ANY(...)</c> and reads that with one plain index scan in index
+    /// order, which visits the heap pages of a wide unique index in key order and re-reads them. A range arm is not folded, so the planner
+    /// builds a bitmap OR of the arms' index scans and a single bitmap heap scan that reads the heap pages once, in page order. The
+    /// arms select the same rows as the one range for the span <c>[$8, $8 + dayCount)</c>. A <paramref name="dayCount"/> of 0 or past
+    /// <see cref="QueryStoreTopDailyMaxDayArms"/> leaves the statement as it is.
+    /// </summary>
+    internal static string WithDayArms(string sql, int dayCount)
+    {
+        if (dayCount < 1 || dayCount > QueryStoreTopDailyMaxDayArms)
+        {
+            return sql;
+        }
+
+        var arms = string.Join(" OR ", Enumerable.Range(0, dayCount).Select(i =>
+            string.Create(CultureInfo.InvariantCulture, $"day >= $8::date + {i} AND day < $8::date + {i + 1}")));
+        return sql.Replace(QueryStoreTopDailyDayRangeSql, "(" + arms + ")", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The ranking of <see cref="QueryStoreTopDailyTableSql"/>, in two steps over <c>parts</c> (#10102). A long window on a large Query
+    /// Store unions the part rows of far more keys than the answer keeps, which is the candidate limit ($10) of them.
+    /// <c>top_keys</c> groups every part row by the read's keys with the duration sum alone, which is all the rank reads,
+    /// and keeps the limit's keys in the rank's own order (the key columns break ties). <c>ranked</c> then reads <c>parts</c> again and
+    /// computes the answer's columns for the rows of those keys only, so the six other weighted sums, the execution total and the three
+    /// maxima are held for the limit's keys and not for every key of the window. The duration sum is the same exact <c>numeric</c> sum
+    /// in both steps, so the kept keys, their values and their order are those of a single aggregate over every key.
+    /// <para><b>The filters.</b> The module test ($7) is a row test (<c>module_name</c> is not a key), so both steps carry it. The
+    /// monitor's own statements (<see cref="QueryStoreSelfStatement.RankedPartsSlot"/>) and the tag filter test key columns
+    /// (database, query id and query hash), so every row of a key passes or fails together and the slots stand in <c>top_keys</c>
+    /// alone, ahead of its limit.</para>
+    /// <para><b>The key match.</b> A key column can be NULL and two NULLs are one group, so the match is
+    /// <c>IS NOT DISTINCT FROM</c> on every key column. That operator cannot be hashed, so the first test repeats the query id match
+    /// as an equality the planner can hash on. It is implied by the query id's own test and drops no row.</para>
+    /// <para><c>parts</c> is <c>NOT MATERIALIZED</c> because it is read twice: materialized, every part row would be written to a
+    /// work file before the first step. <c>ranked</c> has no ORDER BY or LIMIT of its own: it holds at most the limit's keys, and the
+    /// tail orders them.</para>
+    /// </summary>
+    internal const string QueryStoreTopDailyRankedSql = """
+        top_keys AS (
+            SELECT database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            /*SELFKEY:parts*/
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+            LIMIT $10
+        ),
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                plan_id,
+                query_hash,
+                execution_type_desc,
+                MAX(module_name) AS module_name,
+                replica_role,
+                CAST(SUM(ec) AS bigint) AS total_executions,
+                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
+                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
+                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
+                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
+                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
+                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
+                MAX(last_execution_time) AS last_execution_time,
+                MAX(query_plan_hash) AS query_plan_hash
+            FROM parts
+            WHERE ($7::text IS NULL OR module_name = $7)
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM top_keys AS k
+                      WHERE COALESCE(k.query_id, -1) = COALESCE(parts.query_id, -1)
+                      AND   k.query_id IS NOT DISTINCT FROM parts.query_id
+                      AND   k.plan_id IS NOT DISTINCT FROM parts.plan_id
+                      AND   k.database_name IS NOT DISTINCT FROM parts.database_name
+                      AND   k.query_hash IS NOT DISTINCT FROM parts.query_hash
+                      AND   k.execution_type_desc IS NOT DISTINCT FROM parts.execution_type_desc
+                      AND   k.replica_role IS NOT DISTINCT FROM parts.replica_role
+                  )
+            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
+        ),
+
         """;
 
     /// <summary>
@@ -3525,7 +3630,8 @@ internal static partial class DarlingDataReader
     /// execution-weighted sum <c>avg * execution_count</c> as <c>numeric</c> (the summary stores the same thing as
     /// <c>&lt;col&gt;_wsum</c>, V240, #7169). <c>ranked</c> then groups the unioned rows by the table read's own
     /// keys and computes <c>SUM(wsum) / NULLIF(SUM(ec), 0)</c>, which is the table read's execution-weighted mean of interval
-    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration. In the clean case it equals the table read bit for
+    /// averages, and ranks on <c>SUM(duration_wsum)</c>, the plan's total duration (in two steps,
+    /// <see cref="QueryStoreTopDailyRankedSql"/>). In the clean case it equals the table read bit for
     /// bit: the weighted sum of the bigint-valued columns is a sum of integer products, exact in a double while it stays below
     /// 2^53; here it is an exact <c>numeric</c> sum that is converted to a double once and divided by the same
     /// execution total, so both are one correctly rounded division of the same two numbers. $7 filters the unioned rows before
@@ -3544,7 +3650,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopTableSql"/>.</para>
     /// </summary>
     public static readonly string QueryStoreTopDailyTableSql = $$"""
-        WITH parts AS (
+        WITH parts AS NOT MATERIALIZED (
             SELECT
                 database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
                 CAST(execution_count AS numeric) AS ec,
@@ -3584,34 +3690,8 @@ internal static partial class DarlingDataReader
         {{QueryStoreTopDailyDaysSql}}
             AND   ($6::text IS NULL OR execution_type_desc = $6)
         ),
-        ranked AS (
-            SELECT
-                database_name,
-                query_id,
-                plan_id,
-                query_hash,
-                execution_type_desc,
-                MAX(module_name) AS module_name,
-                replica_role,
-                CAST(SUM(ec) AS bigint) AS total_executions,
-                CAST(SUM(duration_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_wsum) AS double precision) / NULLIF(SUM(ec), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(reads_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_reads,
-                CAST(SUM(writes_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_logical_writes,
-                CAST(SUM(physical_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_physical_reads,
-                CAST(SUM(rowcount_wsum) AS double precision) / NULLIF(SUM(ec), 0) AS avg_rowcount,
-                MAX(last_execution_time) AS last_execution_time,
-                MAX(query_plan_hash) AS query_plan_hash
-            FROM parts
-            WHERE ($7::text IS NULL OR module_name = $7)
-            /*SELFKEY:parts*/
-            /*TAG:hash:query_hash*/
-            GROUP BY database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            ORDER BY CAST(SUM(duration_wsum) AS double precision) DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role
-            LIMIT $10
-        ),
 
-        """ + QueryStoreTopTail;
+        """ + QueryStoreTopDailyRankedSql + QueryStoreTopTail;
 
     /// <summary>
     /// The days of <c>[$2, $3)</c> that have a built summary row for server $1 AND were built by a V240-or-newer builder
@@ -3924,6 +4004,12 @@ internal static partial class DarlingDataReader
             var splitBuilt = dailySpan is null && await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly) : dailySpan is not null ? QueryStoreTopDailyTableSql : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
+
+            /* #10102: the days of the summary as one range arm per whole day, so the daily table is read by a bitmap heap scan in page order. */
+            if (dailySpan is var (armStart, armEnd))
+            {
+                topSql = WithDayArms(topSql, armEnd.DayNumber - armStart.DayNumber);
+            }
 
             /* #5882: the first_execution_time floor of both reads reaches PurgeEdgeMargin (26 hours) before the window,
                because an interval may span a day. When the server's own intervals are shorter, the floor shrinks to what

@@ -958,8 +958,8 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     /// Loads the persisted failed-job watermarks (#1145 parity for the failed-job toast). The caller
     /// seeds <c>_lastAlertedFailedJobTime</c> from these at startup so a restart does not re-fire tray
     /// toasts for failures still inside the lookback window that the user already saw and dismissed.
-    /// The value is the server-local run time of the newest already-alerted failure, returned in its
-    /// native basis (NOT coerced to UTC) so it compares directly against <c>FailedJobInfo.RunDateTime</c>.
+    /// The value is the server-local end of the newest already-alerted failure, returned in its
+    /// native basis (NOT coerced to UTC) so it compares directly against <c>FailedJobInfo.FailureInstant</c> (the failure end).
     /// <para>#7295: a read that fails is logged and then thrown. An empty list means the table was read and holds no row.</para>
     /// </summary>
     public async Task<List<(int ServerId, DateTime Watermark)>> LoadFailedJobWatermarksAsync()
@@ -1002,7 +1002,7 @@ AND   watermark_time IS NOT NULL";
     }
 
     /// <summary>
-    /// Upserts one failed-job watermark — the newest already-alerted failure's server-local run time.
+    /// Upserts one failed-job watermark — the server-local instant the newest already-alerted failure ENDED (#10162; a value saved before that fix is that failure's run start).
     /// Called on-change only (when a failed-job toast fires), so it is a low-frequency write that
     /// piggybacks on the existing alert-store write lock, mirroring <see cref="SaveEdgeTriggerWatermarkAsync"/>.
     /// </summary>

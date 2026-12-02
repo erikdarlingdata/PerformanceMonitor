@@ -1050,6 +1050,38 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
             END $fn$;
             DROP FUNCTION IF EXISTS config.set_web_access_advanced(boolean,text,boolean);
             """),
+        // V320 (#9705): the slim query-tag sightings table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V320 makes it again, empty. Safe on a
+        // store that never had it.
+        new(320, "hasQueryTagSlimSightings", "DROP TABLE IF EXISTS collect.query_tag_sightings_slim;"),
+        // V321 (#9923): the connection open count and time on the slow read record. The slow read column is the probe's newest sentinel. The rewind drops both columns, so a re-run of V321 adds them again, empty. Safe on a store that never had them.
+        new(321, "hasSlowReadConnectionOpens", "ALTER TABLE collect.slow_reads DROP COLUMN IF EXISTS connection_opens, DROP COLUMN IF EXISTS connection_open_ms;"),
+        // V322 (#9863): the hash index of the hourly host rollup is gone. It is the probe's newest sentinel, and the sentinel is the index's absence. The rewind makes the index again, empty, so a re-run of V322 drops it. Safe on a store that never had the rollup: the statement does nothing.
+        new(322, "hasHostHourlyHashIndexDropped", "DO $$ BEGIN IF to_regclass('collect.query_stats_host_hourly') IS NOT NULL THEN CREATE INDEX IF NOT EXISTS idx_query_stats_host_hourly_hash ON collect.query_stats_host_hourly (server_id, query_hash, bucket); END IF; END $$;"),
+        // V323 (#9960): the hourly sample-count children of the two interval hourlies. The sentinel is each child present or its parent absent, so the rewind drops the
+        // children, and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and its V322 rewind removes the mark the arm also needs.
+        new(323, "hasIntervalHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_interval_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_interval_hour_counts;"),
+        // V324 (#10007): the outcome index on the compression order history. It is the probe's newest sentinel. The rewind drops it, so a re-run of V324 makes it again
+        // and re-applies the plan cache daily order, which is idempotent. Safe on a store that never had it.
+        new(324, "hasPlanCacheDailyHashOrder", "DROP INDEX IF EXISTS collect.ix_aggregate_compression_order_history_outcome;"),
+        // V325 (#9993): the Query Heatmap's hourly cell table and its built table. The built table is the probe's newest sentinel. The rewind drops both, so a re-run of V325 creates them
+        // empty and the service builds the hours again. Safe on a store that never had them.
+        new(325, "hasQueryHeatmapHourly", @"DROP TABLE IF EXISTS collect.query_heatmap_hourly;
+DROP TABLE IF EXISTS collect.query_heatmap_hourly_built;"),
+        // V326 (#10025): the foreign key of each payload dimension's stamp table is gone. It is the probe's newest sentinel, and the sentinel is the keys' absence. The rewind deletes
+        // the stamps that have no dimension row, as a store that holds the keys has none, puts both keys back NOT VALID, and a re-run of V326 drops them. Safe on a store that never had the stamp tables: the block does nothing.
+        new(326, "hasPayloadDimensionSeenForeignKeyDropped", "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + @"    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_text_dim_seen') AND conname = 'query_text_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_text_dim_seen ADD CONSTRAINT query_text_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_text_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('collect.query_plan_dim_seen') AND conname = 'query_plan_dim_seen_dim_fkey') THEN
+        ALTER TABLE collect.query_plan_dim_seen ADD CONSTRAINT query_plan_dim_seen_dim_fkey FOREIGN KEY (digest) REFERENCES collect.query_plan_dim (digest) ON DELETE CASCADE NOT VALID;
+    END IF;
+END $$;"),
+        // V327 (#10099): the stamp table of the query-tag sightings. It is the probe's newest sentinel. The rewind drops it, so a re-run of V327 makes it again, empty.
+        new(327, "hasQueryTagSightingStamps", "DROP TABLE IF EXISTS collect.query_tag_sighting_stamps;"),
+        // V328 (#8890): the Severe Error switch on the alert settings. It is the probe's newest sentinel. The rewind drops the column, so a re-run of V328 adds it again, off.
+        new(328, "hasSevereErrorAlertSwitch", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS severe_error_enabled;"),
+        // V329 (#10163): the group_database_id column on collect.database_protection. It is the probe's newest sentinel. The rewind drops it, so a re-run of V329 adds it back, NULL.
+        new(329, "hasDatabaseProtectionGroupDatabaseId", "ALTER TABLE IF EXISTS collect.database_protection DROP COLUMN IF EXISTS group_database_id;"),
     ];
 
     /// <summary>
@@ -1063,5 +1095,31 @@ ALTER TABLE IF EXISTS config.investigation_requests DROP COLUMN IF EXISTS held_w
             await using var command = new NpgsqlCommand(rung.DropSql, connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    /* The deletes of DeleteStampsWithNoDimensionRowSql, as the body of a DO block. A store with no stamp tables does nothing. */
+    private const string DeleteStampsWithNoDimensionRowBody =
+        "    IF to_regclass('collect.query_text_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_text_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_text_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n" +
+        "    IF to_regclass('collect.query_plan_dim_seen') IS NOT NULL THEN\n" +
+        "        DELETE FROM collect.query_plan_dim_seen AS s WHERE NOT EXISTS (SELECT 1 FROM collect.query_plan_dim AS d WHERE d.digest = s.digest);\n" +
+        "    END IF;\n";
+
+    /// <summary>Deletes every payload dimension stamp that has no dimension row, in both stamp tables.</summary>
+    internal const string DeleteStampsWithNoDimensionRowSql = "DO $$ BEGIN\n" + DeleteStampsWithNoDimensionRowBody + "END $$;";
+
+    /// <summary>
+    /// Deletes every payload dimension stamp that has no dimension row (#10025). A store at V326 holds no foreign key from a
+    /// stamp table to its dimension, so a delete of a dimension row that is not the GC's leaves the stamp. V298's rung adds
+    /// that key when it is absent and validates it over the stamps that are there, so one stamp with no row fails a climb
+    /// that runs V298 again with the stamp tables in place. A test that lowers a store's version rows below V298 and keeps the
+    /// tables calls this before the climb, and the V326 entry of <see cref="Ladder"/> runs the same deletes before it puts
+    /// the keys back.
+    /// </summary>
+    internal static async Task DeleteStampsWithNoDimensionRowAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DeleteStampsWithNoDimensionRowSql, connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

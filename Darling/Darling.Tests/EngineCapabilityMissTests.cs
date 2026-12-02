@@ -737,7 +737,7 @@ public sealed class EngineCapabilityMissLivePostgresTests
 
             /* audit_config's empty answer asks the same engine question get_server_config does, for the same
                collector: "the config collector may not have run yet" is false on an engine that never runs it. */
-            var analysisService = new PerformanceMonitor.Darling.Analysis.DarlingAnalysisService(postgres);
+            var analysisService = new PerformanceMonitor.Darling.Analysis.DarlingAnalysisService(postgres).WithNoStageBudgets();
             var azureAudit = await DarlingMcpTools.AuditConfig(analysisService, postgres, AzureServerName);
             Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(azureAudit));
             Assert.Contains("server_config", azureAudit, StringComparison.Ordinal);
@@ -914,6 +914,69 @@ public sealed class EngineCapabilityMissLivePostgresTests
         }
     }
 
+    /// <summary>
+    /// #10235: the engine gate answers ahead of every rung that reads the store and ahead of the collector's newest-run precondition, because the permanent
+    /// gap outranks the fixable one. A server whose engine never runs the collector answers <c>not_collected</c> whatever its store holds: an event of another
+    /// type is what a store that fills every table writes for every server, and it is no evidence that a session is being read. A SQL Server box holding the
+    /// same rows and runs answers the precondition, so the assertion is not vacuous. Lite's twin is <c>EngineCapabilityMissTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task TheEngineGate_AnswersAheadOfTheStoreRowsAndTheNewestRun_WhereTheEngineNeverRunsTheCollector()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live engine-capability test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, ct, AzureServerId, AzureServerName, engineEdition: 5);
+            await RegisterAsync(connection, ct, PostgresServerId, PostgresServerName, engineEdition: 0, engineKind: MonitoredEngineKind.AuroraPostgres);
+            await RegisterAsync(connection, ct, BoxServerId, BoxServerName, engineEdition: 3);
+
+            foreach (var (serverId, serverName) in new[] { (AzureServerId, AzureServerName), (PostgresServerId, PostgresServerName), (BoxServerId, BoxServerName) })
+            {
+                var seen = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                    CollectionIdGenerator.Next(), seen, serverId, serverName, seen, SystemHealthParser.SpServerDiagnosticsEvent, "<seed />");
+                await InsertRunAsync(connection, ct, serverId, serverName, DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+                await InsertRunAsync(connection, ct, serverId, serverName, DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
+            }
+
+            /* The read asks for a type none of the stored rows is, so every rung that answers from the store's rows or the newest run has something to say. */
+            var azure = await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, AzureServerName);
+            Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(azure));
+            Assert.Contains("Azure SQL Database", azure, StringComparison.Ordinal);
+
+            var aurora = await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, PostgresServerName);
+            Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(aurora));
+            Assert.Contains("Aurora PostgreSQL", aurora, StringComparison.Ordinal);
+
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, BoxServerName)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static Task InsertRunAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime collectionTime, string status, string? errorMessage) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message)
+VALUES ($1,$2,$3,$4,$5,5,$6,$7)",
+            CollectionIdGenerator.Next(), serverId, serverName, "system_health_events", collectionTime, status, (object?)errorMessage ?? DBNull.Value);
+
     [Fact]
     public async Task ANotCollectedAnswer_StartsNoCoverageProbe_AgainstDevPostgres()
     {
@@ -972,8 +1035,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = EX
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
+        var ids = $"{AzureServerId}, {BoxServerId}, {PostgresServerId}, {UnprobedServerId}";
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM servers WHERE server_id IN ({AzureServerId}, {BoxServerId}, {PostgresServerId}, {UnprobedServerId});", connection);
+            $"DELETE FROM system_health_events WHERE server_id IN ({ids}); DELETE FROM collection_log WHERE server_id IN ({ids}); DELETE FROM servers WHERE server_id IN ({ids});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

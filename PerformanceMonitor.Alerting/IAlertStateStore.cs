@@ -56,10 +56,11 @@ public interface IAlertStateStore
     Task SaveEdgeTriggerWatermarkAsync(string serverKey, string metricName, int watermark);
 
     /// <summary>
-    /// Loads the persisted failed-job watermark — the newest already-alerted failure's
-    /// SERVER-LOCAL run time — or <c>null</c> when none has been persisted. The value is stored
+    /// Loads the persisted failed-job watermark — the SERVER-LOCAL instant the newest already-alerted
+    /// failure ENDED (<see cref="FailedJobInfo.FailureInstant"/>, #10162; a value saved before that fix
+    /// is that failure's run start) — or <c>null</c> when none has been persisted. The value is stored
     /// and returned in its native server-local basis (NEVER coerced to UTC) so it compares
-    /// directly against <see cref="FailedJobInfo.RunDateTime"/>; mixing bases here re-fires or
+    /// directly against <see cref="FailedJobInfo.FailureInstant"/>; mixing bases here re-fires or
     /// eats failed-job alerts by the timezone offset.
     /// <para>#7295: <c>null</c> means "the store was read and holds no row", nothing else. A store that could not be read THROWS,
     /// and the engine leaves the failed-job check unseeded and reads again on its next sweep.</para>

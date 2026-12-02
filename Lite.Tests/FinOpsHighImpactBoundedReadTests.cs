@@ -188,7 +188,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
     /// <summary>
     /// The statement ships the scorer at most six times its keep count, however many hashes the window holds, and what
     /// it ships scores to the same result as every hash would. The statement is <c>LocalDataService.HighImpactQueriesSql</c>
-    /// ($1 server_id, $2 cutoff, $3 the keep count), reached by name so the fact states what is missing when it is.
+    /// ($1 server_id, $2 cutoff, $3 the keep count, $4 the sample span start), reached by name so the fact states what is missing when it is.
     /// </summary>
     [Fact]
     public async Task Statement_ShipsAtMostSixTimesTopN_AndTheyScoreTheSame()
@@ -210,6 +210,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
             command.Parameters.Add(new DuckDBParameter { Value = ServerId });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-24) });
             command.Parameters.Add(new DuckDBParameter { Value = SmallTopN });
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-24) });
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {

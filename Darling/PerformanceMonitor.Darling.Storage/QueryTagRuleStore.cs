@@ -359,11 +359,17 @@ public sealed class QueryTagRuleStore
     /// </summary>
     public async Task<IReadOnlyList<QueryTagSightingRow>> ReadSightingsAsync(int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct = default)
     {
+        /* A page that is full is the page the table holds. A short page may have lost places to stamps that have no sighting row (a key
+           moved out and not yet pruned), so it is read again with those dropped before the cut, which costs a probe per stamp in the window. */
+        var page = await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsSql, serverId, since, maxRows, ct);
+        return page.Count >= maxRows ? page : await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsOrphanFreeSql, serverId, since, maxRows, ct);
+    }
+
+    private async Task<List<QueryTagSightingRow>> ReadSightingsPageAsync(string sql, int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct)
+    {
         var rows = new List<QueryTagSightingRow>();
-        await using var command = Command(
-            "SELECT server_id, key_kind, key, database_name, object_name, application_name, login_name, host_name, text_sample, last_seen " +
-            "FROM collect.query_tag_sightings WHERE last_seen >= $1 AND ($2::integer IS NULL OR server_id = $2) " +
-            "ORDER BY last_seen DESC, server_id, key_kind, key LIMIT $3");
+        /* A sighting was last seen at the later of its own stamp and its stamp row (QueryTagSightingStamps), so the read takes both. */
+        await using var command = Command(sql);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = since.UtcDateTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         command.Parameters.Add(Nullable(serverId));
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxRows });

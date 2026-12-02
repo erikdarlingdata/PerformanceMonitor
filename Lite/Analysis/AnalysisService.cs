@@ -162,7 +162,11 @@ public class AnalysisService
             /* #5630: the same fetcher serves the plan-regression inputs check; a caller with none passes no source. */
             planFetcher as IQueryStorePlanSource,
             /* #9195: a service is built per pass, so the judged plan pairs live with the store. */
-            PlanInputOutcomeCache.For(duckDb));
+            PlanInputOutcomeCache.For(duckDb))
+        {
+            /* #9957: the pass and every MCP call build their own service, so the keep of the cost read's rows belongs to the store. */
+            CostKeep = PlanRegressionCostKeep.For(duckDb)
+        };
         _scorer = new FactScorer();
         _graph = new RelationshipGraph();
         _engine = new InferenceEngine(_graph);
@@ -170,6 +174,35 @@ public class AnalysisService
         _baselineProvider = new BaselineProvider(duckDb, retentionDaysForCollector, baselineCache);
         _anomalyDetector = new AnomalyDetector(duckDb, _baselineProvider);
     }
+
+    /// <summary>A test seam: the clock an unanchored read ends its window at (#9957). Null reads the system clock.</summary>
+    internal Func<DateTime>? UtcNowForTests { get; set; }
+
+    private DateTime UtcNow => UtcNowForTests?.Invoke() ?? DateTime.UtcNow;
+
+    /// <summary>
+    /// A test seam: false makes <see cref="ComparePeriodsAsync"/> read each window's plan regression cost rows with that window's own
+    /// statement, the reference a test compares the one-scan read against (#9994). True in production.
+    /// </summary>
+    internal bool PairsCompareCostReads { get; init; } = true;
+
+    /// <summary>
+    /// A test seam: false makes an interactive <see cref="ComparePeriodsAsync"/> run its cost read and its two fact passes one after
+    /// another, the reference a test compares the overlapping steps against (#9994). True in production.
+    /// </summary>
+    internal bool OverlapsCompareSteps { get; init; } = true;
+
+    /// <summary>
+    /// A test seam: the wall clock of the one plan fetch allowance an interactive <see cref="ComparePeriodsAsync"/> makes. The default is
+    /// the production clock, 3 s, which a slow or busy machine can spend before a compare's second fetch starts (#10077).
+    /// </summary>
+    internal TimeSpan InteractivePlanFetchTime { get; init; } = InteractivePlanFetchAllowance.DefaultTotalTime;
+
+    /// <summary>A test seam: the collector, for the hooks a test holds a step on (#9994).</summary>
+    internal DuckDbFactCollector CollectorForTests => _collector;
+
+    /// <summary>A test seam: how many times this service's collector ran the plan regression cost statement (#9994).</summary>
+    internal int PlanRegressionCostStatementRunsForTests => _collector.PlanRegressionCostStatementRunsForTests;
 
     /// <summary>
     /// Runs the full analysis pipeline for a server.
@@ -194,7 +227,7 @@ public class AnalysisService
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
         DateTime? asOfUtc = null)
     {
-        var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
+        var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
         var context = new AnalysisContext
@@ -204,6 +237,7 @@ public class AnalysisService
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
+            WindowEndsAtClock = asOfUtc is null,
             CancellationToken = cancellationToken
         };
 
@@ -623,7 +657,7 @@ public class AnalysisService
     public async Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
-        var timeRangeEnd = asOfUtc ?? DateTime.UtcNow;
+        var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
 
         var context = new AnalysisContext
@@ -633,6 +667,7 @@ public class AnalysisService
             TimeRangeStart = timeRangeStart,
             TimeRangeEnd = timeRangeEnd,
             AsOfUtc = asOfUtc,
+            WindowEndsAtClock = asOfUtc is null,
             CancellationToken = cancellationToken,
             /* #9195: get_analysis_facts is an interactive read. The plan check answers from what the background pass cached and
                fetches at most the allowance's few plans (3 fetches, 3 s). */
@@ -756,6 +791,10 @@ public class AnalysisService
     /// <c>secondary_replica_note</c> from them rather than reading the role a second time, so a note cannot name a skip
     /// the facts did not make.</para>
     ///
+    /// <para>#9957: <paramref name="windowsEndAtClock"/> is true when the comparison window's end is the clock (no <c>as_of</c>), and so is the
+    /// baseline window's, which hangs off it. Each window's plan regression cost read then ends at the newest row the store holds up to its
+    /// end, so a repeated compare between two collections shares the scan of both windows. False keeps every window's exact bounds.</para>
+    ///
     /// <para>#9195: <paramref name="interactive"/> is true for <c>compare_analysis</c>, a read someone is waiting on: both windows'
     /// plan checks then answer from the outcomes a background pass cached, and share one allowance of at most 3 live plan
     /// fetches in 3 s for the pairs it lacks. The config-change attribution inside the pass leaves it false, so the pass keeps
@@ -768,10 +807,10 @@ public class AnalysisService
         int serverId, string serverName,
         DateTime baselineStart, DateTime baselineEnd,
         DateTime comparisonStart, DateTime comparisonEnd,
-        CancellationToken cancellationToken = default, bool interactive = false)
+        CancellationToken cancellationToken = default, bool interactive = false, bool windowsEndAtClock = false)
     {
         /* #9195: one allowance for the whole call, so the two windows together make at most 3 fetches in 3 s. */
-        var allowance = interactive ? new InteractivePlanFetchAllowance() : null;
+        var allowance = interactive ? new InteractivePlanFetchAllowance(total: InteractivePlanFetchTime) : null;
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         using var lockWaits = ReadLockWaitTally.Begin();
         var baselineContext = new AnalysisContext
@@ -780,6 +819,7 @@ public class AnalysisService
             ServerName = serverName,
             TimeRangeStart = baselineStart,
             TimeRangeEnd = baselineEnd,
+            WindowEndsAtClock = windowsEndAtClock,
             CancellationToken = cancellationToken,
             InteractiveRead = interactive,
             InteractiveFetches = allowance
@@ -791,6 +831,7 @@ public class AnalysisService
             ServerName = serverName,
             TimeRangeStart = comparisonStart,
             TimeRangeEnd = comparisonEnd,
+            WindowEndsAtClock = windowsEndAtClock,
             CancellationToken = cancellationToken,
             InteractiveRead = interactive,
             InteractiveFetches = allowance
@@ -804,11 +845,25 @@ public class AnalysisService
 
         try
         {
-            /* The windows are read one after the other. Starting both before awaiting either would buy nothing here:
-               DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), and a store
-               read that never yields cannot overlap another. */
-            var baselineFacts = await _collector.CollectFactsAsync(baselineContext);
-            var comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
+            /* #9994: the plan regression cost statement scans the archive for 14 days before each window, and the two windows' scans
+               are nearly the same rows. One scan reads both windows' rows into the keep, and each fact pass takes its own from it. */
+            List<Fact> baselineFacts;
+            List<Fact> comparisonFacts;
+            if (interactive && OverlapsCompareSteps)
+            {
+                /* A read someone is waiting on runs the scan and the two fact passes at the same time, each on a thread of its
+                   own: DuckDB.NET's async completes on the calling thread (see DuckDbInitializer's LockReleaser), so steps awaited
+                   on one thread cannot overlap. The facts and their order are the ones the steps give one after another. */
+                (baselineFacts, comparisonFacts) = await _collector.CollectFactsForBothAsync(baselineContext, comparisonContext, PairsCompareCostReads);
+            }
+            else
+            {
+                /* The config-change attribution inside the pass has nobody waiting, so its windows are read one after the other. */
+                if (PairsCompareCostReads) await _collector.ReadPlanRegressionCostForBothAsync(baselineContext, comparisonContext);
+                baselineFacts = await _collector.CollectFactsAsync(baselineContext);
+                comparisonFacts = await _collector.CollectFactsAsync(comparisonContext);
+            }
+
             if (interactive) ReportSlowComparisonRead(serverName, serverId, System.Diagnostics.Stopwatch.GetElapsedTime(readStarted), lockWaits, allowance);
 
             _scorer.ScoreAll(baselineFacts);

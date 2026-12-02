@@ -115,7 +115,7 @@ public sealed class TopRankingTests
         {
             var sql = TopRankings.Apply(cpuSql, ranking, hourly: true);
             Assert.Contains(metric + " AS rank_metric", sql, StringComparison.Ordinal);
-            Assert.Contains("SUM(worker_time_sum) AS rank_cpu", sql, StringComparison.Ordinal);
+            Assert.Contains("AS rank_cpu", sql, StringComparison.Ordinal);
             Assert.Contains(DarlingDataReader.TopQueriesHourlyFromPlaceholder, sql, StringComparison.Ordinal);
             Assert.DoesNotContain("$RANK$", sql, StringComparison.Ordinal);
         }
@@ -135,7 +135,7 @@ public sealed class TopRankingTests
 
         var sql = TopRankings.Apply(DarlingDataReader.TopQueriesHourlySql, TopRanking.Reads, hourly: true, io: true);
         Assert.Contains("SUM(logical_reads_sum) AS rank_metric", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(worker_time_sum) AS rank_cpu", sql, StringComparison.Ordinal);
+        Assert.Contains("AS rank_cpu", sql, StringComparison.Ordinal);
         Assert.DoesNotContain(TopRankings.RankAnchor, sql, StringComparison.Ordinal);
         Assert.Throws<InvalidOperationException>(() => TopRankings.Apply(DarlingDataReader.TopQueriesHourlySql, TopRanking.Reads, hourly: true, io: false));
         Assert.Contains("SUM(physical_reads_sum)", TopRankings.HourlyIoSums, StringComparison.Ordinal);

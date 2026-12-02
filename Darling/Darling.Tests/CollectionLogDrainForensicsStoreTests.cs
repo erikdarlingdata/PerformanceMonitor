@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Data.Common;
 using System.Diagnostics;
 using System.IO;
@@ -338,32 +339,100 @@ public class CollectionLogDrainForensicsStoreTests
            rationale is that a ratio needs a denominator from ordinary rows, not only from failures. */
         Assert.DoesNotContain("sweepPeerMaxMs: null", worker, StringComparison.Ordinal);
 
-        /* drain STAYS null on those arms: nothing was drained, so there is nothing to describe.
+        /* The rule, with no arm count to move (a new early-return arm broke the old count in #10202): a run row that passes
+           drain: null (nothing was drained) passes fetchPhases: null too (no item completed, so no fetch was performed), and the
+           other way round, so no failure row carries another run's fetch. */
+        var calls = LogCalls(worker);
+        var nullDrain = calls.Where(c => Regex.IsMatch(c, @"\bdrain: null")).ToList();
+        var nullFetch = calls.Where(c => Regex.IsMatch(c, @"\bfetchPhases: null")).ToList();
+        Assert.True(nullDrain.Count > 0, "no LogRunAsync or LogCollectionAsync call passes drain: null, so this check reads nothing");
 
-           Eleven, and the count is exactly why it is counted: #2993's log_timezone PERMISSIONS arm and
-           #2997's authored PostgreSQL command-timeout arm were developed in parallel and each landed one.
-           Both are early-return fault arms that drained nothing, so both belong here - but neither lane
-           could see the other, and each independently moved this literal from 7 to 8. #3410's
-           logging_collector-off arm is the tenth: an early return that drained nothing because the
-           collector's own query declined to list a log that is not being written. #3997's no-stderr-file
-           arm is the eleventh, its sibling: the collector is on but writes no stderr-format file this
-           route can read. The pin is what turned that into a merge conflict to resolve rather than a
-           wrong number nobody noticed. #4053's no-csvlog-file arm is the twelfth, the csvlog route's twin of
-           the eleventh: the collector is on and csvlog is configured, but no .csv file exists yet. #4053's
-           no-jsonlog-file arm is the thirteenth, the jsonlog route's twin of the twelfth. #5378's
-           long-query PERMISSIONS arm is the fourteenth: the session's create was denied (the login lacks
-           ALTER ANY EVENT SESSION), so the run is an early return that read and drained nothing. The RDS
-           endpoint-check arm is the fifteenth: the run stops before any RDS or Performance Insights call, so it read and
-           drained nothing either. The AWS role arm (#5452) is the sixteenth, for the same reason: a role the service cannot
-           use stops the run before any RDS call. #8982's plan-capture stand-down is the seventeenth:
-           readiness says auto_explain is not loaded, so the run stops before it reads the target or the
-           RDS log. */
-        Assert.Equal(17, Regex.Matches(worker, @"drain: null").Count);
+        var drainWithoutFetch = nullDrain.Where(c => !nullFetch.Contains(c)).Select(Describe).ToList();
+        Assert.True(drainWithoutFetch.Count == 0,
+            "passes drain: null without fetchPhases: null: " + string.Join(" | ", drainWithoutFetch));
 
-        /* And V110's fetch sums stay null on those same seventeen arms and for the same reason: no item
-           completed, so no fetch was performed. Counted rather than merely present, so an arm that starts
-           passing a real value - which would mean attributing another run's fetch to a failure row - is a red. */
-        Assert.Equal(17, Regex.Matches(worker, @"fetchPhases: null").Count);
+        var fetchWithoutDrain = nullFetch.Where(c => !nullDrain.Contains(c)).Select(Describe).ToList();
+        Assert.True(fetchWithoutDrain.Count == 0,
+            "passes fetchPhases: null without drain: null: " + string.Join(" | ", fetchWithoutDrain));
+    }
+
+    /// <summary>The call's first line and the start of the next, which holds the status word, so a failure points at the arm.</summary>
+    private static string Describe(string call) =>
+        Regex.Replace(call.Length > 160 ? call[..160] : call, @"\s+", " ");
+
+    /// <summary>
+    /// The text of every <c>LogRunAsync(</c> and <c>LogCollectionAsync(</c> call, from its name to the matching close paren.
+    /// Parens inside string and char literals and comments do not count.
+    /// </summary>
+    private static List<string> LogCalls(string text)
+    {
+        var calls = new List<string>();
+        foreach (Match m in Regex.Matches(text, @"\b(?:LogRunAsync|LogCollectionAsync)\("))
+        {
+            var depth = 1;
+            var i = m.Index + m.Length;
+            while (i < text.Length && depth > 0)
+            {
+                var ch = text[i];
+                if (ch == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    var eol = text.IndexOf('\n', i);
+                    i = eol < 0 ? text.Length : eol;
+                }
+                else if (ch == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    var end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    i = end < 0 ? text.Length : end + 2;
+                }
+                else if (ch == '"')
+                {
+                    var verbatim = (i > 0 && text[i - 1] == '@') || (i > 1 && text[i - 1] == '$' && text[i - 2] == '@');
+                    i++;
+                    while (i < text.Length)
+                    {
+                        if (verbatim && text[i] == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                        {
+                            i += 2;
+                        }
+                        else if (!verbatim && text[i] == '\\')
+                        {
+                            i += 2;
+                        }
+                        else if (text[i] == '"')
+                        {
+                            i++;
+                            break;
+                        }
+                        else
+                        {
+                            i++;
+                        }
+                    }
+                }
+                else if (ch == '\'')
+                {
+                    i += i + 1 < text.Length && text[i + 1] == '\\' ? 4 : 3;
+                }
+                else
+                {
+                    if (ch == '(')
+                    {
+                        depth++;
+                    }
+                    else if (ch == ')')
+                    {
+                        depth--;
+                    }
+
+                    i++;
+                }
+            }
+
+            Assert.True(depth == 0, "no matching close paren for the call starting " + Describe(text[m.Index..]));
+            calls.Add(text[m.Index..i]);
+        }
+
+        return calls;
     }
 
     private static string ReadSource(string relativePath)

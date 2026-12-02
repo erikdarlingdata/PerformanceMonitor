@@ -90,6 +90,14 @@ public sealed class ViewerLoadTimer
         return task;
     }
 
+    /// <summary><see cref="Track{T}"/> for a read whose result wraps its rows (a record that carries a list beside other facts), so
+    /// <paramref name="rowsOf"/> says how many rows it holds and the slow-load line counts them (#9887).</summary>
+    internal Task<T> Track<T>(string phase, Task<T> task, Func<T, long?> rowsOf)
+    {
+        _ = Watch(phase, StartRead(phase, task, () => task.IsCompletedSuccessfully ? rowsOf(task.Result) : null), task);
+        return task;
+    }
+
     /// <summary><see cref="Track{T}"/> for a task with no result.</summary>
     internal Task Track(string phase, Task task)
     {
@@ -194,6 +202,30 @@ public sealed class ViewerLoadTimer
         finally
         {
             RecordStep("layout and render", ElapsedMs - started);
+        }
+    }
+
+    /// <summary>#10111: waits for the dispatcher to run out of work the load's binds queued after the stamp, and books the wait as the step
+    /// "render to idle". <see cref="SettleLayoutAsync"/> stops at <see cref="DispatcherPriority.Background"/>, so work a bind queued to run behind it
+    /// (a grid's deferred container work, a chart's late draw) ran after the load's clock had stopped and no line named it. This waits at
+    /// <see cref="DispatcherPriority.ContextIdle"/>, the next level down, so a slow tab's line says how long the panel kept the UI thread busy
+    /// after the stamp. The caller stamps first, so the stamp waits no longer than it did. Off the UI thread, or once the dispatcher is shutting
+    /// down, there is nothing to wait for and it returns at once.</summary>
+    internal async Task SettleIdleAsync(Dispatcher dispatcher)
+    {
+        if (!dispatcher.CheckAccess() || dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        var started = ElapsedMs;
+        try
+        {
+            await dispatcher.InvokeAsync(static () => { }, DispatcherPriority.ContextIdle);
+        }
+        finally
+        {
+            RecordStep("render to idle", ElapsedMs - started);
         }
     }
 

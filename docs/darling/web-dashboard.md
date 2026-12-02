@@ -12,7 +12,7 @@ The dashboard reads the monitoring store. A sign-in that can edit also changes m
 
 ## Turn it on
 
-First, give it a token. An enabled dashboard with no token does not start. The service log says so and names the settings. Add a `network` block with only a token to `web` in `darling.json`. Do not add `listen`, so the dashboard stays loopback-only. Then restart the service.
+First, give it a token. An enabled dashboard with no token does not start. The service log says so and names the settings. Add a `network` block with only a token to `web` in `darling.json`. Do not add `listen`, so the dashboard stays loopback-only. Then restart the service. On Windows, the block looks like this:
 
 ```json
 "web": {
@@ -22,7 +22,17 @@ First, give it a token. An enabled dashboard with no token does not start. The s
 }
 ```
 
-To make a token, use [the PowerShell one-liner on the network endpoints page](network-endpoints.md#mcp-endpoint-assistant-over-the-lan). On Windows, keep the token in `encryptedToken`. `web.network.token` also takes the token itself, an `env:NAME` or a `file:PATH`. The references are for the compose and Linux setups.
+On Linux, the token is a `file:` reference. [The Linux page](linux.md#open-the-port-with-ufw) shows how to make the token file:
+
+```json
+"web": {
+  "network": {
+    "token": "file:/etc/darling/web_token"
+  }
+}
+```
+
+To make a token on Windows, use [the PowerShell one-liner on the network endpoints page](network-endpoints.md#mcp-endpoint-assistant-over-the-lan). Keep the token in `encryptedToken`. `web.network.token` also takes the token itself, an `env:NAME` or a `file:PATH`. The references are for the compose and Linux setups.
 
 To serve local browsers with no token instead, set `"allowTokenlessLoopback": true` in the `web` block. The dashboard then serves reads only, and every start logs a line that says so.
 
@@ -217,7 +227,7 @@ The `web` role has one more narrow grant: `config.database_state_expected`. It i
 
 ## Reach it from a browser on another machine
 
-Add a `network` block to `web` in `darling.json` (managed mode only), or let `--configure-network` write it:
+Add a `network` block to `web` in `darling.json`, or let `--configure-network` write it for the bundled store. With your own PostgreSQL outside a container, write the block by hand. Then set `postgres.webConnectionString` to the `web` login that `provision-roles.sql` creates (see [Opt-in Network Endpoints](network-endpoints.md#web-endpoint-browser-over-the-lan)):
 
 ```json
 "web": {
@@ -231,7 +241,28 @@ Add a `network` block to `web` in `darling.json` (managed mode only), or let `--
 }
 ```
 
-`--configure-network` generates a 32-character token and prints the plaintext once. You can bring your own token instead. Encrypt it with `--encrypt-password`. A plaintext `"token"` works, and the service logs a warning about it.
+That block is the Windows form. On Linux, give the token as a `file:` reference. The `darling` user owns the token file and only that user can read it:
+
+```json
+"web": {
+  "enabled": true,
+  "port": 5153,
+  "network": {
+    "listen": "192.168.1.205",
+    "allowFrom": "192.168.1.0/24",
+    "token": "file:/etc/darling/web_token"
+  }
+}
+```
+
+```bash
+sudo install -o darling -g darling -m 600 /dev/null /etc/darling/web_token
+openssl rand -hex 24 | sudo tee /etc/darling/web_token > /dev/null
+```
+
+Open port 5153 with the host's firewall. For `ufw`, see [the Linux page](linux.md#open-the-port-with-ufw).
+
+On Windows, `--configure-network` generates a 32-character token and prints the plaintext once. You can bring your own token instead. Encrypt it with `--encrypt-password`. A plaintext `"token"` works, and the service logs a warning about it.
 
 You can print the token again. Losing the plaintext does not mean that you must regenerate it and onboard every client again. Run:
 
@@ -250,7 +281,15 @@ Restart-Service 'PerformanceMonitor Darling'
 
 ### How the sign-in works in a browser
 
-Open `http://192.168.1.205:5153/` and paste the token into the login form. The form POSTs the token to `/auth/login`. The host validates the token in constant time. It then sets a cookie named `darling_web_session` that is HMAC-signed, HttpOnly and SameSite=Strict, with a 12-hour lifetime. It redirects (302) to the page that you were opening.
+Open `http://192.168.1.205:5153/` and paste the token into the login form. The form POSTs the token to `/auth/login`, in a form field named `token`. The host validates the token in constant time. It then sets a cookie named `darling_web_session` that is HMAC-signed, HttpOnly and SameSite=Strict, with a 12-hour lifetime. It redirects (302) to the page that you were opening.
+
+A script can sign in the same way and keep the cookie. A good sign-in answers 302 and sets `darling_web_session`:
+
+```bash
+curl -c cookies.txt --data-urlencode "token=$WEB_TOKEN" http://127.0.0.1:5153/auth/login
+```
+
+Then send `-b cookies.txt` with each request. Over HTTPS, use the `https` address.
 
 A token in the URL (`?token=`) is not accepted, so the token never lands in history or a `Referer`. Every later request carries the cookie. The signing key is per process, so a service restart logs everyone out. Present the token again. The host throttles repeated misses from one address (429 with `Retry-After`). A token shorter than 16 characters keeps the dashboard loopback-only at start.
 
@@ -263,7 +302,7 @@ Two gates apply, and the order matters:
 
 **Proof:** the dashboard renders in the remote browser, and the address bar shows no `?token=`.
 
-The exposure is fail-closed. Any of these sends the endpoint back to loopback: an unparseable `listen`, an invalid `allowFrom`, a missing token, or bring-your-own PostgreSQL. The service logs a critical line that says which one. With bring-your-own PostgreSQL, the service logs a warning that names the `web.network` settings it ignores: `listen`, `allowFrom`, `tls`, `oidc` (the sign-in provider) and `trustedProxies`. The OIDC sign-in provider settings (`authority`, `clientId` and the secret) are ignored, but `oidc.tokenSignIn` still applies, and a value of `off` or an unknown value stops the loopback dashboard. The tokens (`token`, `encryptedToken` and `tokens`) still gate the loopback dashboard, and a block that holds only tokens gets no warning. The endpoint never half-exposes. With no token at all, the loopback dashboard does not start either (see [Turn it on](#turn-it-on)).
+The exposure is fail-closed. Any of these sends the endpoint back to loopback: an unparseable `listen`, an invalid `allowFrom`, a missing token, or no `postgres.webConnectionString` that names a login other than the store owner's (your own PostgreSQL outside a container only, and `postgres.connectionString` must name its user: with none the service cannot tell the two logins apart), or a login the service finds is a superuser, a member of a role that is a superuser or has `BYPASSRLS`, a member of the database owner or the store owner role (the role that owns the `config` schema or any table in it, or the user that `postgres.connectionString` names), a member of `pg_read_all_data`, `pg_write_all_data`, `pg_read_server_files`, `pg_write_server_files` or `pg_execute_server_program` (the roles that read or write every table or the server's files), a login that can read the stored connection secrets (the `admin` role can, and so can any login with SELECT on a secret column of the `config` tables), a login with `REPLICATION`, or, before PostgreSQL 16, a login with `CREATEROLE` when it connects with it before binding the network (the check covers the login the session started as too), or a login whose session runs as a different user than the one it connected with (for example a session switched at connect, or a connection pooler that maps the user name), because the service cannot then tell what the dashboard really runs as. The service logs a critical line that says which one. The tokens (`token`, `encryptedToken` and `tokens`) still gate the loopback dashboard. The endpoint never half-exposes. With no token at all, the loopback dashboard does not start either (see [Turn it on](#turn-it-on)). The service runs this check once, at start, so a grant made after the start (for example `GRANT pg_read_all_data TO web`) is not seen until the next start. Do not set `DOTNET_RUNNING_IN_CONTAINER=true` outside a container, for example in an `Environment=` line of a systemd unit: the service then takes the container rules, which skip this check.
 
 TLS is opt-in. Without it, the token and the cookie travel in clear on the segment. The CIDR bounds who can route to the port. It does not protect the wire. An exposed dashboard with no certificate says so at every start. Point `web.network.tls` at a PKCS#12 bundle or a PEM pair (`Darling/README.md` has the shape), or put a TLS-terminating reverse proxy in front of the port. The certificate applies to the LAN listener only, and loopback stays plain HTTP. A missing or expired certificate keeps the dashboard loopback-only and does not fall back to cleartext.
 

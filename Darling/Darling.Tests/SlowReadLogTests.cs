@@ -70,6 +70,42 @@ public sealed class SlowReadLogTests
         Assert.Equal(DateTimeKind.Unspecified, record.ReadTimeUtc.Kind);
     }
 
+    /* #9879: an on-demand analysis pass that left something out for time answers well under the threshold by design, and its row is
+       the only record of what it spent its time on. The scope's mark keeps it, with the outcome still ok. */
+    [Fact]
+    public void AFastOkRead_WhoseScopeNotedItLeftSomethingOutForTime_IsRecordedAsOk_WithTheTimeBudgetReason()
+    {
+        var log = new SlowReadLog();
+        using var unmarked = ReadScope.Open(null);
+        Assert.False(unmarked.Scope.LeftOutForTime);
+        Assert.False(log.ShouldRecord(ReadOutcome.Ok, 40, unmarked.Scope));
+        log.Offer(unmarked.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.False(log.TryRead(out _));
+
+        ReadScope.NoteLeftOutForTime();
+        Assert.True(unmarked.Scope.LeftOutForTime);
+        Assert.True(log.ShouldRecord(ReadOutcome.Ok, 40, unmarked.Scope));
+        log.Offer(unmarked.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal("ok", record!.Outcome);
+        Assert.Equal(PerformanceMonitor.Analysis.FamilyTimeBudget.Reason, record.SourceReason);
+        Assert.Equal(40, record.TotalMs);
+    }
+
+    [Fact]
+    public void AMarkedRead_KeepsTheSourceReasonAReaderNoted()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        ReadScope.NoteSource(ReadScope.SourceRaw, "no_rollup");
+        ReadScope.NoteLeftOutForTime();
+
+        log.Offer(opened.Scope, ReadSurface.Mcp, "analyze_server", ReadOutcome.Ok, 40, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal("no_rollup", record!.SourceReason);
+        Assert.Equal(ReadScope.SourceRaw, record.Source);
+    }
+
     [Fact]
     public void Arguments_AreNormalised_ServerToIdAndHoursToAWindow_AndSecretKeysBlanked()
     {
@@ -199,6 +235,39 @@ public sealed class SlowReadLogTests
         Assert.Equal(60, record.StatementCount);
         Assert.True(record.StatementsTruncated);
         Assert.Equal("57014", record.ErrorClass);
+    }
+
+    [Fact]
+    public void ConnectionOpens_AreStoredOnTheirOwn_AndNeverRaiseTheStatementCount()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        var scope = opened.Scope;
+        scope.CaptureStatements = true;
+        scope.AddStatement("SELECT 1", 2.0, null);
+        scope.AddConnectionOpen(11.4);
+        scope.AddStatement("SELECT 2", 3.0, null);
+        scope.AddConnectionOpen(7.2);
+
+        log.Offer(scope, ReadSurface.Mcp, "route", ReadOutcome.Ok, 6000, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Equal(2, record!.StatementCount);
+        Assert.Equal(2, JsonNode.Parse(record.StatementsJson)!.AsArray().Count);
+        Assert.Equal(2, record.ConnectionOpens);
+        Assert.Equal(19, record.ConnectionOpenMs);
+    }
+
+    [Fact]
+    public void AScopeThatDidNotCapture_StoresNullOpens_NotZero()
+    {
+        var log = new SlowReadLog();
+        using var opened = ReadScope.Open(null);
+        var scope = opened.Scope;
+
+        log.Offer(scope, ReadSurface.Mcp, "route", ReadOutcome.Ok, 6000, null, null, null);
+        Assert.True(log.TryRead(out var record));
+        Assert.Null(record!.ConnectionOpens);
+        Assert.Null(record.ConnectionOpenMs);
     }
 
     [Fact]

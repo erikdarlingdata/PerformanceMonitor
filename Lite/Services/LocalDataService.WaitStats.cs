@@ -936,8 +936,10 @@ LIMIT 2000";
             ? "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE N'%SP_SERVER_DIAGNOSTICS%') AND (r.query_text IS NULL OR r.query_text NOT ILIKE N'%sp_server_diagnostics%')" : "";
         string waitForFilter = excludeWaitFor
             ? "AND (r.wait_type IS NULL OR r.wait_type NOT IN (N'WAITFOR', N'BROKER_RECEIVE_WAITFOR'))" : "";
+        // #10169: also drop BACKUP and RESTORE statements, whatever wait they are in at capture time. The text test is anchored at the
+        // start (leading whitespace allowed), so a SELECT that only mentions a backup column or table stays. NULL text stays.
         string backupsFilter = excludeBackups
-            ? "AND (r.wait_type IS NULL OR r.wait_type NOT IN (N'BACKUPTHREAD', N'BACKUPIO'))" : "";
+            ? @"AND (r.wait_type IS NULL OR r.wait_type NOT IN (N'BACKUPTHREAD', N'BACKUPIO')) AND (r.query_text IS NULL OR NOT regexp_matches(r.query_text, '^\s*(backup|restore)\b', 'i'))" : "";
         string miscWaitsFilter = excludeMiscWaits
             ? "AND (r.wait_type IS NULL OR r.wait_type NOT IN (N'XE_LIVE_TARGET_TVF'))" : "";
         // CDC capture sessions are flagged server-side by the collector (is_cdc_capture). COALESCE
