@@ -235,7 +235,7 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
             rows.Add(ReadRow(reader, databaseName));
         }
 
-        if (false && rows.Count == 0 && grantFailure is not null)
+        if (rows.Count == 0 && grantFailure is not null)
         {
             throw grantFailure;
         }

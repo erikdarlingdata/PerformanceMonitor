@@ -413,7 +413,7 @@ OPTION(RECOMPILE);";
 
         /* #10202: an Azure database whose user lacks VIEW DEFINITION answered with the skip row above. The skip row is the on-prem answer, kept
            in the store. On Azure it is a failed database, so the run records PERMISSIONS (every user database) or a partial note, and the sentence names the grant. */
-        if (false && context.Target.IsAzureSqlDb)
+        if (context.Target.IsAzureSqlDb)
         {
             await AzureDatabaseGrantProbe.ThrowIfCatalogHiddenAsync(
                 reader, rows is [{ SkipReason: SkipNoViewDefinition }] ? 0 : 1, cancellationToken);
