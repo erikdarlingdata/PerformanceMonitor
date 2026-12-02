@@ -515,8 +515,8 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
 
     /// <summary>
     /// A slice that already answers the cap is not widened: seven cells a bin and a cap of 29 read the newest 5 bins in one statement. A slice that answers too few is
-    /// widened by its own density, once (6, then 16 bins for a cap of 41 over four cells a bin: the 24 cells of 6 bins say 11 bins hold the cap, and half as many
-    /// bins again are read). A first slice that finds nothing is followed by a slice past the window's start (369 bins over a window of 72), which reads the
+    /// widened by its own density, once (6, then 12 bins for a cap of 41 over four cells a bin: the 24 cells of 6 bins say 11 bins hold the cap, so twice the
+    /// bins are read). A first slice that finds nothing is followed by a slice past the window's start (369 bins over a window of 72), which reads the
     /// window whole in two statements. Each reply is the whole-window reply.
     /// </summary>
     [Fact]
@@ -529,7 +529,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         /* Four cells a bin: the first 6 bins hold 24 cells, short of 41. */
         var wide = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 41, 80, bound: true, ct);
         Assert.Equal(2, wide.Statements);
-        Assert.Equal(a.AddMinutes(-75), wide.ReadFromUtc);
+        Assert.Equal(a.AddMinutes(-55), wide.ReadFromUtc);
         Assert.Equal(41, wide.Rows.Count);
         Assert.Equal(
             (await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 41, 80, bound: false, ct)).Rows, wide.Rows);
@@ -567,7 +567,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
 
     /// <summary>
     /// A window of no more bins than three first slices is read whole at once, in one statement: a cap of 41 reads 6 bins and then at least 12, so a window of 17 bins
-    /// is read whole (a slice and its widening would read as many bins), and a window of 25 bins is still read by slices (6, then 16 bins). Each reply is the
+    /// is read whole (a slice and its widening would read as many bins), and a window of 25 bins is still read by slices (6, then 12 bins). Each reply is the
     /// whole-window reply.
     /// </summary>
     [Fact]
@@ -587,7 +587,7 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         var longStart = a.AddMinutes(-120);
         var sliced = await ReadAsync(pg, HeatmapMetric.Duration, longStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: true, ct);
         Assert.Equal(2, sliced.Statements);
-        Assert.Equal(a.AddMinutes(-75), sliced.ReadFromUtc);
+        Assert.Equal(a.AddMinutes(-55), sliced.ReadFromUtc);
         Assert.Equal(41, sliced.Rows.Count);
         Assert.Equal(
             (await ReadAsync(pg, HeatmapMetric.Duration, longStart, end, DatabaseFilter.One(null), Bin, 41, 80, bound: false, ct)).Rows, sliced.Rows);

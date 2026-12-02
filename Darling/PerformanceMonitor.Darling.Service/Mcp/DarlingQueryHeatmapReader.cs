@@ -393,17 +393,24 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>
     /// #10243: the bins of the slice that follows one of <paramref name="bins"/> bins that answered <paramref name="cells"/> cells, fewer than the
-    /// <paramref name="limit"/> cap. The cells a bin the slice gave, taken as the density of the older bins, say how many bins hold the cap: the next slice
-    /// reads half as many bins again (older bins can be sparser than the newest) and never fewer than twice the bins. A read whose first slice cannot fill
-    /// the cap (a rare database filter, a quiet or unbuilt stretch) so reaches it in one wider slice where doubling would pay a slice for every doubling.
+    /// <paramref name="limit"/> cap. The cells a bin the slice gave, taken as the density of the older bins, say how many bins hold the cap. Where twice the
+    /// bins hold it, the next slice is twice the bins: a margin there would read bins the cap does not need. Where twice the bins do not hold it, the next
+    /// slice reads half as many bins again as the cap needs (older bins can be sparser than the newest), so a read whose first slice cannot fill the cap
+    /// (a rare database filter, a quiet or unbuilt stretch) reaches it in one wider slice where doubling would pay a slice for every doubling.
     /// A slice that found no cell is sized as if it had found one, which reaches the window's start for any window shorter than the cap's worth of
     /// slices. The cap keeps the newest cells whatever the slice sizes, so the reply does not depend on this rule, only the statements and the rows read do.
     /// </summary>
     internal static int NextSliceBins(int bins, int cells, int limit)
     {
         var found = Math.Max(cells, 1);
-        var wanted = (3L * bins * Math.Max(limit, 1) + 2L * found - 1) / (2L * found);
-        return (int)Math.Min(Math.Max(2L * bins, wanted), int.MaxValue);
+        var cap = Math.Max(limit, 1);
+        var binsThatHoldTheCap = ((long)bins * cap + found - 1) / found;
+        if (binsThatHoldTheCap <= 2L * bins)
+        {
+            return (int)Math.Min(2L * bins, int.MaxValue);
+        }
+
+        return (int)Math.Min((3L * bins * cap + 2L * found - 1) / (2L * found), int.MaxValue);
     }
 
     /// <summary>

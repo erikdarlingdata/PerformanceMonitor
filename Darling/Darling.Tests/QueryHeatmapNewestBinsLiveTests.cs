@@ -261,16 +261,19 @@ public sealed class QueryHeatmapNewestBinsLiveTests
     }, TestContext.Current.CancellationToken);
 
     /// <summary>
-    /// A rare database filter (one, two or three cells a bin where another database holds four) cannot fill a cap of 41 from its first slice of 6 bins, the newest
-    /// of them empty, which holds 5, 10 or 15 cells. The next slice is the bins that slice's own density says hold the cap, half as many again (74, 37 and 25
-    /// bins), so the cap is reached in two statements, where doubling the slice (6, 12, 24, 48 bins) needs four, three and three. The reply is the whole-window
+    /// A database filter whose first slice cannot fill the cap reaches it in two statements. A rare filter (one, two or three cells a bin where another database
+    /// holds four) cannot fill a cap of 41 from its first slice of 6 bins, the newest of them empty, which holds 5, 10 or 15 cells: the next slice is the bins that
+    /// slice's own density says hold the cap, half as many again (74, 37 and 25 bins), where doubling the slice (6, 12, 24, 48 bins) needs four, three and three
+    /// statements. A filter of four cells a bin cannot fill a cap of 71 from its first slice of 11 bins, which holds 40 cells, but twice those bins hold the cap at
+    /// that density, so the next slice is the 22 bins that are twice the first, not the 30 that half as many bins again would read. The reply is the whole-window
     /// reply, texts included, and the tool's reply is the whole-window reply.
     /// </summary>
     [Theory]
-    [InlineData(1, 74)]
-    [InlineData(2, 37)]
-    [InlineData(3, 25)]
-    public Task ARareDatabaseFilter_ReachesTheCapInOneWiderSlice_AndAnswersTheWholeWindowReply(int cellsPerBin, int widenedBins) => RunAsync(async (store, end, ct) =>
+    [InlineData(1, 41, 74)]
+    [InlineData(2, 41, 37)]
+    [InlineData(3, 41, 25)]
+    [InlineData(4, 71, 22)]
+    public Task ADatabaseFilterTheFirstSliceCannotFill_ReachesTheCapInTwoStatements_AndAnswersTheWholeWindowReply(int cellsPerBin, int cap, int widenedBins) => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct);
         await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: cellsPerBin, "Rare", ct);
@@ -281,36 +284,42 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var start = end.AddHours(-168);
 
         var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, rare, Bin, 41, 80, ct);
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, rare, Bin, cap, 80, ct);
         Assert.Equal(2, read.Statements);
         Assert.Equal(end.AddMinutes(-(widenedBins - 1) * Bin), read.ReadFromUtc);
-        Assert.Equal(41, read.Rows.Count);
+        Assert.Equal(cap, read.Rows.Count);
 
         var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, rare, Bin, 41, 80, boundTheRead: false, ct);
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, rare, Bin, cap, 80, boundTheRead: false, ct);
         Assert.Equal(1, oracle.Statements);
         Assert.Equal(oracle.Rows, read.Rows);
 
         Assert.Equal(
-            await ToolAsync(pg, end, 168, Bin, 40, rare, bound: false, ct),
-            await ToolAsync(pg, end, 168, Bin, 40, rare, bound: true, ct));
+            await ToolAsync(pg, end, 168, Bin, cap - 1, rare, bound: false, ct),
+            await ToolAsync(pg, end, 168, Bin, cap - 1, rare, bound: true, ct));
     }, TestContext.Current.CancellationToken);
 
     /// <summary>
-    /// The slice after one that answered too few cells: the bins its density says hold the cap, half as many again, and never fewer than twice the bins (a
-    /// slice that found nothing is sized as if it had found one cell), without overflowing.
+    /// The slice after one that answered too few cells. Where twice its bins hold the cap at its own density, twice the bins (the 6 bins that found 21 cells of a
+    /// cap of 41, the 15 bins that found 51 of 101). Where they do not, the bins its density says hold the cap, half as many again (the 6 bins that found 20, the
+    /// 15 bins that found 50 or 23), and a slice that found nothing is sized as if it had found one cell, without overflowing.
     /// </summary>
     [Theory]
-    [InlineData(6, 24, 41, 16)]
+    [InlineData(6, 24, 41, 12)]
+    [InlineData(6, 21, 41, 12)]
+    [InlineData(6, 20, 41, 19)]
     [InlineData(6, 6, 41, 62)]
     [InlineData(6, 0, 41, 369)]
     [InlineData(15, 85, 101, 30)]
-    [InlineData(15, 52, 101, 44)]
+    [InlineData(15, 52, 101, 30)]
+    [InlineData(15, 51, 101, 30)]
+    [InlineData(15, 50, 101, 46)]
+    [InlineData(15, 23, 101, 99)]
     [InlineData(1073741823, 0, 100000, int.MaxValue)]
-    public void TheNextSlice_IsSizedByTheDensityOfTheLast_AndAtLeastTwiceItsBins(int bins, int cells, int limit, int expected)
+    public void TheNextSlice_IsTwiceTheBinsWhereTheyHoldTheCap_ElseSizedByTheDensityOfTheLast(int bins, int cells, int limit, int expected)
         => Assert.Equal(expected, DarlingQueryHeatmapReader.NextSliceBins(bins, cells, limit));
 
-    /// <summary>The hourly rollup route at 60-minute bins: every bin filled with four cells, a first slice of 3 bins holds 12 cells and widens once to 8 bins, and the reply is the whole-window reply.</summary>
+    /// <summary>The hourly rollup route at 60-minute bins: every bin filled with four cells, a first slice of 3 bins holds 12 cells, and twice those bins hold the cap, so it widens once to 6 bins, and the reply is the whole-window reply.</summary>
     [Fact]
     public Task RollupRoute_EveryBinFilled_WidensOnce_AndTheReplyIsTheWholeWindowReply() => RunAsync(async (store, end, ct) =>
     {
@@ -325,7 +334,7 @@ public sealed class QueryHeatmapNewestBinsLiveTests
             pg, coverage, ServerId, HeatmapMetric.Duration, windowEnd.AddHours(-48), windowEnd, DatabaseFilter.One(null), 60, 21, 80, ct);
         Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, read.Source);
         Assert.Equal(2, read.Statements);
-        Assert.Equal(end.AddHours(-7), read.ReadFromUtc);
+        Assert.Equal(end.AddHours(-5), read.ReadFromUtc);
 
         var bounded = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: true, ct);
         var whole = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: false, ct);
