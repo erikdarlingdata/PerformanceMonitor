@@ -77,6 +77,23 @@ internal static class StatusWordParity
         new("get_object_usage", "index_object_stats", DatabaseArgs),
         new("get_index_usage", "index_object_stats", DatabaseArgs),
         new("get_table_index_sizes", "index_object_stats", DatabaseArgs),
+
+        /* #10204 second batch: the next 15 shared reads whose empty answer depends on collector state. */
+        new("get_current_waits_trend", "waiting_tasks", NoArgs),
+        new("get_query_heatmap", "query_stats", NoArgs),
+        new("get_object_locking", "index_object_stats", DatabaseArgs),
+        new("get_query_store_duration_trend", "query_store", NoArgs),
+        new("get_query_duration_trend", "query_stats", NoArgs),
+        new("get_procedure_duration_trend", "procedure_stats", NoArgs),
+        new("get_query_store_regressions", "query_store", NoArgs),
+        new("get_blocking_stats", "blocked_process_report", NoArgs),
+        new("get_cpu_scheduler_pressure", "cpu_scheduler_stats", NoArgs),
+        new("get_cpu_utilization", "cpu_utilization", NoArgs),
+        new("get_file_io_trend", "file_io_stats", NoArgs),
+        new("get_health_parser_significant_waits", "system_health_events", NoArgs),
+        new("get_latch_stats", "latch_stats", NoArgs),
+        new("get_lock_wait_trend", "wait_stats", NoArgs),
+        new("get_memory_trend", "memory_stats", NoArgs),
     ];
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
@@ -134,6 +151,21 @@ internal static class StatusWordParity
         ["get_object_usage"] = ["empty", "empty", "precondition", "empty"],
         ["get_index_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_table_index_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_current_waits_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_heatmap"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_object_locking"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_store_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_procedure_duration_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_query_store_regressions"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_blocking_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_cpu_scheduler_pressure"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_cpu_utilization"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_file_io_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_health_parser_significant_waits"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_latch_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_lock_wait_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_memory_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
