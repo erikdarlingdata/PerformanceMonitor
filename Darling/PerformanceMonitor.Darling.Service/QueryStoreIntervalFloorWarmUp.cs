@@ -98,6 +98,12 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// </summary>
     internal const int FloorReadTimeoutSeconds = 300;
 
+    /// <summary>
+    /// The client-side command timeout for the WAL flush, in seconds. The flush waits for one local WAL flush, which is
+    /// milliseconds, so a wait past this means something is wrong and the warm-up should go on without it (#10258).
+    /// </summary>
+    internal const int FlushTimeoutSeconds = 5;
+
     /// <summary>The server-side <c>lock_timeout</c> for the warm-up's connection, in milliseconds.</summary>
     internal const int LockTimeoutMilliseconds = 3000;
 
@@ -106,7 +112,7 @@ internal static class QueryStoreIntervalFloorWarmUp
 
     /// <summary>#10258: the WAL flush, one round trip. See <see cref="FlushWalAsync"/>.</summary>
     private const string FlushWalSql =
-        "BEGIN; SET LOCAL synchronous_commit = on; SELECT pg_catalog.pg_logical_emit_message(true, 'darling-warmup', ''); COMMIT";
+        "BEGIN; SET LOCAL synchronous_commit = local; SELECT pg_catalog.pg_logical_emit_message(true, 'darling-warmup', ''); COMMIT";
 
     /// <summary>PostgreSQL's <c>lock_not_available</c> SQLSTATE, what <c>lock_timeout</c> raises.</summary>
     private const string LockNotAvailable = "55P03";
@@ -166,21 +172,28 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// "warmed" but left the drain unmarked until the WAL writer flushed (200 ms by default). This is a performance fix: it
     /// changes no row and no result.
     ///
-    /// <para>One round trip, no version check: a short transaction with <c>synchronous_commit = on</c> that writes one WAL record
+    /// <para>One round trip, no version check: a short transaction with <c>synchronous_commit = local</c> that writes one WAL record
     /// (a transactional <c>pg_logical_emit_message</c>) and commits, which waits for the flush of everything before its commit
     /// record. The record is what makes the commit synchronous: PostgreSQL treats a transaction that wrote no WAL before its commit
     /// record as an asynchronous commit whatever <c>synchronous_commit</c> says, so one that only takes a transaction id
     /// (<c>pg_current_xact_id()</c>) flushes nothing and even adds a commit LSN to the drain's group (measured: the first read
     /// after it still walked all 40,112 buffers). The non-transactional form's <c>flush</c> argument exists only on PostgreSQL 17
-    /// and later, so it is not used. Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures
-    /// and the warm-up still runs.</para>
+    /// and later, so it is not used.</para>
+    ///
+    /// <para><b>Why <c>local</c>, and why a short timeout.</b> The hint bit needs only the local flush (its check is against the
+    /// local flushed LSN). <c>on</c> would also wait for the synchronous standbys when the store sets
+    /// <c>synchronous_standby_names</c>, and with that standby down the COMMIT would block until the command timeout, holding the
+    /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. The command also has its own
+    /// <see cref="FlushTimeoutSeconds"/>-second timeout, so a stuck flush costs a few seconds and a logged warning, not the
+    /// default 30 s. Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures and the
+    /// warm-up still runs.</para>
     /// </summary>
     private static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
-            await using var flush = new NpgsqlCommand(FlushWalSql, connection);
+            await using var flush = new NpgsqlCommand(FlushWalSql, connection) { CommandTimeout = FlushTimeoutSeconds };
             await flush.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

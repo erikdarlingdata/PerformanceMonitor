@@ -306,6 +306,14 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
                 $"DELETE FROM {table.Qualified} WHERE first_execution_time < now() AT TIME ZONE 'UTC' - INTERVAL '{table.HorizonDays} days'",
                 ct);
 
+            /* A snapshot that is open now and closes before the read below leaves the read with no holder to see, while the
+               warm-up (which ran with the holder open) marked nothing: the read would walk every dead entry and the check
+               after it would find "none". So the holders are read once here, before the warm-up, with no wait and no WAL
+               write (a pg_stat_activity read), and either this read or the one after the first read skips the test. The wait
+               and flush the retention-pass test uses (HorizonWaitLogger) are not used: they would hide the defect. */
+            var holdersBeforeWarmUp = await HorizonHoldersAsync(connection, ct);
+            var holderOpenBeforeWarmUp = !holdersBeforeWarmUp.EndsWith(":: none", StringComparison.Ordinal);
+
             var drained = new DarlingRetention.IntervalPartitionPurge(0, ExpiredPerServer * ServerIds.Length, 0);
             var untouched = new DarlingRetention.IntervalPartitionPurge(0, 0, 0);
             await QueryStoreIntervalFloorWarmUp.RunAfterDrainAsync(
@@ -320,12 +328,15 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             {
                 var read = await FirstReadAsync(connection, table, serverId, ct);
                 var holders = read.Buffers > 1_000 ? await HorizonHoldersAsync(connection, ct) : string.Empty;
-                if (read.Buffers > 1_000 && !holders.EndsWith(":: none", StringComparison.Ordinal))
+                var holderStillOpen = !holders.EndsWith(":: none", StringComparison.Ordinal);
+                if (read.Buffers > 1_000 && (holderStillOpen || holderOpenBeforeWarmUp))
                 {
                     /* The same documented limit as the retention-pass test (#5581): a transaction on this shared cluster
-                       that predates the drain keeps the entries live, so no read can mark them. */
+                       that predates the drain keeps the entries live, so no read can mark them. It may have ended since
+                       the warm-up ran, which is why the holders are read before it too. */
                     bodySucceeded = true;
-                    Assert.Skip("A transaction open on this cluster predates the drain, so no read can mark its dead entries: " + holders);
+                    Assert.Skip("A transaction open on this cluster predates the drain, so no read can mark its dead entries: "
+                        + (holderStillOpen ? holders : holdersBeforeWarmUp));
                 }
 
                 Assert.True(
