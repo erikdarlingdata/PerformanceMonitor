@@ -200,7 +200,9 @@ public class McpStatusEnvelopeTests : IClassFixture<SharedDuckDbFixture>, IDispo
     [Fact]
     public async Task GetDeadlocks_NoDeadlocks_ReturnsEmpty()
     {
-        // Schema comes from the class fixture; no deadlock rows seeded => a true negative.
+        // Schema comes from the class fixture; no deadlock rows seeded. #10250: a successful run that found nothing is the true negative
+        // (with no run logged the answer is unavailable, pinned by StatusWordParityLiteTests).
+        await SeedCollectionLogAsync("deadlocks", "SUCCESS", null);
 
         var json = await McpBlockingTools.GetDeadlocks(_dataService, _serverManager);
         var root = Parse(json);

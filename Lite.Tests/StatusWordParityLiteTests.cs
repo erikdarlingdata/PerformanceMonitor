@@ -227,6 +227,8 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
             "get_cpu_by_database" => McpWhoDroveItTools.GetCpuByDatabase(d, m, server),
             "get_database_config" => McpConfigTools.GetDatabaseConfig(d, m, server),
             "get_database_config_changes" => McpConfigHistoryTools.GetDatabaseConfigChanges(d, m, server),
+            "get_server_config_changes" => McpConfigHistoryTools.GetServerConfigChanges(d, m, server),
+            "get_trace_flag_changes" => McpConfigHistoryTools.GetTraceFlagChanges(d, m, server),
             "get_database_scoped_config" => McpConfigTools.GetDatabaseScopedConfig(d, m, server),
             "get_database_sizes" => McpServerInfoTools.GetDatabaseSizes(d, m, server),
             "get_deadlock_detail" => McpBlockingTools.GetDeadlockDetail(d, m, server),

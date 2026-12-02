@@ -348,6 +348,15 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
             return;
         }
 
+        /* #10250: a deadlock or blocked-process-XML collector that never ran is `unavailable` and bare, not an empty answer with hints. */
+        if (tool is EventTool.Deadlocks or EventTool.DeadlockDetail or EventTool.BlockedProcessXml)
+        {
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.Contains("NOT an all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.False(root.TryGetProperty("hints", out _));
+            return;
+        }
+
         Assert.Equal("empty", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"), TableOf(tool));
     }
