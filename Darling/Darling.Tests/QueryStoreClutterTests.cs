@@ -628,8 +628,8 @@ public sealed class QueryStoreClutterTests
         Assert.DoesNotContain("query_plan_hash", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("query_store_plan_map", sql, StringComparison.Ordinal);
         Assert.Contains("percentile_disc(0.95) WITHIN GROUP (ORDER BY plans)", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE p.first_seen = p.last_seen) AS plans_seen_once", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) FILTER (WHERE p.first_seen > d.first_collection)", sql, StringComparison.Ordinal);
+        Assert.Contains("COUNT(*) FILTER (WHERE first_seen = last_seen) AS plans_seen_once", sql, StringComparison.Ordinal);
+        Assert.Contains("COUNT(*) FILTER (WHERE first_seen > first_collection)", sql, StringComparison.Ordinal);
     }
 
     [Fact]

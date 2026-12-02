@@ -331,15 +331,15 @@ public static class DarlingQueryStoreClutterReader
         ),
         """;
 
-    /// <summary>#9148: <see cref="PlanChurnSql"/> from <c>per_query</c> on, shared with <see cref="PlanChurnClosedDaysSql"/>.</summary>
+    /// <summary>
+    /// #9148: <see cref="PlanChurnSql"/> from <c>per_query</c> on, shared with <see cref="PlanChurnClosedDaysSql"/> and
+    /// <see cref="PlanChurnClosedHoursSql"/>. Every figure comes from one pipeline over <c>per_plan</c> with no join and no CTE read twice:
+    /// the first sighting of a database rides on each of its plans as a window, a query's plans are counted with their seen-once and
+    /// arrival counts, and a database's queries are summed. A join back to a per-database CTE is a join the planner can run as a nested
+    /// loop that rescans the CTE once per outer row (#10222), which a single pass cannot.
+    /// </summary>
     private const string PlanChurnTail = """
         per_query AS
-        (
-            SELECT server_id, database_name, query_id, COUNT(*) AS plans
-            FROM per_plan
-            GROUP BY server_id, database_name, query_id
-        ),
-        per_database AS
         (
             /* #8570: the first and last collection of a database are the earliest first sighting and the latest last
                sighting over its plans, so they come from per_plan and the window's rows are read once here. The
@@ -347,55 +347,40 @@ public static class DarlingQueryStoreClutterReader
             SELECT
                 server_id,
                 database_name,
-                MIN(first_seen) AS first_collection,
-                MAX(last_seen) AS last_collection
-            FROM per_plan
-            GROUP BY server_id, database_name
-        ),
-        plan_facts AS
-        (
-            SELECT
-                p.server_id,
-                p.database_name,
-                COUNT(*) AS distinct_plans,
-                COUNT(*) FILTER (WHERE p.first_seen = p.last_seen) AS plans_seen_once,
-                COUNT(*) FILTER (WHERE p.first_seen > d.first_collection) AS plans_first_seen_after_first_collection
-            FROM per_plan AS p
-            JOIN per_database AS d
-              ON  d.server_id = p.server_id
-              AND d.database_name = p.database_name
-            GROUP BY p.server_id, p.database_name
-        ),
-        query_facts AS
-        (
-            SELECT
-                server_id,
-                database_name,
-                COUNT(*) AS distinct_queries,
-                percentile_disc(0.95) WITHIN GROUP (ORDER BY plans) AS plans_per_query_p95,
-                MAX(plans) AS plans_per_query_max
-            FROM per_query
-            GROUP BY server_id, database_name
+                query_id,
+                COUNT(*) AS plans,
+                MIN(first_seen) AS first_sighting,
+                MAX(last_seen) AS last_sighting,
+                COUNT(*) FILTER (WHERE first_seen = last_seen) AS plans_seen_once,
+                COUNT(*) FILTER (WHERE first_seen > first_collection) AS plans_first_seen_after_first_collection
+            FROM
+            (
+                SELECT
+                    server_id,
+                    database_name,
+                    query_id,
+                    first_seen,
+                    last_seen,
+                    MIN(first_seen) OVER (PARTITION BY server_id, database_name) AS first_collection
+                FROM per_plan
+                WHERE database_name IS NOT NULL /* a plan with no database name belongs to no database the arm reports */
+            ) AS p
+            GROUP BY server_id, database_name, query_id
         )
         SELECT
-            d.server_id,
-            d.database_name,
-            d.first_collection,
-            d.last_collection,
-            q.distinct_queries::int,
-            p.distinct_plans::int,
-            q.plans_per_query_p95::int,
-            q.plans_per_query_max::int,
-            p.plans_seen_once::int,
-            p.plans_first_seen_after_first_collection::int
-        FROM per_database AS d
-        JOIN plan_facts AS p
-          ON  p.server_id = d.server_id
-          AND p.database_name = d.database_name
-        JOIN query_facts AS q
-          ON  q.server_id = d.server_id
-          AND q.database_name = d.database_name
-        ORDER BY d.server_id, d.database_name
+            server_id,
+            database_name,
+            MIN(first_sighting) AS first_collection,
+            MAX(last_sighting) AS last_collection,
+            COUNT(*)::int AS distinct_queries,
+            SUM(plans)::int AS distinct_plans,
+            (percentile_disc(0.95) WITHIN GROUP (ORDER BY plans))::int AS plans_per_query_p95,
+            MAX(plans)::int AS plans_per_query_max,
+            SUM(plans_seen_once)::int AS plans_seen_once,
+            SUM(plans_first_seen_after_first_collection)::int AS plans_first_seen_after_first_collection
+        FROM per_query
+        GROUP BY server_id, database_name
+        ORDER BY server_id, database_name
         """;
 
     /// <summary>
