@@ -875,9 +875,7 @@ public static class DarlingQueryStoreClutterReader
         var rows = new List<PlanChurnRow>();
         try
         {
-            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await BeginRouteReadAsync(connection, closedDays, cancellationToken);
-            await using var command = new NpgsqlCommand(closedDays switch { null => PlanChurnSql, { Hours: true } => PlanChurnClosedHoursSql, _ => PlanChurnClosedDaysSql }, connection, transaction);
+            await using var command = postgres.CreateCommand(closedDays switch { null => PlanChurnSql, { Hours: true } => PlanChurnClosedHoursSql, _ => PlanChurnClosedDaysSql });
             command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
             AddServers(command, serverIds);
             AddTimestamp(command, startUtc);
@@ -956,8 +954,7 @@ public static class DarlingQueryStoreClutterReader
         var rows = new List<PlanChurnP95Row>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         if (FleetChurnStatementSeam.Value is { } seam) await seam(serverIds, cancellationToken);
-        await using var transaction = await BeginRouteReadAsync(connection, closedDays, cancellationToken);
-        await using var command = new NpgsqlCommand(closedDays switch { null => PlanChurnP95Sql, { Hours: true } => PlanChurnP95ClosedHoursSql, _ => PlanChurnP95ClosedDaysSql }, connection, transaction);
+        await using var command = new NpgsqlCommand(closedDays switch { null => PlanChurnP95Sql, { Hours: true } => PlanChurnP95ClosedHoursSql, _ => PlanChurnP95ClosedDaysSql }, connection);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddServers(command, serverIds);
         AddTimestamp(command, startUtc);
@@ -1014,9 +1011,7 @@ public static class DarlingQueryStoreClutterReader
         ClutterRoute? closedDays, CancellationToken cancellationToken)
     {
         var counts = new Dictionary<(int ServerId, string Database), int>();
-        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await BeginRouteReadAsync(connection, closedDays, cancellationToken);
-        await using var command = new NpgsqlCommand(closedDays switch { null => PlanChurnCollectionsSql, { Hours: true } => PlanChurnCollectionsClosedHoursSql, _ => PlanChurnCollectionsClosedDaysSql }, connection, transaction);
+        await using var command = postgres.CreateCommand(closedDays switch { null => PlanChurnCollectionsSql, { Hours: true } => PlanChurnCollectionsClosedHoursSql, _ => PlanChurnCollectionsClosedDaysSql });
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddServers(command, serverIds);
         AddTimestamp(command, startUtc);
@@ -1311,30 +1306,6 @@ public static class DarlingQueryStoreClutterReader
             AddTimestamp(command, r.DayStart);
             AddTimestamp(command, r.DayEnd);
         }
-    }
-
-    /// <summary>
-    /// The transaction a statement of <paramref name="route"/> runs in, or null for a route that reads no hourly rollup. A closed-hours statement
-    /// reads the hours at each edge of the window from the hourly rollup's day partitions, which are written hour by hour in server order. On a
-    /// day partition the planner estimates fewer than one row for <c>server_id = ANY(every server)</c> and prices an index scan below the
-    /// sequential scan, but the heap is in hour order and not in server order, so that index scan revisits pages. Turning index scans off for the
-    /// transaction (<c>SET LOCAL</c> ends with it) leaves the bitmap and sequential scans, which read each page once. The statement is the only one in
-    /// the transaction, and it reads only, so nothing is committed.
-    /// </summary>
-    internal static async Task<NpgsqlTransaction?> BeginRouteReadAsync(NpgsqlConnection connection, ClutterRoute? route, CancellationToken cancellationToken)
-    {
-        if (route is not { Hours: true })
-        {
-            return null;
-        }
-
-        var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var command = new NpgsqlCommand("SET LOCAL enable_indexscan = off;", connection, transaction))
-        {
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        return transaction;
     }
 
     private static void AddServers(NpgsqlCommand command, int[] serverIds) =>
