@@ -421,9 +421,11 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
        from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two generations share a (database,
        query_id, plan_id), and a plan can change its content under its id. Each hash is then its own plan in the compare, costed on its own
        executions, where a plan_id's rows summed under one hash would blend a cheap plan and an expensive one into a single cost. plan_dedup sums
-       the rows that share a hash, and the latest_plan and best_plan lookups return a plan_id from the plan_agg rows of the hash they name. A NULL
-       hash is a group of its own (GROUP BY puts NULLs together), and plan_dedup's group of NULL hashes is never compared, because the compare
-       needs two different hashes and a NULL one is neither. The raw and interval table reads aggregate their interval rows in one level, and the
+       the rows that share a hash, and the latest_plan and best_plan lookups return a plan_id from the plan_agg rows of the hash they name,
+       preferring one that no other hash group of the query holds. A NULL hash is a group of its own in plan_agg (GROUP BY puts NULLs together)
+       and plan_dedup leaves it out, so it can neither be the newest nor the cheapest plan of a query. The final SELECT ends with the two hashes
+       the compare named (latest_hash, best_hash), which the plan input check reads against each stored plan's own hash. The raw and interval
+       table reads aggregate their interval rows in one level, and the
        daily read aggregates its built days and live rows in one level. The interval table read runs with enable_sort and
        enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why); the raw and daily reads keep the server's settings. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
@@ -936,6 +938,9 @@ WITH plan_agg AS
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
     FROM plan_agg
+    -- #10260: a NULL hash is not a plan to compare. A NULL group that ran 25 times could otherwise be the newest or the cheapest of the
+    -- query, and the compare below needs two different hashes, so it would leave the query with no candidate.
+    WHERE query_plan_hash IS NOT NULL
     /*SEC*/
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
@@ -1034,35 +1039,49 @@ candidates AS
     ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role NULLS LAST
     LIMIT 100
 ),
+cand_plans AS
+(
+    -- #10260: the plan_agg rows of the candidates' queries only, each with the number of hash groups its plan_id appears in within its
+    -- (database, query, replica). A plan_id that carries two hashes names the same id on both sides of a compare, and the input check
+    -- reads one stored plan per id, so the two lookups below prefer a plan_id that no other hash group holds. COUNT of the hash column
+    -- counts the groups that have a hash: a NULL group is not a plan to compare, so it does not make its plan_id shared.
+    SELECT a.database_name, a.query_id, a.replica_role, a.plan_id, a.query_plan_hash, a.execs, a.last_exec,
+           COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
+    FROM plan_agg AS a
+    WHERE EXISTS (SELECT 1 FROM candidates AS c
+                  WHERE c.database_name = a.database_name
+                    AND c.query_id = a.query_id
+                    AND c.replica_role IS NOT DISTINCT FROM a.replica_role)
+),
 latest_plan AS
 (
-    -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. The group's
-    -- newest-run plan stands for the latest group, its most-executed plan for the best group; ties break on plan_id so
-    -- the pick is the same on every read. #8570: picked here, from plan_agg, for the 100 candidates at most. It was an
-    -- ordered array_agg inside plan_dedup, which sorted and ran a per-group tuplesort for every hash group of the window
-    -- (113,000 on a busy primary) to keep 100. A candidate is one row per (database, query, replica), so DISTINCT ON
-    -- with the same ORDER BY returns the plan_id the aggregate returned, NULLs first on a DESC sort in both.
+    -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. A plan_id that no other
+    -- hash group holds comes first (#10260), then the group's newest-run plan stands for the latest group and its most-executed plan
+    -- for the best group; ties break on plan_id so the pick is the same on every read. #8570: picked here, from the plan_agg rows
+    -- of the 100 candidates at most. It was an ordered array_agg inside plan_dedup, which sorted and ran a per-group tuplesort for
+    -- every hash group of the window (113,000 on a busy primary) to keep 100. A candidate is one row per (database, query,
+    -- replica), so DISTINCT ON with the same ORDER BY returns the plan_id the aggregate returned, NULLs first on a DESC sort in both.
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c
-    JOIN plan_agg AS a
+    JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.latest_hash
-    ORDER BY c.database_name, c.query_id, c.replica_role, a.last_exec DESC, a.plan_id DESC
+    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC, a.plan_id DESC
 ),
 best_plan AS
 (
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c
-    JOIN plan_agg AS a
+    JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.best_hash
-    ORDER BY c.database_name, c.query_id, c.replica_role, a.execs DESC, a.plan_id DESC
+    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.execs DESC, a.plan_id DESC
 )
 SELECT
     c.query_id,
@@ -1085,7 +1104,10 @@ SELECT
     x.query_sql_text,
     -- #5631: appended for the same reason. Rows per call of the newer and the cheaper plan; NULL when unknown.
     c.latest_rows,
-    c.best_rows
+    c.best_rows,
+    -- #10260: appended for the same reason. The two hash groups the compare named, which the input check reads each plan's own hash against.
+    c.latest_hash,
+    c.best_hash
 FROM candidates AS c
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
@@ -1311,7 +1333,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             /* #5558: Query Store on a secondary copy is the primary's content, and rows from the days this node was
                primary stay in the window, so the read skips those databases. The marker sits in the suffix all three
                variants share, so they cannot drift; bound after every other parameter. */
-            PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name", "WHERE");
+            PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name", "AND");
 
             /* #5630: read the candidates first (the worst 100 by factor), then judge them, because judging reads plans
                and a second command cannot run while this reader is open. */
@@ -1366,7 +1388,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             BestPlanId: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
                             StatementText: reader.IsDBNull(12) ? null : reader.GetString(12),
                             LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
-                            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14))));
+                            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
+                            LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
+                            BestHash: reader.IsDBNull(16) ? null : reader.GetString(16)));
                     }
                 }
 
@@ -1410,7 +1434,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var judgements = new Dictionary<int, PlanInputJudgement>();
             var planReads = new PlanReadFailures();
             /* Two replica rows of one query can be two candidates over the same two plans: one read and one comparison, as Lite's. */
-            var planOutcomes = new Dictionary<(string Database, long Latest, long Best), PlanInputOutcome>();
+            var planOutcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome>();
             for (var i = 0; i < candidates.Count; i++)
             {
                 if (kept.Count >= PlanRegressionMaxOffenders)
@@ -1597,7 +1621,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         double? LatestRows,
         double? BestRows,
         bool Unverified = false,
-        int InputBasis = 0);
+        int InputBasis = 0,
+        string? LatestHash = null,
+        string? BestHash = null);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures
@@ -1623,11 +1649,12 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
     /// <summary>
     /// The stored plan XML for two plan_ids of one database (#5630): the plan map reaches the plan dimension, which holds
-    /// text or gzip bytes. A plan the map or the dimension does not hold is absent from the result.
+    /// text or gzip bytes. A plan the map or the dimension does not hold is absent from the result. The fourth column is the map's
+    /// <c>plan_hash</c> (#10260), the hash the map last stored for the plan_id, which the input check reads when the plan text carries none.
     /// $1 server_id, $2 database_name, $3 plan_ids.
     /// </summary>
     internal const string PlanRegressionPlansSql = @"
-SELECT m.plan_id, d.query_plan_xml, d.query_plan_gz
+SELECT m.plan_id, d.query_plan_xml, d.query_plan_gz, m.plan_hash
 FROM collect.query_store_plan_map AS m
 LEFT JOIN query_plan_dim AS d
   ON d.digest = m.digest
@@ -1648,7 +1675,7 @@ AND   m.plan_id = ANY($3)";
     /// </summary>
     private async Task<PlanInputJudgement> JudgePlanRegressionInputsAsync(
         NpgsqlConnection connection, AnalysisContext context, PlanRegressionCandidate candidate, PlanReadFailures planReads,
-        Dictionary<(string Database, long Latest, long Best), PlanInputOutcome> planOutcomes)
+        Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome> planOutcomes)
     {
         var text = candidate.StatementText;
         var textUnknown = string.IsNullOrWhiteSpace(text) || WithheldStatementMarker.IsMarker(text);
@@ -1661,12 +1688,20 @@ AND   m.plan_id = ANY($3)";
         if (candidate.LatestPlanId is not long latestId || candidate.BestPlanId is not long bestId)
             return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
 
-        var pairKey = (candidate.DatabaseName, latestId, bestId);
+        /* #10260: one plan_id on both sides names one stored plan (the map holds one per id), so the two sides cannot be told apart and the
+           pair is not compared; reading the same plan twice would answer "same inputs" for a pair the check never saw. */
+        if (latestId == bestId)
+            return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
+
+        /* The hashes are in the key: the same two plan_ids under another hash pair are another comparison. Case-folded, as the compare below is. */
+        var pairKey = (candidate.DatabaseName, latestId, bestId, candidate.LatestHash?.ToUpperInvariant(), candidate.BestHash?.ToUpperInvariant());
         if (planOutcomes.TryGetValue(pairKey, out var cachedOutcome))
             return JudgementFor(cachedOutcome);
 
         string? latestXml = null;
         string? bestXml = null;
+        string? latestMapHash = null;
+        string? bestMapHash = null;
         try
         {
             using var cmd = new NpgsqlCommand(PlanRegressionPlansSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -1684,10 +1719,18 @@ AND   m.plan_id = ANY($3)";
                 var xml = PayloadDimensions.ResolveContent(
                     reader.IsDBNull(1) ? null : reader.GetString(1),
                     reader.IsDBNull(2) ? null : (byte[])reader.GetValue(2));
+                var mapHash = reader.IsDBNull(3) ? null : reader.GetString(3);
                 if (planId == latestId)
+                {
                     latestXml = xml;
+                    latestMapHash = mapHash;
+                }
+
                 if (planId == bestId)
+                {
                     bestXml = xml;
+                    bestMapHash = mapHash;
+                }
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -1701,7 +1744,11 @@ AND   m.plan_id = ANY($3)";
             return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
         }
 
-        var outcome = PlanInputComparison.JudgePlans(latestXml, bestXml);
+        /* #10260: a side whose stored plan is known to carry another hash than the one the compare named is not that plan: the id was reused,
+           or the map moved on. The pair is kept unverified, never dropped on a plan it did not compare. */
+        var outcome = IsComparedPlan(latestXml, latestMapHash, candidate.LatestHash) && IsComparedPlan(bestXml, bestMapHash, candidate.BestHash)
+            ? PlanInputComparison.JudgePlans(latestXml, bestXml)
+            : PlanInputOutcome.KeepUnverified;
         planOutcomes[pairKey] = outcome;
         return JudgementFor(outcome);
 
@@ -1711,6 +1758,59 @@ AND   m.plan_id = ANY($3)";
                 /* A kept pair is unverified when the plans could not be compared, or when the statement text was missing or
                    withheld (the OPTION (RECOMPILE) check could not run). */
                 : new PlanInputJudgement(planOutcome, Unverified: planOutcome == PlanInputOutcome.KeepUnverified || textUnknown);
+    }
+
+    /// <summary>
+    /// Whether the stored plan of one side is the plan the compare named (#10260). The plan text's own <c>QueryPlanHash</c> attribute
+    /// decides, in the same <c>0x</c> upper-case text the collectors store (<c>CONVERT(varchar(64), query_plan_hash, 1)</c>), because the
+    /// plan map moves its <c>plan_hash</c> and its digest separately and a matching map hash does not prove the text matches. The map's
+    /// hash decides when the text carries none. False only when a hash is known and none of the plan's hashes equals the compared one,
+    /// compared case-insensitively. An unnamed compared hash, an absent plan or a plan with no hash anywhere is not a mismatch, so
+    /// <see cref="PlanInputComparison"/> keeps its own verdict for it.
+    /// </summary>
+    internal static bool IsComparedPlan(string? planXml, string? mapHash, string? comparedHash)
+    {
+        if (string.IsNullOrEmpty(comparedHash))
+            return true;
+
+        var own = PlanXmlQueryPlanHashes(planXml);
+        if (own.Count == 0 && !string.IsNullOrEmpty(mapHash))
+            own = new[] { mapHash };
+
+        return own.Count == 0 || own.Any(h => string.Equals(h, comparedHash, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The <c>QueryPlanHash</c> attribute of every statement element of a plan (#10260); none when the plan is missing, withheld or unreadable.</summary>
+    internal static IReadOnlyList<string> PlanXmlQueryPlanHashes(string? planXml)
+    {
+        var found = new List<string>();
+        if (string.IsNullOrWhiteSpace(planXml) || WithheldStatementMarker.IsMarker(planXml))
+            return found;
+
+        var settings = new System.Xml.XmlReaderSettings
+        {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+            XmlResolver = null,
+            IgnoreWhitespace = true,
+            IgnoreComments = true,
+            ConformanceLevel = System.Xml.ConformanceLevel.Document,
+        };
+
+        try
+        {
+            using var reader = System.Xml.XmlReader.Create(new System.IO.StringReader(planXml), settings);
+            while (reader.Read())
+            {
+                if (reader.NodeType == System.Xml.XmlNodeType.Element && reader.GetAttribute("QueryPlanHash") is { Length: > 0 } hash)
+                    found.Add(hash);
+            }
+        }
+        catch (System.Xml.XmlException)
+        {
+            return new List<string>();
+        }
+
+        return found;
     }
 
     public const string ProcedureStatsSql = @"

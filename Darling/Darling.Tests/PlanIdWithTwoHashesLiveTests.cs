@@ -10,10 +10,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
@@ -24,12 +26,15 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10200: one plan_id can carry two query_plan_hash values (Query Store renumbers its ids after a clear, a restore or a drop and recreate
-/// of a same-named database), and the plan regression reads group plan_ids by that hash. The hash a plan_id takes must be its newest row's
-/// (ties on the hash), so each read returns the same rows on every run. Query 100's plan 1001 carries one hash in an early interval and
-/// another in the last two, and its cheap plan 1002 shares the early hash: a plan 1001 that takes the early hash would join plan 1002's group
-/// and leave nothing to compare. The raw read, the interval-table read and the daily-totals read each return the one regression, and the same
-/// one on every run. The investigation evidence read shows the newest hash for its bad plan.
+/// #10200, #10260: one plan_id can carry two query_plan_hash values (Query Store renumbers its ids after a clear, a restore or a drop and
+/// recreate of a same-named database), and the plan regression reads key their plan aggregate by (plan_id, hash): each hash is a plan of its own,
+/// costed on its own rows. Query 100's plan 1001 carries one hash in an early interval and another in the last two, and its cheap plan 1002 shares
+/// the early hash: the early hash group is both plans' early rows and the late hash group is plan 1001's late rows alone, so the compare sees
+/// the late hash's own cost and not a blend of the two hashes. The raw read, the interval-table read and the daily-totals read each return the
+/// one regression, the same one on every run. Query 500's plan 5001 alone carries both hashes: a compare of the plan with itself, which a
+/// plan_id-grain read could not see. A NULL hash is not a plan to compare (a group of 25 or more executions that is the newest or the cheapest
+/// of its query leaves the others compared), and the drill-down names the best plan's force target only when one plan_id names that plan alone.
+/// The investigation evidence read shows the newest hash for its bad plan.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
 public sealed class PlanIdWithTwoHashesLiveTests
@@ -57,7 +62,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public async Task TheThreePlanRegressionReads_PickThePlanIdsNewestHash_OnEveryRun(bool earlyDailyRowHasNoLastExec, bool aRowHasNoHash)
+    public async Task TheThreePlanRegressionReads_CostEachHashOnItsOwnRows_OnEveryRun(bool earlyDailyRowHasNoLastExec, bool aRowHasNoHash)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10200 test.");
@@ -89,20 +94,20 @@ public sealed class PlanIdWithTwoHashesLiveTests
         var table = await TableRowsAsync(connection, ct);
         var daily = await DailyRowsAsync(connection, ct);
 
-        /* The one regression is query 100's, found only because plan 1001 takes its newest row's hash, and costed over both its hashes' rows
-           (300 executions at 100 us and 40,000 at 1,000 us, and with a row that has no hash, 100 more at 100 us). */
+        /* The one regression is query 100's. Its late hash is a plan of its own, costed on its own 40,000 executions at 1,000 us and not blended
+           with plan 1001's 300 executions at 100 us under the early hash, and a row that carries no hash is a group of its own that the compare
+           leaves out, so the late hash's cost is 1,000 us with or without it. The early hash's group is both plans' early rows: 600 at 100 us. */
         var row = Assert.Single(raw);
         var columns = row.Split('|');
         Assert.Equal("100", columns[0]);
-        var cost = double.Parse(columns[1], CultureInfo.InvariantCulture);
-        if (aRowHasNoHash)
-        {
-            Assert.InRange(cost, 991.0, 991.2);
-        }
-        else
-        {
-            Assert.InRange(cost, 993.2, 993.4);
-        }
+        Assert.InRange(double.Parse(columns[1], CultureInfo.InvariantCulture), 999.99, 1000.01);
+        Assert.InRange(double.Parse(columns[5], CultureInfo.InvariantCulture), 99.99, 100.01);
+        Assert.Equal("0xPB", columns[15]);
+        Assert.Equal("0xPA", columns[16]);
+        /* Plan 1001 carries both hashes and plan 1002 only the early one, so the best plan is plan 1002, the id no other hash group holds; the
+           latest plan has only plan 1001 to name. */
+        Assert.Equal("1001", columns[10]);
+        Assert.Equal("1002", columns[11]);
 
         Assert.Equal(raw, table);
         Assert.Equal(raw, daily);
@@ -151,6 +156,212 @@ public sealed class PlanIdWithTwoHashesLiveTests
         for (var run = 0; run < Runs; run++)
         {
             Assert.Equal(first, await TargetsAsync(connection, sql, end, ct));
+        }
+    }
+
+    /// <summary>
+    /// #10260: what the compare names, and the plan_id it names it by. Every query below is a regression from a cheap best hash (100 us) to
+    /// an expensive latest hash (1,000 us, 40,000 executions), in database qsA. The three reads return the same rows, and each row is
+    /// <c>query|latest cpu|best cpu|latest plan_id|best plan_id|latest hash|best hash</c>.
+    /// <list type="bullet">
+    /// <item>500: plan 5001 carries both hashes, the cheap one early and the expensive one late. The compare is of two hashes, so it is found,
+    /// and both sides name plan 5001: the input check reads that as a plan compared with itself.</item>
+    /// <item>510: the best hash ran under plans 5101 (most executions) and 5102, and plan 5101 also carries the latest hash. The best plan is
+    /// the plan_id no other hash group holds, 5102, and not the most executed.</item>
+    /// <item>520: the latest hash ran under plans 5201 (newest run) and 5202, and plan 5201 also carries the best hash. The latest plan is 5202.</item>
+    /// <item>700: the newest group of the query has no query_plan_hash (5,000 executions at 5,000 us). A NULL hash is not a plan to compare,
+    /// so the compare is of the two hashes that exist.</item>
+    /// <item>710: the cheapest group of the query has no query_plan_hash (3,000 executions at 10 us), left out the same way.</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    public async Task TheThreePlanRegressionReads_NameAPlanIdNoOtherHashGroupHolds_AndLeaveANullHashOut()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 500, 5001, "0xP5C", 600, 100), (8, 500, 5001, "0xP5D", 40000, 1000),
+            (1, 510, 5101, "0xP51C", 600, 100), (2, 510, 5102, "0xP51C", 300, 100), (8, 510, 5101, "0xP51D", 40000, 1000),
+            (1, 520, 5201, "0xP52C", 600, 100), (7, 520, 5202, "0xP52D", 20000, 1000), (9, 520, 5201, "0xP52D", 20000, 1000),
+            (1, 700, 7001, "0xP7A", 600, 100), (7, 700, 7002, "0xP7B", 40000, 1000), (9, 700, 7003, null, 5000, 5000),
+            (1, 710, 7101, "0xP71A", 600, 100), (8, 710, 7102, "0xP71B", 40000, 1000), (3, 710, 7103, null, 3000, 10),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        var raw = await RawRowsAsync(connection, ct);
+        var table = await TableRowsAsync(connection, ct);
+        var daily = await DailyRowsAsync(connection, ct);
+
+        var expected = string.Join("\n",
+            "500|1000|100|5001|5001|0xP5D|0xP5C",
+            "510|1000|100|5101|5102|0xP51D|0xP51C",
+            "520|1000|100|5202|5201|0xP52D|0xP52C",
+            "700|1000|100|7002|7001|0xP7B|0xP7A",
+            "710|1000|100|7102|7101|0xP71B|0xP71A");
+        Assert.Equal(expected, Summarize(raw));
+        Assert.Equal(expected, Summarize(table));
+        Assert.Equal(expected, Summarize(daily));
+        Assert.Equal(raw, table);
+        Assert.Equal(raw, daily);
+    }
+
+    /// <summary>One line per row of a fact read: the query, both costs, both plan_ids and both hashes, ordered by query.</summary>
+    private static string Summarize(IEnumerable<string> rows) =>
+        string.Join("\n", rows.Select(r => r.Split('|'))
+            .OrderBy(c => long.Parse(c[0], CultureInfo.InvariantCulture))
+            .Select(c => string.Join("|", c[0],
+                Math.Round(double.Parse(c[1], CultureInfo.InvariantCulture), 2).ToString("0.##", CultureInfo.InvariantCulture),
+                Math.Round(double.Parse(c[5], CultureInfo.InvariantCulture), 2).ToString("0.##", CultureInfo.InvariantCulture),
+                c[10], c[11], c[15], c[16])));
+
+    /// <summary>
+    /// #10260: the drill-down names the best plan's force target only when one plan_id names that plan alone, on each of its three routes (the
+    /// raw slice, the interval table and the per-day totals). Each query is a regression from a cheap best hash to an expensive latest hash.
+    /// Each row below is <c>query|best_plan_id|forceable|withheld reason|shared</c>.
+    /// <list type="bullet">
+    /// <item>11: the best hash ran under plan 1101 alone, and plan 1101 also carries the latest hash ({1101}/{1101}): no plan_id names the best
+    /// plan by itself, so none is offered and the reason is plan_id_reused.</item>
+    /// <item>12: the best hash ran under plans 1201 and 1202, and plan 1201 also carries the latest hash ({1201, 1202}/{1202}): plan 1202.</item>
+    /// <item>13: the best hash ran under plan 1309 early and plan 1305 later (an older generation of ids, then a newer one, the ids
+    /// renumbered from the start): the id of the newest row, 1305, and not the highest id.</item>
+    /// <item>14: the best hash ran under plan 1401 alone, but the plan map holds another hash for plan 1401 now: none is offered, plan_hash_moved.</item>
+    /// <item>15: the best hash ran under plan 1501, whose map hash is the same in another case, and an interval of plan 1501 has no hash, which
+    /// does not make its id shared: plan 1501.</item>
+    /// <item>16: the best hash ran under plan 1601, which has no plan map row: plan 1601.</item>
+    /// </list>
+    /// </summary>
+    [Theory]
+    [InlineData("raw")]
+    [InlineData("table")]
+    [InlineData("daily")]
+    public async Task TheRegressedQueriesDrillDown_OffersABestPlanIdOnlyWhenOnePlanIdNamesItAlone_OnEveryRoute(string route)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 11, 1101, "0xB11", 600, 100), (8, 11, 1101, "0xL11", 40000, 1000),
+            (1, 12, 1201, "0xB12", 300, 100), (2, 12, 1202, "0xB12", 300, 100), (8, 12, 1201, "0xL12", 40000, 1000),
+            (1, 13, 1309, "0xB13", 300, 100), (3, 13, 1305, "0xB13", 300, 100), (8, 13, 1307, "0xL13", 40000, 1000),
+            (1, 14, 1401, "0xB14", 600, 100), (8, 14, 1402, "0xL14", 40000, 1000),
+            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1501, null, 100, 100), (8, 15, 1502, "0xL15", 40000, 1000),
+            (1, 16, 1601, "0xB16", 600, 100), (8, 16, 1602, "0xL16", 40000, 1000),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        /* The plan map: plan 1401 holds another hash than the best plan's, plan 1501 the best plan's own hash in lower case. */
+        await InsertMapAsync(connection, 1401, "0xOTHER", ct);
+        await InsertMapAsync(connection, 1501, "0xb15", ct);
+
+        if (route == "daily")
+        {
+            Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
+        }
+
+        var first = await DrillDownRowsAsync(postgres, route, [11, 12, 13], ct);
+        var second = await DrillDownRowsAsync(postgres, route, [14, 15, 16], ct);
+        Assert.Equal(
+            string.Join("\n",
+                "11|0|False|plan_id_reused|True",
+                "12|1202|True||True",
+                "13|1305|True||False"),
+            first);
+        Assert.Equal(
+            string.Join("\n",
+                "14|0|False|plan_hash_moved|False",
+                "15|1501|True||False",
+                "16|1601|True||False"),
+            second);
+    }
+
+    /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
+    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct)
+    {
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsil-10200-host",
+            TimeRangeStart = TimeRangeStart,
+            TimeRangeEnd = TimeRangeStart.AddHours(4),
+            ServerUtcOffset = TimeSpan.Zero,
+            PlanRegressionOffenders = [.. queries.Select(q => new PlanRegressionOffender("qsA", q))],
+            PlanRegressionReadsIntervalTable = route != "raw",
+            PlanRegressionWindowStart = route == "daily" ? PgFactCollector.PlanRegressionWindowFloor(WindowStart) : null,
+        };
+        var finding = new AnalysisFinding
+        {
+            RootFactKey = "PLAN_REGRESSION",
+            StoryPath = "PLAN_REGRESSION",
+            PathKeys = ["PLAN_REGRESSION"],
+            Severity = 1.0,
+        };
+
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+
+        Assert.NotNull(finding.DrillDown);
+        Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
+        var rows = JsonSerializer.SerializeToElement(raw).EnumerateArray().ToList();
+        return string.Join("\n", rows
+            .OrderBy(r => r.GetProperty("query_id").GetInt64())
+            .Select(r => string.Join("|",
+                r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("best_plan_forceable").GetBoolean(),
+                r.GetProperty("best_plan_withheld_reason").GetString(),
+                r.GetProperty("best_plan_id_shared").GetBoolean())));
+    }
+
+    private static Task InsertMapAsync(NpgsqlConnection connection, long planId, string planHash, CancellationToken ct) =>
+        ExecAsync(connection,
+            "INSERT INTO collect.query_store_plan_map (server_id, database_name, plan_id, digest, plan_hash, last_seen) VALUES (@s, 'qsA', @p, @g, @h, @t) "
+            + "ON CONFLICT (server_id, database_name, plan_id) DO UPDATE SET plan_hash = EXCLUDED.plan_hash",
+            ct, ("p", planId), ("g", new byte[] { 1, 2, 3 }), ("h", planHash), ("t", T0));
+
+    /// <summary>One interval row per entry, each written as the open snapshot and its closed one on its own day at noon: the day (0 is <see cref="T0"/>), the query, the plan, the hash, the executions and the CPU per execution in us.</summary>
+    private static async Task SeedDaysAsync(
+        DarlingCollectorRunner runner, IReadOnlyList<(int Day, long Query, long Plan, string? Hash, long Executions, long CpuUs)> seeds, CancellationToken ct)
+    {
+        var interval = 7000L;
+        foreach (var perDay in seeds.GroupBy(s => s.Day).OrderBy(g => g.Key))
+        {
+            var start = T0.AddDays(perDay.Key).AddHours(12);
+            var rows = new List<QueryStoreCollector.Row>();
+            foreach (var s in perDay)
+            {
+                interval++;
+                rows.Add(Row("qsA", s.Query, s.Plan, interval, start, start.AddMinutes(55), s.Executions, s.CpuUs, s.Hash!));
+            }
+
+            await WriteAsync(runner, rows, start.AddMinutes(65), ct);
         }
     }
 
