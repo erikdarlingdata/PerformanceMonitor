@@ -701,8 +701,7 @@ public sealed class PgSettingRedactorTests
     /// the RED run);</item>
     /// <item>elapsed time at 32,000 characters stays well under quadratic relative to a 2,000-character
     /// baseline, measured as the best ratio of several back-to-back pairs (a min, not a mean, so one GC pause or
-    /// scheduler hiccup can't drag the number up, and a load that starts partway through the test lands on both
-    /// sides of every later pair, #10271). Linear scaling gives about a 16x ratio (32000 / 2000);
+    /// scheduler hiccup can't drag the number up). Linear scaling gives about a 16x ratio (32000 / 2000);
     /// catastrophic backtracking that stays just under the 100ms timeout at both sizes — where the output
     /// assertion above would not catch it — pushes the ratio toward 256x (16x squared). The bar sits at 64x:
     /// comfortably above the ~16x a linear pass measures, comfortably below the ~256x a quadratic one
@@ -741,10 +740,12 @@ public sealed class PgSettingRedactorTests
         // every Redact call build a throwaway, uncompiled Regex per pattern, which would distort the
         // near-linear-scaling ratio this part measures.
         //
-        // The two sizes alternate in pairs, baseline then large, and the best pair's ratio is judged (#10271). Phases
-        // run one after the other would let a load that starts between them slow only the large side; in a pair the
-        // two runs are back to back, so a load change lands on both sides of every later pair, and the earliest pair
-        // the load has not reached still judges the code.
+        // The two sizes alternate in pairs, baseline then large, and the best pair's ratio is judged. While the
+        // baseline stays under the 1ms floor every pair divides by the floor, so the ratio is the large run's
+        // milliseconds and the check is that the fastest of the repeats takes under 64ms: the baseline runs between the
+        // large ones are too short to space them out. A baseline past the floor raises its own pair's bar, which is
+        // the only case the pairing changes. The class runs alone in the timing collection, so no parallel class shares
+        // its CPU, and a wrong output (the assertions above) is what catches a quadratic that stays under the bar.
         var bestRatio = double.MaxValue;
         var bestLargeMs = 0.0;
         var bestBaselineMs = 0.0;
