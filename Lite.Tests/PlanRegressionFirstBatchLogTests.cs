@@ -43,7 +43,7 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
 
     public void Dispose()
     {
-        ReadLockWaitTally.SlowReadThreshold = TimeSpan.FromSeconds(2);
+        ReadLockWaitTally.SlowReadThreshold = ReadLockWaitTally.DefaultSlowReadThreshold;
         _duckDb.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
     }
