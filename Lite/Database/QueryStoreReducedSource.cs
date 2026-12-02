@@ -71,8 +71,11 @@ internal sealed class QueryStoreReducedSource
     /// inside (bit w of <paramref name="Inside"/> for window w). It lies wholly outside every other window. <paramref name="Dropped"/> are
     /// the databases of the file with a claimed slot another source also holds (#10263): the statement reads their rows whole from the
     /// derived file and none of their plan aggregate rows from the partial, and the file's other databases stand on the partial.
+    /// <paramref name="Carries"/> says the partial also holds the derived rows of its unclaimed slots (pa3), so the statement opens the derived
+    /// file only for the dropped databases; a partial of the generation before it does not, and its derived file is opened for the unclaimed
+    /// rows of every database.
     /// </summary>
-    internal sealed record PartialFile(string Derived, string Partial, int Inside, IReadOnlyList<string> Dropped);
+    internal sealed record PartialFile(string Derived, string Partial, int Inside, IReadOnlyList<string> Dropped, bool Carries = true);
 
     /// <summary>
     /// How the cost statement reads the derived files when some partials survive the exclusivity check: <see cref="Survivors"/> from their
@@ -143,6 +146,14 @@ internal sealed class QueryStoreReducedSource
         /// <summary>The builds that read the derived files as they are read without partials because fewer than <see cref="PartialShareFloor"/> of the candidates' (file, database) pairs stand (#10263).</summary>
         internal int BelowShareFloor;
 
+        /// <summary>The builds that took the partials-only verdicts a call before them kept for the same partials, and ran no partials-only check (#10263).</summary>
+        internal int KeptVerdictReuses;
+
+        /// <summary>The holds whose next batch was priced after the next hold's own fixed cost (the hold read partials), and those priced by the rate of the whole hold (it read none, as without partials) (#10263).</summary>
+        internal int FixedCostPricedHolds;
+
+        internal int WholeHoldPricedHolds;
+
         /// <summary>The partials no database of which stands (every claimed database has a claimed slot another source holds): the derived file is read whole.</summary>
         internal int PartialConflicts;
 
@@ -152,16 +163,31 @@ internal sealed class QueryStoreReducedSource
         /// <summary>The partial files the cost statements read the plan aggregate of.</summary>
         internal int PartialFileReads;
 
-        /// <summary>The derived files the cost statements read whole, and the surviving partials' derived files they read the unclaimed rows of.</summary>
+        /// <summary>The derived files the cost statements read whole.</summary>
         internal int RawDerivedFileReads;
 
+        /// <summary>
+        /// The derived files of surviving partials the cost statements open (#10263): a partial of the generation before the one that holds
+        /// its unclaimed rows opens its derived file for them, and one that holds them opens it only for the databases it drops.
+        /// </summary>
         internal int UnclaimedDerivedFileReads;
+
+        /// <summary>The surviving partials the cost statements read the unclaimed rows of, from the partial itself (#10263).</summary>
+        internal int PartialUnclaimedReads;
 
         /// <summary>The derived files wholly outside every window the cost statements did not read.</summary>
         internal int OutsideFilesSkipped;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
+
+    /// <summary>Counts one hold's next-batch pricing on the tally of this async flow (#10263): <paramref name="afterFixedCost"/> when the hold read partials.</summary>
+    internal static void CountPricing(bool afterFixedCost)
+    {
+        if (s_tally.Value is not { } tally) return;
+        if (afterFixedCost) Interlocked.Increment(ref tally.FixedCostPricedHolds);
+        else Interlocked.Increment(ref tally.WholeHoldPricedHolds);
+    }
 
     /// <summary>Starts a tally for the sources built on this async flow from here on.</summary>
     internal static ReadTally TallyForTests()
@@ -353,11 +379,16 @@ internal sealed class QueryStoreReducedSource
     /* The partials statement reads two windows: the plan aggregate rows carry one flag for each. */
     private const int PartialWindows = 2;
 
-    /// <summary>The partial of the derived file at <paramref name="derivedPath"/> when one exists under the name the file's current length and write time give, slashed.</summary>
-    private static string? PartialOf(string archivePath, string derivedPath)
+    /// <summary>
+    /// The partial of the derived file at <paramref name="derivedPath"/> when one exists under the name the file's current length and write
+    /// time give, slashed: the current generation's, else the one before it (<see cref="PartialFile.Carries"/> false) until a pass builds the current one.
+    /// </summary>
+    private static (string Path, bool Carries)? PartialOf(string archivePath, string derivedPath)
     {
         var path = QueryStoreDerivedFiles.PartialPathFor(archivePath, derivedPath);
-        return path is not null && File.Exists(path) ? Slashed(path) : null;
+        if (path is not null && File.Exists(path)) return (Slashed(path), true);
+        var previous = QueryStoreDerivedFiles.PreviousPartialPathFor(archivePath, derivedPath);
+        return previous is not null && File.Exists(previous) ? (Slashed(previous), false) : null;
     }
 
     /// <summary>
@@ -392,7 +423,7 @@ internal sealed class QueryStoreReducedSource
 
             if (cuts) raw.Add(path);
             else if (inside == 0) outside++;
-            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial, inside, []));
+            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
             else raw.Add(path);
         }
 
@@ -417,8 +448,7 @@ internal sealed class QueryStoreReducedSource
                partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
                files are not read at all: the check could only confirm what is known. */
             var checkFrom = Stopwatch.GetTimestamp();
-            if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
-            verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
+            verdicts = await PartialsOnlyVerdictsAsync(connection, serverId, ready, partialPaths, unmatched, cancellationToken);
             string? stamped = null;
             if (verdicts.Values.Any(v => v.Stands) && !BelowShareFloor(candidates, verdicts))
             {
@@ -459,6 +489,43 @@ internal sealed class QueryStoreReducedSource
     }
 
     private static string Normalized(string path) => Slashed(Path.GetFullPath(path));
+
+    /* The partials-only verdicts of a set of partials, kept for the next call that reads the same set (#10263). The verdicts read nothing but
+       the partials' own slot rows, so they are a function of the partials, each written once under a name that carries its derived file's length
+       and write time: the same paths, lengths and write times are the same verdicts, whatever the windows and the hot part hold. A call that
+       finds its set here runs no partials-only check, and reads as it does without partials when the verdicts leave nothing to read from them. */
+    private static readonly ConcurrentDictionary<string, Dictionary<string, ClaimVerdict>> s_partialsOnlyVerdicts = new(StringComparer.Ordinal);
+
+    private const int MaxKeptVerdictSets = 16;
+
+    /// <summary>Forgets the partials-only verdicts kept for the partials under <paramref name="archivePath"/>, so a test reads them again.</summary>
+    internal static void ForgetKeptVerdictsForTests(string archivePath)
+    {
+        var folder = Slashed(archivePath);
+        foreach (var key in s_partialsOnlyVerdicts.Keys.Where(k => k.Contains(folder, StringComparison.OrdinalIgnoreCase)))
+        {
+            s_partialsOnlyVerdicts.TryRemove(key, out _);
+        }
+    }
+
+    private static async Task<Dictionary<string, ClaimVerdict>> PartialsOnlyVerdictsAsync(
+        DuckDBConnection connection, int serverId, bool ready, IReadOnlyList<string> partialPaths, IReadOnlyList<string> unmatched,
+        CancellationToken cancellationToken)
+    {
+        var tally = s_tally.Value;
+        var key = string.Create(CultureInfo.InvariantCulture, $"{serverId}\n{string.Join("\n", partialPaths.Select(p => FileIdentity("p", p)))}");
+        if (s_partialsOnlyVerdicts.TryGetValue(key, out var kept))
+        {
+            if (tally is not null) Interlocked.Increment(ref tally.KeptVerdictReuses);
+            return kept;
+        }
+
+        if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
+        var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
+        if (s_partialsOnlyVerdicts.Count >= MaxKeptVerdictSets) s_partialsOnlyVerdicts.Clear();
+        s_partialsOnlyVerdicts[key] = verdicts;
+        return verdicts;
+    }
 
     /// <summary>
     /// The least share of the candidate partials' (file, database) pairs that must stand for the partials to be read (#10263): a pair stands
@@ -550,20 +617,18 @@ internal sealed class QueryStoreReducedSource
     }
 
     /// <summary>The identity of the files a check reads (<see cref="ClaimStamp"/>): each one's path, length and last write time, and whether the hot part is the newest table.</summary>
-    private static string FilesIdentity(bool ready, IEnumerable<string> partials, IEnumerable<string> derived, IEnumerable<string> unmatched)
-    {
-        static string One(string tag, string path)
-        {
-            var info = new FileInfo(path);
-            return info.Exists
-                ? string.Create(CultureInfo.InvariantCulture, $"{tag}|{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}")
-                : $"{tag}|{path}|gone";
-        }
+    private static string FilesIdentity(bool ready, IEnumerable<string> partials, IEnumerable<string> derived, IEnumerable<string> unmatched) =>
+        string.Join("\n", new[] { ready ? "ready" : "raw hot" }
+            .Concat(partials.Select(p => FileIdentity("p", p)))
+            .Concat(derived.Select(d => FileIdentity("d", d)))
+            .Concat(unmatched.Select(u => FileIdentity("u", u))));
 
-        return string.Join("\n", new[] { ready ? "ready" : "raw hot" }
-            .Concat(partials.Select(p => One("p", p)))
-            .Concat(derived.Select(d => One("d", d)))
-            .Concat(unmatched.Select(u => One("u", u))));
+    private static string FileIdentity(string tag, string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists
+            ? string.Create(CultureInfo.InvariantCulture, $"{tag}|{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}")
+            : $"{tag}|{path}|gone";
     }
 
     /// <summary>
@@ -795,7 +860,11 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
     private static string DroppedFilter(PartialFile file) =>
         file.Dropped.Count == 0
             ? ""
-            : $" AND database_name NOT IN ({string.Join(", ", file.Dropped.Select(d => $"'{DuckDbInitializer.EscapeSqlPath(d)}'"))})";
+            : $" AND database_name NOT IN ({DroppedList(file)})";
+
+    /// <summary>The databases <paramref name="file"/> drops, as the literals of an IN list: empty when it drops none.</summary>
+    private static string DroppedList(PartialFile file) =>
+        string.Join(", ", file.Dropped.Select(d => $"'{DuckDbInitializer.EscapeSqlPath(d)}'"));
 
     /// <summary>How many times <paramref name="sql"/> reads the source: once for each <see cref="Marker"/>.</summary>
     private static int StatementsOf(string sql)
@@ -866,18 +935,40 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                     if (s_tally.Value is { } t1) Interlocked.Add(ref t1.RawDerivedFileReads, plan.RawDerived.Count * statements);
                 }
 
+                var derivedOpened = 0;
                 foreach (var file in plan.Survivors)
                 {
-                    branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true) AS q
+                    if (!file.Carries)
+                    {
+                        /* A partial of the generation before the one that holds its unclaimed rows: the derived file is opened for them. */
+                        branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true) AS q
     ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Partial)}')
                WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed{DroppedFilter(file)}) AS k
         ON  q.server_id = k.server_id AND q.database_name = k.database_name AND q.runtime_stats_interval_id = k.runtime_stats_interval_id
     WHERE q.server_id = $1");
+                        derivedOpened++;
+                    }
+                    else if (file.Dropped.Count > 0)
+                    {
+                        /* The derived file is opened for the databases the partial does not stand for, and for no other. */
+                        branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true)
+    WHERE server_id = $1 AND database_name IN ({DroppedList(file)})");
+                        derivedOpened++;
+                    }
+                }
+
+                /* The unclaimed rows of the partials that hold them, one read for the partials that drop the same databases. */
+                var carrying = plan.Survivors.Where(f => f.Carries).GroupBy(f => DroppedList(f), StringComparer.Ordinal).ToList();
+                foreach (var group in carrying)
+                {
+                    branches.Add($@"SELECT {Columns} FROM read_parquet({List(group.Select(f => f.Partial))}, union_by_name=true)
+    WHERE kind = {QueryStoreDerivedFiles.UnclaimedKind} AND server_id = $1{(group.Key.Length == 0 ? "" : $" AND (database_name IS NULL OR database_name NOT IN ({group.Key}))")}");
                 }
 
                 if (s_tally.Value is { } t2)
                 {
-                    Interlocked.Add(ref t2.UnclaimedDerivedFileReads, plan.Survivors.Count * statements);
+                    Interlocked.Add(ref t2.UnclaimedDerivedFileReads, derivedOpened * statements);
+                    Interlocked.Add(ref t2.PartialUnclaimedReads, plan.Survivors.Count(f => f.Carries) * statements);
                     Interlocked.Add(ref t2.OutsideFilesSkipped, plan.OutsideFiles * statements);
                 }
             }

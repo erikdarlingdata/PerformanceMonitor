@@ -720,6 +720,23 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     }
 
     /// <summary>
+    /// The next batch after one hold of <see cref="ReadPlanRegressionByDatabaseAsync"/> (#10263). A hold that read partials is priced in two
+    /// parts, after the next hold's own fixed cost (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan)"/>): its partial
+    /// statements and checks are a cost of the hold that does not shrink with the batch. A hold that read none (the call has no partials
+    /// to read, or too few pairs stand to pay for them) spent no such cost and is priced by the rate of the whole hold
+    /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan)"/>), so the call reads and sizes its holds as it does without partials.
+    /// </summary>
+    private static long NextBatchRowsOfHold(
+        bool hasStamp, bool readPartials, long rowsRead, TimeSpan held, TimeSpan beforeStatement, TimeSpan nextBeforeStatement, TimeSpan target)
+    {
+        var afterFixedCost = hasStamp && readPartials;
+        if (hasStamp) QueryStoreReducedSource.CountPricing(afterFixedCost);
+        return afterFixedCost
+            ? NextBatchRows(rowsRead, held, beforeStatement, nextBeforeStatement, target)
+            : NextBatchRows(rowsRead, held, target);
+    }
+
+    /// <summary>
     /// The fixed cost of one cost statement's hold: the source build and the decode of the columns every statement reads whichever
     /// databases it keeps. 250 ms, measured on the Windows build box with the statement over the two smallest databases of a lab store.
     /// </summary>
@@ -935,6 +952,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var firstCovered = 0L;
             var firstBeforeStatement = TimeSpan.Zero;
             var firstNextBefore = TimeSpan.Zero;
+            var firstReadPartials = false;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
@@ -955,6 +973,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         /* The next hold builds its source as this one did, and takes the proof this hold made (#10263): it spends this hold's
                            build less its check, and not the list. */
                         firstNextBefore = Stopwatch.GetElapsedTime(heldFrom) - (stamp?.TakeCheckSpent() ?? TimeSpan.Zero);
+                        firstReadPartials = source.UsesPartials;
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
                         var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
                         firstBeforeStatement = heldBefore;
@@ -981,9 +1000,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             }
             if (!first)
             {
-                budget = stamp is null
-                    ? NextBatchRows(firstBatchRows, time.Held, target)
-                    : NextBatchRows(firstBatchRows, time.Held, firstBeforeStatement, firstNextBefore, target);
+                budget = NextBatchRowsOfHold(stamp is not null, firstReadPartials, firstBatchRows, time.Held, firstBeforeStatement, firstNextBefore, target);
             }
         }
 
@@ -1009,12 +1026,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                statement, as the first hold's do. */
             var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
             var nextBefore = heldBefore;
+            var readPartials = false;
             rows.AddRange(reducedWindows is null
                 ? await readOne(connection, batch, null)
                 : await QueryStoreReducedSource.RunAsync(
                     connection, duckDb, plan, context.ServerId, reducedWindows, stamp,
                     source =>
                     {
+                        readPartials = source.UsesPartials;
                         heldBefore = Stopwatch.GetElapsedTime(heldFrom);
                         /* The next hold spends this hold's build, and a check only when the stamp no longer holds (#10263). */
                         nextBefore = heldBefore - (stamp?.TakeCheckSpent() ?? TimeSpan.Zero);
@@ -1025,7 +1044,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var held = Stopwatch.GetElapsedTime(heldFrom);
             if (held > time.Held) time.Held = held;
             ReportHold(batchRows, heldBefore + EstimatedStatement(batchRows), held);
-            budget = stamp is null ? NextBatchRows(batchRows, held, target) : NextBatchRows(batchRows, held, heldBefore, nextBefore, target);
+            budget = NextBatchRowsOfHold(stamp is not null, readPartials, batchRows, held, heldBefore, nextBefore, target);
         }
 
         return (rows, time);

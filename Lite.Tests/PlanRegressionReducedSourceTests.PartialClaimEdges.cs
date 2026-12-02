@@ -81,8 +81,11 @@ public sealed partial class PlanRegressionReducedSourceTests
         using var readLock = store.AcquireReadLock(token);
         using var connection = store.CreateConnection();
         await connection.OpenAsync(token);
-        return await QueryStoreReducedSource.RunAsync(
+        var planned = await QueryStoreReducedSource.RunAsync(
             connection, store, plan, ServerId, windows, partials: true, source => Task.FromResult(source.PartialPlanForTests), token);
+        /* The probe leaves no kept verdicts: the read that follows starts as a call over partials nothing has read yet. */
+        QueryStoreReducedSource.ForgetKeptVerdictsForTests(store.ArchivePath);
+        return planned;
     }
 
     /// <summary>The compare's pair read as the product runs it (the list and the first batch in one hold, partials taken) beside the full read of every raw row.</summary>
@@ -196,23 +199,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     [Fact]
     public async Task WhenFewerThanTheFloorOfThePairsCanStandOnThePartialsAlone_TheFullCheckDoesNotRun()
     {
-        var store = await NewStoreAsync();
-        var rows = new List<Row>();
-        SeedClaimEdges(rows, openIntervalTwins: [], claimedIntervalTwins: []);
-        /* A second archive file: Db1 and Db2 hold interval 2 (claimed in the first file) between their own first and last collection. */
-        var at = Now.AddMinutes(-300);
-        for (var k = 0; k < 2; k++)
-        {
-            rows.Add(Snapshot(82, 20, at.AddMinutes(-10 * k), at.AddMinutes(-10 * k - 1), 20_000, database: ClaimDatabases[k]));
-            rows.Add(Snapshot(83, 2, at.AddMinutes(20), at.AddMinutes(19), 20_000, database: ClaimDatabases[k]));
-            rows.Add(Snapshot(84, 21, at.AddMinutes(60 - 10 * k), at.AddMinutes(59 - 10 * k), 20_000, database: ClaimDatabases[k]));
-        }
-
-        Publish(store, rows);
-        await RefreshAsync(store);
-        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
-        await ArchiveBeforeAsync(store, Now.AddMinutes(-200), "20260102_000000_query_store_stats.parquet");
-        await ReconcileAsync(store);
+        var store = await TwoFilesSharingClaimedIntervalsStoreAsync();
 
         Assert.Null(await PlanThePartialsAsync(store));
 

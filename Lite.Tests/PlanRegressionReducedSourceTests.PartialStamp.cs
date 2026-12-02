@@ -119,7 +119,9 @@ public sealed partial class PlanRegressionReducedSourceTests
         });
 
         Assert.True(stored, "the read took one hold");
-        Assert.Equal(2, tally.PartialsOnlyChecks);
+        /* The partials did not change, so the second hold takes the partials-only verdicts the first kept and runs only the full check again. */
+        Assert.Equal(1, tally.PartialsOnlyChecks);
+        Assert.Equal(1, tally.KeptVerdictReuses);
         Assert.Equal(2, tally.ExclusivityChecks);
         Assert.True(tally.DatabasesDropped > 0, "no hold dropped the database whose slot was stored after the first hold");
     }

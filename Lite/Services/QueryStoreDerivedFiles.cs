@@ -104,14 +104,24 @@ internal static class QueryStoreDerivedFiles
     /// </summary>
     internal const string PartialDirectoryName = "pa";
 
-    /// <summary>The generation in every partial's name. A different content changes it, which orphans the old partials: pa2 claims slots by per (server, database) edges.</summary>
-    internal const string PartialVersion = "pa2";
+    /// <summary>
+    /// The generation in every partial's name. A different content changes it, which orphans the old partials: pa2 claims slots by per
+    /// (server, database) edges, and pa3 also holds the derived rows of the unclaimed slots (<see cref="UnclaimedKind"/>), so a read of the
+    /// partial does not open the derived file for them.
+    /// </summary>
+    internal const string PartialVersion = "pa3";
+
+    /// <summary>The generation before <see cref="PartialVersion"/>: a reader still takes such a partial, and opens its derived file for the unclaimed rows, until a pass builds the current one.</summary>
+    internal const string PreviousPartialVersion = "pa2";
 
     /// <summary>A row of a partial that names a slot of the derived file and says whether the partial claims it.</summary>
     internal const int SlotKind = 0;
 
     /// <summary>A row of a partial that holds the plan aggregate of one plan over the claimed slots.</summary>
     internal const int AggregateKind = 1;
+
+    /// <summary>A row of a partial that is a derived row of the file in a slot the partial does not claim, with the derived file's own columns the cost statement reads.</summary>
+    internal const int UnclaimedKind = 2;
 
     /// <summary>The folder the partials of <paramref name="archivePath"/> live in.</summary>
     internal static string PartialFolderFor(string archivePath) => Path.Combine(FolderFor(archivePath), PartialDirectoryName);
@@ -127,9 +137,16 @@ internal static class QueryStoreDerivedFiles
         return info.Exists ? Path.Combine(PartialFolderFor(archivePath), PartialNameFor(info)) : null;
     }
 
-    private static string PartialNameFor(FileInfo derived) =>
+    /// <summary><see cref="PartialPathFor"/> for the generation before the current one (<see cref="PreviousPartialVersion"/>).</summary>
+    internal static string? PreviousPartialPathFor(string archivePath, string derivedPath)
+    {
+        var info = new FileInfo(derivedPath);
+        return info.Exists ? Path.Combine(PartialFolderFor(archivePath), PartialNameFor(info, PreviousPartialVersion)) : null;
+    }
+
+    private static string PartialNameFor(FileInfo derived, string version = PartialVersion) =>
         string.Create(CultureInfo.InvariantCulture,
-            $"{Path.GetFileNameWithoutExtension(derived.Name)}.{derived.Length}.{derived.LastWriteTimeUtc.Ticks}.{PartialVersion}.parquet");
+            $"{Path.GetFileNameWithoutExtension(derived.Name)}.{derived.Length}.{derived.LastWriteTimeUtc.Ticks}.{version}.parquet");
 
     /// <summary>
     /// The file name the derived file of <paramref name="sourcePath"/> has while the source is the file it is now: the source's
@@ -315,6 +332,9 @@ internal static class QueryStoreDerivedFiles
     {
         var partialFolder = PartialFolderFor(archivePath);
         var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /* A partial of the generation before the current one stays while its derived file has no current partial: the reader takes it
+           until the pass that builds the current one, and the next pass sweeps it. */
+        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in expectedDerivedNames)
         {
             var derivedPath = Path.Combine(derivedFolder, name);
@@ -322,6 +342,10 @@ internal static class QueryStoreDerivedFiles
             if (info.Exists)
             {
                 expected[PartialNameFor(info)] = derivedPath;
+                if (!File.Exists(Path.Combine(partialFolder, PartialNameFor(info))))
+                {
+                    kept.Add(PartialNameFor(info, PreviousPartialVersion));
+                }
             }
         }
 
@@ -331,7 +355,7 @@ internal static class QueryStoreDerivedFiles
         {
             foreach (var file in Directory.EnumerateFiles(partialFolder))
             {
-                if (expected.ContainsKey(Path.GetFileName(file)))
+                if (expected.ContainsKey(Path.GetFileName(file)) || kept.Contains(Path.GetFileName(file)))
                 {
                     continue;
                 }
@@ -430,7 +454,7 @@ internal static class QueryStoreDerivedFiles
     }
 
     /// <summary>
-    /// The COPY that writes one derived file's partial to <paramref name="outputPath"/>, two kinds of row in one file.
+    /// The COPY that writes one derived file's partial to <paramref name="outputPath"/>, three kinds of row in one file.
     /// <para>
     /// <see cref="SlotKind"/>: every slot of the derived file, a slot being (server_id, database_name, runtime_stats_interval_id), with
     /// <c>claimed</c>. A slot is claimed when its interval id is not NULL and no key of the slot has a row at the first or last collection
@@ -450,6 +474,12 @@ internal static class QueryStoreDerivedFiles
     /// time and the hash of the pick <see cref="PlanIdHashPickSql"/> makes over the plan's rows (a NULL time is written as NULL, not
     /// -infinity), <c>min_h</c> and <c>max_h</c> the lowest and highest hash for the multi-plan step. A NULL hash is skipped by all of them.
     /// </para>
+    /// <para>
+    /// <see cref="UnclaimedKind"/>: every derived row of the file that no claimed slot matches (the anti join on the slot's server, database
+    /// and interval a reader would make against the derived file), with the columns the cost statement reads. A reader that takes a database
+    /// from the partial reads its aggregate rows and these rows, and opens the derived file for neither: only a database it drops is read
+    /// whole from the derived file. A row with a NULL database or interval matches no slot and is one of these rows.
+    /// </para>
     /// </summary>
     internal static string BuildPartialCopySql(string derivedPath, string outputPath)
     {
@@ -458,6 +488,10 @@ internal static class QueryStoreDerivedFiles
         NULL::BIGINT AS n, NULL::BIGINT AS n_rc, NULL::TIMESTAMP AS max_let, NULL::BOOLEAN AS is_forced, NULL::BIGINT AS max_fail,
         NULL::BIGINT AS max_cid, NULL::TIMESTAMP AS pt, NULL::VARCHAR AS ph, NULL::VARCHAR AS min_h, NULL::VARCHAR AS max_h";
         var derived = DuckDbInitializer.EscapeSqlPath(derivedPath.Replace("\\", "/"));
+        var unclaimedColumns = string.Join(", ", QueryStoreIntervalNewestSql.KeyColumns
+            .Concat(["execution_type_desc"])
+            .Concat(QueryStoreIntervalNewestSql.PayloadColumns)
+            .Select(c => "d." + c));
         return $@"COPY (
 SELECT * FROM (
 WITH d AS (SELECT * FROM read_parquet('{derived}')),
@@ -470,6 +504,7 @@ slots AS (
       ON e.server_id IS NOT DISTINCT FROM d.server_id AND e.database_name IS NOT DISTINCT FROM d.database_name
     GROUP BY d.server_id, d.database_name, d.runtime_stats_interval_id
 )
+SELECT * FROM (
 SELECT {SlotKind} AS kind, server_id, database_name, runtime_stats_interval_id, claimed,
         {nulls}
 FROM slots
@@ -489,6 +524,14 @@ JOIN slots AS s
   AND s.database_name = d.database_name
   AND s.runtime_stats_interval_id = d.runtime_stats_interval_id
 GROUP BY d.server_id, d.database_name, d.query_id, d.plan_id, d.replica_role
+) AS slots_and_aggregates
+UNION ALL BY NAME
+SELECT {UnclaimedKind} AS kind, {unclaimedColumns}
+FROM d
+ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM slots WHERE claimed) AS c
+  ON  c.server_id = d.server_id
+  AND c.database_name = d.database_name
+  AND c.runtime_stats_interval_id = d.runtime_stats_interval_id
 ) ORDER BY kind, server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id) " +
                $"TO '{DuckDbInitializer.EscapeSqlPath(outputPath.Replace("\\", "/"))}' ({ParquetCompaction.BuildArchiveCopyOptions(RowGroupSize)})";
     }
