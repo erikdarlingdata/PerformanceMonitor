@@ -240,6 +240,8 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         {
             Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
 
+            /* A raw row older than anything either pair refreshes keeps the legacy hourly short, so the coverage still names it. */
+            await InsertRowAsync(connection, D0.AddDays(-5).AddHours(6).AddMinutes(30), 4, ct);
             await InsertRowAsync(connection, D0.AddHours(6).AddMinutes(30), 1, ct);
             await InsertRowAsync(connection, D0.AddDays(12).AddHours(6).AddMinutes(30), 2, ct);
             await InsertRowAsync(connection, D0.AddDays(129).AddHours(6).AddMinutes(30), 3, ct);
@@ -259,7 +261,8 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
 
             var coverage = await TimescaleSupport.MeasureRawTierCoverageAsync(connection, "query_store_stats", Reached, ct);
-            Assert.DoesNotContain(IntervalHourly, coverage.ShortConsumers);
+            Assert.Equal(TimescaleSupport.RetentionCoverage.Short, coverage.Verdict);
+            Assert.Contains(LegacyHourly, coverage.ShortConsumers);
 
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             Assert.False(await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFrozenAsync(dataSource, ct));
