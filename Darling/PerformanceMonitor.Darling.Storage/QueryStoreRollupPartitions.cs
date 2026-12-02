@@ -858,8 +858,10 @@ SELECT
         return results;
     }
 
-    /* The interval upkeep's result in this class's own terms. The switch names every member of the interval enum, so a member added there
-       without a case here is a compiler warning (CS8509, an error in this build) and never a run-time failure inside a step. */
+    /* The interval upkeep's result in this class's own terms. The switch names every member of the interval enum and has no catch-all arm, so a
+       member added there without a case here is compiler error CS8509 (warnings are errors in this build) and never a run-time failure inside a
+       step. CS8524, the warning for a value that has no name, stays off for this one switch: the enum's values come from the interval code. */
+#pragma warning disable CS8524
     internal static StepResult FromInterval(QueryStoreIntervalPartitions.StepResult result) =>
         new(
             result.Outcome switch
@@ -873,6 +875,7 @@ SELECT
             },
             result.Detail,
             result.Count);
+#pragma warning restore CS8524
 
     private static async Task<StepResult> TryStepAsync(RollupTable table, string step, Func<Task<StepResult>> run, ILogger logger)
     {
