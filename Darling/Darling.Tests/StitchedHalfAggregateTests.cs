@@ -27,6 +27,8 @@ namespace Darling.Tests;
 /// Store daily (a series, a ratio series, an average, a ranked read, a peak, a ranked series, a filtered series, a group by a
 /// second key) over a seam fixture and compares each answer with the answer read from one unstitched table holding the same rows,
 /// built here with plain SQL, for one server and for the fleet.
+///
+/// <para><b>#1776 own-store</b> - the live test mints its own scratch database; nothing here touches the shared live fixture.</para>
 /// </summary>
 public sealed class StitchedHalfAggregateTests
 {
