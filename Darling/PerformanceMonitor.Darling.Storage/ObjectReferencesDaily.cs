@@ -39,7 +39,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// statements were looked at, with no text and unparsed, so the reader can say how much the evidence covers.</para>
 ///
 /// <para><b>How it is kept.</b> <see cref="RunTickAsync"/> runs after <see cref="ObjectExecutionsDaily.RunTickAsync"/> on the same
-/// housekeeping tick. It builds every (server, day) whose Query Store summary was built since this table last built it, newest first, at
+/// housekeeping tick. It builds every (server, day) whose Query Store summary was built since this table last built it, and builds a day
+/// once more when its summary is at pass 2 and this table built it before pass 2 could have run (see <see cref="PlanSql"/>: the build reads
+/// text and object lists the summary does not hold, and an unchanged pass 2 keeps the summary's <c>built_at</c>). It goes newest first, at
 /// most <see cref="MaxBuildsPerTick"/> a tick and no longer than <see cref="MaxTickDuration"/>, each in its own transaction with its built
 /// row. A build only ever adds, as <see cref="ObjectExecutionsDaily"/>'s copy does: a name already stored for the day keeps the larger count
 /// and the newer execution time, so a rebuild from a source whose text has since been pruned cannot take evidence away. Parsed statements are
@@ -127,17 +129,37 @@ CREATE TABLE IF NOT EXISTS collect.object_references_daily_databases
     internal const string AppliedRetentionSql = "SELECT applied_days FROM collect.object_executions_daily_retention;";
 
     /// <summary>
-    /// The (server, day) builds due, newest first: every built Query Store summary day that this table has not built, or built from an older
-    /// summary build. $1 the retention edge (a date), $2 the cap.
+    /// <see cref="QueryStoreTopDaily.FinalBuildAfter"/> as an interval literal, rounded up to whole minutes as the other margins are, so the
+    /// literal is never earlier than the constant. A day's summary can be at pass 2 only once its end plus this has passed.
     /// </summary>
-    internal const string PlanSql = @"
+    private static readonly string FinalBuildAfterSql =
+        $"interval '{(long)Math.Ceiling(QueryStoreTopDaily.FinalBuildAfter.TotalMinutes)} minutes'";
+
+    /// <summary>
+    /// The (server, day) builds due, newest first: every built Query Store summary day that this table has not built, that it built from an
+    /// older summary build, or that is at pass 2 and was last built before pass 2 could have run. $1 the retention edge (a date), $2 the cap.
+    ///
+    /// <para><b>Why a day at pass 2 is built once more.</b> A build reads <c>collect.query_store_text</c>, for the statements it counts as
+    /// without text and the names it parses, and <c>collect.object_inventory</c>, for the views an unparsed statement is searched for. The
+    /// summary holds neither. Pass 2 of a day whose source did not change keeps the summary's <c>built_at</c>
+    /// (<see cref="QueryStoreTopDaily.MarkPassSql"/>), so <c>source_built_at &lt; built_at</c> does not plan it, and text stored or a view
+    /// listed after the build that followed pass 1 reaches this table only through another build. Pass 2 can run once the day's end plus
+    /// <see cref="QueryStoreTopDaily.FinalBuildAfter"/> has passed, so a build recorded before that instant ran before pass 2 could have.
+    /// That build is repeated once: the repeat is recorded at a time that has passed the instant (a tick runs after the pass 2 it follows),
+    /// so no tick plans the day a third time. A day first built at pass 2 is recorded after the instant and is built once. A day whose
+    /// pass 2 changed the summary has a newer <c>built_at</c>, which plans it through <c>source_built_at &lt; built_at</c>, and the build
+    /// that follows is recorded after the instant, so it is built once as well.</para>
+    /// </summary>
+    internal static readonly string PlanSql = $@"
 SELECT b.server_id, b.day, b.built_at
 FROM collect.query_store_top_daily_built AS b
 LEFT JOIN collect.object_references_daily_built AS o
   ON  o.server_id = b.server_id
   AND o.day = b.day
 WHERE b.day >= $1
-AND   (o.server_id IS NULL OR o.source_built_at < b.built_at)
+AND   (o.server_id IS NULL
+    OR o.source_built_at < b.built_at
+    OR (b.pass = 2 AND o.built_at < b.day + interval '1 day' + {FinalBuildAfterSql}))
 ORDER BY
     b.day DESC,
     b.server_id

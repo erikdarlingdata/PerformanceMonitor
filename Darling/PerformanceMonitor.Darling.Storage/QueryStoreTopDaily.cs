@@ -46,7 +46,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// sees a half-built day marked as built. Pass 1 deletes the day's rows and inserts them whole. Pass 2 of a day that has a
 /// built row compares what the build would write with the stored rows and writes only the difference (<see cref="DiffDaySql"/>):
 /// a day whose source did not change since pass 1 is not rewritten at all, keeps every row, and is recorded as final with its
-/// <c>built_at</c> unchanged, so the object daily copies that plan from <c>built_at</c> do not copy it again.</para>
+/// <c>built_at</c> unchanged. <c>ObjectExecutionsDaily</c>, which copies from the summary rows alone and plans from <c>built_at</c>,
+/// does not copy such a day again. <c>ObjectReferencesDaily</c> also plans from <c>built_at</c> and builds the day once more after
+/// pass 2, because its build reads query text and object lists the summary does not hold.</para>
 ///
 /// <para>The service is the only writer. One tick builds at most <see cref="MaxBuildsPerTick"/> (server, day) items,
 /// newest day first, and stops starting new builds once <see cref="MaxTickDuration"/> has passed; what it did not reach
@@ -206,9 +208,11 @@ WHERE server_id = $1
     /// <summary>
     /// Records the pass of a day whose summary rows a difference build (<see cref="DiffDaySql"/>) found already equal to what a build
     /// would write. $1 server_id, $2 day, $3 pass, $4 source_rows. <c>built_at</c> stays: it is when the day's summary rows were last
-    /// written, and the object daily copies (<c>ObjectExecutionsDaily</c>, <c>ObjectReferencesDaily</c>) re-copy a day only when it is
-    /// newer than the build they copied from, so an unchanged day is not copied again. <c>source_rows</c> is rewritten only when it
-    /// differs from what the equal rows say.
+    /// written. <c>ObjectExecutionsDaily</c> reads only the summary rows and copies a day again only when <c>built_at</c> is newer than
+    /// the build it copied from, so an unchanged day is not copied again. <c>ObjectReferencesDaily</c> plans from <c>built_at</c> the same
+    /// way and also builds a day at pass 2 once more, when its last build ran before pass 2 could have: its build reads query text and
+    /// object lists the summary does not hold, so a day whose summary did not change can still have new references. <c>source_rows</c>
+    /// is rewritten only when it differs from what the equal rows say.
     /// </summary>
     public const string MarkPassSql = @"
 UPDATE collect.query_store_top_daily_built
@@ -529,8 +533,9 @@ AND   day = $2::date;";
     /// built row compares what a build would write with the stored rows (<see cref="DiffDaySql"/>) and writes only the difference:
     /// the rows that left the day are deleted, the rows that arrived are inserted, and a row whose values moved is updated. When
     /// nothing differs the summary rows are not touched and the built row keeps its <c>built_at</c> (<see cref="MarkPassSql"/>),
-    /// so the day is recorded as final and the copies that read <c>built_at</c> see no new build. When something differs the built row
-    /// is upserted as a build does, <c>built_at</c> included. Either way the day's rows afterwards equal a from-scratch build's.
+    /// so the day is recorded as final and a copy that plans from <c>built_at</c> alone sees no new build (<see cref="MarkPassSql"/>
+    /// names the one that also plans a day at pass 2). When something differs the built row is upserted as a build does,
+    /// <c>built_at</c> included. Either way the day's rows afterwards equal a from-scratch build's.
     /// </summary>
     public static async Task<DayBuild> BuildDayWithCountsAsync(
         NpgsqlConnection connection, int serverId, DateOnly day, int pass, DateTime nowUtc, CancellationToken cancellationToken)
