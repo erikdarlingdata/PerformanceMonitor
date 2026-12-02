@@ -1126,6 +1126,15 @@ public partial class RemoteCollectorService
                 AppLogger.Error("Collector", ensureFailure);
             }
         }
+        catch (AzureDatabaseGrantMissingException ex)
+        {
+            /* #10202: every Azure database this per-database collector read answered empty because the monitoring user lacks VIEW DEFINITION
+               there. The grant is the monitored server's to give and the next run uses it, so PERMISSIONS, with the sentence that names it.
+               Darling's twin. */
+            status = "PERMISSIONS";
+            errorMessage = ex.Message;
+            LogRunWarning(telemetry, $"Collector '{collectorName}' permission denied for server '{server.DisplayName}': {errorMessage}");
+        }
         catch (SqlException ex) when (ex.Number == 1222 && CollectorCatalog.YieldsOnLockTimeout(collectorName))
         {
             /* The 1-second LOCK_TIMEOUT guard doing its job (#1805): the snapshot sweep stepped aside
