@@ -20187,7 +20187,7 @@ public sealed class RollupCoverage
     {
         private static readonly HashSet<string> s_rowLevelKeys = new(StringComparer.Ordinal) { "query_hash", "sql_handle", "object_name", "schema_name" };
 
-        /// <summary>One half's select: the key columns a reader groups on or filters by (always the server, its name and the
+        /// <summary>One half's select: the key columns a reader groups on or filters by (always the server's id and the
         /// bucket), then every aggregated column under its own name, grouped by the keys. <paramref name="where"/> is the
         /// reader's window, scope and filter predicates over <paramref name="alias"/>, or empty.</summary>
         public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string where)
@@ -20202,14 +20202,16 @@ public sealed class RollupCoverage
                 + " GROUP BY " + keyList;
         }
 
-        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/> besides the server and
+        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/> besides the server's id and
         /// the bucket, or null when grouping the halves would not pay: a column that is not a key of this pair, or a row-level key
         /// (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per bucket is the row itself, so
         /// the half would hash every row once more and hand the statement the same rows. The reader then reads the one stitched
-        /// relation.</summary>
+        /// relation. The server's name is a key only when the reader names it: the rollup's index leads with the id and then the
+        /// bucket, so a half grouped by the id and the bucket aggregates each chunk in the index's order, and a name in the key
+        /// turns that into a hash of a text column over every row.</summary>
         public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns)
         {
-            var keys = new List<string> { "server_id", "server_name", "bucket" };
+            var keys = new List<string> { "server_id", "bucket" };
             foreach (var column in columns)
             {
                 if (!KeyColumns.Contains(column, StringComparer.Ordinal) || s_rowLevelKeys.Contains(column))

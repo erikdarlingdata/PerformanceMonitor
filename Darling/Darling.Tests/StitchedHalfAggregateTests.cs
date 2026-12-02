@@ -58,8 +58,8 @@ public sealed class StitchedHalfAggregateTests
     /// <summary>
     /// Each half is one grouped select over its own relation, split at the boundary (below it for the legacy, from it for the
     /// successor), with every rollup column kept under its own name and combined by its own function: a sum column and the sample
-    /// count by sum, a min column by min, a max column by max. The keys are the server, its name, the bucket and the columns the
-    /// reader groups or filters by.
+    /// count by sum, a min column by min, a max column by max. The keys are the server's id, the bucket and the columns the reader
+    /// groups or filters by, and the server's name only when the reader names it.
     /// </summary>
     [Fact]
     public void TheHalves_GroupEachSideAtTheBoundary_AndCombineEveryColumnByItsOwnFunction()
@@ -82,13 +82,18 @@ public sealed class StitchedHalfAggregateTests
         Assert.Equal("max", functions["max_cpu_time_us_max"]);
         Assert.Equal(6, functions.Count);
 
+        Assert.Equal(new[] { "server_id", "bucket" }, halves.KeysFor(Array.Empty<string>())!);
+        Assert.Equal(new[] { "server_id", "bucket", "server_name" }, halves.KeysFor(new[] { "server_name" })!);
+        Assert.Equal(new[] { "server_id", "bucket", "module_name" }, halves.KeysFor(new[] { "module_name", "bucket", "server_id" })!);
+
         var keys = halves.KeysFor(new[] { "module_name", "database_name" })!;
-        Assert.Equal(new[] { "server_id", "server_name", "bucket", "module_name", "database_name" }, keys);
+        Assert.Equal(new[] { "server_id", "bucket", "module_name", "database_name" }, keys);
 
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{halves.BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
         var below = halves.HalfAggregateSql(true, "f", keys, "f.bucket >= $1");
         var above = halves.HalfAggregateSql(false, "f", keys, string.Empty);
-        Assert.StartsWith("SELECT f.server_id, f.server_name, f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT f.server_id, f.bucket, f.module_name, f.database_name, ", below, StringComparison.Ordinal);
+        Assert.DoesNotContain("server_name", below, StringComparison.Ordinal);
         Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < {literal} AND f.bucket >= $1 GROUP BY f.server_id", below, StringComparison.Ordinal);
         Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= {literal} GROUP BY f.server_id", above, StringComparison.Ordinal);
         Assert.Contains("sum(f.execution_count_sum) AS execution_count_sum", below, StringComparison.Ordinal);
@@ -133,8 +138,11 @@ CROSS JOIN generate_series(0, 1) AS s(s)
 CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6 + 12 * s.s, mins => 30) AS ts) AS t";
 
     /// <summary><c>Halved</c> is whether the read groups inside the two halves; a read grouped by a row-level key reads the one stitched
-    /// relation instead and answers the same.</summary>
-    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved);
+    /// relation instead and answers the same. <c>NamesServer</c> is whether the read groups by the server's name, so its halves carry
+    /// the name as a key.</summary>
+    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved, bool NamesServer = false);
+
+    private const string UnregisteredName = "half-agg-unregistered";
 
     /// <summary>The reference is plain SQL over <c>ref_daily</c>, one table holding the legacy daily's rows below the boundary and the
     /// corrected daily's rows from it, so no read of it goes through a stitch or a half. <c>{0}</c> is the server predicate.</summary>
@@ -166,6 +174,9 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
         new("ranked weighted average duration by database",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"topN\":5,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}",
             "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
+        new("ranked executions by server",
+            "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":5,\"groupBy\":[\"server\"],\"viz\":\"bar\"}",
+            "SELECT server_name, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, true),
     };
 
     /// <summary>
@@ -246,17 +257,21 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             Assert.Equal((long)Days, await count.ExecuteScalarAsync(ct));
         }
 
+        /* One server, the fleet, and one server plus a name no registry row carries: that scope also matches rows by their stored
+           server name, so its statement reads the name from the halves. */
         var now = end.AddDays(200);
-        foreach (var scopeToServerA in new[] { true, false })
+        foreach (var (scopeToServerA, withUnregistered) in new[] { (true, false), (false, false), (true, true) })
         {
+            var scopeName = withUnregistered ? "one server and an unregistered name" : scopeToServerA ? "one server" : "fleet";
             foreach (var panel in Panels)
             {
                 var (plan, parseError) = ComposeSpec.TryParsePanel((JsonObject)JsonNode.Parse(panel.Json)!, Array.Empty<string>());
                 Assert.True(parseError is null, panel.Name + ": " + parseError);
 
-                var servers = scopeToServerA ? new[] { NameA } : Array.Empty<string>();
+                var servers = withUnregistered ? new[] { NameA, UnregisteredName } : scopeToServerA ? new[] { NameA } : Array.Empty<string>();
                 var context = new ComposeRunContext(
-                    servers, DarlingMcpTestData.Naive(t0), DarlingMcpTestData.Naive(end), ComposeRunContext.NoVariables, rollups, DarlingMcpTestData.Naive(now), coverage);
+                    servers, DarlingMcpTestData.Naive(t0), DarlingMcpTestData.Naive(end), ComposeRunContext.NoVariables, rollups, DarlingMcpTestData.Naive(now), coverage,
+                    UnregisteredServers: withUnregistered ? new[] { UnregisteredName } : null);
                 var route = ComposeSourceRouter.Resolve(plan!, context.NowUtc, context.StartUtc, rollups, coverage);
                 Assert.True(route.Tier == ComposeSourceTier.Daily && route.Halves is not null, panel.Name + ": the read takes the stitched daily route");
 
@@ -274,16 +289,25 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 {
                     var tolerance = Math.Max(1e-9, Math.Abs(value) * 1e-12);
                     Assert.True(Math.Abs(value - actual[key]) <= tolerance,
-                        $"{panel.Name} ({(scopeToServerA ? "one server" : "fleet")}) at {key}: reference {value.ToString("R", CultureInfo.InvariantCulture)}, read {actual[key].ToString("R", CultureInfo.InvariantCulture)}");
+                        $"{panel.Name} ({scopeName}) at {key}: reference {value.ToString("R", CultureInfo.InvariantCulture)}, read {actual[key].ToString("R", CultureInfo.InvariantCulture)}");
                 }
 
                 /* The shape is checked after the answer, so a half that loses a day or a combine that averages averages fails on the
-                   figures first. */
+                   figures first. A half carries the server's name as its last key when the read names it (a group by it, or a scope
+                   that matches an unregistered name) and carries no name otherwise, so each chunk groups by the id and the bucket. */
                 if (panel.Halved)
                 {
                     Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
                     Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
-                    Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                    Assert.Contains("GROUP BY f.server_id, f.bucket", sql, StringComparison.Ordinal);
+                    if (panel.NamesServer || withUnregistered)
+                    {
+                        Assert.Matches(@"SELECT [^()]*\bf\.server_name, (sum|min|max)\(f\.", sql);
+                    }
+                    else
+                    {
+                        Assert.DoesNotContain("f.server_name", sql, StringComparison.Ordinal);
+                    }
                 }
                 else
                 {
