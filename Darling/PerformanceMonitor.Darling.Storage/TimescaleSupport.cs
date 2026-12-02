@@ -20187,8 +20187,9 @@ public sealed class RollupCoverage
     {
         private static readonly HashSet<string> s_rowLevelKeys = new(StringComparer.Ordinal) { "query_hash", "sql_handle", "object_name", "schema_name" };
 
-        /// <summary>One half's select: the key columns a reader names (always the bucket, see <see cref="KeysFor"/>), then every
-        /// aggregated column under its own name, grouped by the keys. <paramref name="startBound"/> and
+        /// <summary>One half's select: the key columns a reader names (see <see cref="KeysFor"/>), then every aggregated column
+        /// under its own name, grouped by the keys, or one row of the aggregates when the reader names no key (a single
+        /// value). <paramref name="startBound"/> and
         /// <paramref name="endBound"/> are the reader's window (an inclusive start and an exclusive end, as parameters or
         /// literals) and <paramref name="where"/> its scope and filter predicates over <paramref name="alias"/>, or empty.
         ///
@@ -20206,23 +20207,30 @@ public sealed class RollupCoverage
             var aggregates = string.Join(", ", Aggregates.Select(a => a.Function + "(" + alias + "." + a.Column + ") AS " + a.Column));
             var lower = legacySide ? startBound : "GREATEST(" + startBound + ", " + literal + ")";
             var upper = legacySide ? "LEAST(" + endBound + ", " + literal + ")" : endBound;
-            return "SELECT " + keyList + ", " + aggregates + " FROM collect." + relation + " AS " + alias
+            return "SELECT " + (keys.Count == 0 ? aggregates : keyList + ", " + aggregates) + " FROM collect." + relation + " AS " + alias
                 + " WHERE " + alias + ".bucket >= " + lower + " AND " + alias + ".bucket < " + upper
                 + (string.IsNullOrEmpty(where) ? string.Empty : " AND " + where)
-                + " GROUP BY " + keyList;
+                + (keys.Count == 0 ? string.Empty : " GROUP BY " + keyList);
         }
 
-        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/>: the bucket, then each
-        /// column the reader names once, or null when grouping the halves would not pay: a column that is not a key of this pair, or a
-        /// row-level key (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per bucket is
-        /// the row itself, so the half would hash every row once more and hand the statement the same rows. The reader then reads
-        /// the one stitched relation. The server's id and name are keys only when the reader names them: the reader's scope runs
-        /// inside each half's WHERE, and its combine above the halves (a sum of sums, a min of mins, a max of maxes per its own
-        /// group) holds whichever servers the rows came from, so a key it does not read is one more column every chunk's partial
-        /// aggregate hashes for nothing.</summary>
-        public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns)
+        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/>: the bucket when
+        /// <paramref name="readsBucket"/> (the reader is a time series, which groups by the bucket it reads above the halves), then
+        /// each column the reader names once, or null when grouping the halves would not pay: a column that is not a key of this
+        /// pair, or a row-level key (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per
+        /// bucket is the row itself, so the half would hash every row once more and hand the statement the same rows. The reader
+        /// then reads the one stitched relation. Only a column the reader reads above the halves is a key: the window and the
+        /// scope run inside each half's WHERE, and the combine above the halves (a sum of sums, a min of mins, a max of maxes per
+        /// the reader's own group) holds whichever buckets and servers the rows came from, so a bucket, a server id or a server name
+        /// the reader does not read is one more column every chunk's partial aggregate hashes and every half hands the statement
+        /// for nothing. A reader that names no key at all (a single value) gets an empty list, and its halves are one row each.</summary>
+        public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns, bool readsBucket = true)
         {
-            var keys = new List<string> { "bucket" };
+            var keys = new List<string>();
+            if (readsBucket)
+            {
+                keys.Add("bucket");
+            }
+
             foreach (var column in columns)
             {
                 if (!KeyColumns.Contains(column, StringComparer.Ordinal) || s_rowLevelKeys.Contains(column))

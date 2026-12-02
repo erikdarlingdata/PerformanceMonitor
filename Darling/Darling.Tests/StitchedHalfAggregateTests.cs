@@ -62,8 +62,9 @@ public sealed class StitchedHalfAggregateTests
     /// <summary>
     /// Each half is one grouped select over its own relation, split at the boundary (below it for the legacy, from it for the
     /// successor), with every rollup column kept under its own name and combined by its own function: a sum column and the sample
-    /// count by sum, a min column by min, a max column by max. The keys are the bucket and the columns the reader groups or filters
-    /// by: the server's id and the server's name are keys only when the reader names them.
+    /// count by sum, a min column by min, a max column by max. The keys are the bucket (for a reader that reads it, a time series)
+    /// and the columns the reader groups or filters by: the bucket, the server's id and the server's name are keys only when the
+    /// reader reads them.
     /// </summary>
     [Fact]
     public void TheHalves_GroupEachSideAtTheBoundary_AndCombineEveryColumnByItsOwnFunction()
@@ -91,6 +92,15 @@ public sealed class StitchedHalfAggregateTests
         Assert.Equal(new[] { "bucket", "server_id" }, halves.KeysFor(new[] { "server_id" })!);
         Assert.Equal(new[] { "bucket", "module_name", "server_id" }, halves.KeysFor(new[] { "module_name", "bucket", "server_id" })!);
 
+        /* A reader that does not read the bucket above the halves (a ranked read, a single value) gets no bucket key: the window runs
+           inside each half, and the combine above them groups by the reader's own columns. A reader that names the bucket keeps it. */
+        Assert.Equal(new[] { "database_name" }, halves.KeysFor(new[] { "database_name" }, readsBucket: false)!);
+        Assert.Equal(new[] { "bucket", "database_name" }, halves.KeysFor(new[] { "database_name" }, readsBucket: true)!);
+        Assert.Equal(new[] { "module_name", "server_id" }, halves.KeysFor(new[] { "module_name", "server_id" }, readsBucket: false)!);
+        Assert.Equal(new[] { "bucket", "module_name" }, halves.KeysFor(new[] { "bucket", "module_name" }, readsBucket: false)!);
+        Assert.Empty(halves.KeysFor(Array.Empty<string>(), readsBucket: false)!);
+        Assert.Null(halves.KeysFor(new[] { "query_hash" }, readsBucket: false));
+
         var keys = halves.KeysFor(new[] { "module_name", "database_name" })!;
         Assert.Equal(new[] { "bucket", "module_name", "database_name" }, keys);
 
@@ -115,6 +125,13 @@ public sealed class StitchedHalfAggregateTests
         Assert.StartsWith("SELECT f.bucket, ", bucketOnly, StringComparison.Ordinal);
         Assert.DoesNotContain("f.server_id,", bucketOnly, StringComparison.Ordinal);
         Assert.EndsWith("AND f.server_id = 7 GROUP BY f.bucket", bucketOnly, StringComparison.Ordinal);
+
+        /* A reader with no key at all (a single value) gets one row of the aggregates from each half, with no GROUP BY. */
+        var single = halves.HalfAggregateSql(true, "f", halves.KeysFor(Array.Empty<string>(), readsBucket: false)!, "$1", "$2", "f.server_id = 7");
+        Assert.Matches(@"^SELECT (sum|min|max)\(f\.[a-z_]+\) AS [a-z_]+, ", single);
+        Assert.DoesNotContain("SELECT f.", single, StringComparison.Ordinal);
+        Assert.DoesNotContain("GROUP BY", single, StringComparison.Ordinal);
+        Assert.EndsWith("AND f.server_id = 7", single, StringComparison.Ordinal);
 
         Assert.Contains("sum(f.execution_count_sum) AS execution_count_sum", below, StringComparison.Ordinal);
         Assert.Contains("max(f.max_duration_us_max) AS max_duration_us_max", above, StringComparison.Ordinal);
@@ -160,8 +177,10 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
     /// <summary><c>Halved</c> is whether the read groups inside the two halves; a read grouped by a row-level key reads the one stitched
     /// relation instead and answers the same. <c>NamesServer</c> is whether the read groups by the server's name, so its halves carry
     /// the name as a key. <c>SecondKey</c> is the one other column the read groups or filters by, which its halves carry as a key
-    /// after the bucket, or null for a read that names nothing but the bucket.</summary>
-    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved, bool NamesServer = false, string? SecondKey = null);
+    /// after the bucket (when the read has one), or null for a read that names nothing else. <c>ReadsBucket</c> is whether the read
+    /// is a time series, which groups by the bucket above the halves, so its halves carry the bucket as their first key; every other
+    /// read leaves it out.</summary>
+    private sealed record Panel(string Name, string Json, string ReferenceSql, bool Halved, bool NamesServer = false, string? SecondKey = null, bool ReadsBucket = false);
 
     private const string UnregisteredName = "half-agg-unregistered";
 
@@ -171,13 +190,13 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
     {
         new("series of executions",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"day\",\"viz\":\"line\"}",
-            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1", true),
+            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1", true, ReadsBucket: true),
         new("series of the weighted average duration",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"timeBucket\":\"day\",\"viz\":\"line\"}",
-            "SELECT date_trunc('day', bucket), sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1", true),
+            "SELECT date_trunc('day', bucket), sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1", true, ReadsBucket: true),
         new("series of the average executions per sample",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"avg\",\"timeBucket\":\"day\",\"viz\":\"line\"}",
-            "SELECT date_trunc('day', bucket), (sum(execution_count_sum)::numeric / nullif(sum(sample_count), 0))::double precision FROM ref_daily WHERE {0} GROUP BY 1", true),
+            "SELECT date_trunc('day', bucket), (sum(execution_count_sum)::numeric / nullif(sum(sample_count), 0))::double precision FROM ref_daily WHERE {0} GROUP BY 1", true, ReadsBucket: true),
         new("ranked executions by query hash",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":3,\"groupBy\":[\"query_hash\"],\"viz\":\"bar\"}",
             "SELECT query_hash, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3", false),
@@ -191,13 +210,16 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
         new("filtered series of executions",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"day\",\"viz\":\"line\","
             + "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"like\",\"value\":\"DbA%\"}]}",
-            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} AND database_name LIKE 'DbA%' GROUP BY 1", true, SecondKey: "database_name"),
+            "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} AND database_name LIKE 'DbA%' GROUP BY 1", true, SecondKey: "database_name", ReadsBucket: true),
         new("ranked weighted average duration by database",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"topN\":5,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}",
             "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, SecondKey: "database_name"),
         new("ranked executions by server",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":5,\"groupBy\":[\"server\"],\"viz\":\"bar\"}",
             "SELECT server_name, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true, true),
+        new("single value of executions",
+            "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"viz\":\"stat\"}",
+            "SELECT sum(execution_count_sum)::double precision FROM ref_daily WHERE {0}", true),
     };
 
     /// <summary>
@@ -314,27 +336,64 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 }
 
                 /* The shape is checked after the answer, so a half that loses a day or a combine that averages averages fails on the
-                   figures first. A half groups by the bucket, then by the one other column the read names, then by the server's name
-                   when the read names it (a group by it, or a scope that matches an unregistered name), and never by the server's id,
-                   which none of these reads names: the scope runs inside the half's WHERE. */
+                   figures first. A half groups by the bucket when the read is a time series (it reads the bucket above the halves),
+                   then by the one other column the read names, then by the server's name when the read groups by it, and never by
+                   the server's id, which none of these reads names. The window and the scope run inside the half's WHERE: a scope that
+                   matches an unregistered name by its stored name is one predicate over the relation's own column in each half, and
+                   nothing above the halves reads the name. A read with no key at all (a single value) has halves of one row. */
                 if (panel.Halved)
                 {
                     Assert.Matches($@"FROM collect\.{LegacyDaily} AS f WHERE f\.bucket >= \$\d+ AND f\.bucket < LEAST\(\$\d+, TIMESTAMP '[^']+'\)", sql);
                     Assert.Matches($@"FROM collect\.{CorrectedDaily} AS f WHERE f\.bucket >= GREATEST\(\$\d+, TIMESTAMP '[^']+'\) AND f\.bucket < \$\d+", sql);
-                    var groupKeys = "f.bucket" + (panel.SecondKey is null ? string.Empty : ", f." + panel.SecondKey)
-                        + (panel.NamesServer || withUnregistered ? ", f.server_name" : string.Empty);
-                    Assert.Contains("GROUP BY " + groupKeys + " UNION ALL SELECT " + groupKeys + ", ", sql, StringComparison.Ordinal);
-                    Assert.Contains("GROUP BY " + groupKeys + ") AS f", sql, StringComparison.Ordinal);
-                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
-                    Assert.DoesNotMatch(@"SELECT f\.server_id", sql);
-                    Assert.DoesNotMatch(@"\) AS f\s+WHERE f\.", sql);
-                    if (panel.NamesServer || withUnregistered)
+                    var keyColumns = new List<string>();
+                    if (panel.ReadsBucket)
                     {
-                        Assert.Matches(@"SELECT [^()]*\bf\.server_name, (sum|min|max)\(f\.", sql);
+                        keyColumns.Add("f.bucket");
+                    }
+
+                    if (panel.SecondKey is not null)
+                    {
+                        keyColumns.Add("f." + panel.SecondKey);
+                    }
+
+                    if (panel.NamesServer)
+                    {
+                        keyColumns.Add("f.server_name");
+                    }
+
+                    var groupKeys = string.Join(", ", keyColumns);
+                    if (keyColumns.Count == 0)
+                    {
+                        Assert.DoesNotContain("GROUP BY", sql, StringComparison.Ordinal);
+                        Assert.Matches(@"FROM \(SELECT (sum|min|max)\(f\.", sql);
+                        Assert.Matches(@" UNION ALL SELECT (sum|min|max)\(f\.", sql);
                     }
                     else
                     {
-                        Assert.DoesNotContain("f.server_name", sql, StringComparison.Ordinal);
+                        Assert.Contains("FROM (SELECT " + groupKeys + ", ", sql, StringComparison.Ordinal);
+                        Assert.Contains("GROUP BY " + groupKeys + " UNION ALL SELECT " + groupKeys + ", ", sql, StringComparison.Ordinal);
+                        Assert.Contains("GROUP BY " + groupKeys + ") AS f", sql, StringComparison.Ordinal);
+                    }
+
+                    if (!panel.ReadsBucket)
+                    {
+                        Assert.DoesNotMatch(@"f\.bucket(,| AS)", sql);
+                    }
+
+                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                    Assert.DoesNotMatch(@"SELECT f\.server_id", sql);
+                    Assert.DoesNotMatch(@"\) AS f\s+WHERE f\.", sql);
+
+                    var scopeByName = new Regex(@"f\.server_name = ANY\(\$\d+\)");
+                    Assert.Equal(withUnregistered ? 2 : 0, scopeByName.Matches(sql).Count);
+                    var outsideTheScope = scopeByName.Replace(sql, string.Empty);
+                    if (panel.NamesServer)
+                    {
+                        Assert.Matches(@"SELECT [^()]*\bf\.server_name, (sum|min|max)\(f\.", outsideTheScope);
+                    }
+                    else
+                    {
+                        Assert.DoesNotContain("f.server_name", outsideTheScope, StringComparison.Ordinal);
                     }
                 }
                 else

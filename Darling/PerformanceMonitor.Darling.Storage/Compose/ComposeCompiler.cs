@@ -879,17 +879,20 @@ public static class ComposeCompiler
            inside the CTE without changing the outer query's byte-for-byte shape. */
         /* #10227: a stitched rollup route (the legacy rollup below its boundary, the interval-honest successor from it) reads each half
            grouped, so each half aggregates inside its own hypertable, where its chunks partially aggregate, and the statement's
-           own aggregate combines only the grouped rows. The grouped halves keep every column the statement reads: the bucket, the
-           group and filter columns (the server's id when the statement names it), the server's name when the statement names it (a
-           group or filter on it, or a scope that matches an unregistered server by its stored name), and each rollup column under
-           its own name, summed, minimized or maximized the way the statement's expression combines it, so the unchanged outer
-           expression (a sum of sums, a min of mins, a max of maxes, a ratio of two sums) is exact over them. The id and the name stay
-           out of every half whose statement does not name them: a key the statement does not read is one more column each chunk's
-           partial aggregate hashes, and the scope that bounds the rows runs inside the half. The window, the server scope and the
-           filters run inside each half and nowhere else (AppendFactBody writes no WHERE for a halved fact body): a copy outside
-           is pushed into both halves, and a second bound on the bucket, or a second copy of the scope, there changes the chunk
-           scans the planner picks (see RollupCoverage.StitchHalves.HalfAggregateSql). A group or filter column the pair does not
-           carry as a key, a module join, or a stamp route reads the one stitched relation the router built. */
+           own aggregate combines only the grouped rows. The grouped halves keep every column the statement reads above them: the
+           bucket of a time series (TimeSeries and RankedTimeSeries group by it), the group and filter columns (the server's id or
+           name when the statement groups or filters by it), and each rollup column under its own name, summed, minimized or
+           maximized the way the statement's expression combines it, so the unchanged outer expression (a sum of sums, a min of
+           mins, a max of maxes, a ratio of two sums) is exact over them. The bucket, the id and the name stay out of every half
+           whose statement does not read them: a key the statement does not read is one more column each chunk's partial aggregate
+           hashes and each half hands up, and the window and the scope that bound the rows run inside the half. That holds for a
+           scope that matches an unregistered server by its stored name too: `server_name = ANY(...)` is a predicate in each half's
+           WHERE over the relation's own column, and nothing above the halves reads the name. A statement with no key at all (a
+           single value) gets halves of one row each. The window, the server scope and the filters run inside each half and
+           nowhere else (AppendFactBody writes no WHERE for a halved fact body): a copy outside is pushed into both halves, and a
+           second bound on the bucket, or a second copy of the scope, there changes the chunk scans the planner picks (see
+           RollupCoverage.StitchHalves.HalfAggregateSql). A group or filter column the pair does not carry as a key, a module join,
+           or a stamp route reads the one stitched relation the router built. */
         string? HalfAggregatedFromItem()
         {
             if (route.Halves is not { } halves || !route.IsCagg || route.CaggFromClause is null || plan.UsesModuleJoin || stampPlan is not null
@@ -899,7 +902,7 @@ public static class ComposeCompiler
             }
 
             var named = plan.GroupBy.Select(dimension => dimension.Column).Concat(plan.Filters.Select(filter => filter.Dimension.Column));
-            var keys = halves.KeysFor(unregisteredParam is null ? named : named.Append("server_name"));
+            var keys = halves.KeysFor(named, readsBucket: plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries);
             if (keys is null)
             {
                 return null;
