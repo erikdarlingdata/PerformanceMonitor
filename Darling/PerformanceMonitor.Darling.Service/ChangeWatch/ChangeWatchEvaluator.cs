@@ -919,7 +919,7 @@ HAVING sum(delta_execution_count) > 0";
     /// <summary>
     /// #10253: how far the check of the instance's start time has got for a watch whose window has ended. <c>Checked</c>: something read the start time at or after
     /// the window's end (or there is no start time to read, or the watch already holds the restart), so the evaluation compares what the snapshots show.
-    /// <c>Waiting</c>: nothing has and <see cref="ChangeWatchPass.MinimumCaptureGap"/> has not passed since the window's end, so the watch stays open for the next
+    /// <c>Waiting</c>: nothing has and the bound (<see cref="ChangeWatchEvaluator.StartTimeBoundAsync"/>) has not passed since the window's end, so the watch stays open for the next
     /// pass. <c>Unchecked</c>: nothing has and the bound has passed, so no measure is compared across a span nobody looked at.
     /// </summary>
     internal enum StartTimeReadiness { Checked, Waiting, Unchecked }
@@ -930,16 +930,36 @@ HAVING sum(delta_execution_count) > 0";
     /* $1 server_id. The newest snapshot that holds a start time, or NULL when the server has none. */
     private const string NewestSnapshotSql = "SELECT max(collection_time) FROM server_properties WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL";
 
-    /* $1 server_id, $2 the earliest log time read. The successful runs of the two collectors that read the instance's start time on every run
-       (ServerEpoch.ObserveInstance from wait_stats and cpu_utilization), the only runs that say anything about it. A run is logged when it ends, so collection_time is
-       its end and duration_ms gives its start. error_message carries the run's measurements, among them identity_epoch_changes= on a run that saw the start time move. */
+    /* The collectors that read the instance's start time on every run (ServerEpoch.ObserveInstance is called from these two and from nothing else on SQL Server). */
+    private static readonly string StartTimeCollectors =
+        "('" + PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name + "', '" + PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name + "')";
+
+    /* $1 server_id, $2 the earliest log time read, $3 the window's end, $4 the newest snapshot's capture time. One row, from the successful runs of those two
+       collectors, the only runs that say anything about the start time. Column 1: whether a run STARTED at or after the window's end (a run is logged when it ends,
+       so collection_time is its end and duration_ms gives its start; EXISTS stops at the first one). Column 2: the notes of the runs logged after the newest snapshot
+       that carry identity_epoch_changes=, a run that saw the start time move, whose count the caller reads (a note that only names the measurement is not one). A
+       watch overdue by an outage reads one row, not every run. */
     private static readonly string StartTimeRunsSql =
-        "SELECT collection_time, duration_ms, error_message\n"
-        + "FROM collection_log\n"
-        + "WHERE server_id = $1 AND status = 'SUCCESS'\n"
-        + "AND collector_name IN ('" + PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name + "', '" + PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name + "')\n"
-        + "AND collection_time >= $2\n"
-        + "ORDER BY collection_time";
+        "SELECT EXISTS (SELECT 1 FROM collection_log\n"
+        + "             WHERE server_id = $1 AND status = 'SUCCESS' AND collector_name IN " + StartTimeCollectors + "\n"
+        + "               AND collection_time >= $3 AND collection_time - coalesce(duration_ms, 0) * interval '1 millisecond' >= $3),\n"
+        + "       ARRAY(SELECT error_message FROM collection_log\n"
+        + "             WHERE server_id = $1 AND status = 'SUCCESS' AND collector_name IN " + StartTimeCollectors + "\n"
+        + "               AND collection_time >= $2 AND collection_time > $4\n"
+        + "               AND strpos(error_message, '" + PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement + "=') > 0)";
+
+    /// <summary>
+    /// #10253: the longest a watch waits for the instance's start time to be read after its window ended, and how far before the window's end the runs are read:
+    /// the capture gap limit of the slower of the two collectors that read the start time on every run, resolved on this server the way the worker resolves it
+    /// (<see cref="ChangeWatchPass.CaptureGapLimit"/>, 30 minutes at the shipped one-minute schedule and longer for a slower one, so a healthy collector whose next
+    /// run is still to come is waited for).
+    /// </summary>
+    internal async Task<TimeSpan> StartTimeBoundAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var wait = await ChangeWatchPass.CollectorFrequencyMinutesAsync(_dataSource, PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name, serverId, cancellationToken);
+        var cpu = await ChangeWatchPass.CollectorFrequencyMinutesAsync(_dataSource, PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name, serverId, cancellationToken);
+        return ChangeWatchPass.CaptureGapLimit(Math.Max(wait, cpu));
+    }
 
     /// <summary>
     /// #10253: whether the instance's start time has been read since the watch's window ended. A restart in the last collector interval of the window reaches
@@ -949,9 +969,9 @@ HAVING sum(delta_execution_count) > 0";
     /// time (no restart exists to find), or (2) a snapshot at or after the window's end exists (it shows every restart before it), or (3) a successful run of a
     /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
     /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A watch that already holds a restart in the
-    /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="ChangeWatchPass.MinimumCaptureGap"/> (the silence of
-    /// a collector that is still healthy) has passed since the window's end, and then it is unchecked. A read that fails is logged and read as checked, so the watch
-    /// is evaluated as it was before this check. Run before the watch is claimed, so a wait is never an attempt.
+    /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="StartTimeBoundAsync"/> (the silence of a collector
+    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails is logged and read as checked, so
+    /// the watch is evaluated without this check. Run before the watch is claimed, so a wait is never an attempt.
     /// </summary>
     internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -978,22 +998,20 @@ HAVING sum(delta_execution_count) > 0";
                 return new StartTimeCheck(StartTimeReadiness.Checked);
             }
 
-            var ranAfter = false;
-            var moveWithoutSnapshot = false;
+            var bound = await StartTimeBoundAsync(watch.ServerId, cancellationToken);
+            bool ranAfter;
+            bool moveWithoutSnapshot;
             await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })
             {
                 runs.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
-                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - ChangeWatchPass.MinimumCaptureGap) });
+                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - bound) });
+                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end) });
+                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
                 await using var reader = await runs.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    var loggedAt = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-                    var startedAt = loggedAt - TimeSpan.FromMilliseconds(reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
-                    ranAfter |= startedAt >= end;
-                    moveWithoutSnapshot |= loggedAt > latest && !reader.IsDBNull(2)
-                        && PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(reader.GetString(2), PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves)
-                        && moves > 0;
-                }
+                await reader.ReadAsync(cancellationToken);
+                ranAfter = reader.GetBoolean(0);
+                moveWithoutSnapshot = reader.GetFieldValue<string[]>(1).Any(note =>
+                    PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(note, PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves) && moves > 0);
             }
 
             if (ranAfter && !moveWithoutSnapshot)
@@ -1001,7 +1019,7 @@ HAVING sum(delta_execution_count) > 0";
                 return new StartTimeCheck(StartTimeReadiness.Checked);
             }
 
-            if (nowUtc <= end + ChangeWatchPass.MinimumCaptureGap)
+            if (nowUtc <= end + bound)
             {
                 return new StartTimeCheck(StartTimeReadiness.Waiting);
             }

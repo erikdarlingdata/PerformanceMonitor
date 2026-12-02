@@ -64,11 +64,22 @@ internal sealed record ChangeWatchRestart(
     /// <summary>The time as the change texts spell it, to the minute.</summary>
     internal static string Minute(DateTime time) => time.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
-    /// <summary>What moved between two snapshots in words (<c>memory 65536 MB to 131072 MB, cores 8 to 16</c>), or null when neither memory nor cores moved.</summary>
+    /// <summary>
+    /// The share of the earlier memory figure, in percent, a move must reach to be a resize. <c>physical_memory_mb</c> is the OS-visible physical memory
+    /// (<c>sys.dm_os_sys_info.physical_memory_kb</c> rounded to MB), which a guest whose hypervisor balloons or adjusts memory moves by a few MB at runtime with
+    /// no resize. A hot add or a new instance size moves it by far more. The core count is not a tolerance case: any change in it is a resize.
+    /// </summary>
+    internal const long ResizeMemoryPercent = 1;
+
+    /// <summary>Whether memory moved far enough between two snapshots to be a resize: by at least <see cref="ResizeMemoryPercent"/> of the earlier figure.</summary>
+    internal static bool MemoryResized(long memoryBeforeMb, long memoryAfterMb) =>
+        memoryBeforeMb != memoryAfterMb && Math.Abs(memoryAfterMb - memoryBeforeMb) * 100 >= Math.Abs(memoryBeforeMb) * ResizeMemoryPercent;
+
+    /// <summary>What moved between two snapshots in words (<c>memory 65536 MB to 131072 MB, cores 8 to 16</c>), or null when neither memory nor cores moved (memory under <see cref="ResizeMemoryPercent"/> does not count).</summary>
     internal static string? ResizeText(long? memoryBeforeMb, long? memoryAfterMb, int? coresBefore, int? coresAfter)
     {
         var resized = new List<string>();
-        if (memoryBeforeMb is { } memoryBefore && memoryAfterMb is { } memoryAfter && memoryBefore != memoryAfter)
+        if (memoryBeforeMb is { } memoryBefore && memoryAfterMb is { } memoryAfter && MemoryResized(memoryBefore, memoryAfter))
         {
             resized.Add($"memory {memoryBefore.ToString(CultureInfo.InvariantCulture)} MB to {memoryAfter.ToString(CultureInfo.InvariantCulture)} MB");
         }
@@ -144,27 +155,29 @@ ORDER BY collection_time";
     /// earlier one began, so a start time that is not past that high-water mark is an instance already seen: the other node of a target whose listener answers from
     /// either replica, and a change of answering node is not a restart of either node. The alternation A, B, A, B therefore records one restart at most (the first
     /// B), and a real restart of either node, whose start time is past the mark, is still recorded. <c>server_properties</c> does not record which node answered,
-    /// so the mark is the one fact the snapshots hold. The start time is turned into UTC through the clock of the snapshot that showed it. It dates the restart
-    /// when it falls after the previous snapshot (the old instance was alive then) and no later than this one; any other start time is dated at this snapshot's capture.
+    /// so the mark is the one fact the snapshots hold. The decision is made on the start time as the server wrote it (its own wall clock, as
+    /// <see cref="SameInstance"/> compares), never on the UTC of it: a clock change moves the UTC of one unchanged local start by the offset step between the two
+    /// captures, and that is no restart. The start time is turned into UTC (through the clock of the snapshot that showed it) only to date the restart: at the start
+    /// when it falls after the previous snapshot (the old instance was alive then) and no later than this one, otherwise at this snapshot's capture.
     /// </summary>
     internal static List<ChangeWatchRestart> Diff(IReadOnlyList<Snapshot> snapshots)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         var restarts = new List<ChangeWatchRestart>();
         Snapshot? previous = null;
-        DateTime? newestStart = null;
+        DateTime? newestStartLocal = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
-            var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
-            if (previous is not null && newestStart is { } newest && start - newest > ObjectUsageWindow.StartTimeTolerance)
+            if (previous is not null && newestStartLocal is { } newest && current.StartLocal - newest > ObjectUsageWindow.StartTimeTolerance)
             {
+                var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
                 var dated = start > previous.CollectionTime && start <= current.CollectionTime ? start : current.CollectionTime;
                 restarts.Add(new ChangeWatchRestart(dated, start, current.CollectionTime, previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount));
             }
 
-            if (newestStart is not { } seen || start > seen)
+            if (newestStartLocal is not { } seen || current.StartLocal > seen)
             {
-                newestStart = start;
+                newestStartLocal = current.StartLocal;
             }
 
             previous = current;

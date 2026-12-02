@@ -237,6 +237,10 @@ WHERE after.hit IS NULL";
     /* #6234: when each target's last detect failed (the pass clock at its start), by server id. A failed target waits FailedDetectBackoff before it is tried again. */
     private readonly ConcurrentDictionary<int, DateTime> _lastFailed = new();
 
+    /* #10253: the servers whose due watch waited, on the last evaluation, for the instance's start time to be read. A change deferred behind such a watch is read
+       again once the watch has been evaluated, not on every tick of the wait: the watch cannot be evaluated before then, so the read would defer again. Replaced as a whole. */
+    private HashSet<int> _waitingServers = [];
+
     /// <param name="readSource">The store's read connection (the collected tables and the registry).</param>
     /// <param name="store">The watch tables.</param>
     /// <param name="dispatch">The shared dispatch core the alert path uses: its route, agent gate and store call open the request.</param>
@@ -278,9 +282,13 @@ WHERE after.hit IS NULL";
     internal const string HintsCollector = "query_store_hints";
 
     /// <summary>The frequency, in minutes, a collector runs at on one server, resolved the way the worker resolves it.</summary>
-    internal async Task<int> CollectorFrequencyMinutesAsync(string collector, int serverId, CancellationToken cancellationToken)
+    internal Task<int> CollectorFrequencyMinutesAsync(string collector, int serverId, CancellationToken cancellationToken) =>
+        CollectorFrequencyMinutesAsync(_readSource, collector, serverId, cancellationToken);
+
+    /// <summary>The frequency, in minutes, a collector runs at on one server, resolved the way the worker resolves it, read through <paramref name="source"/>.</summary>
+    internal static async Task<int> CollectorFrequencyMinutesAsync(NpgsqlDataSource source, string collector, int serverId, CancellationToken cancellationToken)
     {
-        var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(_readSource, serverId, cancellationToken);
+        var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(source, serverId, cancellationToken);
         return CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(collector, serverId, overrides)
                ?? CollectorScheduleDefaults.All[collector].FrequencyMinutes;
     }
@@ -367,11 +375,19 @@ WHERE after.hit IS NULL";
             _lastFailed.TryRemove(known, out _);
         }
 
+        var waitingServers = _waitingServers;
         foreach (var (id, name, postgres) in servers)
         {
             var hasLast = _lastDetected.TryGetValue(id, out var last);
             if (_lastFailed.TryGetValue(id, out var failed) && end - failed < FailedDetectBackoff)
             {
+                continue;
+            }
+
+            if (!hasLast && waitingServers.Contains(id))
+            {
+                /* #10253: a target read again because its change was deferred behind a watch that is still waiting for the instance's start time to be read. The
+                   watch cannot be evaluated yet, so the read would defer again on every tick of the wait; it happens once the watch has been evaluated. */
                 continue;
             }
 
@@ -668,28 +684,15 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A read that fails is logged with the server and read as none, so the other
-    /// change kinds of the pass are still read and recorded and the watch goes on; the restarts this pass would have recorded are not.
+    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A read that fails is not caught here: the detect of the server fails with it
+    /// and leaves every mark where it was, as a failed read of any other source does, so the next pass reads the same span again, records the restart and dates a
+    /// setting found across it. Recording the other kinds beside a missing restart would store those settings undated for good (a recorded key is never dated again).
     /// </summary>
-    private async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
-        int serverId, DateTime after, DateTime upTo, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return RestartReader is { } reader
-                ? await reader(serverId, after, upTo, cancellationToken)
-                : await ChangeWatchRestarts.ReadBothAsync(_readSource, serverId, after, upTo, _commandTimeoutSeconds, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Change detection for server {ServerId}: the instance's restarts could not be read, so none are recorded or dated across on this pass: {Message}", serverId, ex.Message);
-            return ([], []);
-        }
-    }
+    private Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
+        int serverId, DateTime after, DateTime upTo, CancellationToken cancellationToken) =>
+        RestartReader is { } reader
+            ? reader(serverId, after, upTo, cancellationToken)
+            : ChangeWatchRestarts.ReadBothAsync(_readSource, serverId, after, upTo, _commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
     /// A test seam: the read of the restarts and resizes (server id, after, up to), for this pass and for its evaluator. Null reads the <c>server_properties</c>
@@ -730,6 +733,7 @@ WHERE after.hit IS NULL";
     /// </summary>
     public async Task EvaluateDueAsync(CancellationToken cancellationToken = default)
     {
+        var waiting = new HashSet<int>();
         foreach (var watch in await _store.DueAsync(cancellationToken))
         {
             try
@@ -740,6 +744,7 @@ WHERE after.hit IS NULL";
                 if (startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Waiting)
                 {
                     _logger.LogDebug("Change watch {WatchId} on {Server} waits: the instance's start time has not been read since its window ended", watch.WatchId, watch.ServerName);
+                    waiting.Add(watch.ServerId);
                     continue;
                 }
 
@@ -843,6 +848,8 @@ WHERE after.hit IS NULL";
                 await RecordFailureAsync(watch, ex.Message, cancellationToken);
             }
         }
+
+        _waitingServers = waiting;
     }
 
     /// <summary>#6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error.</summary>
