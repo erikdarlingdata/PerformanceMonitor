@@ -263,9 +263,9 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
                 Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
 
-                var actual = await ReadAsync(connection, sql, compiled.Parameters, null, ct);
+                var actual = await ReadAsync(connection, sql, compiled.Parameters, ct);
                 var predicate = scopeToServerA ? $"server_id = {ServerA}" : "TRUE";
-                var expected = await ReadAsync(connection, string.Format(CultureInfo.InvariantCulture, panel.ReferenceSql, predicate), null, null, ct);
+                var expected = await ReadAsync(connection, string.Format(CultureInfo.InvariantCulture, panel.ReferenceSql, predicate), null, ct);
 
                 Assert.True(expected.Count > 0, panel.Name + ": the reference has rows");
                 Assert.Equal(expected.Keys.OrderBy(k => k, StringComparer.Ordinal), actual.Keys.OrderBy(k => k, StringComparer.Ordinal));
@@ -281,7 +281,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
 
     /// <summary>Each row's leading columns joined as its key, and its last column as the value. A time column reads as its UTC text.</summary>
     private static async Task<Dictionary<string, double>> ReadAsync(
-        NpgsqlConnection connection, string sql, IReadOnlyList<NpgsqlParameter>? parameters, object? unused, CancellationToken ct)
+        NpgsqlConnection connection, string sql, IReadOnlyList<NpgsqlParameter>? parameters, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
         if (parameters is not null)
