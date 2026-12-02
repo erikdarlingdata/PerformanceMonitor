@@ -582,6 +582,85 @@ public sealed class ChangeWatchRestartLiveTests
         });
     }
 
+    /// <summary>One <c>cpu_utilization_stats</c> sample a minute over [start, start + 60 minutes] at <paramref name="percent"/>.</summary>
+    private static async Task SeedCpuAsync(NpgsqlConnection c, DateTime start, int percent, CancellationToken ct)
+    {
+        for (var minute = 1; minute <= 60; minute++)
+        {
+            await SeedAsync(c, "cpu_utilization_stats", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(start.AddMinutes(minute)),
+                ["sample_time_utc"] = Naive(start.AddMinutes(minute)), ["sqlserver_cpu_utilization"] = percent,
+            }, ct);
+        }
+    }
+
+    /// <summary>
+    /// The week-earlier rule for the wait and CPU measures, which share it with the duration measure. Each moves against the hour before. With the week-earlier
+    /// window measured and at the after level the measure does not move and the watch is flat, and at the before level it moves and a request opens (so the
+    /// seed does move). A restart that moved memory after the week-earlier window began leaves that window not measured: the measure is recorded with its
+    /// before-hour numbers, is NOT counted as moved on them alone, and the watch is flat with no request.
+    /// </summary>
+    [Theory]
+    [InlineData("total_wait_ms_per_second", false, 1_000, "flat", 0, false)]
+    [InlineData("total_wait_ms_per_second", false, 100, "request_opened", 1, false)]
+    [InlineData("total_wait_ms_per_second", true, 100, "flat", 0, true)]
+    [InlineData("avg_cpu_percent", false, 70, "flat", 0, false)]
+    [InlineData("avg_cpu_percent", false, 20, "request_opened", 1, false)]
+    [InlineData("avg_cpu_percent", true, 20, "flat", 0, true)]
+    public async Task AWaitOrCpuMovedAgainstTheHourBefore_IsNotCountedAsMovedWhenTheWeekEarlierWindowIsNotMeasured(
+        string measureName, bool restartMovesMemoryAfterTheWeekWindow, int weekLevel, string expectedResult, int expectedRequests, bool weekNotMeasured)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var wait = measureName == "total_wait_ms_per_second";
+            var change = h.Now.AddMinutes(-150);
+            async Task SeedLevelAsync(DateTime start, int level)
+            {
+                if (wait)
+                {
+                    await SeedWaitsAsync(h.Connection, start, level, ct);
+                }
+                else
+                {
+                    await SeedCpuAsync(h.Connection, start, level, ct);
+                }
+            }
+
+            await SeedLevelAsync(change.AddMinutes(-60), wait ? 100 : 20);
+            await SeedLevelAsync(change, wait ? 1_000 : 70);
+            await SeedLevelAsync(change.AddDays(-7), weekLevel);
+            if (restartMovesMemoryAfterTheWeekWindow)
+            {
+                var at = change.AddDays(-3);
+                await PropertiesAsync(h.Connection, at.AddHours(-6), at.AddDays(-3), 65_536, 8, 0, ct);
+                await PropertiesAsync(h.Connection, at.AddMinutes(2), at, 131_072, 8, 0, ct);
+            }
+
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal(expectedResult, result);
+            Assert.Equal(expectedRequests, requests);
+            var weekEntries = json.GetProperty("not_measured").EnumerateArray()
+                .Where(n => n.GetProperty("measure").GetString() == measureName + " (week earlier)").ToList();
+            if (weekNotMeasured)
+            {
+                var entry = Assert.Single(weekEntries);
+                Assert.Contains("not counted as moved on the hour before alone", entry.GetProperty("reason").GetString(), StringComparison.Ordinal);
+                var measure = Assert.Single(json.GetProperty("measures").EnumerateArray(), m => m.GetProperty("measure").GetString() == measureName);
+                Assert.Equal(JsonValueKind.Null, measure.GetProperty("week_earlier").ValueKind);
+                Assert.False(measure.GetProperty("moved").GetBoolean());
+            }
+            else
+            {
+                Assert.Empty(weekEntries);
+            }
+        });
+    }
+
     /// <summary>
     /// A server down for days, then a new start time, then the first capture. The restart, a server setting and a trace flag found across it are dated at the
     /// start time, not at the last capture before the outage nor at the first one after it, even when the detect's mark is stale and read from the lookback. A
