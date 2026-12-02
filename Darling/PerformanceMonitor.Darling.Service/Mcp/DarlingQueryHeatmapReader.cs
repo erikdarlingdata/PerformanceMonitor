@@ -545,10 +545,13 @@ internal static class DarlingQueryHeatmapReader
     /// is still counted once, in the bin it starts in.</para>
     /// <para>The rollup carries no statement text. The top query of each winning cell (and only those, after the cap) takes the text of its hash's
     /// newest raw row through <c>idx_query_stats_server_hash_time</c>, falling back to <c>query_text_dim</c>. A hash whose raw rows have all aged
-    /// out reads an empty text.</para>
+    /// out reads an empty text. <paramref name="shortAnswerReadsNoText"/> is for a slice the caller reads again over a wider window when it answers fewer
+    /// cells than the cap ($6): the probes run only when the winners reach the cap, so a short answer reads no text, as a raw slice that is dropped runs no
+    /// whole-text lookup.</para>
     /// </summary>
-    public static string BuildQueryHeatmapRollupSql(HeatmapMetric metric, string hourlyRelation)
+    public static string BuildQueryHeatmapRollupSql(HeatmapMetric metric, string hourlyRelation, bool shortAnswerReadsNoText = false)
     {
+        var textGate = shortAnswerReadsNoText ? "AND   (SELECT COUNT(*) FROM winners) >= $6" : "";
         var rawMetric = MetricExpression(metric);
         var hourlyMetric = metric == HeatmapMetric.Cpu
             ? "(f.worker_time_sum / 1000.0) / NULLIF(f.execution_count_sum, 0)"
@@ -651,6 +654,7 @@ internal static class DarlingQueryHeatmapReader
                     SELECT q.query_text, q.query_text_digest, q.collection_time
                     FROM query_stats AS q
                     WHERE w.query_hash IS NOT NULL
+                    {textGate}
                     AND   q.server_id = $1
                     AND   q.query_hash = w.query_hash
                     AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
@@ -662,6 +666,7 @@ internal static class DarlingQueryHeatmapReader
                     SELECT q.query_text, q.query_text_digest, q.collection_time
                     FROM query_stats AS q
                     WHERE w.query_hash IS NULL
+                    {textGate}
                     AND   q.server_id = $1
                     AND   q.query_hash IS NULL
                     AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
@@ -772,7 +777,7 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>Runs the raw read, or the rollup statement when <paramref name="plan"/> is set, over (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>].
     /// <paramref name="fullStepsOnly"/> is true for a slice: a slice that answers fewer than <paramref name="limit"/> cells is read again over a wider window, so only
-    /// its count of cells is used and the whole-text lookup is skipped.</summary>
+    /// its count of cells is used, the whole-text lookup is skipped and, on the rollup route, the statement reads no text of a short answer and builds no rows.</summary>
     private static async Task<StepRead> RunAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, CancellationToken cancellationToken)
@@ -782,8 +787,8 @@ internal static class DarlingQueryHeatmapReader
             return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, hooks, cancellationToken);
         }
 
-        var rows = new List<HeatmapCellRow>();
-        await using var command = postgres.CreateCommand(BuildQueryHeatmapRollupSql(metric, plan.HourlyRelation));
+        var cells = new List<RawCell>();
+        await using var command = postgres.CreateCommand(BuildQueryHeatmapRollupSql(metric, plan.HourlyRelation, shortAnswerReadsNoText: fullStepsOnly));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, readFromUtc, endUtc);
         command.Parameters.Add(databases.Parameter());
@@ -795,21 +800,23 @@ internal static class DarlingQueryHeatmapReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(ReadCell(reader, previewLength));
+            /* The columns the statement returns, the text WHOLE (the rollup's text is not a preview). */
+            cells.Add(new RawCell(
+                reader.GetDateTime(0),
+                reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+                reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4)));
         }
 
+        if (fullStepsOnly && cells.Count < limit)
+        {
+            return new StepRead(new List<HeatmapCellRow>(), cells.Count, 0, 0, 0);
+        }
+
+        var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength)).ToList();
         return new StepRead(rows, rows.Count, 0, 0, 0);
     }
-
-    /// <summary>One cell row of the rollup statement, in the column order the statements return. The statement text comes back WHOLE.</summary>
-    private static HeatmapCellRow ReadCell(NpgsqlDataReader reader, int previewLength)
-        => CellRow(
-            reader.GetDateTime(0),
-            reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
-            reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
-            reader.IsDBNull(3) ? "" : reader.GetString(3),
-            reader.IsDBNull(4) ? "" : reader.GetString(4),
-            previewLength);
 
     /// <summary>One cell as the tool returns it. The whole statement text is judged by the statement filter before the preview is cut (#5320), and a
     /// named statement is the placeholder (no cut). The truncation signal (#4198) is the judged text running past <paramref name="previewLength"/>.</summary>

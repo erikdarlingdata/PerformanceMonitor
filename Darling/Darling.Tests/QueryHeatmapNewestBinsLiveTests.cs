@@ -517,8 +517,9 @@ public sealed class QueryHeatmapNewestBinsLiveTests
     }, TestContext.Current.CancellationToken);
 
     /// <summary>
-    /// A cancel inside a slice, after the step opened its transaction and before its raw statement runs, stops the read with an <see cref="OperationCanceledException"/> and
-    /// leaves no session of the store idle in a transaction. The step is the first slice, so it is the only one the hook sees.
+    /// A cancel inside a slice, after the step's plan statement ran on its transaction and before its raw statement runs, stops the read with an
+    /// <see cref="OperationCanceledException"/> and leaves no session of the store idle in a transaction. A cap of 500 makes the first slice six hours of bins,
+    /// which hold whole hours, so the plan statement is the transaction's first statement; the step is the first slice, so it is the only one the hook sees.
     /// </summary>
     [Fact]
     public Task ACancelInsideASlice_PropagatesOperationCanceled_AndLeavesNoOpenTransaction() => RunAsync(async (store, end, ct) =>
@@ -537,7 +538,7 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
-            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, boundTheRead: true, hooks, cancel.Token));
+            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 500, 80, boundTheRead: true, hooks, cancel.Token));
         Assert.Equal(1, steps);
         await AssertNoOpenTransactionAsync(store.Connection, ct);
     }, TestContext.Current.CancellationToken);
@@ -615,6 +616,74 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var whole = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: false, ct);
         Assert.Equal(whole, bounded);
         Assert.True(Root(bounded).GetProperty("cell_count").GetInt32() > 0);
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// The loops of the scans on the statement's text probes in the EXPLAIN ANALYZE of the rollup statement over (<paramref name="start"/>, <paramref name="end"/>]: the
+    /// probes read <c>query_stats</c> under the alias <c>q</c> (<c>q_1</c>, <c>q_2</c> on its chunks), the other arms read it under its own name. A probe that is
+    /// never executed has 0 loops.
+    /// </summary>
+    private static async Task<long> ProbeLoopsAsync(
+        NpgsqlDataSource pg, string sql, DateTime hourlyFrom, DateTime hourlyTo, DateTime start, DateTime end, int bin, int cap, CancellationToken ct)
+    {
+        await using var command = pg.CreateCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql);
+        DarlingMcpReadParameters.AddWindow(command, ServerId, start, end);
+        command.Parameters.Add(DatabaseFilter.One(null).Parameter());
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bin });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cap });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = hourlyFrom, NpgsqlDbType = NpgsqlDbType.Timestamp });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = hourlyTo, NpgsqlDbType = NpgsqlDbType.Timestamp });
+        var json = (string)(await command.ExecuteScalarAsync(ct))!;
+        using var doc = JsonDocument.Parse(json);
+        return ProbeLoops(doc.RootElement[0].GetProperty("Plan"));
+    }
+
+    private static long ProbeLoops(JsonElement node)
+    {
+        var loops = 0L;
+        if (node.TryGetProperty("Alias", out var alias) && node.TryGetProperty("Actual Loops", out var own))
+        {
+            var name = alias.GetString() ?? "";
+            if (name == "q" || (name.StartsWith("q_", StringComparison.Ordinal) && int.TryParse(name.AsSpan(2), out _)))
+            {
+                loops += own.GetInt64();
+            }
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                loops += ProbeLoops(child);
+            }
+        }
+
+        return loops;
+    }
+
+    /// <summary>
+    /// The rollup route's text probes. A slice that answers fewer cells than the cap is read again over a wider window, so its statement runs no probe; a slice that answers
+    /// the cap runs them; the read that is never read again runs them whatever it answers. The window holds about 190 cells (hourly bins of four), so a cap of 500 is
+    /// not reached and a cap of 21 is.
+    /// </summary>
+    [Fact]
+    public Task ARollupSliceThatAnswersFewerCellsThanTheCap_RunsNoTextProbe() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddHours(-60), end.AddHours(1), 60, hashes: 8, "Alpha", ct);
+        await RefreshAsync(store.Connection, end.AddHours(-61), end, ct);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var windowEnd = end.AddMinutes(30);
+        var start = windowEnd.AddHours(-48);
+        var plan = DarlingQueryHeatmapReader.PlanRollup(coverage, HeatmapMetric.Duration, 60, start, windowEnd);
+        Assert.NotNull(plan);
+        var slice = DarlingQueryHeatmapReader.BuildQueryHeatmapRollupSql(HeatmapMetric.Duration, plan!.HourlyRelation, shortAnswerReadsNoText: true);
+        var lastRead = DarlingQueryHeatmapReader.BuildQueryHeatmapRollupSql(HeatmapMetric.Duration, plan.HourlyRelation);
+
+        Assert.Equal(0, await ProbeLoopsAsync(pg, slice, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 500, ct));
+        Assert.True(await ProbeLoopsAsync(pg, slice, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 21, ct) >= 21);
+        Assert.True(await ProbeLoopsAsync(pg, lastRead, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 500, ct) > 0);
     }, TestContext.Current.CancellationToken);
 
     /// <summary>Five bins of four cells (20 cells). A cap of exactly 20 is not truncated, a cap of 19 is, with the partial oldest column dropped, and each reply is the whole-window reply.</summary>
