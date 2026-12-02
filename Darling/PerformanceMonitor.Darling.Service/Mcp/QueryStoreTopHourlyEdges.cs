@@ -10,6 +10,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -115,9 +117,39 @@ internal static class QueryStoreTopHourlyEdges
         return ranges;
     }
 
-    /// <summary>The first parameter after <c>$10</c> (the candidate limit): the summary hours, a <c>timestamp[]</c>. The ranges follow it, a
-    /// start and an end each, the lead ranges first.</summary>
-    internal const int HoursParameter = 11;
+    /// <summary>The first parameter after <c>$10</c> (the candidate limit): each lead range's start and end, then each trail range's, then the
+    /// summary's, a start and an end for each run of consecutive hours or, for a set of more than <see cref="MaxRunArms"/> runs, one
+    /// <c>timestamp[]</c> of all its hours.</summary>
+    internal const int FirstExtraParameter = 11;
+
+    /// <summary>The most runs of consecutive summary hours that get an arm each. A set of more runs is one <c>hour = ANY</c> arm over all its
+    /// hours, so the statement does not grow with the gaps.</summary>
+    internal const int MaxRunArms = 4;
+
+    /// <summary>The summary hours as maximal runs of consecutive whole hours, each the half-open range <c>[first, last + 1 hour)</c>, ascending.
+    /// <c>hour</c> holds whole hours only, so a run's range holds exactly the run's hours.</summary>
+    internal static IReadOnlyList<(DateTime Start, DateTime End)> SummaryRuns(Plan plan)
+    {
+        var runs = new List<(DateTime Start, DateTime End)>();
+        foreach (var hour in plan.SummaryHours)
+        {
+            if (runs.Count > 0 && runs[^1].End == hour)
+            {
+                runs[^1] = (runs[^1].Start, hour.AddHours(1));
+            }
+            else
+            {
+                runs.Add((hour, hour.AddHours(1)));
+            }
+        }
+
+        return runs;
+    }
+
+    /// <summary>Whether the summary is one <c>hour = ANY</c> arm: the set has more runs than <see cref="MaxRunArms"/>, or
+    /// <paramref name="forceAny"/> asks for that form.</summary>
+    private static bool ReadsSummaryAsAny(Plan plan, bool forceAny) =>
+        plan.UsesSummary && (forceAny || SummaryRuns(plan).Count > MaxRunArms);
 
     private const string ExecutionTypeTest = "AND   ($6::text IS NULL OR execution_type_desc = $6)";
 
@@ -168,23 +200,36 @@ internal static class QueryStoreTopHourlyEdges
         """;
     }
 
-    private static string SummaryArm() => $"""
+    /// <summary>One summary arm over a run of whole hours, <c>[$start, $end)</c>. A range lets the planner prune the table's day partitions to the
+    /// run's days and the index read one span, where a key per hour is handed to every partition that survives pruning.</summary>
+    private static string SummaryRangeArm(int startParameter, int endParameter) => $"""
             FROM query_store_top_hourly
             WHERE server_id = $1
-            AND   hour = ANY(${HoursParameter}::timestamp[])
+            AND   hour >= ${startParameter}::timestamp
+            AND   hour < ${endParameter}::timestamp
+            AND   ($5::text[] IS NULL OR database_name = ANY($5))
+        """;
+
+    /// <summary>The summary arm over every summary hour as one <c>timestamp[]</c>, for a set of many runs.</summary>
+    private static string SummaryAnyArm(int hoursParameter) => $"""
+            FROM query_store_top_hourly
+            WHERE server_id = $1
+            AND   hour = ANY(${hoursParameter}::timestamp[])
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
 
     /// <summary>
     /// <see cref="DarlingDataReader.QueryStoreTopDailyTableSql"/> with its two edge arms replaced by the plan's: one raw arm per range and
-    /// one summary arm. Everything else, the days arm, <c>ranked</c> and the tail, is that statement's own text, so the answer's columns,
-    /// grouping and order are the same. $1 to $10 mean what they mean there; $11 is the summary hours and the ranges' bounds follow
-    /// (lead ranges first, then trail ranges). An edge with no raw range keeps its slot as an arm that reads nothing
-    /// (<c>WHERE false</c>), because the statement's first arm names the columns and each slot is followed by its own arms in the template.
+    /// one summary arm per run of consecutive summary hours (<see cref="SummaryRuns"/>), or one <c>hour = ANY</c> arm over all the summary
+    /// hours when <paramref name="summaryAsAny"/> is set or the set has more than <see cref="MaxRunArms"/> runs. Everything else, the days
+    /// arm, <c>ranked</c> and the tail, is that statement's own text, so the answer's columns, grouping and order are the same. $1 to $10
+    /// mean what they mean there; the parameters from <see cref="FirstExtraParameter"/> on are <see cref="Parameters"/>. An edge with no
+    /// raw range keeps its slot as an arm that reads nothing (<c>WHERE false</c>), because the statement's first arm names the columns
+    /// and each slot is followed by its own arms in the template.
     /// </summary>
-    internal static string BuildSql(Plan plan)
+    internal static string BuildSql(Plan plan, bool summaryAsAny = false)
     {
-        var next = HoursParameter + 1;
+        var next = FirstExtraParameter;
         string Arms(IReadOnlyList<(DateTime Start, DateTime End)> ranges, bool withSummary)
         {
             var arms = new List<(string Columns, string Text)>();
@@ -195,9 +240,18 @@ internal static class QueryStoreTopHourlyEdges
                 arms.Add((RawColumns, text));
             }
 
-            if (withSummary)
+            if (withSummary && ReadsSummaryAsAny(plan, summaryAsAny))
             {
-                arms.Add((SummaryColumns, SummaryArm()));
+                arms.Add((SummaryColumns, SummaryAnyArm(next)));
+                next++;
+            }
+            else if (withSummary)
+            {
+                for (var run = SummaryRuns(plan).Count; run > 0; run--)
+                {
+                    arms.Add((SummaryColumns, SummaryRangeArm(next, next + 1)));
+                    next += 2;
+                }
             }
 
             /* The slot opens after the template's raw select list, so its first arm is a raw one: a slot with no raw range opens with an
@@ -224,17 +278,37 @@ internal static class QueryStoreTopHourlyEdges
             .Replace(DarlingDataReader.QueryStoreTopDailyTrailingEdgeSql, trail, StringComparison.Ordinal);
     }
 
-    /// <summary>The summary hours as the <c>timestamp[]</c> parameter's values (<see cref="HoursParameter"/>).</summary>
-    internal static DateTime[] HourValues(Plan plan) =>
-        plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray();
+    private static NpgsqlParameter<DateTime> Bound(DateTime value) =>
+        new() { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) };
 
-    /// <summary>The range bounds after <see cref="HoursParameter"/>, in parameter order: each range's start then its end, lead ranges first.</summary>
-    internal static IEnumerable<DateTime> RangeValues(Plan plan)
+    /// <summary>
+    /// The parameters of <see cref="BuildSql"/> from <see cref="FirstExtraParameter"/> on, in order: each raw range's start then its end
+    /// (lead ranges first, then trail ranges), then the summary's, a start and an end for each run of consecutive hours, or the one
+    /// <c>timestamp[]</c> of every summary hour when the statement reads the summary as <c>hour = ANY</c>. <paramref name="summaryAsAny"/>
+    /// is the value <see cref="BuildSql"/> was given. A plan with no summary hour has no summary parameter.
+    /// </summary>
+    internal static IEnumerable<NpgsqlParameter> Parameters(Plan plan, bool summaryAsAny = false)
     {
         foreach (var (start, stop) in plan.LeadRanges.Concat(plan.TrailRanges))
         {
-            yield return DateTime.SpecifyKind(start, DateTimeKind.Unspecified);
-            yield return DateTime.SpecifyKind(stop, DateTimeKind.Unspecified);
+            yield return Bound(start);
+            yield return Bound(stop);
+        }
+
+        if (ReadsSummaryAsAny(plan, summaryAsAny))
+        {
+            yield return new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
+                Value = plan.SummaryHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Unspecified)).ToArray(),
+            };
+            yield break;
+        }
+
+        foreach (var (start, stop) in SummaryRuns(plan))
+        {
+            yield return Bound(start);
+            yield return Bound(stop);
         }
     }
 }

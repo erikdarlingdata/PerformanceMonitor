@@ -4052,10 +4052,9 @@ internal static partial class DarlingDataReader
                 AddInt(command, TopFill.FinalCandidates(top));
                 if (hourly is not null)
                 {
-                    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopHourlyEdges.HourValues(hourly) });
-                    foreach (var bound in QueryStoreTopHourlyEdges.RangeValues(hourly))
+                    foreach (var parameter in QueryStoreTopHourlyEdges.Parameters(hourly))
                     {
-                        AddTimestamp(command, bound);
+                        command.Parameters.Add(parameter);
                     }
                 }
 

@@ -252,6 +252,96 @@ SET built_seq = late_seq, top_built_seq = late_seq, built_at = TIMESTAMP '2026-0
         });
     }
 
+    /* ───────────────────────────── the summary arms: a range per run, or one array ───────────────────────────── */
+
+    private static IEnumerable<DateTime> EdgeHours() => Hours(Hour(11, 6), Hour(12, 0)).Concat(Hours(Hour(14, 0), Hour(14, 6)));
+
+    private static IEnumerable<DateTime> ValidHoursOf(string shape) => shape switch
+    {
+        "two runs" => EdgeHours(),
+        "gaps in both edges" => EdgeHours().Where(h => h != Hour(11, 9) && h != Hour(11, 10) && h != Hour(14, 2)),
+        "single hours" => new[] { Hour(11, 7), Hour(11, 20), Hour(14, 1) },
+        "more runs than arms" => EdgeHours().Where(h => h.Hour % 2 == 0),
+        _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+    };
+
+    /// <summary>A valid-hour shape and the number of runs of consecutive summary hours it leaves.</summary>
+    public static IEnumerable<object[]> SummaryShapes() => new[]
+    {
+        new object[] { "two runs", 2 },
+        new object[] { "gaps in both edges", 4 },
+        new object[] { "single hours", 3 },
+        new object[] { "more runs than arms", 12 },
+    };
+
+    [Fact]
+    public void ConsecutiveSummaryHours_AreOneRange_AndAGapStartsAnother()
+    {
+        var valid = Hours(Hour(11, 6), Hour(12, 0)).Where(h => h != Hour(11, 9) && h != Hour(11, 10) && h != Hour(11, 14));
+        var plan = QueryStoreTopHourlyEdges.Segment(Hour(11, 6), Hour(14, 0), SpanStart, SpanEnd, valid);
+
+        Assert.Equal(new[] { (Hour(11, 6), Hour(11, 9)), (Hour(11, 11), Hour(11, 14)), (Hour(11, 15), Hour(12, 0)) }, QueryStoreTopHourlyEdges.SummaryRuns(plan));
+    }
+
+    [Theory]
+    [MemberData(nameof(SummaryShapes))]
+    public void TheSummaryParameters_AreABoundPerRun_OrOneArrayBeyondTheArmCap(string shape, int runs)
+    {
+        var plan = QueryStoreTopHourlyEdges.Segment(new DateTime(2026, 1, 11, 5, 30, 0), new DateTime(2026, 1, 14, 6, 30, 0), SpanStart, SpanEnd, ValidHoursOf(shape));
+        var rawBounds = 2 * (plan.LeadRanges.Count + plan.TrailRanges.Count);
+
+        Assert.Equal(runs, QueryStoreTopHourlyEdges.SummaryRuns(plan).Count);
+        Assert.Equal(rawBounds + (runs > QueryStoreTopHourlyEdges.MaxRunArms ? 1 : 2 * runs), QueryStoreTopHourlyEdges.Parameters(plan).Count());
+        Assert.Equal(rawBounds + 1, QueryStoreTopHourlyEdges.Parameters(plan, summaryAsAny: true).Count());
+    }
+
+    private const string BumpSummaryHourSql = @"
+UPDATE collect.query_store_top_hourly
+SET execution_count_sum = execution_count_sum + 1000000
+WHERE hour = @hour;";
+
+    [Theory]
+    [MemberData(nameof(SummaryShapes))]
+    public async Task TheRangeArms_ReadExactlyTheHoursTheAnyArmReads(string shape, int runs)
+    {
+        await RunLiveAsync(async (connection, _, ct) =>
+        {
+            var start = new DateTime(2026, 1, 11, 5, 30, 0);
+            var end = new DateTime(2026, 1, 14, 6, 30, 0);
+            var span = (SpanStart, SpanEnd);
+            var plan = QueryStoreTopHourlyEdges.Segment(start, end, SpanStart, SpanEnd, ValidHoursOf(shape));
+            Assert.Equal(runs, QueryStoreTopHourlyEdges.SummaryRuns(plan).Count);
+
+            /* The summary of each run's first and last hour is changed, so a boundary hour that one form drops or adds shows in its rows. */
+            foreach (var (runStart, runEnd) in QueryStoreTopHourlyEdges.SummaryRuns(plan))
+            {
+                foreach (var hour in new[] { runStart, runEnd.AddHours(-1) })
+                {
+                    await using var bump = new NpgsqlCommand(BumpSummaryHourSql, connection);
+                    bump.Parameters.Add(new NpgsqlParameter("hour", NpgsqlDbType.Timestamp) { Value = hour });
+                    Assert.True(await bump.ExecuteNonQueryAsync(ct) > 0, "the fixture holds summary rows for every edge hour");
+                }
+            }
+
+            async Task<List<string>> ReadAsync(string sql, bool summaryAsAny) =>
+                QueryStoreTopDailyReadLiveTests.Format((await QueryStoreTopDailyReadLiveTests.RunSqlAsync(
+                    connection, sql, start, end, null, null, null, span, ct, extra: plan, summaryAsAny: summaryAsAny)).Select(QueryStoreTopDailyReadLiveTests.ToRow));
+
+            var anySql = QueryStoreTopHourlyEdges.BuildSql(plan, summaryAsAny: true);
+            var rangeSql = QueryStoreTopHourlyEdges.BuildSql(plan);
+            Assert.Equal(runs > QueryStoreTopHourlyEdges.MaxRunArms, anySql == rangeSql);
+
+            var byAny = await ReadAsync(anySql, summaryAsAny: true);
+            var byRanges = await ReadAsync(rangeSql, summaryAsAny: false);
+            var wide = QueryStoreTopDailyReadLiveTests.Format((await QueryStoreTopDailyReadLiveTests.RunSqlAsync(
+                connection, DarlingDataReader.QueryStoreTopDailyTableSql, start, end, null, null, null, span, ct, extra: null)).Select(QueryStoreTopDailyReadLiveTests.ToRow));
+
+            Assert.NotEmpty(byAny);
+            Assert.NotEqual(wide, byAny);
+            Assert.Equal(byAny, byRanges);
+        });
+    }
+
     private const string ChangeSummarySql = @"
 UPDATE collect.query_store_top_hourly
 SET execution_count_sum = @count, avg_duration_us_wsum = @wsum

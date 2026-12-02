@@ -129,10 +129,9 @@ public sealed class QueryStoreTopDailyTwoStepRankLiveTests
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = candidates });
         if (plan is not null)
         {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopHourlyEdges.HourValues(plan) });
-            foreach (var bound in QueryStoreTopHourlyEdges.RangeValues(plan))
+            foreach (var parameter in QueryStoreTopHourlyEdges.Parameters(plan))
             {
-                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = bound });
+                command.Parameters.Add(parameter);
             }
         }
 

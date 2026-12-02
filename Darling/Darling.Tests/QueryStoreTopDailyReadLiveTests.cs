@@ -201,7 +201,7 @@ VALUES (@ct, 1, 'db0', @q, @q, 'Regular', COALESCE(@fet, @ct - interval '10 minu
     /// <summary>Runs <paramref name="sql"/> (either statement) and returns its raw rows, NULLs kept.</summary>
     internal static async Task<List<object?[]>> RunSqlAsync(
         NpgsqlConnection connection, string sql, DateTime readStart, DateTime end, string? db, string? outcome, string? module,
-        (DateOnly, DateOnly)? span, CancellationToken ct, QueryStoreTopHourlyEdges.Plan? extra = null)
+        (DateOnly, DateOnly)? span, CancellationToken ct, QueryStoreTopHourlyEdges.Plan? extra = null, bool summaryAsAny = false)
     {
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
@@ -221,10 +221,9 @@ VALUES (@ct, 1, 'db0', @q, @q, 'Regular', COALESCE(@fet, @ct - interval '10 minu
         if (extra is not null)
         {
             /* #9280: the hourly statement's extra parameters, after the limit. */
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopHourlyEdges.HourValues(extra) });
-            foreach (var bound in QueryStoreTopHourlyEdges.RangeValues(extra))
+            foreach (var parameter in QueryStoreTopHourlyEdges.Parameters(extra, summaryAsAny))
             {
-                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = bound });
+                command.Parameters.Add(parameter);
             }
         }
 
