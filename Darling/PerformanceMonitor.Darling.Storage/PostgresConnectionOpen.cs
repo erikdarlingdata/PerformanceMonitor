@@ -34,8 +34,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// connect, the TLS handshake, the sign-in reads and the initializer statement. Npgsql reads the server's answer to the request for TLS (and to
 /// the request for GSS encryption) under its connect timeout only, which no token ends. The entry point that takes a connection string
 /// (<see cref="OpenAsync(string, ILogger, TimeProvider, CancellationToken)"/>) makes the connection and owns it, and runs the second open with
-/// that timeout set to the seconds left, rounded up, so those two reads end by the budget, or up to just under a second past it (the rounding
-/// up adds the fraction of a second that is left, and one second when under a second is left). It builds the second open's string from the
+/// that timeout set to the seconds left, rounded up, so those two reads end by the budget, or up to just under a second past it (5.5 s left
+/// gives a timeout of 6 s, and 200 ms left gives 1 s). It builds the second open's string from the
 /// string it was given and never reads one back from the connection, because Npgsql drops the password from the string of a connection once it
 /// has been opened. The entry point that takes a connection a data source made (<see cref="OpenAsync(NpgsqlConnection, ILogger, TimeProvider, CancellationToken)"/>)
 /// cannot give it another connection string without losing the data source's physical-connection initializer, so there the second open keeps the
