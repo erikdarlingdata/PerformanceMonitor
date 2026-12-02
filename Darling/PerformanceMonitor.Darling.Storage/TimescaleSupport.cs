@@ -7519,11 +7519,12 @@ WITH NO DATA";
                     using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
                     await removePolicy.ExecuteNonQueryAsync(cancellationToken);
                 }
-                else if (IsLegacyQueryStoreHourly(view) && await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken))
+                else if (IsLegacyQueryStoreHourly(view)
+                    && !AttachesLegacyQueryStoreHourlyPolicy(await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken)))
                 {
                     /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
-                       refresh policy. Nothing attaches one. A store that has not reached it falls through to the policy
-                       below, unchanged. */
+                       refresh policy, or the call could not read the store and left the policy as it is. Nothing attaches one
+                       either way. A store that has not reached the freeze point falls through to the policy below, unchanged. */
                 }
                 else
                 {
@@ -9717,10 +9718,9 @@ AND   j.scheduled";
                read Short for good once the frozen view empties. Measured here, on the same clock as the verdict below, so the
                arming sweep, the drop check and the purge trigger all drop it at the same point. */
             if (string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
-                && coverageRelations.Any(IsLegacyQueryStoreHourly)
-                && await ReadLegacyQueryStoreHourlyFrozenAsync(connection, utcNow, cancellationToken))
+                && coverageRelations.Any(IsLegacyQueryStoreHourly))
             {
-                coverageRelations = CoverageWithoutFrozenLegacyQueryStoreHourly(coverageRelations);
+                coverageRelations = CoverageFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow, cancellationToken), coverageRelations);
             }
 
             /* #7114: the earliest bucket each armed consumer still keeps: now - R + one bucket width. Read first,
@@ -19800,6 +19800,13 @@ public sealed class RollupCoverage
             "worker_time_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
+        /* #10227: the Query Store pair. The legacy and corrected dailies carry the same twelve columns. */
+        [TimescaleSupport.QueryStoreStatsDailyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "module_name", "query_hash", "bucket",
+            "execution_count_sum", "duration_us_weighted_sum", "cpu_us_weighted_sum",
+            "max_duration_us_max", "max_cpu_time_us_max", "sample_count",
+        },
     };
 
     /// <summary>
@@ -19827,7 +19834,9 @@ public sealed class RollupCoverage
     /// bucket. Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
     /// the split, so the daily stitch never reports a partial day as if it were whole. If the successor daily
     /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
-    /// inert until both exist, which is exactly LB's job.</para>
+    /// inert until both exist, which is exactly LB's job. The Query Store pair
+    /// (<see cref="TimescaleSupport.SupersededQueryStoreDaily"/>, #10227) splits at the corrected daily's own floor, and
+    /// <see cref="TimescaleSupport.DailyStitchBoundary"/> says why.</para>
     ///
     /// <para><b>Column lists.</b> Each pair's explicit list omits <c>sample_interval_seconds_sum</c>: no reader
     /// selects it, and it exists only on the successor side.</para>
@@ -19871,7 +19880,7 @@ public sealed class RollupCoverage
                for it (a store whose probe ran before the successor daily was created, then the successor
                daily's name got reused — belt and suspenders, since Has() is the authoritative "does this store
                have the relation" answer, not the floor dictionary). */
-            var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal));
+            var pair = TimescaleSupport.DailyStitchPairFor(legacy);
             successor = pair.SuccessorDaily;
             successorHourly = pair.SuccessorHourly;
 
@@ -19911,9 +19920,7 @@ public sealed class RollupCoverage
                 return legacyOnly;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = TimescaleSupport.DailyStitchBoundary(legacy, successorFloor.Value, successorHourlyFloor.Value);
         }
 
         if (boundary <= windowStartUtc)
@@ -19967,7 +19974,7 @@ public sealed class RollupCoverage
         }
         else
         {
-            var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal));
+            var pair = TimescaleSupport.DailyStitchPairFor(legacy);
             successor = pair.SuccessorDaily;
             successorHourly = pair.SuccessorHourly;
             if (successor is null || !_availability.Has(successor))
@@ -20002,9 +20009,7 @@ public sealed class RollupCoverage
                 return null;
             }
 
-            var hourlyFloor = successorHourlyFloor.Value;
-            var ceilDay = hourlyFloor == hourlyFloor.Date ? hourlyFloor : hourlyFloor.Date.AddDays(1);
-            boundary = successorFloor.Value > ceilDay ? successorFloor.Value : ceilDay;
+            boundary = TimescaleSupport.DailyStitchBoundary(legacy, successorFloor.Value, successorHourlyFloor.Value);
         }
 
         return boundary <= windowStartUtc ? null : boundary;

@@ -3803,9 +3803,9 @@ internal sealed class DarlingSelfAlertEvaluator
     /// </summary>
     public async Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
-        /* #10227: a store at the legacy Query Store hourly's freeze point does not audit it. */
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not audit it, and neither does a store that could not be measured. */
         var rollups = CollectionHistoryAudit.RollupsFor(
-            await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFrozenAsync(postgres, cancellationToken));
+            await CollectionHistoryAudit.ReadLegacyQueryStoreHourlyFreezeAsync(postgres, cancellationToken));
 
         await ApplyCollectionHistoryAuditAsync(
             (rollup, from, to, token) => CollectionHistoryAudit.ReadAsync(postgres, rollup, from, to, token),

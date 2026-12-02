@@ -758,8 +758,8 @@ public sealed partial class DarlingWorker
 
             /* #10227: a store whose corrected Query Store hourly reaches the hourly tier's horizon freezes the legacy hourly on
                this pass rather than at its next start. First, so the seam repair, the coverage sweep and the purge trigger below
-               already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure
-               refreshing. */
+               already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure as
+               it is: it detaches nothing and attaches nothing. */
             await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
 
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
@@ -1050,7 +1050,8 @@ AND   j.hypertable_name = '{relation}'", connection))
                    the freeze, so every hour since would read as a hole and hold the raw table for good. The coverage measure
                    above dropped it at the same read. */
                 var legacyQueryStoreFrozen = string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
-                    && await TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync(connection, measuredAt, cancellationToken);
+                    && TimescaleSupport.HoleGateSkipsLegacyQueryStoreHourly(
+                        await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, measuredAt, cancellationToken));
 
                 foreach (var target in TimescaleSupport.MaterializationHoleTargets)
                 {

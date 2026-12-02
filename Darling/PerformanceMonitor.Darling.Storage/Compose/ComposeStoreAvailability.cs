@@ -640,12 +640,11 @@ internal static class ComposeStoreAvailability
     }
 
     /* The registry's pairs: an hourly legacy and its successor (TimescaleSupport.SuccessorOf), a daily legacy and its
-       successor daily (TimescaleSupport.SupersededDailyRollups). */
+       successor daily (TimescaleSupport.SupersededDailyRollups, and the Query Store pair, TimescaleSupport.SupersededQueryStoreDaily). */
     private static bool IsSuccessorOfAnother(string relation, IReadOnlyList<string> clauseRelations) =>
         clauseRelations.Any(other =>
             string.Equals(TimescaleSupport.SuccessorOf(other), relation, StringComparison.Ordinal)
-            || TimescaleSupport.SupersededDailyRollups.Any(p =>
-                string.Equals(p.LegacyDaily, other, StringComparison.Ordinal) && string.Equals(p.SuccessorDaily, relation, StringComparison.Ordinal)));
+            || TimescaleSupport.IsDailyStitchPair(other, relation));
 
     private static readonly Regex s_collectRelation =
         new(@"\b" + Regex.Escape(PgSchemaGenerator.CollectSchema) + @"\.([a-z_][a-z0-9_]*)\b", RegexOptions.CultureInvariant);

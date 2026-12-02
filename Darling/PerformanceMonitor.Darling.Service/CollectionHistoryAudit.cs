@@ -143,27 +143,28 @@ internal static class CollectionHistoryAudit
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
-    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly once the store has
-    /// reached its freeze point (<see cref="TimescaleSupport.LegacyQueryStoreHourlyFreezes"/>). A frozen rollup takes no bucket after
-    /// the freeze, so every hour since would read as a server missing from it. The probed set above lists the legacy hourly for a
-    /// store that still refreshes it, and a frozen store never reads it.</summary>
-    internal static IReadOnlyList<Rollup> RollupsFor(bool legacyQueryStoreHourlyFrozen)
-        => legacyQueryStoreHourlyFrozen
+    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly unless the store is
+    /// <see cref="LegacyQueryStoreFreeze.NotReached"/> (<see cref="TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly"/>). A frozen
+    /// rollup takes no bucket after the freeze, so every hour since would read as a server missing from it, and a store that could not
+    /// be measured does not alarm on a rollup that may be frozen. The probed set above lists the legacy hourly for a store that still
+    /// refreshes it.</summary>
+    internal static IReadOnlyList<Rollup> RollupsFor(LegacyQueryStoreFreeze freeze)
+        => TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly(freeze)
             ? Rollups.Where(r => !TimescaleSupport.IsLegacyQueryStoreHourly(r.Relation)).ToArray()
             : Rollups;
 
-    /// <summary>Has the store reached the legacy Query Store hourly's freeze point (<see cref="TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync"/>)?
-    /// <c>false</c> when the store cannot be read, which leaves the audit reading every source it read before.</summary>
-    internal static async Task<bool> ReadLegacyQueryStoreHourlyFrozenAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    /// <summary>The legacy Query Store hourly's freeze verdict for the store (<see cref="TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync"/>).
+    /// <see cref="LegacyQueryStoreFreeze.Unknown"/> when the store cannot be read, which leaves the legacy hourly out of the audit for the pass.</summary>
+    internal static async Task<LegacyQueryStoreFreeze> ReadLegacyQueryStoreHourlyFreezeAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {
         try
         {
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
-            return await TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync(connection, DateTime.UtcNow, cancellationToken);
+            return await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return false;
+            return LegacyQueryStoreFreeze.Unknown;
         }
     }
 
