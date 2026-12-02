@@ -254,7 +254,7 @@ WHERE after.hit IS NULL";
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _commandTimeoutSeconds = commandTimeoutSeconds;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
-        _evaluator = new ChangeWatchEvaluator(readSource, commandTimeoutSeconds, logger);
+        _evaluator = new ChangeWatchEvaluator(readSource, commandTimeoutSeconds);
     }
 
     /// <summary>The forced-plans collector, whose captures the plan-change diff reads (the frequency it runs at on a server is settable).</summary>

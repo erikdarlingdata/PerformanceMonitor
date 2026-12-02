@@ -14,7 +14,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Darling.Storage;
@@ -234,13 +233,11 @@ HAVING sum(delta_execution_count) > 0";
 
     private readonly NpgsqlDataSource _dataSource;
     private readonly int _commandTimeoutSeconds;
-    private readonly ILogger? _logger;
 
-    public ChangeWatchEvaluator(NpgsqlDataSource dataSource, int commandTimeoutSeconds, ILogger? logger = null)
+    public ChangeWatchEvaluator(NpgsqlDataSource dataSource, int commandTimeoutSeconds)
     {
         _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
         _commandTimeoutSeconds = commandTimeoutSeconds;
-        _logger = logger;
     }
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
@@ -859,29 +856,15 @@ HAVING sum(delta_execution_count) > 0";
     }
 
     /// <summary>
-    /// #10253: the target's restarts and resizes from its <c>server_properties</c> snapshots, for the evaluator. A read that fails is logged with the watch and its
-    /// server and read as none, so the watch is evaluated as it was before restarts were read (the other measures and the verdict go on), not failed by it.
+    /// #10253: the target's restarts and resizes from its <c>server_properties</c> snapshots, for the evaluator. A read that fails is not caught here: the evaluation
+    /// fails with it, and the watch stays claimed for the attempt and stale-claim retry every failed evaluation gets (<see cref="ChangeWatchPass.EvaluateDueAsync"/>).
+    /// Reading no restarts instead would close the watch on a comparison across a restart it never saw.
     /// </summary>
-    private async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
-        NpgsqlConnection connection, ChangeWatchRow watch, DateTime after, DateTime upTo, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return RestartReader is { } reader
-                ? await reader(watch.ServerId, after, upTo, cancellationToken)
-                : await ChangeWatchRestarts.ReadBothAsync(connection, watch.ServerId, after, upTo, _commandTimeoutSeconds, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning("Change watch {WatchId} on {Server}: the instance's restarts could not be read, so the watch is evaluated without them: {Message}",
-                watch.WatchId, watch.ServerName, ex.Message);
-            return ([], []);
-        }
-    }
+    private Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
+        NpgsqlConnection connection, ChangeWatchRow watch, DateTime after, DateTime upTo, CancellationToken cancellationToken) =>
+        RestartReader is { } reader
+            ? reader(watch.ServerId, after, upTo, cancellationToken)
+            : ChangeWatchRestarts.ReadBothAsync(connection, watch.ServerId, after, upTo, _commandTimeoutSeconds, cancellationToken);
 
     /// <summary>A test seam: the read of the restarts and resizes (server id, after, up to). Null reads the <c>server_properties</c> snapshots.</summary>
     internal Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? RestartReader { get; set; }
@@ -949,16 +932,42 @@ HAVING sum(delta_execution_count) > 0";
         + "               AND strpos(error_message, '" + PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement + "=') > 0)";
 
     /// <summary>
-    /// #10253: the longest a watch waits for the instance's start time to be read after its window ended, and how far before the window's end the runs are read:
-    /// the capture gap limit of the slower of the two collectors that read the start time on every run, resolved on this server the way the worker resolves it
-    /// (<see cref="ChangeWatchPass.CaptureGapLimit"/>, 30 minutes at the shipped one-minute schedule and longer for a slower one, so a healthy collector whose next
-    /// run is still to come is waited for).
+    /// #10253: the most a watch waits for the instance's start time to be read after its window ended, and the most the runs are read back from the window's end,
+    /// whatever the schedule says: one day, the interval an on-load collector such as <c>server_properties</c> is recaptured at
+    /// (<see cref="PerformanceMonitor.Collectors.CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>). Within that day a healthy server has written a snapshot at or after the
+    /// window's end, so a longer wait finds nothing a day's wait did not, while a schedule of 0 (on-load only, which reads as a day) or a year-long interval would hold the
+    /// watch, and the server's detect behind it, for days past the detect look-back (<see cref="ChangeWatchPass.DetectLookback"/>).
     /// </summary>
-    internal async Task<TimeSpan> StartTimeBoundAsync(int serverId, CancellationToken cancellationToken)
+    internal static readonly TimeSpan StartTimeMaxWait = TimeSpan.FromMinutes(PerformanceMonitor.Collectors.CollectorScheduleDefaults.OnLoadRecaptureMinutes);
+
+    /// <summary>
+    /// #10253: the longest a watch waits for the instance's start time to be read after its window ended, and how far before the window's end the runs are read:
+    /// <see cref="StartTimeBound"/> over this server's schedule rows. A schedule read that fails reads as the shipped schedules (<c>ReadScheduleOverridesAsync</c>
+    /// logs it and returns no rows), so the bound is the shipped one-minute schedule's 30 minutes.
+    /// </summary>
+    internal async Task<TimeSpan> StartTimeBoundAsync(int serverId, CancellationToken cancellationToken) =>
+        StartTimeBound(serverId, await Mcp.DarlingDataReader.ReadScheduleOverridesAsync(_dataSource, serverId, cancellationToken));
+
+    /// <summary>
+    /// #10253: the capture gap limit (<see cref="ChangeWatchPass.CaptureGapLimit"/>, 30 minutes at the shipped one-minute schedule and longer for a slower one, so a
+    /// healthy collector whose next run is still to come is waited for) of the slower of the two collectors that read the start time on every run, each resolved on this
+    /// server the way the worker resolves it (<see cref="StoreConfigProvider.ResolveSchedule"/>), and at most <see cref="StartTimeMaxWait"/>. A collector the server has
+    /// switched off never runs, so its schedule says nothing about when the next run comes and is left out; with both off the bound is the 30-minute floor.
+    /// </summary>
+    internal static TimeSpan StartTimeBound(int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
-        var wait = await ChangeWatchPass.CollectorFrequencyMinutesAsync(_dataSource, PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name, serverId, cancellationToken);
-        var cpu = await ChangeWatchPass.CollectorFrequencyMinutesAsync(_dataSource, PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name, serverId, cancellationToken);
-        return ChangeWatchPass.CaptureGapLimit(Math.Max(wait, cpu));
+        var slowestMinutes = 0;
+        foreach (var collector in new[] { PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name, PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name })
+        {
+            var schedule = StoreConfigProvider.ResolveSchedule(collector, serverId, overrides);
+            if (schedule.Enabled)
+            {
+                slowestMinutes = Math.Max(slowestMinutes, PerformanceMonitor.Collectors.CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+            }
+        }
+
+        var bound = slowestMinutes == 0 ? ChangeWatchPass.MinimumCaptureGap : ChangeWatchPass.CaptureGapLimit(slowestMinutes);
+        return bound < StartTimeMaxWait ? bound : StartTimeMaxWait;
     }
 
     /// <summary>
@@ -970,8 +979,9 @@ HAVING sum(delta_execution_count) > 0";
     /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
     /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A watch that already holds a restart in the
     /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="StartTimeBoundAsync"/> (the silence of a collector
-    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails is logged and read as checked, so
-    /// the watch is evaluated without this check. Run before the watch is claimed, so a wait is never an attempt.
+    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails is not caught here and never reads as
+    /// checked: the pass logs it, and the watch (not yet claimed) stays open and is checked again on the next pass, so no verdict is given on a span nobody looked at.
+    /// Run before the watch is claimed, so a wait is never an attempt.
     /// </summary>
     internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -983,62 +993,49 @@ HAVING sum(delta_execution_count) > 0";
             return new StartTimeCheck(StartTimeReadiness.Checked);
         }
 
-        try
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+        DateTime? newest;
+        await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, connection) { CommandTimeout = _commandTimeoutSeconds })
         {
-            await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
-            DateTime? newest;
-            await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, connection) { CommandTimeout = _commandTimeoutSeconds })
-            {
-                snapshot.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
-                newest = await snapshot.ExecuteScalarAsync(cancellationToken) is DateTime seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null;
-            }
-
-            if (newest is not { } latest || latest >= end)
-            {
-                return new StartTimeCheck(StartTimeReadiness.Checked);
-            }
-
-            var bound = await StartTimeBoundAsync(watch.ServerId, cancellationToken);
-            bool ranAfter;
-            bool moveWithoutSnapshot;
-            await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })
-            {
-                runs.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
-                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - bound) });
-                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end) });
-                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
-                await using var reader = await runs.ExecuteReaderAsync(cancellationToken);
-                await reader.ReadAsync(cancellationToken);
-                ranAfter = reader.GetBoolean(0);
-                moveWithoutSnapshot = reader.GetFieldValue<string[]>(1).Any(note =>
-                    PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(note, PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves) && moves > 0);
-            }
-
-            if (ranAfter && !moveWithoutSnapshot)
-            {
-                return new StartTimeCheck(StartTimeReadiness.Checked);
-            }
-
-            if (nowUtc <= end + bound)
-            {
-                return new StartTimeCheck(StartTimeReadiness.Waiting);
-            }
-
-            var seenAt = ChangeWatchRestart.Minute(end);
-            return new StartTimeCheck(StartTimeReadiness.Unchecked, ranAfter
-                ? $"a collector run saw the instance's start time move and no server_properties snapshot followed it (none at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared"
-                : $"the instance's start time was not checked after the window ended (no collector run and no server_properties snapshot at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared");
+            snapshot.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            newest = await snapshot.ExecuteScalarAsync(cancellationToken) is DateTime seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+        if (newest is not { } latest || latest >= end)
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning("Change watch {WatchId} on {Server}: the check of the instance's start time after the window could not be read, so the watch is evaluated without it: {Message}",
-                watch.WatchId, watch.ServerName, ex.Message);
             return new StartTimeCheck(StartTimeReadiness.Checked);
         }
+
+        var bound = await StartTimeBoundAsync(watch.ServerId, cancellationToken);
+        bool ranAfter;
+        bool moveWithoutSnapshot;
+        await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+        {
+            runs.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - bound) });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end) });
+            runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
+            await using var reader = await runs.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            ranAfter = reader.GetBoolean(0);
+            moveWithoutSnapshot = reader.GetFieldValue<string[]>(1).Any(note =>
+                PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(note, PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves) && moves > 0);
+        }
+
+        if (ranAfter && !moveWithoutSnapshot)
+        {
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
+
+        if (nowUtc <= end + bound)
+        {
+            return new StartTimeCheck(StartTimeReadiness.Waiting);
+        }
+
+        var seenAt = ChangeWatchRestart.Minute(end);
+        return new StartTimeCheck(StartTimeReadiness.Unchecked, ranAfter
+            ? $"a collector run saw the instance's start time move and no server_properties snapshot followed it (none at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared"
+            : $"the instance's start time was not checked after the window ended (no collector run and no server_properties snapshot at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared");
     }
 
     /// <summary>

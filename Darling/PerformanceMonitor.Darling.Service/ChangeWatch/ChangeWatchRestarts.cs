@@ -156,6 +156,13 @@ ORDER BY collection_time";
         (current.StartLocal - previous.StartLocal).Duration() <= ObjectUsageWindow.StartTimeTolerance;
 
     /// <summary>
+    /// How far after its own capture a snapshot's start time may be (as UTC, through the clock of that snapshot) and still be read as a start. The SQL Server host and the
+    /// service that stamps the capture keep two clocks, so a start seconds ahead of the capture is skew; a start further ahead than this is a wrong clock, and
+    /// <see cref="Diff"/> leaves that snapshot out.
+    /// </summary>
+    internal static readonly TimeSpan FutureStartTolerance = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time is later than the newest start time any
     /// earlier snapshot of the read held (by more than <see cref="ObjectUsageWindow.StartTimeTolerance"/>). A restart always starts a new instance after every
     /// earlier one began, so a start time that is not past that high-water mark is an instance already seen: the other node of a target whose listener answers from
@@ -164,7 +171,9 @@ ORDER BY collection_time";
     /// so the mark is the one fact the snapshots hold. The decision is made on the start time as the server wrote it (its own wall clock, as
     /// <see cref="SameInstance"/> compares), never on the UTC of it: a clock change moves the UTC of one unchanged local start by the offset step between the two
     /// captures, and that is no restart. The start time is turned into UTC (through the clock of the snapshot that showed it) only to date the restart: at the start
-    /// when it falls after the previous snapshot (the old instance was alive then) and no later than this one, otherwise at this snapshot's capture.
+    /// when it falls after the previous snapshot (the old instance was alive then) and no later than this one, otherwise at this snapshot's capture. A snapshot whose
+    /// start time is later than its own capture by more than <see cref="FutureStartTolerance"/> shows a wrong clock and is left out: it is no restart and it does not
+    /// raise the mark.
     /// </summary>
     internal static List<ChangeWatchRestart> Diff(IReadOnlyList<Snapshot> snapshots)
     {
@@ -174,9 +183,16 @@ ORDER BY collection_time";
         DateTime? newestStartLocal = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
+            var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
+            if (start - current.CollectionTime > FutureStartTolerance)
+            {
+                /* An instance cannot have started after the capture that shows it: this start time comes from a wrong clock. It is left out of the restarts and out of
+                   the high-water mark, which it would otherwise raise past every later real restart until the wrong clock's time came. */
+                continue;
+            }
+
             if (previous is not null && newestStartLocal is { } newest && current.StartLocal - newest > ObjectUsageWindow.StartTimeTolerance)
             {
-                var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
                 var dated = start > previous.CollectionTime && start <= current.CollectionTime ? start : current.CollectionTime;
                 restarts.Add(new ChangeWatchRestart(dated, start, current.CollectionTime, previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount));
             }
