@@ -124,7 +124,6 @@ public static class CurrentDatabaseScope
     {
         try
         {
-            if (asOfUtc > DateTime.MinValue) return null; // REVERT-PROOF TEMP
             await using var command = postgres.CreateCommand(NewestNotOnlineAtOrBeforeSql);
             command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
             command.Parameters.AddWithValue(serverId);
