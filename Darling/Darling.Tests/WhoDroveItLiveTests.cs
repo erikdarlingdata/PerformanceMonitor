@@ -189,6 +189,15 @@ public sealed class WhoDroveItLiveTests
     public Task CpuByDatabase_AnEmptyWindow_SaysWhy_AndABadTopIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedCpuAsync(postgres, ct);
+        /* #10250: an empty window means the collector ran, so the store holds one logged run of it (a store with no run answers unavailable). */
+        await using (var run = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(run, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(End.AddHours(-2)));
+        }
+
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 1, 20, End.AddHours(-12).ToString("o", CultureInfo.InvariantCulture), ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("No statement CPU", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);

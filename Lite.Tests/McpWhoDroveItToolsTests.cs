@@ -127,6 +127,15 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
+    public async Task CpuByDatabase_EmptyWindow_SaysEmpty()
+    {
+        /* #10250: empty means the plan cache collector ran and found nothing, so the store holds one logged run of it. */
+        await LogRunAsync("query_stats");
+        using var doc = JsonDocument.Parse(await McpWhoDroveItTools.GetCpuByDatabase(_data, _serverManager, "TestServer"));
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
     public async Task CpuByDatabase_NoRunEverLogged_SaysUnavailable_NotAnAllClear()
     {
         /* #10250: the plan cache collector never ran here, so nobody looked: unavailable, not empty. */
@@ -336,6 +345,23 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     /* ───────────────────────── seeding ───────────────────────── */
+
+    /// <summary>#10250: one logged run of <paramref name="collector"/>, so a miss reads as a collector that ran and found nothing.</summary>
+    private async Task LogRunAsync(string collector)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = "TestServer" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
+    }
 
     private async Task SeedQueryStatsAsync(DateTime collected, string database, string queryHash, long cpuUs, long executions, string queryText)
     {

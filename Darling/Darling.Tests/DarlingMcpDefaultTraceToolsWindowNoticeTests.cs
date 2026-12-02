@@ -168,11 +168,34 @@ VALUES ($1,$2,$3,$4,$5,'Data File Auto Grow',1500000,256)",
             await SeedTraceServerAsync(c, "none", end.AddDays(-30), null, end);
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "DELETE FROM server_properties WHERE server_id = $1", ServerIdHelper.GetDeterministicHashCode(TraceName("none")));
 
+            /* #10250: empty means the collector ran, so the store holds one run of it, twenty days before the window (a store with no run answers unavailable, in the next test). */
+            await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(TraceName("none")), TraceName("none"), TraceTable, DarlingMcpTestData.Naive(end.AddDays(-20)));
+
             var json = await CallTraceAsync(ds, "none", 168, end);
 
-            /* No engine edition is on record, so there is no capability verdict, and no run of the collector was ever logged (#10250): the answer is unavailable, with no window notice. */
+            /* No engine edition is on record, so there is no capability verdict: the answer is `empty`, and an empty answer over a
+               window nothing covers always carries the not-covered notice under hints. */
             var root = WindowFloorLiveHarness.Parse(json);
+            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+            Assert.False(root.TryGetProperty("window_truncated", out _));
+        });
+
+    /// <summary>#10250: a Default Trace collector with no logged run at all has collected nothing, so the answer is unavailable, with no window notice.</summary>
+    [Fact]
+    public async Task AServerWhoseCollectorNeverRan_IsUnavailableWithNoNotice_AgainstDevPostgres() =>
+        await RunTraceAsync("never-ran", async (c, ds, end) =>
+        {
+            await SeedTraceServerAsync(c, "never-ran", end.AddDays(-30), null, end);
+            await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "DELETE FROM server_properties WHERE server_id = $1", ServerIdHelper.GetDeterministicHashCode(TraceName("never-ran")));
+
+            var root = WindowFloorLiveHarness.Parse(await CallTraceAsync(ds, "never-ran", 168, end));
+
             Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.False(root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_truncated", out _));
         });
 
     [Fact]

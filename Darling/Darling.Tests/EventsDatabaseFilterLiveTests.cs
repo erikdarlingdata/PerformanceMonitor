@@ -180,6 +180,7 @@ public sealed class EventsDatabaseFilterLiveTests
         try
         {
             await SeedAsync(cs!, ct);
+            await LogDefaultTraceRunAsync(cs!, ct);
             var end = DateTime.UtcNow;
             var start = end.AddHours(-1);
 
@@ -297,9 +298,21 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         }
     }
 
+    /// <summary>#10250: one logged run of the collector, so an answer with nothing in the chosen databases is the collector's true negative (a store with no run answers unavailable).</summary>
+    private static async Task LogDefaultTraceRunAsync(string cs, CancellationToken ct)
+    {
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'default_trace_events',$4,12,'SUCCESS',0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var sql = $"DELETE FROM default_trace_events WHERE server_id = {ServerId};" +
+                  $" DELETE FROM collection_log WHERE server_id = {ServerId};" +
                   $" DELETE FROM system_health_events WHERE server_id = {ServerId};" +
                   $" DELETE FROM database_size_stats WHERE server_id = {ServerId};" +
                   $" DELETE FROM database_config WHERE server_id = {ServerId};" +
