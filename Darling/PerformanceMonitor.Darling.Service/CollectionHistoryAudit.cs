@@ -143,6 +143,30 @@ internal static class CollectionHistoryAudit
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
+    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly once the store has
+    /// reached its freeze point (<see cref="TimescaleSupport.LegacyQueryStoreHourlyFreezes"/>). A frozen rollup takes no bucket after
+    /// the freeze, so every hour since would read as a server missing from it. The probed set above lists the legacy hourly for a
+    /// store that still refreshes it, and a frozen store never reads it.</summary>
+    internal static IReadOnlyList<Rollup> RollupsFor(bool legacyQueryStoreHourlyFrozen)
+        => legacyQueryStoreHourlyFrozen
+            ? Rollups.Where(r => !TimescaleSupport.IsLegacyQueryStoreHourly(r.Relation)).ToArray()
+            : Rollups;
+
+    /// <summary>Has the store reached the legacy Query Store hourly's freeze point (<see cref="TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync"/>)?
+    /// <c>false</c> when the store cannot be read, which leaves the audit reading every source it read before.</summary>
+    internal static async Task<bool> ReadLegacyQueryStoreHourlyFrozenAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
+            return await TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync(connection, DateTime.UtcNow, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     private static readonly Regex s_relation = new(
         "^[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 

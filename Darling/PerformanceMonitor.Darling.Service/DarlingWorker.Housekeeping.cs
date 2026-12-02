@@ -756,6 +756,12 @@ public sealed partial class DarlingWorker
         {
             await using var connection = await _postgres!.OpenConnectionAsync(StoreSessionNames.RetentionReevaluate, budget.Token);
 
+            /* #10227: a store whose corrected Query Store hourly reaches the hourly tier's horizon freezes the legacy hourly on
+               this pass rather than at its next start. First, so the seam repair, the coverage sweep and the purge trigger below
+               already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure
+               refreshing. */
+            await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
+
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
                seam it closes this tick is already gone by the time EnsureRetentionPoliciesAsync re-judges
                coverage a moment later — the gate can release in this very tick rather than waiting for next
@@ -1039,9 +1045,21 @@ AND   j.hypertable_name = '{relation}'", connection))
 
                 var holeFree = true;
                 var successorUnresolved = false;
+
+                /* #10227: a store at the legacy Query Store hourly's freeze point does not scan it. It takes no bucket after
+                   the freeze, so every hour since would read as a hole and hold the raw table for good. The coverage measure
+                   above dropped it at the same read. */
+                var legacyQueryStoreFrozen = string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                    && await TimescaleSupport.ReadLegacyQueryStoreHourlyFrozenAsync(connection, measuredAt, cancellationToken);
+
                 foreach (var target in TimescaleSupport.MaterializationHoleTargets)
                 {
                     if (!string.Equals(target.Source, relation, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (legacyQueryStoreFrozen && TimescaleSupport.IsLegacyQueryStoreHourly(target.View))
                     {
                         continue;
                     }

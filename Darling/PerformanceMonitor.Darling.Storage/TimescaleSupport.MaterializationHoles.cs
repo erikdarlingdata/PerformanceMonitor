@@ -679,6 +679,14 @@ ORDER BY c.bucket";
             return new MaterializationHoleRepairSummary(0, targets.Count, 0, 0, 0, 0, 0, 0, 0, 0, 0, passClock.Elapsed);
         }
 
+        /* #10227: a store at the legacy Query Store hourly's freeze point does not repair it. Refreshing a frozen rollup is the one
+           thing its freeze forbids, and the buckets it never took after the freeze are not holes anyone waits on. */
+        if (targets.Any(t => IsLegacyQueryStoreHourly(t.View))
+            && await ReadLegacyQueryStoreHourlyFrozenAsync(connection, utcNow, cancellationToken))
+        {
+            targets = WithoutFrozenLegacyQueryStoreHourly(targets);
+        }
+
         var disclosure = new RefreshDisclosure(message => logger?.LogWarning(
             "Materialization-hole repair (#3653): {Message}", message));
 

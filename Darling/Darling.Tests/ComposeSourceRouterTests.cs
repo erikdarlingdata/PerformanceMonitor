@@ -799,4 +799,113 @@ public sealed class ComposeSourceRouterTests
         Assert.True(new ComposeRoute(ComposeSourceTier.Daily, "x").IsCagg);
         Assert.False(new ComposeRoute(ComposeSourceTier.HourlyRawEdges, "x", null, null, Now, Now).IsCagg);
     }
+
+    /* ─────────────── the legacy Query Store hourly's freeze point (#10227) ─────────────── */
+
+    /// <summary>The Query Store rollup floors of a store, each a number of days before <see cref="Now"/>. Raw keeps four days.</summary>
+    private static RollupCoverage QueryStoreFloors(int correctedHourly, int correctedDaily, int legacyHourly, int legacyDaily) => new(
+        new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStoreStatsCorrectedHourlyView] = Now.AddDays(-correctedHourly),
+            [TimescaleSupport.QueryStoreStatsCorrectedDailyView] = Now.AddDays(-correctedDaily),
+            [TimescaleSupport.QueryStoreStatsHourlyView] = Now.AddDays(-legacyHourly),
+            [TimescaleSupport.QueryStoreStatsDailyView] = Now.AddDays(-legacyDaily),
+        },
+        new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_store_stats"] = Now.AddDays(-4) });
+
+    /// <summary>
+    /// At the freeze point the corrected hourly reaches the hourly tier's horizon, so every window the hourly tier can take starts
+    /// inside it, whatever the legacy hourly's own floor is (it is deliberately deeper here), and the router reads the corrected
+    /// hourly for all of them without a change to the router. The windows are a recent one, the middle of the tier and the
+    /// deepest the tier takes (exactly its route limit). The router sees a window's start against the real clock, so a historical
+    /// window read as of an earlier moment is the same call as a window with that start. A minute past the limit the daily tier
+    /// answers, and there too the corrected daily reads, because the legacy daily is no deeper than it.
+    /// </summary>
+    [Theory]
+    [InlineData(90)]
+    [InlineData(91)]
+    [InlineData(97)]
+    public void QueryStore_AtTheFreezePoint_EveryWindowReadsTheCorrectedPair(int correctedHourlyDays)
+    {
+        var coverage = QueryStoreFloors(correctedHourlyDays, correctedDaily: 300, legacyHourly: correctedHourlyDays + 5, legacyDaily: 300);
+        Assert.True(
+            TimescaleSupport.LegacyQueryStoreHourlyFreezes(Now.AddDays(-correctedHourlyDays), Now.AddDays(-300), Now.AddDays(-300), Now),
+            "the fixture is a store at the freeze point");
+
+        foreach (var age in new[] { TimeSpan.FromDays(5), TimeSpan.FromDays(30), TimeSpan.FromDays(60), ComposeSourceRouter.HourlyRouteMaxAge })
+        {
+            var route = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now - age, RollupAvailability.All, coverage);
+            Assert.Equal(ComposeSourceTier.Hourly, route.Tier);
+            Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, route.CaggRelation);
+        }
+
+        foreach (var age in new[] { ComposeSourceRouter.HourlyRouteMaxAge + TimeSpan.FromMinutes(1), TimeSpan.FromDays(150), TimeSpan.FromDays(299) })
+        {
+            var route = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now - age, RollupAvailability.All, coverage);
+            Assert.Equal(ComposeSourceTier.Daily, route.Tier);
+            Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedDailyView, route.CaggRelation);
+        }
+    }
+
+    /// <summary>
+    /// The daily half of the freeze condition is the router's own comparison. Past the hourly tier the router reads a daily, and it
+    /// reads the LEGACY daily whenever that reaches strictly further back than the corrected daily. The legacy daily is
+    /// hierarchical from the legacy hourly, so a store that froze the hourly while the legacy daily was deeper would send that read to
+    /// a daily with no day after the freeze. The stores below differ only in the legacy daily's floor: where it is deeper the router
+    /// reads it and the store does not freeze, and where it is not the router reads the corrected daily and the store freezes.
+    /// </summary>
+    [Fact]
+    public void QueryStore_TheLegacyDailyIsReadExactlyWhereTheStoreDoesNotFreeze()
+    {
+        foreach (var (legacyDailyDays, freezes) in new[] { (300, true), (301, false), (400, false) })
+        {
+            var coverage = QueryStoreFloors(correctedHourly: 91, correctedDaily: 300, legacyHourly: 96, legacyDaily: legacyDailyDays);
+            Assert.Equal(
+                freezes,
+                TimescaleSupport.LegacyQueryStoreHourlyFreezes(Now.AddDays(-91), Now.AddDays(-300), Now.AddDays(-legacyDailyDays), Now));
+
+            /* A window that starts at the legacy daily's own floor: no deeper than the corrected daily's where they are equal. */
+            var deep = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-legacyDailyDays), RollupAvailability.All, coverage);
+            Assert.Equal(ComposeSourceTier.Daily, deep.Tier);
+            Assert.Equal(
+                freezes ? TimescaleSupport.QueryStoreStatsCorrectedDailyView : TimescaleSupport.QueryStoreStatsDailyView,
+                deep.CaggRelation);
+
+            /* Inside the corrected daily's own reach the corrected daily reads, frozen or not. */
+            var inside = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-120), RollupAvailability.All, coverage);
+            Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedDailyView, inside.CaggRelation);
+        }
+    }
+
+    /// <summary>
+    /// The hand-over milestone with the clock fixed: the corrected hourly must reach the hourly tier's horizon (a bucket exactly on it
+    /// counts and an hour short of it does not), and a legacy daily that is deeper than the corrected daily holds the freeze back
+    /// (a corrected daily with nothing, against a legacy daily with something, is the same shape). An empty legacy daily has nothing to
+    /// strand. Before the milestone the router is what it is on any store: a window past the corrected hourly's floor reads the legacy
+    /// hourly where that reaches further back.
+    /// </summary>
+    [Fact]
+    public void QueryStore_TheFreezeCondition_IsTheMilestoneAndAnUnreachableLegacyDaily()
+    {
+        var horizon = Now - TimescaleSupport.HourlyRetentionSpan;
+        var legacyDaily = Now.AddDays(-200);
+
+        Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon, legacyDaily, legacyDaily, Now));
+        Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon.AddDays(-5), legacyDaily.AddDays(-1), legacyDaily, Now));
+        Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon, null, null, Now));
+
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon.AddHours(1), legacyDaily, legacyDaily, Now));
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(null, legacyDaily, legacyDaily, Now));
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon, legacyDaily.AddDays(1), legacyDaily, Now));
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(horizon, null, legacyDaily, Now));
+
+        var before = QueryStoreFloors(correctedHourly: 80, correctedDaily: 80, legacyHourly: 89, legacyDaily: 200);
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(Now.AddDays(-80), Now.AddDays(-80), Now.AddDays(-200), Now));
+        Assert.Equal(
+            TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
+            ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-30), RollupAvailability.All, before).CaggRelation);
+        Assert.Equal(
+            TimescaleSupport.QueryStoreStatsHourlyView,
+            ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-85), RollupAvailability.All, before).CaggRelation);
+    }
 }

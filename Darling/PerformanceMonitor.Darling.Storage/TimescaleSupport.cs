@@ -7519,6 +7519,12 @@ WITH NO DATA";
                     using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
                     await removePolicy.ExecuteNonQueryAsync(cancellationToken);
                 }
+                else if (IsLegacyQueryStoreHourly(view) && await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken))
+                {
+                    /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
+                       refresh policy. Nothing attaches one. A store that has not reached it falls through to the policy
+                       below, unchanged. */
+                }
                 else
                 {
                     /* Built HERE, not in the array above, so RefreshPhaseMinutesFor's throw for an hourly view
@@ -9275,7 +9281,9 @@ AND   j.hypertable_name = '{relation}'";
         ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView) }),
         ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView) }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
-           below go on refreshing, so their coverage is still named directly. */
+           below go on refreshing, so their coverage is still named directly. A store at the legacy hourly's freeze point
+           (LegacyQueryStoreHourlyFreezes) stops waiting on the first one: MeasureRetentionCoverageAsync leaves it out of
+           the slots it measures, at the same read that detaches its refresh policy. */
         ("query_store_stats", "collection_time", new[] { QueryStoreStatsHourlyView, QueryStoreStatsIntervalHourlyView }),
     };
 
@@ -9704,6 +9712,17 @@ AND   j.scheduled";
     {
         try
         {
+            /* #10227: a store at the legacy Query Store hourly's freeze point stops waiting on it. Its refresh is detached, so its
+               floor stops advancing while its own retention keeps trimming the oldest chunks, and a slot left in the list would
+               read Short for good once the frozen view empties. Measured here, on the same clock as the verdict below, so the
+               arming sweep, the drop check and the purge trigger all drop it at the same point. */
+            if (string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                && coverageRelations.Any(IsLegacyQueryStoreHourly)
+                && await ReadLegacyQueryStoreHourlyFrozenAsync(connection, utcNow, cancellationToken))
+            {
+                coverageRelations = CoverageWithoutFrozenLegacyQueryStoreHourly(coverageRelations);
+            }
+
             /* #7114: the earliest bucket each armed consumer still keeps: now - R + one bucket width. Read first,
                off the live job catalog, only for consumers this code knows a bucket width for and that are not
                the relation itself (a leaf names itself, and its slot compares a relation with itself). */
