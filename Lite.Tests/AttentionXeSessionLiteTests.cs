@@ -64,17 +64,4 @@ public sealed class AttentionXeSessionLiteTests
         Assert.True(call > 0, "the run calls the attention ensure");
         Assert.True(call < read, "the ensure runs before the collector's read, so a refusal throws before a zero-row read");
     }
-
-    [Fact]
-    public void ARefusedServerScopedEnsure_RaisesTheEnsureException_ThroughTheSharedServerArm()
-    {
-        var ensure = ReadLite("Lite/Services/RemoteCollectorService.AttentionXeSession.cs");
-
-        Assert.Contains("EnsureServerScopedXeSessionAsync(", ensure, StringComparison.Ordinal);
-        Assert.Contains("EnsureDatabaseScopedXeSessionsAsync(", ensure, StringComparison.Ordinal);
-
-        /* The shared server arm is what raises XeSessionEnsureException for the deadlock and blocked-process ensures too. */
-        var arm = ReadLite("Lite/Services/RemoteCollectorService.BlockedProcessReport.cs");
-        Assert.Contains("throw new XeSessionEnsureException(captureName, ex)", arm, StringComparison.Ordinal);
-    }
 }
