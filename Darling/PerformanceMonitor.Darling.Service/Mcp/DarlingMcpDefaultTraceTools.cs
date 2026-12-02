@@ -124,11 +124,13 @@ public sealed class DarlingMcpDefaultTraceTools
 
             if (significant.Count == 0)
                 /* #7167: an offline server's empty window answers unavailable, as Lite's twin does. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
-                    "empty",
-                    $"No significant default trace events found in the requested time range{DarlingMcpBlockingTools.ForChosenDatabases(databases)}.",
-                    databases.Describe(),
-                    notice.AsHints()), cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "default_trace_events",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
+                        "empty",
+                        $"No significant default trace events found in the requested time range{DarlingMcpBlockingTools.ForChosenDatabases(databases)}.",
+                        databases.Describe(),
+                        notice.AsHints()), cancellationToken, windowStart), cancellationToken);
 
             var events = significant.Take(limit).Select(r =>
             {

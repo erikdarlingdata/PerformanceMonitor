@@ -733,7 +733,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
     /// <paramref name="stepMinutes"/> minutes from <paramref name="runsFrom"/> to <paramref name="runsTo"/> (none when null), and one config snapshot
     /// at each of <paramref name="snapshots"/>, each differing from the one before it (so every snapshot after the first is a change).</summary>
     private static async Task SeedWindowServerAsync(
-        NpgsqlConnection connection, string tool, string name, DateTime created, DateTime? runsFrom, DateTime runsTo, int stepMinutes, DateTime[] snapshots, System.Threading.CancellationToken ct, int runRows = 0)
+        NpgsqlConnection connection, string tool, string name, DateTime created, DateTime? runsFrom, DateTime runsTo, int stepMinutes, DateTime[] snapshots, System.Threading.CancellationToken ct, int runRows = 0, DateTime? otherCollectorRunAt = null)
     {
         var serverId = ServerIdHelper.GetDeterministicHashCode(name);
         await DeleteWindowServerAsync(connection, name, ct);
@@ -747,6 +747,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
 SELECT row_number() OVER (), $1, $2, $3, t, 12, 'SUCCESS', $7
 FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS t",
                 serverId, name, TableOf(tool), DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(runsTo), stepMinutes, runRows);
+        }
+
+        /* #10250: a run of another collector keeps the server collecting now (#7167), so a window this tool's collector holds nothing in is that
+           collector's alone: it is not a server the collector never ran for (unavailable) or an offline one. */
+        if (otherCollectorRunAt is DateTime otherRun)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES (900000001, $1, $2, 'wait_stats', $3, 12, 'SUCCESS', 0)",
+                serverId, name, DarlingMcpTestData.Naive(otherRun));
         }
 
         for (var i = 0; i < snapshots.Length; i++)
@@ -905,7 +915,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         var ct = TestContext.Current.CancellationToken;
         await ForEachWindowToolAsync("norun", async (connection, postgres, tool, name, end) =>
         {
-            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, end, 30, [], ct);
+            /* #10250: the collector ran once, 20 days ago (a collector with no run at all answers unavailable), so the window holds no run. */
+            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), end.AddDays(-20), end.AddDays(-20), 30, [], ct, otherCollectorRunAt: end.AddMinutes(-1));
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));
 
@@ -963,7 +974,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         var ct = TestContext.Current.CancellationToken;
         await ForEachWindowToolAsync("prewindow", async (connection, postgres, tool, name, end) =>
         {
-            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), null, end, 30, [end.AddDays(-3)], ct);
+            /* #10250: the collector ran when it took the snapshot (3 days ago), so it has run, and no run falls inside the window. */
+            await SeedWindowServerAsync(connection, tool, name, end.AddDays(-30), end.AddDays(-3), end.AddDays(-3), 30, [end.AddDays(-3)], ct,
+                runRows: 1, otherCollectorRunAt: end.AddMinutes(-1));
 
             var hints = Parse(await CallAsync(postgres, tool, name, 1, end)).GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), tool);
