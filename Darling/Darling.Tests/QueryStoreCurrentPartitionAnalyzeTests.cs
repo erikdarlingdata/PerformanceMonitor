@@ -327,6 +327,46 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
         Assert.True((await StatsAsync(connection, current, ct)).ColumnStats > 0);
     }
 
+    /* A partition held under ACCESS EXCLUSIVE (a DROP, a TRUNCATE or a rewrite in flight) blocks the catalog read of the partitions that the step
+       starts with, before its own lock wait. The read waits under the step's bound too, so the step ends as RetryLater with the wait it set. The
+       session's lock timeout is 6 s here, so a read that is not bounded fails within the fact (as a lock timeout of its own) and not after a minute. */
+    [Fact]
+    public async Task APartitionHeldUnderAccessExclusive_MakesTheCurrentPartitionAnalyzeRetryLater_WithinHalfOfDeadlockTimeout()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #7353 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenStoreAsync(scratch, ct);
+        await using var blocker = new NpgsqlConnection(scratch.ConnectionString);
+        await blocker.OpenAsync(ct);
+        var logger = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+        var table = QueryStoreIntervalPartitions.Wide;
+        var (current, _) = await SeedFreshDaysAsync(connection, table, now, logger, ct);
+        var clock = DayOf(now).AddDays(2).AddHours(5);
+
+        await ExecAsync(connection, "SET deadlock_timeout = '4s'", ct);
+        await ExecAsync(connection, "SET lock_timeout = '6s'", ct);
+        var allowedMs = QueryStoreIntervalBrin.SummarizeLockTimeoutMs(4000);
+        Assert.InRange(allowedMs, 1, 3999);
+        await using (var hold = await blocker.BeginTransactionAsync(ct))
+        {
+            await ExecAsync(blocker, $"LOCK TABLE {current} IN ACCESS EXCLUSIVE MODE", ct);
+            var blocked = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, blocked.Outcome);
+            Assert.Contains($"after at most {allowedMs} ms", blocked.Detail, StringComparison.Ordinal);
+            Assert.Equal(0L, (await StatsAsync(connection, current, ct)).ColumnStats);
+            await hold.RollbackAsync(ct);
+        }
+
+        await ExecAsync(connection, "RESET deadlock_timeout", ct);
+        await ExecAsync(connection, "RESET lock_timeout", ct);
+        var retried = await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, table, clock, logger, ct);
+        Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, retried.Outcome);
+        Assert.True((await StatsAsync(connection, current, ct)).ColumnStats > 0);
+    }
+
     [Fact]
     public async Task ALockOnTheParent_MakesTheDailyAnalyzeRetryLaterWithinHalfOfDeadlockTimeout_OnEveryVersion()
     {

@@ -587,10 +587,10 @@ SELECT COALESCE
 
     /// <summary>Every partition directly under the parent.</summary>
     public static async Task<IReadOnlyList<PartitionInfo>> ReadPartitionsAsync(
-        NpgsqlConnection connection, IntervalTable table, CancellationToken cancellationToken)
+        NpgsqlConnection connection, IntervalTable table, CancellationToken cancellationToken, NpgsqlTransaction? transaction = null)
     {
         var partitions = new List<PartitionInfo>();
-        await using var command = Command(connection, PartitionsSql, ShortTimeoutSeconds);
+        await using var command = Command(connection, PartitionsSql, ShortTimeoutSeconds, transaction);
         AddText(command, table.Parent);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -1381,7 +1381,8 @@ WHERE s.relid = to_regclass($1);";
     /// (<see cref="QueryStoreIntervalBrin.SummarizeLockTimeoutMs"/>, so it is never the waiter that cancels a regular autovacuum,
     /// #5594) and the <see cref="AnalyzeTimeoutSeconds"/> deadline. A partition that <c>pg_stat_progress_vacuum</c> or
     /// <c>pg_stat_progress_analyze</c> shows a worker on is not asked for a lock, and a lock timeout is
-    /// <see cref="StepOutcome.RetryLater"/> too. A role that may not ANALYZE the partition (a store the service does not own) is
+    /// <see cref="StepOutcome.RetryLater"/> too, the one of the catalog read of the partitions included (a partition held under
+    /// ACCESS EXCLUSIVE blocks that read, which waits under the same bound). A role that may not ANALYZE the partition (a store the service does not own) is
     /// <see cref="StepOutcome.NotReady"/>, logged once per process, and so is a <c>deadlock_timeout</c> too short to wait below.
     /// </summary>
     public static Task<StepResult> AnalyzeCurrentPartitionAsync(
@@ -1475,8 +1476,39 @@ SELECT COALESCE
     private static async Task<StepResult> StepOnPartitionAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, LeafStep step, CancellationToken cancellationToken)
     {
+        /* The #5594 rule, the BRIN summarize's: an ANALYZE asks for SHARE UPDATE EXCLUSIVE, which a VACUUM or an auto-analyze holds, and a
+           backend that waits on a regular autovacuum worker for longer than deadlock_timeout makes PostgreSQL cancel the worker. The
+           current partition takes every insert, so insert-driven autovacuum keeps coming back to it, and this step must never be the
+           waiter that cancels one. So it reads deadlock_timeout at run time, waits at most half of it, and does not ask at all while
+           pg_stat_progress_vacuum or pg_stat_progress_analyze shows a worker on the partition. The wait covers the catalog read of the
+           partitions too: a leaf held under ACCESS EXCLUSIVE blocks that read, and it ends as a lock timeout, which is RetryLater. */
+        var deadlockMs = await QueryStoreIntervalBrin.ReadDeadlockTimeoutMsAsync(connection, cancellationToken).ConfigureAwait(false);
+        var lockMs = QueryStoreIntervalBrin.SummarizeLockTimeoutMs(deadlockMs);
+        if (lockMs == 0)
+        {
+            return new StepResult(
+                StepOutcome.NotReady, $"deadlock_timeout is {deadlockMs} ms, too short to wait for a lock below it, so the {(step == LeafStep.Analyze ? "ANALYZE" : "VACUUM")} of a day partition of {table.Parent} does not run");
+        }
+
+        var verb = step == LeafStep.Analyze ? "analyzing" : "vacuuming";
+        IReadOnlyList<PartitionInfo> partitions;
+        try
+        {
+            await using var read = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, $"SET LOCAL lock_timeout = '{lockMs}ms';", ShortTimeoutSeconds, read, cancellationToken).ConfigureAwait(false);
+            partitions = await ReadPartitionsAsync(connection, table, cancellationToken, read).ConfigureAwait(false);
+            await read.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException ex) when (IsLockContention(ex))
+        {
+            logger.LogInformation(
+                "Query Store interval table {Table}: reading the partitions to start {Verb} the current one hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
+                table.Parent, verb, LockReason(ex), lockMs, deadlockMs);
+            return new StepResult(StepOutcome.RetryLater, $"{LockReason(ex)} reading the partitions after at most {lockMs} ms");
+        }
+
         var day = step == LeafStep.VacuumClosed ? utcNow.Date.AddDays(-1) : utcNow;
-        var current = CurrentPartition(await ReadPartitionsAsync(connection, table, cancellationToken).ConfigureAwait(false), day);
+        var current = CurrentPartition(partitions, day);
         if (current is null)
         {
             return new StepResult(StepOutcome.NothingToDo, $"no day partition of {table.Parent} holds {Literal(day)}");
@@ -1523,19 +1555,6 @@ SELECT COALESCE
             return new StepResult(StepOutcome.NotReady, detail);
         }
 
-        /* The #5594 rule, the BRIN summarize's: an ANALYZE asks for SHARE UPDATE EXCLUSIVE, which a VACUUM or an auto-analyze holds, and a
-           backend that waits on a regular autovacuum worker for longer than deadlock_timeout makes PostgreSQL cancel the worker. The
-           current partition takes every insert, so insert-driven autovacuum keeps coming back to it, and this step must never be the
-           waiter that cancels one. So it reads deadlock_timeout at run time, waits at most half of it, and does not ask at all while
-           pg_stat_progress_vacuum or pg_stat_progress_analyze shows a worker on the partition. */
-        var deadlockMs = await QueryStoreIntervalBrin.ReadDeadlockTimeoutMsAsync(connection, cancellationToken).ConfigureAwait(false);
-        var lockMs = QueryStoreIntervalBrin.SummarizeLockTimeoutMs(deadlockMs);
-        if (lockMs == 0)
-        {
-            return new StepResult(
-                StepOutcome.NotReady, $"deadlock_timeout is {deadlockMs} ms, too short to wait for a lock below it, so the ANALYZE of {current.Name} does not run");
-        }
-
         bool busy;
         await using (var check = Command(connection, PartitionBusySql, ShortTimeoutSeconds))
         {
@@ -1569,7 +1588,7 @@ SELECT COALESCE
         {
             logger.LogInformation(
                 "Query Store interval table {Table}: {Verb} {Partition} hit a {Reason} after at most {LockMs} ms (deadlock_timeout is {DeadlockMs} ms); the next background pass retries.",
-                table.Parent, step == LeafStep.Analyze ? "analyzing" : "vacuuming", current.Name, LockReason(ex), lockMs, deadlockMs);
+                table.Parent, verb, current.Name, LockReason(ex), lockMs, deadlockMs);
             return new StepResult(StepOutcome.RetryLater, $"{LockReason(ex)} after at most {lockMs} ms");
         }
 

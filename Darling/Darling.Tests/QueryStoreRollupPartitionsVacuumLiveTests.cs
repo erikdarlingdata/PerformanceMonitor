@@ -70,8 +70,29 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
         NpgsqlConnection connection, DateTime clock, QueryStoreIntervalPartitionsLiveTests.ListLogger log, CancellationToken ct) =>
         QueryStoreRollupPartitions.MaintainAsync(connection, new[] { Table }, clock, dropFloor: null, RetentionDays, log, validate: true, ct);
 
+    /* The pass the facts below share: the table armed at T0, three hours of rows in the partition that holds the later clock, an ANALYZE of it (the
+       premise: statistics, no all-visible page), and the session's own lock timeout of 7 s. */
+    private static async Task<(string Leaf, DateTime Later, (long Pages, long AllVisible) Analyzed)> SeedAsync(
+        NpgsqlConnection connection, QueryStoreIntervalPartitionsLiveTests.ListLogger log, CancellationToken ct)
+    {
+        await PassAsync(connection, T0, log, ct);
+        var later = T0.AddDays(QueryStoreRollupPartitions.ArmDays);
+        var leaf = Table.DayPartition(QueryStoreRollupPartitions.ArmBound(T0));
+        for (var hour = 0; hour < 3; hour++)
+        {
+            await ExecAsync(connection, RowsSql(later.Date.AddHours(hour)), ct);
+        }
+
+        await ExecAsync(connection, $"ANALYZE {leaf}", ct);
+        var analyzed = await PagesAsync(connection, leaf, ct);
+        Assert.True(analyzed.Pages > 1, $"the partition spans {analyzed.Pages} pages");
+        Assert.Equal(0, analyzed.AllVisible);
+        await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
+        return (leaf, later, analyzed);
+    }
+
     [Fact]
-    public async Task TheCurrentDaysPartition_IsVacuumedByTheHourlyStep_SoItsPagesAreAllVisible_OutsideATransaction_AndTheSessionsLockTimeoutIsPutBack()
+    public async Task TheCurrentDaysPartition_IsVacuumedByTheHourlyStep_SoItsPagesAreAllVisible()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -81,23 +102,41 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
         try
         {
             var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
-            await PassAsync(connection, T0, log, ct);
-            var later = T0.AddDays(QueryStoreRollupPartitions.ArmDays);
-            var leaf = Table.DayPartition(QueryStoreRollupPartitions.ArmBound(T0));
-            for (var hour = 0; hour < 3; hour++)
-            {
-                await ExecAsync(connection, RowsSql(later.Date.AddHours(hour)), ct);
-            }
+            var (leaf, later, analyzed) = await SeedAsync(connection, log, ct);
+            var results = await PassAsync(connection, later, log, ct);
 
-            /* The premise: an ANALYZE gives the partition statistics and no all-visible page. */
-            await ExecAsync(connection, $"ANALYZE {leaf}", ct);
-            var analyzed = await PagesAsync(connection, leaf, ct);
-            Assert.True(analyzed.Pages > 1, $"the partition spans {analyzed.Pages} pages");
-            Assert.Equal(0, analyzed.AllVisible);
+            /* Every page of the partition is all-visible, which an ANALYZE does not do. This is the first assertion after the pass: the step that
+               only analyzed fails here. */
+            var vacuumed = await PagesAsync(connection, leaf, ct);
+            Assert.Equal(analyzed.Pages, vacuumed.Pages);
+            Assert.Equal(vacuumed.Pages, vacuumed.AllVisible);
+            Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND last_vacuum IS NOT NULL", ct));
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, results[^2].Outcome);
+            Assert.Contains("vacuumed and analyzed", results[^2].Detail, StringComparison.Ordinal);
+            Assert.Contains(leaf, results[^2].Detail, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
 
-            /* The session has a lock timeout of its own, which the step sets for its statement and puts back. At the statement the session is in
-               no transaction block (a SAVEPOINT outside one is the error 25P01 and inside one it succeeds) and the lock timeout is the step's. */
-            await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
+    [Fact]
+    public async Task TheVacuumRunsOutsideATransactionBlock_UnderTheStepsLockTimeoutAndNotTheSessions()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var (_, later, _) = await SeedAsync(connection, log, ct);
+
+            /* At the statement the session is in no transaction block (a SAVEPOINT outside one is the error 25P01 and inside one it succeeds) and
+               the lock timeout is the step's, in milliseconds, not the session's 7 s. The seam runs just before the VACUUM statement. */
             var seamRuns = 0;
             var atStatement = (OutsideTransaction: false, LockTimeout: string.Empty);
             QueryStoreIntervalPartitions.BeforeVacuumSeam.Value = async token =>
@@ -117,32 +156,122 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
                 atStatement = (outside, lockTimeout);
             };
 
-            IReadOnlyList<QueryStoreRollupPartitions.StepResult> results;
             try
             {
-                results = await PassAsync(connection, later, log, ct);
+                await PassAsync(connection, later, log, ct);
             }
             finally
             {
                 QueryStoreIntervalPartitions.BeforeVacuumSeam.Value = null;
             }
 
-            var current = results[^2];
-            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, current.Outcome);
-
-            /* Every page of the partition is all-visible, which an ANALYZE does not do. */
-            var vacuumed = await PagesAsync(connection, leaf, ct);
-            Assert.Equal(analyzed.Pages, vacuumed.Pages);
-            Assert.Equal(vacuumed.Pages, vacuumed.AllVisible);
-            Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND last_vacuum IS NOT NULL", ct));
-
-            Assert.Contains("vacuumed and analyzed", current.Detail, StringComparison.Ordinal);
-            Assert.Contains(leaf, current.Detail, StringComparison.Ordinal);
             Assert.Equal(1, seamRuns);
             Assert.True(atStatement.OutsideTransaction, "the VACUUM runs outside a transaction block");
             Assert.NotEqual("7s", atStatement.LockTimeout);
             Assert.EndsWith("ms", atStatement.LockTimeout, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheSessionsLockTimeoutIsPutBack_AfterTheVacuumStep()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var (_, later, _) = await SeedAsync(connection, log, ct);
+            var results = await PassAsync(connection, later, log, ct);
+
+            /* The session's own 7 s is back, read straight after the pass, before anything else is asserted. */
             Assert.Equal("7s", await TextAsync(connection, "SHOW lock_timeout", ct));
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, results[^2].Outcome);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* A partition held under ACCESS EXCLUSIVE (a DROP, a TRUNCATE or a rewrite in flight) blocks the catalog read of the partitions that every
+       hourly step starts with. The step's own bound covers that read, so the step ends as RetryLater with a lock timeout, not as a refused step
+       that waited out the session's lock timeout. The session's lock timeout is 3 s here so that a step that is not bounded ends within the fact. */
+    [Fact]
+    public async Task APartitionHeldUnderAccessExclusive_MakesTheCurrentDaysVacuumStepARetryLater_NotRefused()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var (leaf, later, _) = await SeedAsync(connection, log, ct);
+            await ExecAsync(connection, "SET lock_timeout = '3s'", ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            await ExecAsync(holder, $"LOCK TABLE {leaf} IN ACCESS EXCLUSIVE MODE", ct);
+            var results = await PassAsync(connection, later, log, ct);
+            Assert.True(
+                results[^2].Outcome == QueryStoreRollupPartitions.StepOutcome.RetryLater,
+                $"{results[^2].Outcome}: {results[^2].Detail} | {string.Join(" | ", log.Lines.Where(l => l.Level >= Microsoft.Extensions.Logging.LogLevel.Warning).Select(l => l.Message))}");
+            Assert.Contains("lock timeout", results[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal("3s", await TextAsync(connection, "SHOW lock_timeout", ct));
+
+            await hold.RollbackAsync(ct);
+            await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await PassAsync(connection, later, log, ct))[^2].Outcome);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task ADayHeldUnderAccessExclusive_MakesTheClosedDaysVacuumStepARetryLater_NotRefused()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            await PassAsync(connection, T0, log, ct);
+            var day = QueryStoreRollupPartitions.ArmBound(T0);
+            var leaf = Table.DayPartition(day);
+            await ExecAsync(connection, RowsSql(day.AddHours(5)), ct);
+            await ExecAsync(connection, "SET lock_timeout = '3s'", ct);
+
+            /* The first pass of the next day asks for the day that closed; the day is held, so the step ends as a lock timeout. */
+            var morning = day.AddDays(1).AddMinutes(20);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            await ExecAsync(holder, $"LOCK TABLE {leaf} IN ACCESS EXCLUSIVE MODE", ct);
+            var blocked = await PassAsync(connection, morning, log, ct);
+            Assert.True(
+                blocked[^1].Outcome == QueryStoreRollupPartitions.StepOutcome.RetryLater,
+                $"{blocked[^1].Outcome}: {blocked[^1].Detail} | {string.Join(" | ", log.Lines.Where(l => l.Level >= Microsoft.Extensions.Logging.LogLevel.Warning).Select(l => l.Message))}");
+            Assert.Contains("lock timeout", blocked[^1].Detail, StringComparison.Ordinal);
+
+            await hold.RollbackAsync(ct);
+            await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await PassAsync(connection, morning, log, ct))[^1].Outcome);
             bodySucceeded = true;
         }
         finally
