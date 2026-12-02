@@ -104,6 +104,10 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// <summary>The registry read: every registered server's id, newest registrations included. Tiny.</summary>
     private const string ServerIdsSql = "SELECT server_id FROM collect.servers ORDER BY server_id";
 
+    /// <summary>#10258: the WAL flush, one round trip. See <see cref="FlushWalAsync"/>.</summary>
+    private const string FlushWalSql =
+        "BEGIN; SET LOCAL synchronous_commit = on; SELECT pg_catalog.pg_logical_emit_message(true, 'darling-warmup', ''); COMMIT";
+
     /// <summary>PostgreSQL's <c>lock_not_available</c> SQLSTATE, what <c>lock_timeout</c> raises.</summary>
     private const string LockNotAvailable = "55P03";
 
@@ -130,6 +134,11 @@ internal static class QueryStoreIntervalFloorWarmUp
     {
         try
         {
+            if (LeftDeadEntries(wide) || LeftDeadEntries(latest))
+            {
+                await FlushWalAsync(postgres, logger, cancellationToken);
+            }
+
             if (LeftDeadEntries(wide))
             {
                 await WarmAsync(postgres, IntervalFloorTable.Wide, logger, cancellationToken);
@@ -145,6 +154,44 @@ internal static class QueryStoreIntervalFloorWarmUp
             /* WarmAsync isolates its own faults; this is the belt for anything it did not foresee. A warm-up is
                an optimisation: it must not fail, or even disturb, the purge that already finished. */
             logger?.LogWarning("Interval floor warm-up stopped: {Failure}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #10258: makes every commit written so far durable, once, before the warm-up's first read. An index scan marks an entry
+    /// dead only when the deleter's row has its XMAX_COMMITTED hint bit, and PostgreSQL withholds that hint while the commit-log
+    /// group of the deleter's transaction id (32 consecutive ids) holds an asynchronous commit whose WAL is not flushed. The
+    /// retention pass writes its SUCCESS run-record with synchronous_commit off (<c>DarlingObservability.InsertCollectionLogSql</c>)
+    /// right after the drain's last batch, so on a quiet store the two share a group, and the warm-up a millisecond later logged
+    /// "warmed" but left the drain unmarked until the WAL writer flushed (200 ms by default). This is a performance fix: it
+    /// changes no row and no result.
+    ///
+    /// <para>One round trip, no version check: a short transaction with <c>synchronous_commit = on</c> that writes one WAL record
+    /// (a transactional <c>pg_logical_emit_message</c>) and commits, which waits for the flush of everything before its commit
+    /// record. The record is what makes the commit synchronous: PostgreSQL treats a transaction that wrote no WAL before its commit
+    /// record as an asynchronous commit whatever <c>synchronous_commit</c> says, so one that only takes a transaction id
+    /// (<c>pg_current_xact_id()</c>) flushes nothing and even adds a commit LSN to the drain's group (measured: the first read
+    /// after it still walked all 40,112 buffers). The non-transactional form's <c>flush</c> argument exists only on PostgreSQL 17
+    /// and later, so it is not used. Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures
+    /// and the warm-up still runs.</para>
+    /// </summary>
+    private static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
+            await using var flush = new NpgsqlCommand(FlushWalSql, connection);
+            await flush.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogInformation("Interval floor warm-up cancelled before it flushed the WAL");
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked: {Failure}",
+                ex.InnerException?.Message ?? ex.Message);
         }
     }
 

@@ -79,7 +79,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     /// <summary>
     /// The warm-up executes the two shipped <c>PlainTableFloorSql</c> constants, and the wide gate's whole-table floor constant
     /// (<c>PlainTableFloorAllServersSql</c>, #7746), and nothing else against an interval table: it names each constant once, its
-    /// <c>FloorSql</c> hands back the per-server constants themselves, and the only statements it builds are the lock timeout, the
+    /// <c>FloorSql</c> hands back the per-server constants themselves, and the only statements it builds are the WAL flush (#10258), the lock timeout, the
     /// registry read and the floor reads. A copy of a floor read, or a <c>SELECT DISTINCT server_id</c> on the big table, would walk
     /// a different plan from the gate's.
     /// </summary>
@@ -100,7 +100,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             .Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
             .ToArray();
         Assert.Equal(
-            new[] { lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
+            new[] { "FlushWalSql", lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
             commands);
 
         /* The only table the file reads by name is the registry; no DISTINCT over a fact table. */
@@ -266,6 +266,72 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             }
 
             Assert.Equal(KeptPerServer * ServerIds.Length, await CountAsync(connection, table.Qualified, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the drain's last commit is asynchronous (the run-record the sweep writes right after it is, and on a quiet
+    /// store shares its commit-log group), and the warm-up runs a millisecond later with nothing in between that flushes
+    /// the WAL. PostgreSQL then withholds the deleted rows' commit hint, an index scan marks no entry dead, and the warm-up
+    /// logs "warmed" while the first real read pays the whole walk. The warm-up flushes the WAL itself before its first read,
+    /// so the first read after it touches a handful of pages. Nothing here closes an xid group or flushes (the helpers the
+    /// retention-pass test above needs to hide this race), and the cluster's WAL writer is left alone.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public async Task TheWarmUp_AfterAnAsyncCommitDrain_StillMarksTheDrainedEntries(IntervalTable table)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var log = new CapturingTestLogger();
+
+            /* The drain, committed asynchronously like the run-record that follows it. Its commit LSN is the group's, and
+               it is ahead of the flush position until something flushes the WAL. */
+            await ExecuteAsync(connection, "SET synchronous_commit = off", ct);
+            await ExecuteAsync(
+                connection,
+                $"DELETE FROM {table.Qualified} WHERE first_execution_time < now() AT TIME ZONE 'UTC' - INTERVAL '{table.HorizonDays} days'",
+                ct);
+
+            var drained = new DarlingRetention.IntervalPartitionPurge(0, ExpiredPerServer * ServerIds.Length, 0);
+            var untouched = new DarlingRetention.IntervalPartitionPurge(0, 0, 0);
+            await QueryStoreIntervalFloorWarmUp.RunAfterDrainAsync(
+                postgres,
+                table.Kind == IntervalFloorTable.Wide ? drained : untouched,
+                table.Kind == IntervalFloorTable.Latest ? drained : untouched,
+                log,
+                ct);
+
+            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
+            foreach (var serverId in ServerIds)
+            {
+                var read = await FirstReadAsync(connection, table, serverId, ct);
+                var holders = read.Buffers > 1_000 ? await HorizonHoldersAsync(connection, ct) : string.Empty;
+                if (read.Buffers > 1_000 && !holders.EndsWith(":: none", StringComparison.Ordinal))
+                {
+                    /* The same documented limit as the retention-pass test (#5581): a transaction on this shared cluster
+                       that predates the drain keeps the entries live, so no read can mark them. */
+                    bodySucceeded = true;
+                    Assert.Skip("A transaction open on this cluster predates the drain, so no read can mark its dead entries: " + holders);
+                }
+
+                Assert.True(
+                    read.Buffers <= 1_000 && (read.HeapFetches ?? 0) <= 1_000,
+                    $"server {serverId}: the first read after a warm-up that follows an asynchronous drain commit should touch a handful of pages, not the {ExpiredPerServer} dead entries the drain left ({read}); {log.Joined}");
+            }
 
             bodySucceeded = true;
         }
