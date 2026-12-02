@@ -1,0 +1,287 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10222: a day partition drops only when it lies wholly below the floor, and a row delete never reaches a day partition, so the day that holds the
+/// floor keeps the rows of its hours below the floor until the whole day drops. The hour ledgers are trimmed at hour grain, and every reader plans the
+/// hours it takes from a rollup table out of its ledger, so none of them returns those rows. Each fact builds one group's store to the state after the
+/// retention has run (converted, day partitions ahead, the writer's own prune or cleanup at a floor inside a kept day), plants one row five hours below
+/// the floor in that day's partition of every table of the group and four built hours at and above the floor, proves the row is still there, and then
+/// calls the product readers over a window that spans the floor: none of them takes the row.
+/// </summary>
+/* #1776 own-store: every test mints its own scratch database through ScratchPostgres and touches nothing on the shared one. */
+public sealed class RollupRowsBelowTheFloorLiveTests
+{
+    private const string SkipReason = "Set DARLING_TEST_PG to run the #10222 rows-below-the-floor reader facts (each test mints its own scratch database).";
+
+    private const int RetentionDays = 3;
+
+    /// <summary>Hours a prune transaction removes: more than the span of the rows below, so each prune drains in a few slices.</summary>
+    private const int SliceHours = 24 * 30;
+
+    /// <summary>The built hours at and above the floor of each group, each with a row per server in every table.</summary>
+    private const int AboveHours = 4;
+
+    private static readonly DateTime T0 = new(2026, 12, 10, 10, 30, 0, DateTimeKind.Unspecified);
+
+    private static readonly int[] Servers = [1, 2];
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static string At(DateTime value) => ComposeStampLiveSupport.At(value);
+
+    private static Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct) => ComposeStampLiveSupport.ExecAsync(connection, sql, ct);
+
+    private static Task<long> CountAsync(NpgsqlConnection connection, string sql, CancellationToken ct) => ComposeStampLiveSupport.CountAsync(connection, sql, ct);
+
+    private static Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct) => ComposeStampLiveSupport.TextAsync(connection, sql, ct);
+
+    /// <summary>One group's side of the fact: its ledger rows for an hour, the prune that trims them at hour grain, and its floor.</summary>
+    private sealed record Group(
+        QueryStoreRollupPartitions.RollupGroup Id,
+        Func<DateTime, DateTime> Floor,
+        Func<DateTime, string> LedgerSql,
+        string LedgerCountBelowSql,
+        Func<NpgsqlConnection, DateTime, DateTime, CancellationToken, Task> Prune);
+
+    private static readonly Group Compose = new(
+        QueryStoreRollupPartitions.RollupGroup.Compose,
+        now => QueryStoreComposeStamp.FloorHour(now, RetentionDays),
+        hour => string.Join(
+            ";\n",
+            Servers.Select(server => $"INSERT INTO collect.query_store_compose_stamp_built (server_id, hour, late_seq, built_seq, hash_built_seq, fleet_built_seq, top_built_seq) VALUES ({server}, TIMESTAMP '{At(hour)}', 0, 0, 0, 0, 0)")
+                .Append($"INSERT INTO collect.query_store_compose_stamp_hours (hour, built_at) VALUES (TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}')")),
+        "SELECT (SELECT count(*) FROM collect.query_store_compose_stamp_hours WHERE hour < TIMESTAMP '{0}') + (SELECT count(*) FROM collect.query_store_compose_stamp_built WHERE hour < TIMESTAMP '{0}')",
+        async (connection, now, floor, ct) =>
+        {
+            foreach (var table in QueryStoreRollupPartitions.InGroup(QueryStoreRollupPartitions.RollupGroup.Compose))
+            {
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.DropExpiredAsync(connection, table, floor, NullLogger.Instance, ct)).Outcome);
+            }
+
+            await QueryStoreComposeStamp.GcAsync(connection, now, RetentionDays, ct);
+        });
+
+    private static readonly Group Clutter = new(
+        QueryStoreRollupPartitions.RollupGroup.Clutter,
+        now => QueryStoreRollupPartitions.HorizonFloor(now, RetentionDays),
+        hour => string.Join(";\n", Servers.Select(server => $"INSERT INTO collect.query_store_clutter_hour_built (server_id, hour_utc, built_at) VALUES ({server}, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}')")),
+        "SELECT count(*) FROM collect.query_store_clutter_hour_built WHERE hour_utc < TIMESTAMP '{0}'",
+        (connection, now, _, ct) => QueryStoreClutterHourly.PruneAsync(connection, now, RetentionDays, SliceHours, () => TimeSpan.Zero, null, NullLogger.Instance, ct));
+
+    private static readonly Group Heatmap = new(
+        QueryStoreRollupPartitions.RollupGroup.Heatmap,
+        now => QueryStoreRollupPartitions.HorizonFloor(now, RetentionDays),
+        hour => string.Join(
+            ";\n",
+            Servers.Select(server => $"INSERT INTO collect.query_heatmap_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows) VALUES ({server}, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}', 1, 1)")
+                .Concat(Servers.Select(server => $"INSERT INTO collect.query_stats_hour_ledger (server_id, server_name, bucket, n) VALUES ({server}, 'srv{server}', TIMESTAMP '{At(hour)}', 1)"))),
+        "SELECT count(*) FROM collect.query_heatmap_hourly_built WHERE bucket < TIMESTAMP '{0}'",
+        async (connection, _, floor, ct) => await QueryHeatmapHourly.PruneBeforeAsync(connection, floor, () => TimeSpan.Zero, ct));
+
+    private static readonly Group Host = new(
+        QueryStoreRollupPartitions.RollupGroup.Host,
+        now => QueryStoreRollupPartitions.HorizonFloor(now, RetentionDays),
+        hour => string.Join(
+            ";\n",
+            Servers.Select(server => $"INSERT INTO collect.query_stats_host_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows) VALUES ({server}, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}', 1, 1)")
+                .Concat(Servers.Select(server => $"INSERT INTO collect.query_stats_hour_ledger (server_id, server_name, bucket, n) VALUES ({server}, 'srv{server}', TIMESTAMP '{At(hour)}', 1)"))),
+        "SELECT count(*) FROM collect.query_stats_host_hourly_built WHERE bucket < TIMESTAMP '{0}'",
+        (connection, now, _, ct) => QueryStatsHostHourly.PruneAsync(connection, now, RetentionDays, SliceHours, () => TimeSpan.Zero, null, ct));
+
+    /// <summary>The state a group's tables are in after the retention has run at a floor inside a kept day, with the planted rows and ledgers.</summary>
+    private sealed record Store(NpgsqlConnection Connection, string ConnectionString, DateTime Floor, DateTime Below, IReadOnlyList<DateTime> Above);
+
+    /// <summary>
+    /// Converts and promotes the group's tables at <see cref="T0"/>, creates the day partitions ahead three days later, plants for each table one row
+    /// five hours below the floor and a row per server in each of four hours from the floor, plants the group's ledger for all five hours, and runs the
+    /// group's own retention at a clock five days after that, which puts the floor inside the third day. Asserts the state a reader meets: the ledger holds
+    /// no hour below the floor, and the one row below it is still in the partition of its day.
+    /// </summary>
+    private static async Task<Store> ArrangeAsync(ScratchPostgres scratch, NpgsqlConnection connection, Group group, CancellationToken ct)
+    {
+        await PgMigrations.MigrateAsync(connection, ct);
+        var log = NullLogger.Instance;
+        var tables = QueryStoreRollupPartitions.InGroup(group.Id);
+        foreach (var table in tables)
+        {
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.ConvertAsync(connection, table, T0, validate: true, log, ct)).Outcome);
+        }
+
+        var tA = T0.AddDays(3);
+        foreach (var table in tables)
+        {
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await QueryStoreRollupPartitions.CreateAheadAsync(connection, table, tA, RetentionDays, log, ct)).Outcome);
+        }
+
+        var tB = T0.AddDays(8);
+        var floor = group.Floor(tB);
+        var below = floor.AddHours(-5);
+        Assert.Equal(floor.Date, below.Date);
+        Assert.True(floor > floor.Date, "the floor sits inside its day");
+        var above = Enumerable.Range(0, AboveHours).Select(h => floor.AddHours(h)).ToList();
+        foreach (var hour in above.Prepend(below))
+        {
+            await ExecAsync(connection, group.LedgerSql(hour), ct);
+            foreach (var table in tables)
+            {
+                foreach (var server in Servers)
+                {
+                    await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, hour, server), ct);
+                }
+            }
+        }
+
+        await QueryStatsLedgerSeed.SetCountedSinceAsync(connection, QueryStatsLedgerSeed.Low, ct);
+        await group.Prune(connection, tB, floor, ct);
+
+        Assert.Equal(0L, await CountAsync(connection, string.Format(System.Globalization.CultureInfo.InvariantCulture, group.LedgerCountBelowSql, At(floor)), ct));
+        foreach (var table in tables)
+        {
+            /* The rows below the floor are still in the table: only the row planted five hours below it, once per server, in the partition of the floor's day. */
+            Assert.Equal(Servers.Length, await CountAsync(connection, $"SELECT count(*) FROM {table.Parent} WHERE {table.TimeColumn} < TIMESTAMP '{At(floor)}'", ct));
+            Assert.Equal(
+                table.DayPartition(floor.Date),
+                "collect." + await TextAsync(connection, $"SELECT DISTINCT c.relname FROM {table.Parent} AS t JOIN pg_class AS c ON c.oid = t.tableoid WHERE t.{table.TimeColumn} < TIMESTAMP '{At(floor)}'", ct));
+            Assert.Equal((long)Servers.Length * AboveHours, await CountAsync(connection, $"SELECT count(*) FROM {table.Parent} WHERE {table.TimeColumn} >= TIMESTAMP '{At(floor)}'", ct));
+        }
+
+        return new Store(connection, scratch.ConnectionString, floor, below, above);
+    }
+
+    private static async Task RunAsync(Group group, Func<Store, CancellationToken, Task> readers)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var store = await ArrangeAsync(scratch, connection, group, ct);
+            await readers(store, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The compose group. The hash route plans its table pairs from the hours ledger and the pairs' build levels: over a window that starts ten hours
+    /// below the floor it plans exactly the four hours from the floor for each server, and no pair below it. The fleet read counts the fleet table's rows
+    /// of the hours its ledger serves: the four hours' rows, not the row below the floor that sits in the same table and the same window. The top
+    /// hourly reader (<c>QueryStoreTopBuiltDaysAndHoursSql</c>), the stamp relation of the compose route (<c>ComposeCompiler.BuildStampRelation</c>)
+    /// and the day fold (<c>QueryStoreHashDaily.PlanSql</c>, 24 hours in the ledger) take their hours from the same two ledger tables, which hold no hour below the floor.
+    /// </summary>
+    [Fact]
+    public Task TheComposeRollups_ReturnNoRowBelowTheFloor_ThroughTheHashRouteAndTheFleetRead() => RunAsync(Compose, async (store, ct) =>
+    {
+        var start = store.Floor.AddHours(-9).AddMinutes(17);
+        var end = store.Floor.AddHours(AboveHours).AddMinutes(40);
+        var allowed = Servers.ToDictionary(server => server, _ => start);
+        var plan = await QueryTagRollupHashRoute.TryPlanAsync(store.Connection, allowed, start, end, 120, ct);
+        Assert.NotNull(plan);
+        var hours = plan!.TablePairs.Select(p => p.Hour).Distinct().Order().ToList();
+        Assert.True(hours.SequenceEqual(store.Above), $"the hash route reads the hours [{string.Join(", ", hours.Select(At))}] and not exactly the four hours from the floor");
+        Assert.Equal(Servers.Length * AboveHours, plan.TablePairs.Count);
+        Assert.DoesNotContain(plan.TablePairs, p => p.Hour < store.Floor);
+
+        /* The hourly arm of the routed statement reads the one range [floor, floor + 4 h): the hours below the floor are in no range and in no gap. */
+        var hourly = QueryTagRollupHashRoute.HourlyReadFor(plan, end);
+        Assert.Equal(new[] { store.Floor }, hourly.RangeFrom);
+        Assert.Equal(new[] { store.Floor.AddHours(AboveHours) }, hourly.RangeTo);
+
+        await using var source = NpgsqlDataSource.Create(store.ConnectionString);
+        var serving = await QueryStoreWideReadGuard.FleetServingAsync(source, store.Floor.AddHours(-9), store.Floor.AddHours(AboveHours), null, 60, ct, utcNow: store.Floor.AddHours(10));
+        Assert.NotNull(serving);
+        var inWindow = await CountAsync(store.Connection, $"SELECT count(*) FROM collect.query_store_compose_fleet WHERE collection_time >= TIMESTAMP '{At(store.Floor.AddHours(-9))}' AND collection_time < TIMESTAMP '{At(store.Floor.AddHours(AboveHours))}'", ct);
+        Assert.Equal((long)Servers.Length * AboveHours + Servers.Length, inWindow);
+        Assert.Equal(AboveHours, serving!.Value.Hours);
+        Assert.Equal((long)Servers.Length * AboveHours, serving.Value.Rows);
+    });
+
+    /// <summary>
+    /// The clutter pair. The day fold counts the built, unmarked hours of a day under its claim and folds a day only with all 24: the day that holds the
+    /// floor counts four, so it is never folded, and the hourly rows below the floor never reach the daily table. The closed-hours reader
+    /// (<c>DarlingQueryStoreClutterReader.ResolveClutterRouteAsync</c>) serves only the unbroken run of built hours that joins the served days, and the
+    /// ledger it reads holds no hour below the floor.
+    /// </summary>
+    [Fact]
+    public Task TheClutterRollups_ReturnNoRowBelowTheFloor_ThroughTheDayFoldsHourGate() => RunAsync(Clutter, async (store, ct) =>
+    {
+        foreach (var server in Servers)
+        {
+            await using var count = new NpgsqlCommand(QueryStoreClutterDayFold.CountBuiltHoursSql, store.Connection);
+            count.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = server });
+            count.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(store.Floor.Date, DateTimeKind.Unspecified) });
+            Assert.Equal((long)AboveHours, Convert.ToInt64(await count.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        Assert.Equal(
+            0L,
+            await CountAsync(store.Connection, $"SELECT count(*) FROM collect.query_store_clutter_hour_built WHERE hour_utc = TIMESTAMP '{At(store.Below)}'", ct));
+    });
+
+    /// <summary>
+    /// The heatmap cells. The Viewer's read (<c>ViewerDataService.ReadQueryHeatmapCellsAsync</c>) takes the table's cells for the whole hours of its
+    /// window minus the hours the plan excludes (<see cref="QueryHeatmapHourly.PlanReadAsync"/>: no built row, a stale one, or an hour before the
+    /// ledger's start). The window starts nine hours below the floor, so eight hours of its mid have no built row and are excluded, among them the hour of
+    /// the row planted five hours below the floor, and the table read returns the four hours from the floor and no cell below it.
+    /// </summary>
+    [Fact]
+    public Task TheHeatmapCells_ReturnNoRowBelowTheFloor_ThroughThePlanAndTheTableRead() => RunAsync(Heatmap, async (store, ct) =>
+    {
+        var start = store.Floor.AddHours(-9).AddMinutes(30);
+        var end = store.Floor.AddHours(AboveHours).AddMinutes(10);
+        await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var plan = await QueryHeatmapHourly.PlanReadAsync(store.Connection, transaction, 1, start, end, 30, ct);
+        Assert.NotNull(plan);
+        Assert.Contains(store.Below, plan!.Excluded);
+        Assert.DoesNotContain(plan.Excluded, hour => hour >= store.Floor);
+        var cells = await QueryHeatmapHourly.ReadCellsAsync(store.Connection, transaction, 1, 1, "db", plan, 30, ct);
+        Assert.Equal(AboveHours, cells.Count);
+        Assert.All(cells, cell => Assert.True(cell.TimeBin >= store.Floor, $"the table read returned the cell of {At(cell.TimeBin)}, below the floor {At(store.Floor)}"));
+        Assert.Equal(store.Above, cells.Select(c => c.TimeBin).Order().ToList());
+        await transaction.RollbackAsync(ct);
+    });
+
+    /// <summary>
+    /// The host rollup. The top-queries read (<c>DarlingDataReader.GetTopQueriesByCpuRoutedAsync</c>) and the Viewer's query stats read take the table's
+    /// rows of <c>[MidStart, MidEnd)</c> only to the end <see cref="QueryStatsHostHourly.UsableMidEndAsync"/> answers, and it answers null when an hour
+    /// of the mid is not built anywhere but at its end. A mid that starts below the floor, at the floor's day start or five hours below the floor,
+    /// has no built first hour, so the read takes everything from raw. A mid that starts at the floor reads the table through its last built hour.
+    /// </summary>
+    [Fact]
+    public Task TheHostRows_ReturnNoRowBelowTheFloor_ThroughTheUsableMidGate() => RunAsync(Host, async (store, ct) =>
+    {
+        await using var transaction = await store.Connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var end = store.Floor.AddHours(AboveHours);
+        foreach (var midStart in new[] { store.Floor.AddHours(-8), store.Below, store.Floor.AddHours(-1) })
+        {
+            Assert.Null(await QueryStatsHostHourly.UsableMidEndAsync(store.Connection, transaction, 1, midStart, end, 30, ct));
+        }
+
+        Assert.Equal(end, await QueryStatsHostHourly.UsableMidEndAsync(store.Connection, transaction, 1, store.Floor, end, 30, ct));
+        await transaction.RollbackAsync(ct);
+    });
+}
