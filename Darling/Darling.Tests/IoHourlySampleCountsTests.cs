@@ -66,7 +66,7 @@ public sealed class IoHourlySampleCountsTests
            minute the interval children and the grid leave before the heaviest refresh, which costs the hour nothing (a later minute would cost its own
            minute plus a compression guard out of the heaviest refresh's window). */
         Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, IoHourlySampleCounts.ProcedureStatsRefreshMinute);
-        Assert.Equal(TimescaleSupport.HeaviestRefreshStartMinute - 1, IoHourlySampleCounts.QueryStatsRefreshMinute);
+        Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, TimescaleSupport.HeaviestRefreshStartMinute - 1);
         Assert.NotEqual(IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.ProcedureStatsView);
         Assert.NotEqual(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView);
         Assert.Equal(2, IoHourlySampleCounts.Pairs.Select(p => p.Parent).Distinct().Count());
