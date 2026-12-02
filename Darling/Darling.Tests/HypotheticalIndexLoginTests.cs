@@ -110,16 +110,16 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Prefer", "Require")]
-    [InlineData("Require", "Require")]
-    [InlineData("VerifyFull", "Prefer")]
-    public void TheCheckSignsInWithScramOnly_AndRequiresChannelBindingUnlessTheCertificateIsVerifiedInFull(string sslMode, string channelBinding)
+    [InlineData("Prefer", "Require", "Require")]
+    [InlineData("Require", "Require", "Require")]
+    [InlineData("VerifyFull", "VerifyFull", "Prefer")]
+    public void TheCheckSignsInWithScramOnly_AndRequiresChannelBindingUnlessTheCertificateIsVerifiedInFull(string monitoringSslMode, string sslMode, string channelBinding)
     {
         const string variable = "PM6170_SCRAM_RULE_PASSWORD";
         Environment.SetEnvironmentVariable(variable, "check-secret");
         try
         {
-            var monitoring = $"Host=db.example;Database=app;Username=monitoring;Password=monitoring-secret;SSL Mode={sslMode};"
+            var monitoring = $"Host=db.example;Database=app;Username=monitoring;Password=monitoring-secret;SSL Mode={monitoringSslMode};"
                 + "Options=-c search_path=pg_catalog,pg_temp;Require Auth=Password,MD5,ScramSHA256;Channel Binding=Disable";
 
             var (connection, refusal) = HypotheticalIndexLogin.Resolve(Server("check_login", "env:" + variable), monitoring);
@@ -129,12 +129,70 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
             /* Whatever the monitoring string carried (here: clear text and MD5 allowed, channel binding off), the check's own sign-in is SCRAM-SHA-256 only. */
             Assert.Equal("ScramSHA256", parsed.RequireAuth);
             Assert.Equal(Enum.Parse<ChannelBinding>(channelBinding), parsed.ChannelBinding);
+            /* #10242: channel binding needs TLS, so a monitoring string that would fall back to plain text (Prefer) is lifted to Require. A failed TLS attempt is then reported as what it is, never retried in plain text and blamed on the missing channel binding. */
             Assert.Equal(Enum.Parse<SslMode>(sslMode), parsed.SslMode);
         }
         finally
         {
             Environment.SetEnvironmentVariable(variable, null);
         }
+    }
+
+    /// <summary>
+    /// #10242: every pair of the monitoring server's encryption settings. Whatever a server is monitored with, the check's own sign-in never allows a plain-text fallback.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional", true)]
+    [InlineData("Optional", false)]
+    [InlineData("Mandatory", true)]
+    [InlineData("Mandatory", false)]
+    [InlineData("Strict", true)]
+    [InlineData("Strict", false)]
+    public void TheCheckNeverFallsBackToPlainText_WhateverTheMonitoredServersEncryptionSettings(string encryptMode, bool trustServerCertificate)
+    {
+        const string variable = "PM10242_CHECK_PASSWORD";
+        Environment.SetEnvironmentVariable(variable, "check-secret");
+        try
+        {
+            var server = new MonitoredServer
+            {
+                Name = "pg-one",
+                Engine = "postgres",
+                Host = "db.example",
+                Auth = "sql",
+                Username = "monitoring",
+                EncryptMode = encryptMode,
+                TrustServerCertificate = trustServerCertificate,
+                HypotheticalIndexUsername = "check_login",
+                HypotheticalIndexEncryptedPassword = "env:" + variable,
+            };
+            var monitoring = MonitoredServerConnection.BuildConnectionString(server, "monitoring-secret");
+
+            var (connection, refusal) = HypotheticalIndexLogin.Resolve(server, monitoring);
+
+            Assert.Null(refusal);
+            var parsed = new NpgsqlConnectionStringBuilder(connection);
+            Assert.Equal("ScramSHA256", parsed.RequireAuth);
+            Assert.Contains(parsed.SslMode, new[] { SslMode.Require, SslMode.VerifyCA, SslMode.VerifyFull });
+            /* Channel binding is required unless the certificate is verified in full, and then it is preferred: TLS is on either way. */
+            Assert.Equal(parsed.SslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require, parsed.ChannelBinding);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+        }
+    }
+
+    [Theory]
+    [InlineData(SslMode.Disable, SslMode.Disable)]
+    [InlineData(SslMode.Allow, SslMode.Allow)]
+    [InlineData(SslMode.Prefer, SslMode.Require)]
+    [InlineData(SslMode.Require, SslMode.Require)]
+    [InlineData(SslMode.VerifyCA, SslMode.VerifyCA)]
+    [InlineData(SslMode.VerifyFull, SslMode.VerifyFull)]
+    public void ThePlainTextFallbackIsTheOnlyEncryptionModeThatIsRaised(SslMode monitoring, SslMode expected)
+    {
+        Assert.Equal(expected, HypotheticalIndexLogin.CheckSslMode(monitoring));
     }
 
     [Fact]
@@ -457,6 +515,50 @@ public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKill
             Assert.True(HypotheticalIndexLogin.IsSignInRuleRefusal(ex), ex.Message);
             Assert.Contains("MD5", ex.Message, StringComparison.Ordinal);
             Assert.Contains("authentication method is not allowed", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+            await DropAsync(admin);
+        }
+    }
+
+    /// <summary>
+    /// #10242: a wrong password, under a monitoring connection that allows plain text (<c>SSL Mode=Prefer</c>, what Optional encryption gives). The
+    /// server refuses the password and the sign-in says so. It is never retried in plain text, where channel binding cannot be had, and then reported
+    /// as a server that is not strong enough.
+    /// </summary>
+    [Fact]
+    public async Task AWrongPassword_IsRefusedAsAWrongPassword_WhenTheMonitoringConnectionAllowsPlainText()
+    {
+        Assert.SkipWhen(cluster.SkipReason is not null, cluster.SkipReason ?? string.Empty);
+
+        var ct = TestContext.Current.CancellationToken;
+        var admin = cluster.SuperuserConnectionString;
+        var rightPassword = NewPassword();
+        const string variable = "PM10242_WRONG_PASSWORD";
+
+        try
+        {
+            await ExecAsync(admin, $"CREATE ROLE \"{Check}\" LOGIN PASSWORD '{rightPassword}'", ct);
+
+            var monitoringConnectionString = new NpgsqlConnectionStringBuilder(cluster.ConnectionString(Check, rightPassword))
+            {
+                SslMode = SslMode.Prefer,
+                Options = MonitoredServerConnection.PinnedSearchPathOption,
+            }.ConnectionString;
+            Environment.SetEnvironmentVariable(variable, NewPassword());
+            var (checkConnectionString, refusal) = HypotheticalIndexLogin.Resolve(ServerWithLogin(Check, variable), monitoringConnectionString);
+            Assert.Null(refusal);
+
+            var ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using var connection = PostgresTargetProvider.CreatePinnedConnection(checkConnectionString!);
+                await connection.OpenAsync(ct);
+            });
+
+            Assert.Equal(PostgresErrorCodes.InvalidPassword, ex.SqlState);
+            Assert.False(HypotheticalIndexLogin.IsSignInRuleRefusal(ex), ex.Message);
         }
         finally
         {

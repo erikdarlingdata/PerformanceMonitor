@@ -1325,16 +1325,19 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
             var md5Done = false;
             try
             {
-                /* A TLS mode that requires TLS: under Optional, Npgsql tries again without TLS after a failed sign-in, and the server then
-                   offers SCRAM without channel binding, which is refused for that reason instead. */
-                await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET remediation_username = '{md5}', encrypt_mode = 'Mandatory' WHERE server_id = 7", c.Ct);
-                foreach (var dryRun in new[] { true, false })
+                /* Under both encryption modes the live entry can use (its certificate is trusted), the refusal names the method the server asked
+                   for: both require TLS, so no second attempt without TLS can replace it with a channel binding refusal. */
+                foreach (var mode in new[] { "Optional", "Mandatory" })
                 {
-                    var json = Parse(await c.Kill(id, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
-                    Assert.Contains("\"MD5\" authentication method is not allowed", (string?)json["message"], StringComparison.Ordinal);
-                    Assert.Contains("password_encryption = 'scram-sha-256'", (string?)json["message"], StringComparison.Ordinal);
+                    await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET remediation_username = '{md5}', encrypt_mode = '{mode}' WHERE server_id = 7", c.Ct);
+                    foreach (var dryRun in new[] { true, false })
+                    {
+                        var json = Parse(await c.Kill(id, dryRun));
+                        Assert.Equal("refused", (string?)json["status"]);
+                        Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                        Assert.Contains("\"MD5\" authentication method is not allowed", (string?)json["message"], StringComparison.Ordinal);
+                        Assert.Contains("password_encryption = 'scram-sha-256'", (string?)json["message"], StringComparison.Ordinal);
+                    }
                 }
 
                 md5Done = true;
@@ -1345,21 +1348,27 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await c.CleanupAsync(md5Done, async cleanup => await ExecAsync(cleanup, $"DROP ROLE IF EXISTS \"{md5}\"", CancellationToken.None));
             }
 
-            /* No TLS: SCRAM is offered, but channel binding needs TLS. */
+            /* No TLS: SCRAM is offered, but channel binding needs TLS. Both encryption modes require TLS, so the server's answer to the request for it is what is reported. */
             await c.Target.SetSslAsync(on: false, c.Ct);
             try
             {
-                foreach (var dryRun in new[] { true, false })
+                foreach (var mode in new[] { "Optional", "Mandatory" })
                 {
-                    var json = Parse(await c.Kill(id, dryRun));
-                    Assert.Equal("refused", (string?)json["status"]);
-                    Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
-                    Assert.Contains("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                    await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{mode}' WHERE server_id = 7", c.Ct);
+                    foreach (var dryRun in new[] { true, false })
+                    {
+                        var json = Parse(await c.Kill(id, dryRun));
+                        Assert.Equal("refused", (string?)json["status"]);
+                        Assert.Equal(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                        Assert.Contains("No SSL enabled connection", (string?)json["message"], StringComparison.Ordinal);
+                        Assert.Contains("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                    }
                 }
             }
             finally
             {
                 await c.Target.SetSslAsync(on: true, CancellationToken.None);
+                await ExecAsync(c.Store, "UPDATE config.config_monitored_servers SET encrypt_mode = 'Optional' WHERE server_id = 7", CancellationToken.None);
             }
 
             Assert.True(await c.StillAliveAsync(pid));
@@ -1396,11 +1405,193 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         });
     }
 
+    /// <summary>
+    /// #10242: a wrong password is a failed sign-in under every encryption mode the live cluster can serve (its certificate is self-signed, so the
+    /// server entry trusts it). The connection requires TLS under Optional as it does under Mandatory, so no second attempt without TLS exists to
+    /// end in a channel binding refusal that would hide the server's answer. The password changes on the server and the service keeps the old one,
+    /// which forces the failure with no race.
+    /// </summary>
     [Theory]
-    [InlineData("Optional", true, SslMode.Prefer, ChannelBinding.Require)]
-    [InlineData("Optional", false, SslMode.Prefer, ChannelBinding.Require)]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task AWrongPassword_IsAFailedSignIn_UnderEveryEncryptionMode_AndIsNotReportedAsAServerThatIsNotStrongEnough(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}' WHERE server_id = 7", c.Ct);
+            await ExecAsync(c.Admin, $"ALTER ROLE \"{c.Roles.Remediation}\" PASSWORD 'Bb2{Guid.NewGuid():N}'", c.Ct);
+
+            foreach (var dryRun in new[] { true, false })
+            {
+                var json = Parse(await c.Kill(id, dryRun));
+                Assert.Equal("failed", (string?)json["status"]);
+                Assert.Equal(RemediationResult.Reasons.SignInFailed, (string?)json["reason"]);
+                Assert.Contains("password authentication failed", (string?)json["message"], StringComparison.Ordinal);
+                Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+            }
+
+            Assert.True(await c.StillAliveAsync(pid));
+            Assert.Equal(0, await c.JournalAsync("action_called"));
+        });
+    }
+
+    /// <summary>
+    /// A TCP relay in front of the test cluster. A connection whose first message asks for encryption (an SSLRequest or a GSSENCRequest) is reset at
+    /// once. Any other connection starts with a plain-text startup message and is relayed to the cluster. It stands for a server, or something in
+    /// front of it, that cannot set up TLS. No clock is read and nothing waits: the first eight bytes of a connection decide what happens to it.
+    /// </summary>
+    private sealed class TlsResettingProxy : IDisposable
+    {
+        private const int SslRequestCode = 80877103;
+        private const int GssEncRequestCode = 80877104;
+
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly int _targetPort;
+        private int _resets;
+        private int _relayed;
+
+        public TlsResettingProxy(int targetPort)
+        {
+            _targetPort = targetPort;
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(AcceptAsync);
+        }
+
+        public int Port { get; }
+
+        /// <summary>Connections that asked for encryption and were reset.</summary>
+        public int Resets => Volatile.Read(ref _resets);
+
+        /// <summary>Connections that did not ask for encryption and were relayed to the cluster.</summary>
+        public int Relayed => Volatile.Read(ref _relayed);
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    _ = Task.Run(() => HandleAsync(client));
+                }
+            }
+            catch (Exception)
+            {
+                /* The listener is stopped when the proxy is disposed. */
+            }
+        }
+
+        private async Task HandleAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var first = new byte[8];
+                    var got = 0;
+                    while (got < first.Length)
+                    {
+                        var read = await stream.ReadAsync(first.AsMemory(got), _stop.Token);
+                        if (read == 0)
+                            return;
+                        got += read;
+                    }
+
+                    var code = (first[4] << 24) | (first[5] << 16) | (first[6] << 8) | first[7];
+                    if (code is SslRequestCode or GssEncRequestCode)
+                    {
+                        Interlocked.Increment(ref _resets);
+                        client.Client.LingerState = new LingerOption(true, 0);
+                        return;
+                    }
+
+                    Interlocked.Increment(ref _relayed);
+                    using var server = new TcpClient();
+                    await server.ConnectAsync(IPAddress.Loopback, _targetPort, _stop.Token);
+                    var upstream = server.GetStream();
+                    await upstream.WriteAsync(first, _stop.Token);
+                    await Task.WhenAny(CopyAsync(stream, upstream), CopyAsync(upstream, stream));
+                }
+            }
+            catch (Exception)
+            {
+                /* A dropped pair ends the relay. */
+            }
+        }
+
+        private async Task CopyAsync(NetworkStream source, NetworkStream destination)
+        {
+            var buffer = new byte[16384];
+            try
+            {
+                int read;
+                while ((read = await source.ReadAsync(buffer, _stop.Token)) > 0)
+                    await destination.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
+            }
+            catch (Exception)
+            {
+                /* Either side closing ends the copy. */
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            _stop.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// #10242: the TLS attempt dies before the server can answer, whatever the reason (here a reset). The connection requires TLS under Optional as
+    /// it does under Mandatory, so it never signs in again without TLS, and the failure is reported as the lost connection it is. A sign-in without
+    /// TLS cannot have channel binding, so it could only end in a refusal that says the server is not strong enough, and that refusal would hide
+    /// the failed attempt. The relay lets no connection without TLS reach the cluster, and nothing is killed.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional")]
+    [InlineData("Mandatory")]
+    public async Task ATlsAttemptThatIsReset_IsAFailedConnection_AndNeverASignInWithoutTls_UnderEveryEncryptionMode(string encryptMode)
+    {
+        await RunAsync(Grants.SignalAndStats, Without.Nothing, async c =>
+        {
+            var (connection, pid, id) = await c.OpenVictimAsync();
+            await using var victimConnection = connection;
+            using var proxy = new TlsResettingProxy(c.Target.Port);
+            await ExecAsync(c.Store, $"UPDATE config.config_monitored_servers SET encrypt_mode = '{encryptMode}', port = {proxy.Port} WHERE server_id = 7", c.Ct);
+
+            foreach (var dryRun in new[] { true, false })
+            {
+                var json = Parse(await c.Kill(id, dryRun));
+                Assert.Equal("failed", (string?)json["status"]);
+                Assert.NotEqual(RemediationResult.Reasons.SignInNotStrongEnough, (string?)json["reason"]);
+                Assert.DoesNotContain("ssl = on", (string?)json["message"], StringComparison.Ordinal);
+                Assert.DoesNotContain("ChannelBinding", (string?)json["message"], StringComparison.Ordinal);
+            }
+
+            Assert.True(proxy.Resets > 0, "the relay reset no TLS attempt, so the test did not reach the case it is for");
+            Assert.Equal(0, proxy.Relayed);
+            Assert.True(await c.StillAliveAsync(pid));
+            Assert.Equal(0, await c.JournalAsync("action_called"));
+        });
+    }
+
+    /* Every pair of the two settings the connection reads (#10075): the encryption mode (Optional, Mandatory, Strict, unset) and Trust server certificate. */
+    [Theory]
+    [InlineData("Optional", true, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("Optional", false, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("optional", false, SslMode.Require, ChannelBinding.Require)]
+    [InlineData(" Optional ", true, SslMode.Require, ChannelBinding.Require)]
     [InlineData("Mandatory", true, SslMode.Require, ChannelBinding.Require)]
     [InlineData("Mandatory", false, SslMode.VerifyFull, ChannelBinding.Prefer)]
+    [InlineData("Strict", true, SslMode.Require, ChannelBinding.Require)]
+    [InlineData("Strict", false, SslMode.VerifyFull, ChannelBinding.Prefer)]
+    [InlineData(null, true, SslMode.Require, ChannelBinding.Require)]
     [InlineData(null, false, SslMode.VerifyFull, ChannelBinding.Prefer)]
     public void TheRemediationConnection_OpensPostgres_PinsSearchPath_AndRequiresScram_WithChannelBindingUnlessTheCertificateIsVerified(
         string? encryptMode, bool trust, SslMode sslMode, ChannelBinding channelBinding)
@@ -1412,6 +1603,49 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         Assert.Equal("ScramSHA256", built.RequireAuth);
         Assert.Equal(sslMode, built.SslMode);
         Assert.Equal(channelBinding, built.ChannelBinding);
+        Assert.Equal(sslMode, RemediationConnection.PostgresSslMode(server));
+    }
+
+    /// <summary>
+    /// #10242: under Prefer or Allow, Npgsql opens the sign-in again without TLS after any failure of the first attempt, and channel binding exists only
+    /// on TLS, so that second attempt can only end in Npgsql's own channel binding refusal. The refusal then replaces the error of the first attempt:
+    /// a wrong password or a database the login may not open is reported as a server that is not strong enough. No pair of the two settings may
+    /// produce a TLS mode that falls back to plain text.
+    /// </summary>
+    [Theory]
+    [InlineData("Optional", true)]
+    [InlineData("Optional", false)]
+    [InlineData("Mandatory", true)]
+    [InlineData("Mandatory", false)]
+    [InlineData("Strict", true)]
+    [InlineData("Strict", false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public void TheRemediationConnection_NeverFallsBackToPlainText_WhateverTheEncryptionSettings(string? encryptMode, bool trust)
+    {
+        var server = new RemediationServer("db.example.test", EncryptMode: encryptMode, TrustServerCertificate: trust);
+        var built = new NpgsqlConnectionStringBuilder(RemediationConnection.BuildPostgresConnectionString(server, new RemediationLogin("rem", "pw")));
+        Assert.Contains(built.SslMode, new[] { SslMode.Require, SslMode.VerifyCA, SslMode.VerifyFull });
+    }
+
+    /// <summary>
+    /// The three refusals Npgsql raises by itself for a sign-in the connection string rules out, and what is not one of them. A plain
+    /// <see cref="NpgsqlException"/> with no inner exception and one of the three texts is a rule refusal. A failure that carries a cause (a
+    /// lost connection, a timeout) is not, whatever its text says.
+    /// </summary>
+    [Theory]
+    [InlineData("\"MD5\" authentication method is not allowed. Allowed methods: ScramSHA256", false, true)]
+    [InlineData("Couldn't connect because ChannelBinding is set to Require but the server doesn't support SCRAM-SHA-256-PLUS", false, true)]
+    [InlineData("SSL connection requested. No SSL enabled connection from this host is configured.", false, true)]
+    [InlineData("Exception while reading from stream", false, false)]
+    [InlineData("The operation has timed out", false, false)]
+    [InlineData("SSL connection requested. No SSL enabled connection from this host is configured.", true, false)]
+    [InlineData("Couldn't connect because ChannelBinding is set to Require but the server doesn't support SCRAM-SHA-256-PLUS", true, false)]
+    public void AClientSideSignInRuleRefusal_IsToldApartFromOtherConnectionFailures(string message, bool withCause, bool expected)
+    {
+        var ex = withCause ? new NpgsqlException(message, new IOException("cause")) : new NpgsqlException(message);
+        Assert.Equal(expected, PostgresRemediationExecutor.IsSignInRuleRefusal(ex));
+        Assert.Equal(expected, HypotheticalIndexLogin.IsSignInRuleRefusal(ex));
     }
 
     [Fact]

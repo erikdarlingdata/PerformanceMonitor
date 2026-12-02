@@ -76,9 +76,9 @@ public static class RemediationConnection
 
     /// <summary>
     /// The remediation connection to a monitored PostgreSQL server (#5632): the same host and port as the service's PostgreSQL monitoring
-    /// connection, and the same TLS mode (an Optional mode prefers TLS, a trusted certificate requires it, anything else verifies the
-    /// certificate in full); the remediation login, a 15-second connect budget, a 30-second command budget, no pooled connection, and the
-    /// application name that says so in <c>pg_stat_activity.application_name</c>.
+    /// connection, and the TLS rule of <see cref="PostgresSslMode"/> (an Optional mode or a trusted certificate requires TLS without verifying the
+    /// certificate, anything else verifies the certificate in full); the remediation login, a 15-second connect budget, a 30-second command
+    /// budget, no pooled connection, and the application name that says so in <c>pg_stat_activity.application_name</c>.
     /// <para>It differs from the monitoring connection in five ways, because its login can end sessions:</para>
     /// <list type="bullet">
     /// <item>It always opens the <c>postgres</c> database. pg_stat_activity and pg_terminate_backend are cluster-wide, so that is enough,
@@ -92,14 +92,12 @@ public static class RemediationConnection
     /// before the password is sent.</item>
     /// <item>Unless the certificate is verified in full, it requires SCRAM channel binding, which ties the sign-in to the TLS session, so it
     /// fails when the TLS session does not end at the server the password was set on. Channel binding needs TLS, so a server without TLS
-    /// is refused.</item>
+    /// is refused, and the connection never offers to try again without TLS (see <see cref="PostgresSslMode"/>).</item>
     /// </list>
     /// </summary>
     internal static string BuildPostgresConnectionString(RemediationServer server, RemediationLogin login)
     {
-        var sslMode = server.EncryptMode?.Trim().ToUpperInvariant() == "OPTIONAL"
-            ? SslMode.Prefer
-            : server.TrustServerCertificate ? SslMode.Require : SslMode.VerifyFull;
+        var sslMode = PostgresSslMode(server);
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = server.Host,
@@ -122,4 +120,14 @@ public static class RemediationConnection
         builder["Server Compatibility Mode"] = "NoTypeLoading";
         return builder.ConnectionString;
     }
+
+    /// <summary>
+    /// The TLS mode of the PostgreSQL remediation connection. The certificate is verified in full only when the entry asks for encryption beyond
+    /// Optional and does not trust the server certificate. Every other entry requires SCRAM channel binding, which exists only on TLS, so every
+    /// other entry requires TLS. <see cref="SslMode.Prefer"/> is never used: when the first attempt fails for any reason, Npgsql opens the sign-in
+    /// again without TLS, that second attempt can only end in the channel binding refusal, and the refusal then replaces the reason the first
+    /// attempt failed (#10242), such as a database the login may not open or a wrong password.
+    /// </summary>
+    internal static SslMode PostgresSslMode(RemediationServer server) =>
+        server.EncryptMode?.Trim().ToUpperInvariant() == "OPTIONAL" || server.TrustServerCertificate ? SslMode.Require : SslMode.VerifyFull;
 }

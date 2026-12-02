@@ -266,7 +266,7 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
 
     /// <summary>
     /// Opens the remediation connection. Null means it is open. A sign-in the connection's own rules refuse
-    /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, with channel binding unless the certificate is
+    /// (<see cref="RemediationConnection.BuildPostgresConnectionString"/>: SCRAM-SHA-256 only, over TLS, with channel binding unless the certificate is
     /// verified) and a <c>postgres</c> database the login may not open are refusals that say what to change; nothing was sent but the sign-in.
     /// </summary>
     private static async Task<RemediationResult?> OpenAsync(NpgsqlConnection connection, string name, bool dryRun, RemediationLogin login, CancellationToken ct)
@@ -357,13 +357,15 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
 
     /// <summary>
     /// Npgsql's own refusals of a sign-in the connection string rules out: the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), or offered SCRAM without channel binding when it is required (<c>ChannelBinding=Require</c>, which is what a
-    /// server without TLS offers). Npgsql raises both as a plain <see cref="NpgsqlException"/>, so the text is what tells them apart.
+    /// (<c>RequireAuth</c>), offered SCRAM without channel binding when it is required (<c>ChannelBinding=Require</c>), or answered the request
+    /// for TLS with no, which is what a server without TLS does. Npgsql raises each as a plain <see cref="NpgsqlException"/>, so the text is what
+    /// tells them apart.
     /// </summary>
     internal static bool IsSignInRuleRefusal(NpgsqlException ex) =>
         ex.InnerException is null
         && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal));
+            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal)
+            || ex.Message.Contains("No SSL enabled connection", StringComparison.Ordinal));
 
     private static async Task<PgBackendRow?> ReadRowAsync(NpgsqlConnection connection, int pid, CancellationToken ct)
     {

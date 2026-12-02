@@ -39,20 +39,31 @@ internal static class HypotheticalIndexLogin
 
     /// <summary>
     /// Npgsql's own refusals of a sign-in the connection string rules out (#6170): the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), or offered SCRAM without channel binding when it is required. Npgsql raises both as a plain
-    /// <see cref="NpgsqlException"/>, so the text is what tells them apart from other connection failures. The same test the remediation login uses.
+    /// (<c>RequireAuth</c>), offered SCRAM without channel binding when it is required, or answered the request for TLS with no, which is what a
+    /// server without TLS does. Npgsql raises each as a plain <see cref="NpgsqlException"/>, so the text is what tells them apart from other
+    /// connection failures. The same test the remediation login uses.
     /// </summary>
     public static bool IsSignInRuleRefusal(NpgsqlException ex) =>
         ex is not PostgresException
         && ex.InnerException is null
         && (ex.Message.Contains("authentication method is not allowed", StringComparison.Ordinal)
-            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal));
+            || ex.Message.Contains(nameof(ChannelBinding), StringComparison.Ordinal)
+            || ex.Message.Contains("No SSL enabled connection", StringComparison.Ordinal));
 
     /// <summary>
-    /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode, timeouts and
-    /// the search_path pin are the monitoring connection's; the login and password are this login's. The password is resolved here, on the Darling
-    /// host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to one of the service's own secrets is
-    /// refused), and is never put in a message.
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except that Prefer becomes Require. The check requires SCRAM channel binding
+    /// unless the certificate is verified in full, and channel binding exists only on TLS. <see cref="SslMode.Prefer"/> would open the sign-in again
+    /// without TLS after any failure of the TLS attempt, that second attempt can only end in the channel binding refusal, and the refusal would then
+    /// replace the reason the first attempt failed (#10242).
+    /// </summary>
+    public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
+        monitoringSslMode == SslMode.Prefer ? SslMode.Require : monitoringSslMode;
+
+    /// <summary>
+    /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see
+    /// <see cref="CheckSslMode"/>), timeouts and the search_path pin are the monitoring connection's; the login and password are this login's.
+    /// The password is resolved here, on the Darling host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to
+    /// one of the service's own secrets is refused), and is never put in a message.
     ///
     /// <para>Built explicitly, the way <c>RemediationConnection.BuildPostgresConnectionString</c> builds the remediation connection, so a
     /// setting the monitoring string happens to carry cannot reach the check's sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and SCRAM
@@ -110,7 +121,7 @@ internal static class HypotheticalIndexLogin
             Pooling = false,
             /* The monitoring connection's startup options, which carry the search_path pin CreatePinnedConnection checks. */
             Options = monitoring.Options,
-            SslMode = monitoring.SslMode,
+            SslMode = CheckSslMode(monitoring.SslMode),
             RequireAuth = "ScramSHA256",
             ChannelBinding = monitoring.SslMode == SslMode.VerifyFull ? ChannelBinding.Prefer : ChannelBinding.Require,
         };
