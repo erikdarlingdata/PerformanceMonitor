@@ -29,10 +29,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// read reports the upper bound of the slot that holds the 95th percentile.</para>
 ///
 /// <para><b>How it is kept.</b> <see cref="RollUpAsync"/> runs on the store self-metrics sweep, next to
-/// <c>collector_cost</c>'s flush. One statement upserts the last <see cref="RecomputeHours"/> closed hours on every pass,
+/// <c>collector_cost</c>'s flush. One statement recomputes the last <see cref="RecomputeHours"/> closed hours on every pass,
 /// so a run written late into an hour that is already rolled is counted on the next pass, plus at most
 /// <see cref="CatchUpHours"/> older closed hours the table is missing, newest first, so the first passes after the upgrade
-/// backfill the retention window a day at a time. A second statement deletes hours older than <see cref="RetentionHours"/>.</para>
+/// backfill the retention window a day at a time. It writes only the recomputed rows that are new or whose values differ from the
+/// stored row, so an hour nothing landed in is not rewritten (no row version, WAL or dead row, and the page keeps its all-visible bit).
+/// A second statement deletes hours older than <see cref="RetentionHours"/>.</para>
 ///
 /// <para><b>Coverage.</b> A rolled hour holds a row for every collector of every server that ran in it: an hour in which
 /// a collector did not run has no row for it. Any other hour (the open hour, a backlog still being caught up, hours while a
@@ -183,14 +185,14 @@ public static class CollectionLogHourly
     last_non_skip_time, last_productive_time, last_streak_break_time, duration_histogram";
 
     /// <summary>
-    /// One pass's upsert. <c>$1</c> is the current hour (exclusive end), <c>$2</c> the oldest hour kept, <c>$3</c> the first
-    /// hour every pass recomputes, <c>$4</c> <see cref="DurationBucketBounds"/>. It rolls the hours from <c>$3</c> on, plus at
-    /// most <see cref="CatchUpHours"/> closed hours from <c>$2</c> on that hold raw rows and no rolled row, newest
-    /// first. Which hours are missing is a store-wide fact: one statement rolls an hour for every server at once. Each aggregate is the one
+    /// The pass's two recompute steps, as the first items of a <c>WITH</c> list (<c>$1</c> to <c>$4</c> as in <see cref="UpsertSql"/>):
+    /// <c>todo</c>, the hours to roll, and <c>rolled</c>, one row per (server, collector, todo hour) holding the recomputed aggregates, named
+    /// as <see cref="ValueColumns"/>. The last <see cref="RecomputeHours"/> closed hours are always todo hours, plus at most
+    /// <see cref="CatchUpHours"/> closed hours from <c>$2</c> on that hold raw rows and no rolled row, newest first. Which hours are missing is
+    /// a store-wide fact: one statement rolls an hour for every server at once. Each aggregate is the one
     /// <c>DarlingDataReader.CollectionHealthSql</c>'s <c>health</c> computes over the same rows, per hour.
     /// </summary>
-    internal static readonly string UpsertSql = $@"
-WITH todo AS
+    internal static readonly string RecomputeCtesSql = $@"todo AS
 (
     -- The last two closed hours, always (late writers).
     SELECT r.hour_start
@@ -228,12 +230,11 @@ WITH todo AS
         ORDER BY g.hour_start DESC
         LIMIT {CatchUpHours}
     ) AS m
-)
-INSERT INTO collect.collection_log_hourly
+),
+-- Every pair that ran in a todo hour, recomputed from the raw log. The column list names the aggregates so the next step can compare
+-- them with the stored row, and MATERIALIZED keeps one evaluation for both the compare and the recomputed count.
+rolled (server_id, collector_name, hour_start, {ValueColumns}) AS MATERIALIZED
 (
-    server_id, collector_name, hour_start,
-    {ValueColumns}
-)
 SELECT
     w.server_id,
     w.collector_name,
@@ -271,10 +272,61 @@ GROUP BY
     w.server_id,
     w.collector_name,
     w.hour_start
-ON CONFLICT (server_id, collector_name, hour_start) DO UPDATE
-SET
-    {string.Join(@",
-    ", ValueColumns.Split(',').Select(c => c.Trim()).Select(c => $"{c} = EXCLUDED.{c}"))};";
+)";
+
+    /// <summary>
+    /// One pass's upsert. <c>$1</c> is the current hour (exclusive end), <c>$2</c> the oldest hour kept, <c>$3</c> the first
+    /// hour every pass recomputes, <c>$4</c> <see cref="DurationBucketBounds"/>. It recomputes the hours of
+    /// <see cref="RecomputeCtesSql"/> and writes the recomputed rows that are new or differ from the stored row. It returns one row: the
+    /// rows recomputed and the rows written.
+    /// </summary>
+    internal static readonly string UpsertSql = $@"
+WITH {RecomputeCtesSql},
+-- Only the pairs the table does not already hold as recomputed: no stored row, or a stored row whose values differ in any column.
+-- A recompute of an hour nothing landed late in writes nothing, so it makes no row version, WAL or dead row. Every value column is an
+-- integer, a bigint, a timestamp or an integer array, so equality is exact and IS DISTINCT FROM treats two NULLs as equal. The
+-- stored row is probed per recomputed row through the primary key: the lateral subquery with OFFSET 0 cannot be flattened into a join
+-- the planner might run as a scan of the whole table, however many rows it thinks the recompute holds.
+changed AS
+(
+    SELECT n.*
+    FROM rolled AS n
+    LEFT JOIN LATERAL
+    (
+        SELECT h.server_id, {ColumnList("h.")}
+        FROM collect.collection_log_hourly AS h
+        WHERE h.server_id = n.server_id
+        AND   h.collector_name = n.collector_name
+        AND   h.hour_start = n.hour_start
+        OFFSET 0
+    ) AS s ON TRUE
+    WHERE s.server_id IS NULL
+    OR    ({ColumnList("s.")}) IS DISTINCT FROM ({ColumnList("n.")})
+),
+-- The conflict arm stays as the safety net for a row another writer stored after this statement's snapshot. It is not a WHERE on DO UPDATE:
+-- that would still lock and WAL-log every row it skips.
+written AS
+(
+    INSERT INTO collect.collection_log_hourly
+    (
+        server_id, collector_name, hour_start,
+        {ValueColumns}
+    )
+    SELECT c.*
+    FROM changed AS c
+    ON CONFLICT (server_id, collector_name, hour_start) DO UPDATE
+    SET
+        {string.Join(@",
+        ", ValueColumns.Split(',').Select(c => c.Trim()).Select(c => $"{c} = EXCLUDED.{c}"))}
+    RETURNING 1
+)
+SELECT
+    (SELECT COUNT(*) FROM rolled)::integer AS recomputed,
+    (SELECT COUNT(*) FROM written)::integer AS written;";
+
+    /// <summary><see cref="ValueColumns"/> as a comma list with <paramref name="prefix"/> (a table alias and a dot) before each name.</summary>
+    private static string ColumnList(string prefix) =>
+        string.Join(", ", ValueColumns.Split(',').Select(c => prefix + c.Trim()));
 
     /// <summary>The bounded retention DELETE, like <c>collector_cost</c>'s: hours older than <c>$1</c>, through the
     /// <c>hour_start</c> index.</summary>
@@ -282,11 +334,19 @@ SET
 DELETE FROM collect.collection_log_hourly
 WHERE hour_start < $1::timestamp;";
 
+    /// <summary>What the upsert did: the hour rows it recomputed from the raw log, and how many of them it wrote.</summary>
+    /// <param name="Recomputed">Rows the pass computed: every pair that ran in the hours it covered. A quiet pass still recomputes the last
+    /// <see cref="RecomputeHours"/> closed hours of every pair.</param>
+    /// <param name="Written">Rows the pass inserted or updated: the recomputed rows that were new or differed from the stored row. Zero when
+    /// nothing landed late in a rolled hour and no hour closed.</param>
+    public readonly record struct RollUpResult(int Recomputed, int Written);
+
     /// <summary>
     /// One pass: the upsert, then the retention DELETE. <paramref name="nowUtc"/> is the service clock in UTC, the clock
-    /// <c>collection_time</c> is written in. Returns the number of hour rows upserted.
+    /// <c>collection_time</c> is written in. Returns the hour rows recomputed and the hour rows written, which differ whenever a recompute
+    /// finds a stored row already holding the same values.
     /// </summary>
-    public static async Task<int> RollUpAsync(NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken)
+    public static async Task<RollUpResult> RollUpAsync(NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken)
     {
         var currentHour = new DateTime(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, 0, 0, DateTimeKind.Unspecified);
         var oldestKept = currentHour.AddHours(-RetentionHours);
@@ -296,13 +356,19 @@ WHERE hour_start < $1::timestamp;";
         upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = oldestKept });
         upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = currentHour.AddHours(-RecomputeHours) });
         upsert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = DurationBucketBounds });
-        var upserted = await upsert.ExecuteNonQueryAsync(cancellationToken);
+        RollUpResult result;
+        await using (var reader = await upsert.ExecuteReaderAsync(cancellationToken))
+        {
+            /* The statement always answers one row: the two counts. The writes finished before it was returned. */
+            await reader.ReadAsync(cancellationToken);
+            result = new RollUpResult(reader.GetInt32(0), reader.GetInt32(1));
+        }
 
         await using var retention = new NpgsqlCommand(RetentionDeleteSql, connection) { CommandTimeout = PassTimeoutSeconds };
         retention.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = oldestKept });
         await retention.ExecuteNonQueryAsync(cancellationToken);
 
-        logger?.LogDebug("collection_log_hourly pass upserted {Rows} hour rows", upserted);
-        return upserted;
+        logger?.LogDebug("collection_log_hourly pass recomputed {Recomputed} hour rows and wrote {Written}", result.Recomputed, result.Written);
+        return result;
     }
 }
