@@ -959,13 +959,103 @@ VALUES ($1,$2,$3,$4,$5,'dbo',$6,'Id',$7,$8,$9::numeric,$10::numeric,$11::numeric
             var cleared = Assert.Single(h.History.Records);
             Assert.Equal("Identity Capacity Cleared", cleared.MetricName);
 
-            /* The tool answers the same empty state with the same status word, and says the scanned database is not online instead of "no scan". */
+            /* The tool answers the same empty state with the same status word, keeps its general message, and adds that the scanned database is OFFLINE. */
             var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
             Assert.Equal("unavailable", tool.GetProperty("status").GetString());
             var message = tool.GetProperty("message").GetString()!;
+            Assert.StartsWith("No identity capacity scan in the 168-hour window ending ", message, StringComparison.Ordinal);
             Assert.Contains("Parked", message, StringComparison.Ordinal);
-            Assert.Contains("not online", message, StringComparison.Ordinal);
-            Assert.DoesNotContain("No identity capacity scan", message, StringComparison.Ordinal);
+            Assert.Contains("OFFLINE as of", message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10247 review: a database RECOVERING (a restart or failover passing through) keeps its last scan, so an open alert neither clears nor
+    /// fires again when the next snapshot says ONLINE. Only OFFLINE leaves a database out.</summary>
+    [Fact]
+    public async Task TheAlert_ForAColumnOnADatabaseRecovering_NeitherClearsNorFiresAgain_WhenItIsOnlineAgain()
+    {
+        var now = DateTime.UtcNow;
+        var h = new DarlingSelfAlertTests.Harness { IdentityCapacityEnabled = true, Now = now };
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Parked", now.AddDays(-2));
+            await Column(c, ct, "Parked", "Audit", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-2));
+            await State(c, ct, "Parked", "ONLINE", now.AddMinutes(-90));
+        }, async (postgres, ct) =>
+        {
+            var e = h.Build();
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            await using var connection = new NpgsqlConnection(_storeConnectionString);
+            await connection.OpenAsync(ct);
+            await State(connection, ct, "Parked", "RECOVERING", now.AddMinutes(-60));
+            var recovering = await e.ReadIdentityCapacityAsync(postgres, DataId, ct);
+            Assert.NotNull(recovering);
+            Assert.Empty(recovering!.Omitted);
+            Assert.Single(recovering.Columns);
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, recovering, ct);
+
+            await State(connection, ct, "Parked", "ONLINE", now.AddMinutes(-30));
+            await e.ApplyIdentityCapacityAsync(DataId, DataServer, await e.ReadIdentityCapacityAsync(postgres, DataId, ct), ct);
+
+            Assert.Empty(h.History.Records);
+            Assert.Single(h.Deliverer.Outcomes);
+
+            /* The "not yet scanned" listing clears nothing, so it keeps skipping a database in any state but ONLINE. */
+            await ConfigRow(connection, ct, "Waiting", "ONLINE", now.AddDays(-20));
+            await State(connection, ct, "Waiting", "RECOVERING", now.AddMinutes(-30));
+            var listing = await DarlingIdentityCapacityReader.ReadAsync(postgres, DataId, DatabaseFilter.All, now.AddHours(-168), now, 30, cancellationToken: ct);
+            Assert.Empty(listing.Unscanned);
+            Assert.Empty(listing.Omitted);
+        });
+    }
+
+    /// <summary>#10247 review: when every scanned database is OFFLINE, the answer keeps its general message (databases still waiting for a scan, and
+    /// the reasons for the ones skipped on purpose) and adds which databases were left out and when the state snapshot was taken.</summary>
+    [Fact]
+    public async Task WhenEveryScannedDatabaseIsOffline_TheToolKeepsItsGeneralMessage_AndSaysWhichAreOfflineAndAsOfWhen()
+    {
+        var now = DateTime.UtcNow;
+        var snapshotAt = DarlingMcpTestData.TruncateToSeconds(now.AddMinutes(-10));
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Parked", now.AddDays(-2));
+            await Column(c, ct, "Parked", "Audit", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-2));
+            await ConfigRow(c, ct, "Waiting", "ONLINE", now.AddDays(-1));
+            await State(c, ct, "Parked", "OFFLINE", snapshotAt);
+            await State(c, ct, "Waiting", "ONLINE", snapshotAt);
+        }, async (postgres, ct) =>
+        {
+            var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
+            Assert.Equal("unavailable", tool.GetProperty("status").GetString());
+            var message = tool.GetProperty("message").GetString()!;
+            Assert.Contains("1 database not yet scanned (Waiting)", message, StringComparison.Ordinal);
+            Assert.Contains("Parked", message, StringComparison.Ordinal);
+            Assert.Contains("OFFLINE as of " + DateTime.SpecifyKind(snapshotAt, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture), message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#7547, #10247 review: when every scanned database was dropped, the answer is the one it gave before the offline rule: the general
+    /// message, nothing added.</summary>
+    [Fact]
+    public async Task WhenEveryScannedDatabaseWasDropped_TheToolAnswersWhatItAlwaysDid()
+    {
+        var now = DateTime.UtcNow;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await Marker(c, ct, DataId, DataServer, "Gone", now.AddDays(-2));
+            await Column(c, ct, "Gone", "Full", "int", 10, "2147483647", "1", "1", 100.0, now.AddDays(-2));
+            await State(c, ct, "Gone", "ONLINE", now.AddDays(-3));
+            await State(c, ct, "Sales", "ONLINE", now.AddMinutes(-10));
+        }, async (postgres, ct) =>
+        {
+            var tool = Parse(await DarlingMcpIdentityCapacityTools.GetIdentityCapacity(postgres, DataServer, 168, null, DatabaseFilter.All, 200, null, ct));
+            Assert.Equal("unavailable", tool.GetProperty("status").GetString());
+            var message = tool.GetProperty("message").GetString()!;
+            Assert.StartsWith("No identity capacity scan in the 168-hour window ending ", message, StringComparison.Ordinal);
+            Assert.EndsWith("is never scanned.", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Gone", message, StringComparison.Ordinal);
         });
     }
 

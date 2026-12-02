@@ -120,18 +120,6 @@ public sealed class DarlingMcpIdentityCapacityTools
 
                 var noScan = await NoticeAsync(emptyAnswer: true);
 
-                /* #10247: the window holds scans, but every scanned database was left out because the server's newest state snapshot records it as
-                   not ONLINE (or the server no longer has it). Say so, not that nothing was scanned. Same status word as the answer below. */
-                if (read.Omitted.Count > 0)
-                {
-                    return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable",
-                            $"Every database scanned{where} in the {hours_back}-hour window ending {Format(windowEnd)} is not online now, so its last scan is not reported: " +
-                            $"{CountText.Plural(read.Omitted.Count, "database")} ({string.Join(", ", read.Omitted.Take(10))}{(read.Omitted.Count > 10 ? ", ..." : "")}) " +
-                            "not ONLINE in the server's newest database state snapshot, or no longer on the server. " +
-                            "The collector scans only online databases, so a scan resumes when they are back online.",
-                            noScan.AsHints()), noScan);
-                }
-
                 return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable",
                         $"No identity capacity scan{where} in the {hours_back}-hour window ending {Format(windowEnd)}" +
                         (unscanned.Count == 0 ? "" : $", and {CountText.Plural(unscanned.Count, "database")} not yet scanned ({string.Join(", ", unscanned.Take(10).Select(u => u.DatabaseName))}{(unscanned.Count > 10 ? ", ..." : "")})") +
@@ -139,7 +127,13 @@ public sealed class DarlingMcpIdentityCapacityTools
                         ". The identity_capacity collector has not run in it, " +
                         "or has not reached the database yet (it runs every 6 hours, stops a pass after 5 minutes and starts the next one where the last stopped). " +
                         "A snapshot, a readable secondary or a database the monitoring login cannot enter is skipped on purpose and listed with its reason. " +
-                        "A database that is offline, restoring, a system or vendor database, or left out by the server's database filter or the collector's database scope is never scanned.",
+                        "A database that is offline, restoring, a system or vendor database, or left out by the server's database filter or the collector's database scope is never scanned." +
+                        /* #10247: the window holds scans of databases the newest state snapshot records OFFLINE, which the read left out. Say so, and when
+                           the snapshot was taken (it can be hours old), so "no scan" is not read as "never scanned". A dropped database adds nothing (#7547). */
+                        (read.Offline.Count == 0 ? "" :
+                            $" The window also holds scans of {CountText.Plural(read.Offline.Count, "database")} ({string.Join(", ", read.Offline.Take(10))}{(read.Offline.Count > 10 ? ", ..." : "")}) " +
+                            $"left out because the server's newest database state snapshot records {(read.Offline.Count == 1 ? "it" : "them")} OFFLINE as of {Format(read.OfflineAsOf)}. " +
+                            "The collector scans only online databases, so a scan resumes when they are back online."),
                         noScan.AsHints()), noScan);
             }
 
