@@ -244,9 +244,12 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// <item>13: the best hash ran under plan 1309 early and plan 1305 later (an older generation of ids, then a newer one, the ids
     /// renumbered from the start): the id of the newest row, 1305, and not the highest id.</item>
     /// <item>14: the best hash ran under plan 1401 alone, but the plan map holds another hash for plan 1401 now: none is offered, plan_hash_moved.</item>
-    /// <item>15: the best hash ran under plan 1501, whose map hash is the same in another case, and an interval of plan 1501 has no hash (and is
-    /// the cheapest of the query), which neither makes its id shared nor is a plan to compare: plan 1501.</item>
+    /// <item>15: the best hash ran under plan 1501, and an interval of another plan (1503) has no hash and is the cheapest of the query: a group
+    /// with no hash is not a plan to compare, so the best hash is still the one of plan 1501.</item>
     /// <item>16: the best hash ran under plan 1601, which has no plan map row: plan 1601.</item>
+    /// <item>17: the best hash ran under plan 1701, which also has an interval with no hash: a group with no hash is not a second plan of
+    /// plan 1701, so its id is not shared: plan 1701.</item>
+    /// <item>18: the best hash ran under plan 1801, whose plan map hash is the same hash in lower case: it has not moved: plan 1801.</item>
     /// </list>
     /// </summary>
     [Theory]
@@ -272,8 +275,10 @@ public sealed class PlanIdWithTwoHashesLiveTests
             (1, 12, 1201, "0xB12", 300, 100), (2, 12, 1202, "0xB12", 300, 100), (8, 12, 1201, "0xL12", 40000, 1000),
             (1, 13, 1309, "0xB13", 300, 100), (3, 13, 1305, "0xB13", 300, 100), (8, 13, 1307, "0xL13", 40000, 1000),
             (1, 14, 1401, "0xB14", 600, 100), (8, 14, 1402, "0xL14", 40000, 1000),
-            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1501, null, 100, 10), (8, 15, 1502, "0xL15", 40000, 1000),
+            (1, 15, 1501, "0xB15", 600, 100), (5, 15, 1503, null, 100, 10), (8, 15, 1502, "0xL15", 40000, 1000),
             (1, 16, 1601, "0xB16", 600, 100), (8, 16, 1602, "0xL16", 40000, 1000),
+            (1, 17, 1701, "0xB17", 600, 100), (5, 17, 1701, null, 100, 200), (8, 17, 1702, "0xL17", 40000, 1000),
+            (1, 18, 1801, "0xB18", 600, 100), (8, 18, 1802, "0xL18", 40000, 1000),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -282,9 +287,9 @@ public sealed class PlanIdWithTwoHashesLiveTests
             await BuildDayAsync(connection, day, ct);
         }
 
-        /* The plan map: plan 1401 holds another hash than the best plan's, plan 1501 the best plan's own hash in lower case. */
+        /* The plan map: plan 1401 holds another hash than the best plan's, plan 1801 the best plan's own hash in lower case. */
         await InsertMapAsync(connection, 1401, "0xOTHER", ct);
-        await InsertMapAsync(connection, 1501, "0xb15", ct);
+        await InsertMapAsync(connection, 1801, "0xb18", ct);
 
         if (route == "daily")
         {
@@ -293,6 +298,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         var first = await DrillDownRowsAsync(postgres, route, [11, 12, 13], ct);
         var second = await DrillDownRowsAsync(postgres, route, [14, 15, 16], ct);
+        var third = await DrillDownRowsAsync(postgres, route, [17, 18], ct);
         Assert.Equal(
             string.Join("\n",
                 "11|0|False|plan_id_reused|True|0xB11",
@@ -305,6 +311,11 @@ public sealed class PlanIdWithTwoHashesLiveTests
                 "15|1501|True||False|0xB15",
                 "16|1601|True||False|0xB16"),
             second);
+        Assert.Equal(
+            string.Join("\n",
+                "17|1701|True||False|0xB17",
+                "18|1801|True||False|0xB18"),
+            third);
     }
 
     /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
