@@ -702,6 +702,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal static void SetFirstHoldSpentForTests(TimeSpan? spent) => s_firstHeldBefore.Value = spent;
 
+    private static readonly AsyncLocal<TimeSpan?> s_holdActual = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time every hold of a compare read counts as having run when it is reported to the store's price
+    /// and to the overrun log, in place of the time it ran, so a test can say that a hold ended past its target, and with
+    /// <see cref="SetFirstHoldSpentForTests"/> how long its statement took, without timing anything. Null for the time the hold ran, as in
+    /// production.
+    /// </summary>
+    internal static void SetHoldActualForTests(TimeSpan? actual) => s_holdActual.Value = actual;
+
     internal static IOrderedEnumerable<T> InRankOrder<T>(IEnumerable<T> rows, Func<T, PlanRegressionRankKey> key) =>
         rows.OrderByDescending(r => key(r).LostCpu)
             .ThenByDescending(r => key(r).Factor)
@@ -794,14 +804,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
         /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
            WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
-           against the time the row price gives it, whatever factor the hold was priced with, moves the store's price factor: up for a
-           hold past its target that ran slower than its price, back toward 1 for any other. */
+           against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
+           target times the tolerance (an overrun) that ran slower than its price raises the factor when the hold before it overran too,
+           and any other hold moves it back toward 1. */
         void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor)
         {
             holds++;
             if (!firstBatchInListHold) return;
+            actual = s_holdActual.Value ?? actual;
             var pastTarget = actual > target;
-            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, pastTarget);
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target));
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
                 context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
@@ -1173,6 +1185,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
             gateTaken = true;
 
+            /* A compare that waited for the gate may find the call ahead of it has stored one of its windows: the keep is checked again
+               here, and the read then returns as the keep-hit path does, with no statement. The gate is let go in the finally. */
+            if (keep.Holds(secondKey) || keep.Holds(firstKey)) return false;
+
             /* The failures read starts on a thread of its own, before the cost read asks for the lock, and ends when its one statement does. */
             if (overlap is { } handOver)
             {
@@ -1227,15 +1243,28 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                ended with: the read does not hold the call up, because its statement is interrupted by the same token (DuckDB.NET aborts a
                running statement when the token passed to it fires) and its lock wait gives way to it. That read reports every fault but
                the abandonment of the call's token, so what the wait throws is that abandonment and nothing else. The gate is let go on
-               every exit, after that wait, so a second compare's read starts once this one's holds are over (an abandoned call lets
-               go while its failures read is still ending at its next cancellation point). */
+               every exit, once this call's holds are over: a call that is abandoned ends while its failures read may still hold the
+               store until its next cancellation point, and the gate is let go when that read ends, so a second compare's holds never open
+               beside it and the most holds open at once stays at two. */
             try
             {
                 if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
             }
             finally
             {
-                if (gateTaken) gate!.Release();
+                if (gateTaken)
+                {
+                    if (failuresRead is { IsCompleted: false } holding)
+                    {
+                        _ = holding.ContinueWith(
+                            static (_, taken) => ((SemaphoreSlim)taken!).Release(), gate, CancellationToken.None,
+                            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                    else
+                    {
+                        gate!.Release();
+                    }
+                }
             }
         }
     }

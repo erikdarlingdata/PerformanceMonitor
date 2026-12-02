@@ -287,7 +287,7 @@ internal sealed class QueryStoreReducedSource
             && (AnyNullMaxLet || MaxMaxLet >= Micro(window.Start))
             && (AnyNullMinLet || MinMinLet < window.Start || MaxCollectionTime > window.End);
 
-        /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end.</summary>
+        /// <summary>True when no row of the file passes <paramref name="window"/>'s filter: every key's newest <c>last_execution_time</c> is before its start, or every row was collected after its end. The end is cut to the microsecond as the start is: for a file's own times (microseconds) the cut changes nothing, and it is kept as a defensive match with how the statement compares both bounds.</summary>
         internal bool AllOut(Window window) =>
             (!AnyNullMaxLet && MaxMaxLet is { } maxLet && maxLet < Micro(window.Start)) || (MinFirstCt is { } firstCt && firstCt > Micro(window.End));
     }

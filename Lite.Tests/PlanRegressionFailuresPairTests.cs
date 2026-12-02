@@ -321,7 +321,10 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.All(met, ok => Assert.True(ok, "a read waited for the other without it arriving"));
         Assert.Equal(2, met.Count);
         Assert.True(thrown is OperationCanceledException, $"the call {ended} under a fired pass token");
-        Assert.True(collector.ComparePairReadGateIsFreeForTests, "the call left the store's gate taken");
+        /* The gate is let go when the failures read has ended, not when the call has: the next compare's read waits for it and then reads. */
+        var next = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        Assert.True(await next.ReadPlanRegressionCostForBothAsync(Window(FirstEnd), Window(SecondEnd)).WaitAsync(HangGuard), "the call left the store's gate taken");
+        Assert.True(next.ComparePairReadGateIsFreeForTests);
     }
 
     /// <summary>The bound on a wait that only stops a stuck test: it never decides what a test finds.</summary>
@@ -331,10 +334,12 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// A call whose pass token fires while the failures read beside the cost read still holds the store ends at once, with the
     /// abandonment, and does not wait for that read. The test holds the failures read inside its hold, as a statement that runs long
     /// is held, and lets it go only after the call has ended: the call ends because the token fired, not because the read did. The
-    /// read then ends with the abandonment too, and lets go of its hold.
+    /// gate stays taken while that read holds the store, so a compare that starts then waits at the gate and never opens its two holds
+    /// beside the abandoned read's: three holds are never open at once. The read then ends with the abandonment too, lets go of its
+    /// hold, and the gate with it, and the waiting compare reads both windows.
     /// </summary>
     [Fact]
-    public async Task ACallWhoseTokenFires_EndsWithoutWaitingForTheFailuresReadBesideIt_WhichThenLetsGoOfItsHold()
+    public async Task ACallWhoseTokenFires_EndsWithoutWaitingForTheFailuresReadBesideIt_WhichKeepsTheGateUntilItLetsGoOfItsHold()
     {
         await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
         await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
@@ -344,6 +349,12 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         using var failuresHoldOpen = new System.Threading.ManualResetEventSlim();
         using var releaseFailuresRead = new System.Threading.ManualResetEventSlim();
+        using var holds = WatchPlanRegressionHolds();
+        var next = new Compare(_duckDb, "compare that starts while the abandoned read holds the store");
+        using var nextParkedAtTheGate = new ManualResetEventSlim();
+        next.Collector.ComparePairReadWaitsForGateForTests = nextParkedAtTheGate.Set;
+        next.HoldBothUntilEachMeetsTheOther();
+        var nextArrived = -1;
         collector.InPlanRegressionFailuresPairHoldForTests = () =>
         {
             failuresHoldOpen.Set();
@@ -364,6 +375,11 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
             var ended = await Task.WhenAny(call, Task.Delay(HangGuard));
             Assert.True(ReferenceEquals(call, ended), "the call waited for the failures read, which is held until the call has ended");
             thrown = await Record.ExceptionAsync(() => call);
+
+            /* A second compare starts while the abandoned call's failures read still holds the store: it either waits at the gate or
+               opens both its holds. */
+            next.Start();
+            nextArrived = WaitHandle.WaitAny([nextParkedAtTheGate.WaitHandle, next.BothHoldsOpen.WaitHandle], HangGuard);
         }
         finally
         {
@@ -371,13 +387,18 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         }
 
         Assert.True(thrown is OperationCanceledException, $"the call {(thrown is null ? "returned" : "threw " + thrown.GetType().Name)} under a fired pass token");
-        /* The call let go of the gate when it ended, while the abandoned read was still held: a call that is abandoned frees the store's
-           next compare, whose reads open beside the abandoned one only until that read meets its fired token. */
-        Assert.True(collector.ComparePairReadGateIsFreeForTests, "the abandoned call left the store's gate taken");
+        Assert.True(await next.Result.WaitAsync(HangGuard), "the compare that started during the abandoned read did not read both windows");
+        /* The abandoned call kept the gate while its failures read held the store, so the next compare's two holds opened after that
+           read let go: the most holds open at once is the two one compare has. */
+        Assert.True(holds.Peak <= 2, $"{holds.Peak} holds of the plan regression reads were open at once");
+        Assert.Equal(0, nextArrived);
+        Assert.True(nextParkedAtTheGate.IsSet, "the compare that started during the abandoned read did not wait at the gate");
+        Assert.True(next.Collector.ComparePairReadGateIsFreeForTests);
 
         /* The released read meets the fired token and lets go: a write lock is had once no read holds the store, and no statement ran. */
         using (_duckDb.AcquireWriteLock(HangGuard)) { }
         Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(1, next.Collector.PlanRegressionFailurePairReadsForTests);
     }
 
     /// <summary>
@@ -613,6 +634,150 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var next = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         Assert.True(await next.ReadPlanRegressionCostForBothAsync(Window(FirstEnd), Window(SecondEnd), new DuckDbFactCollector.CompareOverlap(Window(FirstEnd))).WaitAsync(HangGuard));
         Assert.True(next.ComparePairReadGateIsFreeForTests);
+    }
+
+    /// <summary>
+    /// Two identical compares at once cost one scan. The second finds the store's gate taken and waits for it, and when it gets the gate
+    /// the first compare has stored both windows in the keep they share: the second returns as a keep-hit does and runs no statement,
+    /// where it would otherwise scan both windows again. The first compare is held in its read, with the gate taken, until the second
+    /// has parked at the gate.
+    /// </summary>
+    [Fact]
+    public async Task ACompareThatWaitedForTheGate_FindsTheKeepTheCompareAheadOfItFilled_AndRunsNoStatement()
+    {
+        await SeedTheCompareAsync();
+
+        var keep = new PlanRegressionCostKeep();
+        var ahead = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        var behind = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        using var aheadInFlight = new ManualResetEventSlim();
+        using var letTheAheadGo = new ManualResetEventSlim();
+        using var behindParked = new ManualResetEventSlim();
+        ahead.ComparePairReadInFlightForTests = () =>
+        {
+            aheadInFlight.Set();
+            letTheAheadGo.Wait(HangGuard);
+        };
+        behind.ComparePairReadWaitsForGateForTests = behindParked.Set;
+
+        var (first, second) = (Window(FirstEnd), Window(SecondEnd));
+        var aheadRead = Task.Run(() => ahead.ReadPlanRegressionCostForBothAsync(first, second));
+        Assert.True(aheadInFlight.Wait(HangGuard), "the first compare never started its read");
+        var behindRead = Task.Run(() => behind.ReadPlanRegressionCostForBothAsync(first, second));
+        Assert.True(behindParked.Wait(HangGuard), "the second compare never waited for the gate");
+        letTheAheadGo.Set();
+
+        Assert.True(await aheadRead.WaitAsync(HangGuard), "the first compare did not read both windows");
+        Assert.False(await behindRead.WaitAsync(HangGuard), "the second compare read both windows again");
+        Assert.Equal(1, ahead.PlanRegressionCostStatementRunsForTests + behind.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(0, behind.PlanRegressionCostStatementRunsForTests);
+        Assert.True(ahead.ComparePairReadGateIsFreeForTests);
+    }
+
+    /// <summary>The store's price of a hold, run back to 1 with fitting holds so that a test starts with no overrun noted and ends leaving none.</summary>
+    private PlanRegressionHoldPrice SettledPrice()
+    {
+        var price = PlanRegressionHoldPrice.For(_duckDb);
+        for (var hold = 0; hold < 60; hold++) price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), overran: false);
+        Assert.Equal(1.0, price.Factor);
+        return price;
+    }
+
+    /// <summary>
+    /// One compare's read of both windows, on a keep of its own, whose first hold counts as having spent <paramref name="spent"/> when its
+    /// statement started and as having ended <paramref name="actual"/> after the lock was taken, so its statement took
+    /// <paramref name="actual"/> less <paramref name="spent"/> against a price of about 250 ms for the one row the compare lists.
+    /// </summary>
+    private async Task<bool> CompareWhoseFirstHoldRanAsync(TimeSpan spent, TimeSpan actual, Action? inTheHold = null, System.Threading.CancellationToken pass = default)
+    {
+        DuckDbFactCollector.SetFirstHoldSpentForTests(spent);
+        DuckDbFactCollector.SetHoldActualForTests(actual);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep(), InPlanRegressionComparePairHoldForTests = inTheHold };
+        var (first, second) = WindowsUnder(pass);
+        return await collector.ReadPlanRegressionCostForBothAsync(first, second);
+    }
+
+    private static readonly TimeSpan OverrunSpent = TimeSpan.FromMilliseconds(1300);
+    private static readonly TimeSpan OverrunActual = TimeSpan.FromMilliseconds(2050);
+
+    /// <summary>
+    /// The wiring from a compare's hold to the store's price. A hold that ended past 1.5 times its target, its statement taking three
+    /// times its price, is an overrun, and the first of them leaves the price alone: a hold that stalled says nothing of the next one.
+    /// The second in a row raises it to their ratio. The hold's time and its statement's time reach the price in that order: the
+    /// price is judged from what the statement took against what the row price gave it.
+    /// </summary>
+    [Fact]
+    public async Task TwoHoldsInARowThatOverranTheirPrice_RaiseTheStoresPriceToTheirRatio_ButOneDoesNot()
+    {
+        await SeedTheCompareAsync();
+        var price = SettledPrice();
+        try
+        {
+            Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
+            Assert.Equal(1.0, price.Factor);
+            Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
+            Assert.InRange(price.Factor, 2.9, 3.0);
+        }
+        finally
+        {
+            SettledPrice();
+        }
+    }
+
+    /// <summary>
+    /// A hold past its target of 1.3 s but inside 1.5 times it, with its statement taking 4.8 times its price, is a hold the estimate
+    /// allows, not an overrun: the price stays at 1 however many such holds there are.
+    /// </summary>
+    [Fact]
+    public async Task HoldsPastTheTargetButInsideTheTolerance_NeverRaiseTheStoresPrice_HoweverSlowTheirStatement()
+    {
+        await SeedTheCompareAsync();
+        var price = SettledPrice();
+        try
+        {
+            for (var compare = 0; compare < 3; compare++)
+            {
+                Assert.True(await CompareWhoseFirstHoldRanAsync(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(1400)));
+                Assert.Equal(1.0, price.Factor);
+            }
+        }
+        finally
+        {
+            SettledPrice();
+        }
+    }
+
+    /// <summary>
+    /// A read that faults inside its hold and a read whose pass token fires inside it end before the hold is reported: neither
+    /// notes anything, so the price they find is the price they leave. The holds they would have reported fit, which would move a raised
+    /// price back toward 1.
+    /// </summary>
+    [Fact]
+    public async Task AReadThatFaultsOrIsCancelledInItsHold_LeavesTheStoresPriceAsItWas()
+    {
+        await SeedTheCompareAsync();
+        var price = SettledPrice();
+        try
+        {
+            Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
+            Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
+            Assert.InRange(price.Factor, 2.9, 3.0);
+
+            var fitting = TimeSpan.FromMilliseconds(300);
+            var faulted = await CompareWhoseFirstHoldRanAsync(TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => throw new InvalidOperationException("the read faulted"));
+            Assert.False(faulted);
+            Assert.InRange(price.Factor, 2.9, 3.0);
+
+            using var pass = new System.Threading.CancellationTokenSource();
+            var cancelled = await Record.ExceptionAsync(() => CompareWhoseFirstHoldRanAsync(
+                TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => { pass.Cancel(); pass.Token.ThrowIfCancellationRequested(); }, pass.Token));
+            Assert.True(cancelled is OperationCanceledException, $"the read {(cancelled is null ? "returned" : "threw " + cancelled.GetType().Name)} under a fired pass token");
+            Assert.InRange(price.Factor, 2.9, 3.0);
+        }
+        finally
+        {
+            SettledPrice();
+        }
     }
 
     /// <summary>
