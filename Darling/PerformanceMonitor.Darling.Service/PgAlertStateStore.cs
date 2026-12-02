@@ -47,7 +47,7 @@ public sealed class PgAlertStateStore : IAlertStateStore
 
     /// <summary>The edge-trigger count watermark upsert: <c>$1</c> server_id, <c>$2</c> metric, <c>$3</c> watermark, <c>$4</c> the naive-UTC stamp.
     /// A count row carries <c>watermark_time</c> NULL, so a row whose time is set is a different row and is written.</summary>
-    internal const string SaveEdgeTriggerWatermarkSql = @"
+    internal static readonly string SaveEdgeTriggerWatermarkSql = @"
 INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
 SELECT $1, $2, $3, NULL::timestamp, $4
 WHERE NOT EXISTS
@@ -69,7 +69,7 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET
     /// <summary>The unannounced-pair upsert, one statement for every pair: <c>$1</c> server_id, <c>$2</c> the metric names as <c>text[]</c>,
     /// <c>$3</c> the naive-UTC stamp. A pair row is <c>watermark</c> 1 with <c>watermark_time</c> NULL and its conflict arm only moves the
     /// stamp, so a pair whose row holds a stamp within <see cref="StampRefreshSeconds"/> is not written.</summary>
-    internal const string UpsertUnannouncedPairsSql = @"
+    internal static readonly string UpsertUnannouncedPairsSql = @"
 INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
 SELECT $1, n.metric_name, 1, NULL::timestamp, $3
 FROM unnest($2::text[]) AS n(metric_name)
@@ -86,7 +86,7 @@ ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated
 
     /// <summary>The failed-job watermark upsert: <c>$1</c> server_id, <c>$2</c> the reserved metric, <c>$3</c> the server-local run time,
     /// <c>$4</c> the naive-UTC stamp. The <c>watermark</c> column is the constant 0 of this row shape.</summary>
-    internal const string SaveFailedJobWatermarkSql = @"
+    internal static readonly string SaveFailedJobWatermarkSql = @"
 INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
 SELECT $1, $2, 0, $3, $4
 WHERE NOT EXISTS

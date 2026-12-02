@@ -50,7 +50,7 @@ public sealed partial class DarlingCollectorRunner
     /// stored stamp is within <see cref="CollectorStateStampRefreshSeconds"/> never reaches the conflict arm. The probe is one primary-key
     /// lookup per key (<c>OFFSET 0</c> keeps it a probe, not a join), and the conflict arm stays as the safety net for a concurrent writer.
     /// </summary>
-    internal const string SaveCollectorStateRowsSql = @"
+    internal static readonly string SaveCollectorStateRowsSql = @"
 INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
 SELECT $1, u.collector_name, u.state_key, u.state_value, $5
 FROM unnest($2::text[], $3::text[], $4::text[]) AS u(collector_name, state_key, state_value)
@@ -70,7 +70,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>The statement behind <see cref="PersistQueryStoreLandedAsync"/>'s upserts: the same filter as <see cref="SaveCollectorStateRowsSql"/>
     /// for one owner. <c>$1</c> server_id, <c>$2</c> collector name, <c>$3</c> and <c>$4</c> the key and value arrays, <c>$5</c> the stamp.</summary>
-    internal const string SaveOwnedCollectorStateRowsSql = @"
+    internal static readonly string SaveOwnedCollectorStateRowsSql = @"
 INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
 SELECT $1, $2, u.state_key, u.state_value, $5
 FROM unnest($3::text[], $4::text[]) AS u(state_key, state_value)
