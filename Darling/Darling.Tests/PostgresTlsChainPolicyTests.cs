@@ -147,6 +147,12 @@ public sealed class PostgresTlsChainPolicyTests
     private static List<string> Fetched(TlsChainLab lab) =>
         lab.FetchPaths.Select(p => p[(p.LastIndexOf('/') + 1)..]).Order(StringComparer.Ordinal).ToList();
 
+    /// <summary>The distinct names the responder was asked for. A verifying open with a configured root builds SslStream's first chain against
+    /// that root, so what the chain needs is fetched once. Without the callback the first build runs against this machine's trust and Npgsql
+    /// builds the chain again with the root, so the same names can be fetched twice on a platform with no URL cache. The sets are the same and the
+    /// counts are not.</summary>
+    private static List<string> FetchedSet(TlsChainLab lab) => Fetched(lab).Distinct(StringComparer.Ordinal).ToList();
+
     /* ---------------------------------------------------------------- non-verifying modes: nothing is fetched */
 
     [Theory]
@@ -223,7 +229,7 @@ public sealed class PostgresTlsChainPolicyTests
 
         Assert.Equal(Accepted, rawOutcome);
         Assert.Equal(rawOutcome, outcome);
-        Assert.Equal(Fetched(labWithout), Fetched(labWithCallback));
+        Assert.Equal(FetchedSet(labWithout), FetchedSet(labWithCallback));
         Assert.Contains("ca.cer", Fetched(labWithCallback));
         Assert.Equal(labWithout.TlsCompleted, labWithCallback.TlsCompleted);
     }
@@ -264,7 +270,7 @@ public sealed class PostgresTlsChainPolicyTests
 
         Assert.Equal(rawOutcome, outcome);
         Assert.Equal(expected, outcome);
-        Assert.Equal(Fetched(labWithout), Fetched(labWithCallback));
+        Assert.Equal(FetchedSet(labWithout), FetchedSet(labWithCallback));
         if (checkRevocation)
         {
             Assert.Contains("ca.crl", Fetched(labWithCallback));

@@ -88,7 +88,7 @@ internal sealed class TlsChainLab : IDisposable
     private int _connections;
     private int _serverBuilding;
 
-    private TlsChainLab(bool expiredIssuing, bool revokeLeaf)
+    private TlsChainLab(bool expiredIssuing, bool revokeLeaf, bool nameMismatch)
     {
         _folder = Path.Combine(Path.GetTempPath(), "tls-lab-" + _prefix);
         Directory.CreateDirectory(_folder);
@@ -123,13 +123,21 @@ internal sealed class TlsChainLab : IDisposable
         _issuingDer = issuing.RawData;
 
         var leafKey = NewKey();
-        var leafRequest = new CertificateRequest("CN=127.0.0.1", leafKey, HashAlgorithmName.SHA256);
+        var leafRequest = new CertificateRequest(nameMismatch ? "CN=mismatch.invalid" : "CN=127.0.0.1", leafKey, HashAlgorithmName.SHA256);
         leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
         var names = new SubjectAlternativeNameBuilder();
-        names.AddDnsName("localhost");
-        names.AddIpAddress(IPAddress.Loopback);
+        if (nameMismatch)
+        {
+            names.AddDnsName("mismatch.invalid");
+        }
+        else
+        {
+            names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+        }
+
         leafRequest.CertificateExtensions.Add(names.Build());
         leafRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(leafRequest.PublicKey, false));
         leafRequest.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuing, true, false));
@@ -149,6 +157,7 @@ internal sealed class TlsChainLab : IDisposable
 
         RootPemPath = Path.Combine(_folder, "root.pem");
         File.WriteAllText(RootPemPath, root.ExportCertificatePem());
+        RootThumbprint = root.Thumbprint;
         Issuing = issuing;
 
         /* The certificate alone: no extra certificates, so SslStream copies nothing into a store. */
@@ -163,6 +172,9 @@ internal sealed class TlsChainLab : IDisposable
 
     /// <summary>A PEM file holding this lab's root, for a Root Certificate setting.</summary>
     public string RootPemPath { get; }
+
+    /// <summary>The thumbprint of this lab's root, so a test can tell which root a chain policy trusts.</summary>
+    public string RootThumbprint { get; }
 
     /// <summary>The issuing CA, so a test can remove what .NET cached of it.</summary>
     public X509Certificate2 Issuing { get; }
@@ -198,7 +210,11 @@ internal sealed class TlsChainLab : IDisposable
     /// <summary>The TCP connections the server accepted.</summary>
     public int Connections => Volatile.Read(ref _connections);
 
-    public static TlsChainLab Create(bool expiredIssuing = false, bool revokeLeaf = false) => new(expiredIssuing, revokeLeaf);
+    /// <summary>A lab with a valid chain by default. <paramref name="expiredIssuing"/> expires the issuing CA, <paramref name="revokeLeaf"/>
+    /// lists the server certificate on the issuing CA's revocation list, and <paramref name="nameMismatch"/> gives the server certificate a
+    /// name that is not the address the client connects to.</summary>
+    public static TlsChainLab Create(bool expiredIssuing = false, bool revokeLeaf = false, bool nameMismatch = false) =>
+        new(expiredIssuing, revokeLeaf, nameMismatch);
 
     /// <summary>A connection string for this lab. Unpooled, so no earlier open shapes this one, and without GSS so no
     /// Kerberos attempt comes first. The connect budget outlasts two waits of the platform's chain URL retrieval timeout, because
