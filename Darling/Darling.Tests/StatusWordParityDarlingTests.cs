@@ -209,6 +209,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
         return tool.Name switch
         {
+            "audit_config" => DarlingMcpTools.AuditConfig(new PerformanceMonitor.Darling.Analysis.DarlingAnalysisService(postgres).WithNoStageBudgets(), postgres, server),
             "get_pvs_stats" => DarlingMcpPvsTools.GetPvsStats(postgres, server),
             "get_query_pileups" => DarlingMcpWhoDroveItTools.GetQueryPileups(postgres, server),
             "get_load_by_caller" => DarlingMcpWhoDroveItTools.GetLoadByCaller(postgres, server),

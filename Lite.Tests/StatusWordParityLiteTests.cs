@@ -11,6 +11,7 @@ using System.IO;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.TestShared;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -179,6 +180,7 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
 
         return tool.Name switch
         {
+            "audit_config" => McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), d, m, server),
             "get_pvs_stats" => McpPvsTools.GetPvsStats(d, m, server),
             "get_query_pileups" => McpWhoDroveItTools.GetQueryPileups(d, m, server),
             "get_load_by_caller" => McpWhoDroveItTools.GetLoadByCaller(d, m, server),

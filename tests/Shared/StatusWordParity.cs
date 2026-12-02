@@ -69,9 +69,12 @@ internal static class StatusWordParity
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
+        /* #10204 fourth batch, part D: audit_config, whose no-data answer used the word no_config_data on both products until it joined the vocabulary. Its
+           healthy-store state holds no config rows either, so a clean last run is still `unavailable`, as it is for get_server_config. */
+        new("audit_config", "server_config", NoArgs),
+
         /* #10204 fourth batch, part B. Left out: get_alert_history (reads the alert log, which no collector writes), get_daily_summary, get_daily_summary_range and
-           get_server_summary (each rolls up the newest rows of every collector and the collection log, not one collector's state), audit_config (answers the
-           word no_config_data on both products, outside the status vocabulary, see the PR body). */
+           get_server_summary (each rolls up the newest rows of every collector and the collection log, not one collector's state). */
         new("get_pvs_stats", "pvs_stats", NoArgs),
         new("get_query_pileups", "query_snapshots", NoArgs),
         new("get_load_by_caller", "query_snapshots", NoArgs),
@@ -220,7 +223,8 @@ internal static class StatusWordParity
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
-        ["get_pvs_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["audit_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
+        ["get_pvs_stats"] =["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_pileups"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_load_by_caller"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_trace_flags"] = ["unavailable", "empty", "precondition", "not_collected"],
