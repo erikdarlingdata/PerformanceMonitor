@@ -38,9 +38,8 @@ public sealed class RightSizingWindowTests
         Assert.DoesNotContain("the last", text, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("ViewerDataService.FinOps.Recommendations.cs")]
-    public void ViewerRightSizing_NamesTheCoveredWindow_AndSkipsAnUnchangedSize(string file)
+    [Fact]
+    public void ViewerRightSizing_NamesTheCoveredWindow_AndSkipsAnUnchangedSize()
     {
         // The viewer keeps the reads and the window text; the thresholds and the advice wording moved to Darling.Storage.
         var storageRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "FinOpsRecommendationFigures.cs");
