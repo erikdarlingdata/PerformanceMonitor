@@ -39,14 +39,15 @@ internal static class HypotheticalIndexLogin
         + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
-    /// The TLS mode of the check's sign-in: the monitoring connection's, except that every mode weaker than Require (Disable, Allow and Prefer)
-    /// becomes Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
-    /// and both channel binding and a verified certificate exist only on TLS. Disable never negotiates TLS, and Allow and
-    /// <see cref="SslMode.Prefer"/> sign in without TLS on one of their attempts, which can only end in the channel binding refusal. Under Prefer
-    /// that refusal replaces the reason the TLS attempts failed (#10242).
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/> becomes Require, so the check
+    /// always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full, and both channel binding and
+    /// a verified certificate exist only on TLS. Prefer signs in without TLS on one of its attempts, which can only end in the channel binding
+    /// refusal, and that refusal replaces the reason the TLS attempts failed (#10242). A PostgreSQL target's connection string is built by
+    /// <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer (encryption Optional), Require (the server certificate
+    /// is trusted) or VerifyFull and nothing else, so no weaker mode arrives.
     /// </summary>
     public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
-        monitoringSslMode is SslMode.Disable or SslMode.Allow or SslMode.Prefer ? SslMode.Require : monitoringSslMode;
+        monitoringSslMode == SslMode.Prefer ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
     /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see

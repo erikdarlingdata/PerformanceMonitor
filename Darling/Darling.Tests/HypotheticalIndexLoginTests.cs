@@ -111,8 +111,6 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Disable", "Require", "Require")]
-    [InlineData("Allow", "Require", "Require")]
     [InlineData("Prefer", "Require", "Require")]
     [InlineData("Require", "Require", "Require")]
     [InlineData("VerifyCA", "VerifyCA", "Require")]
@@ -188,13 +186,11 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     }
 
     [Theory]
-    [InlineData(SslMode.Disable, SslMode.Require)]
-    [InlineData(SslMode.Allow, SslMode.Require)]
     [InlineData(SslMode.Prefer, SslMode.Require)]
     [InlineData(SslMode.Require, SslMode.Require)]
     [InlineData(SslMode.VerifyCA, SslMode.VerifyCA)]
     [InlineData(SslMode.VerifyFull, SslMode.VerifyFull)]
-    public void EveryEncryptionModeWeakerThanRequireIsRaisedToRequire_AndTheStrongerModesAreKept(SslMode monitoring, SslMode expected)
+    public void PreferIsRaisedToRequire_AndTheStrongerModesAreKept(SslMode monitoring, SslMode expected)
     {
         Assert.Equal(expected, HypotheticalIndexLogin.CheckSslMode(monitoring));
     }
