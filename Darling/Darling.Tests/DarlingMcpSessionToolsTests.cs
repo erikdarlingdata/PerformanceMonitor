@@ -546,6 +546,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                     @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,'waiting_tasks',$4,12,'SUCCESS',0)",
                     CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddDays(-5)));
+                /* #7167: the server is being collected now (a run of another collector a minute before the window's end), so the empty window is the collector's alone. */
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
+                    CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddMinutes(-1)));
             }
 
             var root = Parse(await CallAsync(postgres, tool, name, 1, end));

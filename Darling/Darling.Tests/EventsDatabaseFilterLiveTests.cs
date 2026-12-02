@@ -304,7 +304,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,'default_trace_events',$4,12,'SUCCESS',0)",
             CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
     }

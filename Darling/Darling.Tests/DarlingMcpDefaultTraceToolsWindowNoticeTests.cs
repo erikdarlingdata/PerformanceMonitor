@@ -173,6 +173,11 @@ VALUES ($1,$2,$3,$4,$5,'Data File Auto Grow',1500000,256)",
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
                 CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(TraceName("none")), TraceName("none"), TraceTable, DarlingMcpTestData.Naive(end.AddDays(-20)));
+            /* #7167: the server is being collected now (a run of another collector a minute before the window's end), so the empty window is the collector's alone. */
+            await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(TraceName("none")), TraceName("none"), DarlingMcpTestData.Naive(end.AddMinutes(-1)));
 
             var json = await CallTraceAsync(ds, "none", 168, end);
 
