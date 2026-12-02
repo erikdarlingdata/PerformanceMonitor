@@ -896,9 +896,17 @@ HAVING sum(delta_execution_count) > 0";
     /// #10253: the result of a watch whose compared windows hold a restart. Each measure is listed under not-measured with the restart as the reason and nothing is
     /// read or compared, so no measure moved, the watch had no data and it opens no request.
     /// </summary>
-    internal static ChangeWatchEvaluation NotComparedAcrossRestart(ChangeWatchRow watch, DateTime restartUtc)
+    internal static ChangeWatchEvaluation NotComparedAcrossRestart(ChangeWatchRow watch, DateTime restartUtc) =>
+        NothingMeasured(watch, $"the SQL Server instance restarted at {ChangeWatchRestart.Minute(restartUtc)} UTC, inside the windows this watch compares, and a restart empties the plan cache, so the numbers from before and after it are not compared");
+
+    /// <summary>
+    /// #10253: the result of a watch whose window ended with nobody having read the instance's start time since. It is the result of a restart in the compared
+    /// windows with another reason: every measure is not measured, nothing is read or compared, the watch had no data and it opens no request.
+    /// </summary>
+    internal static ChangeWatchEvaluation NotCheckedAfterWindow(ChangeWatchRow watch, string reason) => NothingMeasured(watch, reason);
+
+    private static ChangeWatchEvaluation NothingMeasured(ChangeWatchRow watch, string reason)
     {
-        var reason = $"the SQL Server instance restarted at {ChangeWatchRestart.Minute(restartUtc)} UTC, inside the windows this watch compares, and a restart empties the plan cache, so the numbers from before and after it are not compared";
         var notMeasured = new List<ChangeWatchNotMeasured>
         {
             new("total_wait_ms_per_second", reason),
@@ -906,6 +914,113 @@ HAVING sum(delta_execution_count) > 0";
             new("query_avg_duration_ms", reason),
         };
         return Complete(watch, [], false, [], notMeasured);
+    }
+
+    /// <summary>
+    /// #10253: how far the check of the instance's start time has got for a watch whose window has ended. <c>Checked</c>: something read the start time at or after
+    /// the window's end (or there is no start time to read, or the watch already holds the restart), so the evaluation compares what the snapshots show.
+    /// <c>Waiting</c>: nothing has and <see cref="ChangeWatchPass.MinimumCaptureGap"/> has not passed since the window's end, so the watch stays open for the next
+    /// pass. <c>Unchecked</c>: nothing has and the bound has passed, so no measure is compared across a span nobody looked at.
+    /// </summary>
+    internal enum StartTimeReadiness { Checked, Waiting, Unchecked }
+
+    /// <summary>The readiness of one watch and, for <see cref="StartTimeReadiness.Unchecked"/>, the reason each measure is recorded as not measured with.</summary>
+    internal sealed record StartTimeCheck(StartTimeReadiness Readiness, string? Reason = null);
+
+    /* $1 server_id. The newest snapshot that holds a start time, or NULL when the server has none. */
+    private const string NewestSnapshotSql = "SELECT max(collection_time) FROM server_properties WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL";
+
+    /* $1 server_id, $2 the earliest log time read. The successful runs of the two collectors that read the instance's start time on every run
+       (ServerEpoch.ObserveInstance from wait_stats and cpu_utilization), the only runs that say anything about it. A run is logged when it ends, so collection_time is
+       its end and duration_ms gives its start. error_message carries the run's measurements, among them identity_epoch_changes= on a run that saw the start time move. */
+    private static readonly string StartTimeRunsSql =
+        "SELECT collection_time, duration_ms, error_message\n"
+        + "FROM collection_log\n"
+        + "WHERE server_id = $1 AND status = 'SUCCESS'\n"
+        + "AND collector_name IN ('" + PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name + "', '" + PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name + "')\n"
+        + "AND collection_time >= $2\n"
+        + "ORDER BY collection_time";
+
+    /// <summary>
+    /// #10253: whether the instance's start time has been read since the watch's window ended. A restart in the last collector interval of the window reaches
+    /// <c>server_properties</c> only after a collector run sees the start time move and the next sweep takes the snapshot, so a watch judged at the window's end could
+    /// compare across a restart nobody had recorded yet. <c>server_properties</c> is an on-load collector with a daily recapture, so waiting for a snapshot at the
+    /// window's end would stall every quiet server: the evidence is a regular run instead. The start time is checked when (1) the server has no snapshot with a start
+    /// time (no restart exists to find), or (2) a snapshot at or after the window's end exists (it shows every restart before it), or (3) a successful run of a
+    /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
+    /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A watch that already holds a restart in the
+    /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="ChangeWatchPass.MinimumCaptureGap"/> (the silence of
+    /// a collector that is still healthy) has passed since the window's end, and then it is unchecked. A read that fails is logged and read as checked, so the watch
+    /// is evaluated as it was before this check. Run before the watch is claimed, so a wait is never an attempt.
+    /// </summary>
+    internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(watch);
+        var end = DateTime.SpecifyKind(watch.WindowEndsUtc, DateTimeKind.Utc);
+        var beforeStart = watch.FirstChangeUtc - ChangeWatchStore.Window;
+        if (watch.Changes.Any(c => string.Equals(c.Kind, ChangeWatchRestarts.Kind, StringComparison.Ordinal) && c.ChangeTimeUtc > beforeStart && c.ChangeTimeUtc <= end))
+        {
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
+
+        try
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+            DateTime? newest;
+            await using (var snapshot = new NpgsqlCommand(NewestSnapshotSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+            {
+                snapshot.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+                newest = await snapshot.ExecuteScalarAsync(cancellationToken) is DateTime seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null;
+            }
+
+            if (newest is not { } latest || latest >= end)
+            {
+                return new StartTimeCheck(StartTimeReadiness.Checked);
+            }
+
+            var ranAfter = false;
+            var moveWithoutSnapshot = false;
+            await using (var runs = new NpgsqlCommand(StartTimeRunsSql, connection) { CommandTimeout = _commandTimeoutSeconds })
+            {
+                runs.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+                runs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(end - ChangeWatchPass.MinimumCaptureGap) });
+                await using var reader = await runs.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var loggedAt = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+                    var startedAt = loggedAt - TimeSpan.FromMilliseconds(reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
+                    ranAfter |= startedAt >= end;
+                    moveWithoutSnapshot |= loggedAt > latest && !reader.IsDBNull(2)
+                        && PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(reader.GetString(2), PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves)
+                        && moves > 0;
+                }
+            }
+
+            if (ranAfter && !moveWithoutSnapshot)
+            {
+                return new StartTimeCheck(StartTimeReadiness.Checked);
+            }
+
+            if (nowUtc <= end + ChangeWatchPass.MinimumCaptureGap)
+            {
+                return new StartTimeCheck(StartTimeReadiness.Waiting);
+            }
+
+            var seenAt = ChangeWatchRestart.Minute(end);
+            return new StartTimeCheck(StartTimeReadiness.Unchecked, ranAfter
+                ? $"a collector run saw the instance's start time move and no server_properties snapshot followed it (none at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared"
+                : $"the instance's start time was not checked after the window ended (no collector run and no server_properties snapshot at or after {seenAt} UTC), so a restart in the last stretch of the window could not be ruled out and the numbers are not compared");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Change watch {WatchId} on {Server}: the check of the instance's start time after the window could not be read, so the watch is evaluated without it: {Message}",
+                watch.WatchId, watch.ServerName, ex.Message);
+            return new StartTimeCheck(StartTimeReadiness.Checked);
+        }
     }
 
     /// <summary>

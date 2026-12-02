@@ -116,6 +116,7 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal(secondCapture, diffed.ChangeTime);
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -160,6 +161,7 @@ public sealed class ChangeWatchRestartLiveTests
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -406,6 +408,7 @@ public sealed class ChangeWatchRestartLiveTests
 
             await SeedPlanCacheAsync(h.Connection, resizeCapture, "0xA1", 1_000, 4_000, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, withSetting ? new[] { resize, Setting(resizeCapture) } : new[] { resize }, ct);
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -556,6 +559,7 @@ public sealed class ChangeWatchRestartLiveTests
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -592,6 +596,7 @@ public sealed class ChangeWatchRestartLiveTests
             await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -658,6 +663,7 @@ public sealed class ChangeWatchRestartLiveTests
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -711,6 +717,7 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.EndsWith(Stamp(firstAfter), Assert.Single(found, c => c.Kind == "trace_flag").Key, StringComparison.Ordinal);
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -895,6 +902,7 @@ public sealed class ChangeWatchRestartLiveTests
             await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
 
+            await OnTimeRunsAsync(h, ct);
             await pass.EvaluateDueAsync(ct);
 
             var (result, requests, _) = await ClosedWatchAsync(h, ct);
@@ -1005,6 +1013,7 @@ public sealed class ChangeWatchRestartLiveTests
 
             clock = h.Now.AddMinutes(95);
             h.SetStoreNow(clock);
+            await OnTimeRunsAsync(h, ct);
             await pass.EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -1079,6 +1088,7 @@ public sealed class ChangeWatchRestartLiveTests
             await SeedPlanCacheAsync(h.Connection, resizeCapture, "0xA1", 1_000, 4_000, ct);
             var found = await h.NewPass().ReadChangesAsync(ServerId, h.Now.AddHours(-7), h.Now, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            await OnTimeRunsAsync(h, ct);
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
@@ -1087,6 +1097,222 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Contains(json.GetProperty("notes").EnumerateArray(), n => n.GetString() == ChangeWatchEvaluator.ResizeOnlyNote);
             var served = await DarlingMcpChangeWatchTools.GetChangeWatches(h.Source, ServerName, "closed", 20, cancellationToken: ct);
             Assert.Contains("an instance resize with no restart", served, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The note a run carries when it saw the instance's start time move.</summary>
+    private const string MovedNote = PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement + "=1";
+
+    /// <summary>One successful run of <paramref name="collector"/>, logged (at its end) at <paramref name="loggedAt"/> after running for 100 ms, with the note the run carries (null for a run that saw nothing move).</summary>
+    private static Task CollectorRunAsync(NpgsqlConnection c, string collector, DateTime loggedAt, string? note, CancellationToken ct) =>
+        SeedAsync(c, "collection_log", new Dictionary<string, object>
+        {
+            ["log_id"] = PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), ["server_id"] = ServerId, ["server_name"] = ServerName,
+            ["collector_name"] = collector, ["collection_time"] = Naive(loggedAt), ["duration_ms"] = 100, ["status"] = "SUCCESS", ["rows_collected"] = 10,
+            ["error_message"] = (object?)note ?? DBNull.Value,
+        }, ct);
+
+    /// <summary>
+    /// A run of a collector that reads the start time, one minute after the end of every open watch's window and with nothing moved: the evidence that the start
+    /// time was read after the window ended, which a restart-class fact that evaluates a watch with snapshots in the store needs beside it.
+    /// </summary>
+    private static async Task OnTimeRunsAsync(ChangeWatchLiveTests.Harness h, CancellationToken ct)
+    {
+        var ends = new List<DateTime>();
+        await using (var command = new NpgsqlCommand("SELECT window_ends_at FROM config.change_watches WHERE state = 'open'", h.Connection))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                ends.Add(reader.GetDateTime(0));
+            }
+        }
+
+        foreach (var end in ends)
+        {
+            await CollectorRunAsync(h.Connection, "wait_stats", end.AddMinutes(1), null, ct);
+        }
+    }
+
+    private static async Task<(string State, string Attempts)> WatchStateAsync(ChangeWatchLiveTests.Harness h, CancellationToken ct) =>
+        ((await TextAsync(h.Connection, "SELECT state FROM config.change_watches", ct))!, (await TextAsync(h.Connection, "SELECT attempts::text FROM config.change_watches", ct))!);
+
+    /// <summary>
+    /// A restart in the last collector interval of the window, whose snapshot lands one pass later. The pass that runs before the snapshot exists sees a run that saw
+    /// the start time move and no snapshot after it, so it leaves the watch open (it would otherwise compare a duration across the restart and open a request). The
+    /// pass after the snapshot has landed evaluates it, and the restart is the reason every measure is not measured.
+    /// </summary>
+    [Fact]
+    public async Task ARestartInTheLastInterval_WhoseSnapshotLandsOnePassLater_LeavesTheWatchOpenOnePass_ThenGivesTheRestartAsTheReason()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-65);
+            var windowEnd = change.AddHours(1);
+            var restart = windowEnd.AddMinutes(-3);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), MovedNote, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            Assert.Equal(("open", "0"), await WatchStateAsync(h, ct));
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+
+            await PropertiesAsync(h.Connection, windowEnd.AddMinutes(2), restart, 65_536, 8, 0, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
+            Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
+            Assert.Equal(3, json.GetProperty("not_measured").GetArrayLength());
+            Assert.All(json.GetProperty("not_measured").EnumerateArray(),
+                n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(restart) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
+            Assert.Equal("1", await TextAsync(h.Connection, "SELECT attempts::text FROM config.change_watches", ct));
+        });
+    }
+
+    /// <summary>
+    /// No collector run that reads the start time and no snapshot after the window ended. The watch waits while the bound (30 minutes after the window's end) has not
+    /// passed, then every measure is not measured with the unread start time as the reason, the watch had no data and opens no request. A run before the window's
+    /// end and a run of a collector that does not read the start time (query_stats) after it are no evidence.
+    /// </summary>
+    [Theory]
+    [InlineData(10, "open", "")]
+    [InlineData(29, "open", "")]
+    [InlineData(31, "closed", "no_data")]
+    public async Task NoRunSinceTheWindowEnded_WaitsUntilTheBound_ThenIsNotMeasuredForThatReason(int minutesPastWindowEnd, string expectedState, string expectedResult)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-(60 + minutesPastWindowEnd));
+            var windowEnd = change.AddHours(1);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(-2), null, ct);
+            await CollectorRunAsync(h.Connection, "query_stats", windowEnd.AddMinutes(1), null, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (state, attempts) = await WatchStateAsync(h, ct);
+            Assert.Equal(expectedState, state);
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+            if (expectedState == "open")
+            {
+                Assert.Equal("0", attempts);
+                return;
+            }
+
+            var (result, _, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal(expectedResult, result);
+            Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
+            Assert.Equal(
+                new[] { "avg_cpu_percent", "query_avg_duration_ms", "total_wait_ms_per_second" },
+                json.GetProperty("not_measured").EnumerateArray().Select(n => n.GetProperty("measure").GetString()!).OrderBy(m => m, StringComparer.Ordinal).ToArray());
+            Assert.All(json.GetProperty("not_measured").EnumerateArray(), n =>
+            {
+                var reason = n.GetProperty("reason").GetString();
+                Assert.Contains("start time was not checked after the window ended", reason, StringComparison.Ordinal);
+                Assert.Contains("at or after " + ChangeWatchRestart.Minute(windowEnd) + " UTC", reason, StringComparison.Ordinal);
+            });
+        });
+    }
+
+    /// <summary>
+    /// A run that saw the start time move re-arms the snapshot, which lands on the next sweep. Until a snapshot exists after that run the watch waits, even with an
+    /// unmarked run after the window's end, and once one does (here it shows the restart) the watch is evaluated and the restart is the reason.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunThatSawTheStartTimeMove_HoldsTheWatchUntilASnapshotLandsAfterIt(bool snapshotFollows)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-70);
+            var windowEnd = change.AddHours(1);
+            var restart = windowEnd.AddMinutes(-12);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await CollectorRunAsync(h.Connection, "cpu_utilization", windowEnd.AddMinutes(-10), MovedNote, ct);
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
+            if (snapshotFollows)
+            {
+                await PropertiesAsync(h.Connection, windowEnd.AddMinutes(-8), restart, 65_536, 8, 0, ct);
+            }
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            if (!snapshotFollows)
+            {
+                Assert.Equal(("open", "0"), await WatchStateAsync(h, ct));
+                return;
+            }
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
+            Assert.Contains(json.GetProperty("not_measured").EnumerateArray(),
+                n => n.GetProperty("reason").GetString()!.Contains("restarted at " + ChangeWatchRestart.Minute(restart) + " UTC", StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>
+    /// A quiet server holds its snapshot from the day before, and its collectors ran on time: the watch is evaluated at once and gives the verdict it gave before the
+    /// check (a duration that moved opens its request), whichever of the two collectors that read the start time ran.
+    /// </summary>
+    [Theory]
+    [InlineData("wait_stats")]
+    [InlineData("cpu_utilization")]
+    public async Task AQuietServerWithAnOnTimeRun_GivesTodaysVerdict(string collector)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-20), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await CollectorRunAsync(h.Connection, collector, change.AddHours(1).AddMinutes(1), null, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("request_opened", result);
+            Assert.Equal(1, requests);
+            Assert.Contains(json.GetProperty("measures").EnumerateArray(), m => m.GetProperty("measure").GetString() == "query_avg_duration_ms:Sales:0xA1");
+        });
+    }
+
+    /// <summary>
+    /// A wait is not an attempt. The check runs before the claim, so a watch that waits across more passes than <see cref="ChangeWatchStore.MaxAttempts"/> is still open
+    /// with no attempt counted, is not failed, and is evaluated once the evidence exists, as its first and only attempt.
+    /// </summary>
+    [Fact]
+    public async Task AWatchThatWaits_IsNotCountedAsAnAttempt_AndIsEvaluatedOnceTheEvidenceExists()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-70);
+            var windowEnd = change.AddHours(1);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            for (var pass = 0; pass < ChangeWatchStore.MaxAttempts + 2; pass++)
+            {
+                await h.NewPass().EvaluateDueAsync(ct);
+                Assert.Equal(("open", "0"), await WatchStateAsync(h, ct));
+            }
+
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            Assert.Equal(("closed", "1"), await WatchStateAsync(h, ct));
+            Assert.Equal("request_opened", (await ClosedWatchAsync(h, ct)).Result);
         });
     }
 }

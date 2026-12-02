@@ -734,6 +734,15 @@ WHERE after.hit IS NULL";
         {
             try
             {
+                /* #10253: the check of the instance's start time runs BEFORE the claim, so a watch that waits is never claimed: a wait counts against no attempt,
+                   the watch stays open and the next pass reads it again. */
+                var startTime = await _evaluator.CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc), cancellationToken);
+                if (startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Waiting)
+                {
+                    _logger.LogDebug("Change watch {WatchId} on {Server} waits: the instance's start time has not been read since its window ended", watch.WatchId, watch.ServerName);
+                    continue;
+                }
+
                 if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not { } attempt)
                 {
                     continue;
@@ -755,7 +764,9 @@ WHERE after.hit IS NULL";
                     continue;
                 }
 
-                var evaluation = await _evaluator.EvaluateAsync(watch, cancellationToken);
+                var evaluation = startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Unchecked
+                    ? ChangeWatchEvaluator.NotCheckedAfterWindow(watch, startTime.Reason!)
+                    : await _evaluator.EvaluateAsync(watch, cancellationToken);
                 if (!evaluation.HadData)
                 {
                     await _store.CloseAsync(watch.WatchId, ChangeWatchStore.ResultNoData, null, evaluation.ResultJson, cancellationToken);
