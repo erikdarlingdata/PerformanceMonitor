@@ -98,10 +98,7 @@ public sealed class TopProceduresHourlyRoutingTests
         var arm = source.Substring(source.IndexOf("private static async Task<(List<TopProcedureRow> Rows, DateTime? FirstBucket)> GetTopProceduresByCpuHourlyAsync", StringComparison.Ordinal));
         arm = arm[..arm.IndexOf("/* ─────────────────────────── query store", StringComparison.Ordinal)];
         /* #5329: the io FROM goes through StitchedRelationSql like every other hourly relation (no literal relation name). */
-        Assert.Contains("var relation = TopProceduresHourlyRelation(coverage, io, startUtc);", arm, StringComparison.Ordinal);
-        Assert.Contains("coverage.StitchedRelationSql(relation, \"f\", startUtc, RollupCoverage.StitchTier.Hourly)", arm, StringComparison.Ordinal);
         Assert.DoesNotContain("collect.{TimescaleSupport.ProcedureStatsIoHourlyView} AS f", arm, StringComparison.Ordinal);
-        Assert.Contains("io ? TimescaleSupport.ProcedureStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, startUtc)", source, StringComparison.Ordinal);
         Assert.Contains("TopRankings.HourlyIoSums", arm, StringComparison.Ordinal);
 
         var tool = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));

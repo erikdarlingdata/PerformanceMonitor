@@ -85,11 +85,43 @@ public sealed class IoHourlyTopReadersRelationTests
         Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(late, io: false, DaysAgo(5)));
         Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(RollupCoverage.Unknown, io: false, DaysAgo(5)));
 
-        /* The relation the read names is the one the ceiling, the splice and the first-bucket probe are asked about. */
-        var withCeilings = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddHours(-1), ioCeiling: Now.AddHours(-3));
+        /* The relation the read names is the one the ceiling, the splice and the first-bucket probe are asked about. The io hourly's ceiling is an hour past the interval hourly's. */
+        var withCeilings = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddHours(-3), ioCeiling: Now.AddHours(-2));
         var relation = DarlingDataReader.TopQueriesHourlyRelation(withCeilings, io: false, DaysAgo(40));
-        Assert.Equal(Now.AddHours(-3), withCeilings.HourlyEndCeiling(relation, DaysAgo(40)));
+        Assert.Equal(Now.AddHours(-2), withCeilings.HourlyEndCeiling(relation, DaysAgo(40)));
         Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", withCeilings.StitchedRelationSql(relation, "f", DaysAgo(40), RollupCoverage.StitchTier.Hourly));
+    }
+
+    [Fact]
+    public void TopQueriesHourlyRelation_IsTheLegacyHourly_WhenTheIoHourlysCeilingIsAnHourBehindTheIntervalHourlys()
+    {
+        /* The io hourly refreshes after the interval hourly, so for a while its ceiling is an hour short: the read ends where the interval route's read ends, on the interval hourly. */
+        var behind = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddHours(-1), ioCeiling: Now.AddHours(-2));
+        var sameHour = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddMinutes(-20), ioCeiling: Now.AddMinutes(-50));
+
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(behind, io: false, DaysAgo(5)));
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(behind, io: false, DaysAgo(40)));
+        Assert.Equal(Now.AddHours(-1), behind.HourlyEndCeiling(DarlingDataReader.TopQueriesHourlyRelation(behind, io: false, DaysAgo(5)), DaysAgo(5)));
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DarlingDataReader.TopQueriesHourlyRelation(sameHour, io: false, DaysAgo(5)));
+
+        /* The io route's own relation is the route table's decision and does not move. */
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DarlingDataReader.TopQueriesHourlyRelation(behind, io: true, DaysAgo(5)));
+    }
+
+    [Fact]
+    public void TopProceduresHourlyRelation_IsTheLegacyHourly_WhenTheIoHourlysCeilingIsAnHourBehindTheIntervalHourlys()
+    {
+        var behind = Coverage(
+            TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+            null, 30, 30, intervalCeiling: Now.AddHours(-1), ioCeiling: Now.AddHours(-2));
+        var sameHour = Coverage(
+            TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+            null, 30, 30, intervalCeiling: Now.AddMinutes(-20), ioCeiling: Now.AddMinutes(-50));
+
+        Assert.Equal(TimescaleSupport.ProcedureStatsHourlyView, DarlingDataReader.TopProceduresHourlyRelation(behind, io: false, DaysAgo(5)));
+        Assert.Equal(TimescaleSupport.ProcedureStatsHourlyView, DarlingDataReader.TopProceduresHourlyRelation(behind, io: false, DaysAgo(40)));
+        Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(sameHour, io: false, DaysAgo(5)));
+        Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(behind, io: true, DaysAgo(5)));
     }
 
     [Fact]

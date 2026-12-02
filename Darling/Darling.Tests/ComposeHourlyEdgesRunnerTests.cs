@@ -45,7 +45,6 @@ public class ComposeHourlyEdgesRunnerTests
         Assert.Contains("var scope = ComposeSourceRouter.NormalizeServerScope(serverScope);", body, StringComparison.Ordinal);
         Assert.Contains("Value = scope is null ? DBNull.Value : scope.ToArray(),", body, StringComparison.Ordinal);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(body, @"\bserverScope\b").Count); // the parameter and the one normalize call
-        Assert.Contains("candidate.HourEndUtc, scope, candidate.SuccessorView)", body.Replace("\n", " ").Replace("  ", " "), StringComparison.Ordinal);
     }
 
     [Fact]

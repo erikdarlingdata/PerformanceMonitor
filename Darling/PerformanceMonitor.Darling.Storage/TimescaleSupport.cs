@@ -13171,12 +13171,52 @@ LEFT JOIN LATERAL (
 
         var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
 
+        /* A caller that reads the floors of some views only (inlineViews) does not route the compose raw edges, which is what the children's floors serve. */
+        var ioChildFloors = inlineViews is null
+            ? await ReadIoChildFloorsAsync(dataSource, availability, cancellationToken)
+            : new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
         return new RollupCoverage(floors, rawOldest, availability, ceilings)
         {
             FloorsPending = floorsPending,
             PendingViews = cold.Select(job => job.View).ToArray(),
             LastBuckets = lastBuckets,
+            IoChildFloors = ioChildFloors,
         };
+    }
+
+    /// <summary>
+    /// #10226: the first hour each io hourly's sample-count child holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one <c>min(bucket)</c> per child over its
+    /// small materialization (one row per server and hour), for every io hourly the store has. A child that is absent (a store between the rung and the ensure sweep), empty
+    /// or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window", so the interval hourly keeps the panel.
+    /// </summary>
+    private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
+        NpgsqlDataSource dataSource, RollupAvailability availability, CancellationToken cancellationToken)
+    {
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
+        {
+            if (!availability.Has(parent))
+            {
+                continue;
+            }
+
+            try
+            {
+                await using var command = dataSource.CreateCommand($"SELECT min(bucket) FROM collect.{child}");
+                command.CommandTimeout = JobCatalogReadTimeoutSeconds;
+                if (await command.ExecuteScalarAsync(cancellationToken) is DateTime floor)
+                {
+                    childFloors[child] = floor;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _ = ex;
+            }
+        }
+
+        return childFloors;
     }
 
     /// <summary>
@@ -19808,13 +19848,49 @@ public sealed class RollupCoverage
             return intervalHourly;
         }
 
-        return TimescaleSupport.PrefersSuccessor(
+        if (!TimescaleSupport.PrefersSuccessor(
                 legacyExists: _availability.Has(intervalHourly),
                 legacyOldest: FloorOf(intervalHourly),
                 successorOldest: FloorOf(io),
-                windowStart: windowStartUtc)
-            ? io
-            : intervalHourly;
+                windowStart: windowStartUtc))
+        {
+            return intervalHourly;
+        }
+
+        /* The io hourly's refresh runs after the interval hourly's on the policy grid, so between the two it ends an hour short of the interval hourly. A read
+           that names it then would stop an hour before the interval route's answer does, so the interval hourly keeps the window until the io hourly's
+           ceiling is in the interval hourly's hour. A ceiling that is not measured on either side cannot show a lag and names the io hourly, as before. */
+        return CeilingOf(io) is DateTime ioCeiling
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && FloorToHour(ioCeiling) < FloorToHour(intervalCeiling)
+            ? intervalHourly
+            : io;
+    }
+
+    /// <summary><paramref name="instant"/> cut to the start of its hour, kind kept.</summary>
+    private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
+
+    /// <summary>
+    /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
+    /// the child's name. The V330 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
+    /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> IoChildFloors { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// #10226: whether the sample-count child of <paramref name="ioView"/> (the io hourly of <see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) reaches as far back
+    /// into a window starting at <paramref name="windowStartUtc"/> as the io hourly itself does (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors).
+    /// The count guard reads the child for the hours it holds and the io hourly's own rows for the rest, so a child that starts after the window makes the guard
+    /// scan the io hourly for every older hour. False for a relation with no child, a child with no measured floor and an io hourly with no floor.
+    /// </summary>
+    public bool IoChildCovers(string ioView, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(ioView);
+
+        return IoHourlySampleCounts.ChildOf(ioView) is string child
+            && IoChildFloors.TryGetValue(child, out var childFloor)
+            && FloorOf(ioView) is DateTime ioFloor
+            && TimescaleSupport.PrefersSuccessor(legacyExists: true, legacyOldest: ioFloor, successorOldest: childFloor, windowStart: windowStartUtc);
     }
 
     /// <summary>

@@ -283,13 +283,22 @@ public sealed class IoHourlyRollupLiveTests
                 await drop.ExecuteNonQueryAsync(ct);
             }
 
+            /* Each io hourly's sample-count child (V330) exists on a fresh store, and the drop's CASCADE takes the dropped view's child with it, so
+               only the sweep can bring the child back: the detect above reads the rollups and never the children. */
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
+
             var missing = await DetectAsync(storeConnectionString, ct);
             Assert.True(missing.QueryGrainIoHourly);
             Assert.False(missing.ProcedureGrainIoHourly);
             Assert.False(missing.AllPresent);
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(0L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
 
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
 
             var before = await ScalarAsync(connection, ct,
                 "SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect'");
@@ -302,6 +311,14 @@ public sealed class IoHourlyRollupLiveTests
     {
         await using var source = NpgsqlDataSource.Create(storeConnectionString);
         return await TimescaleSupport.DetectRollupsAsync(source, ct);
+    }
+
+    /// <summary>1 when <c>collect.&lt;child&gt;</c> exists (<c>to_regclass</c>), 0 when it does not.</summary>
+    private static async Task<long> ChildExistsAsync(NpgsqlConnection connection, string child, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT CASE WHEN to_regclass($1) IS NULL THEN 0 ELSE 1 END", connection);
+        command.Parameters.AddWithValue("collect." + child);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct));
     }
 
     private static async Task<long> ScalarAsync(NpgsqlConnection connection, CancellationToken ct, string sql)

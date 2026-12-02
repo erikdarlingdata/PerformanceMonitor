@@ -92,26 +92,54 @@ public sealed class IoHourlySuccessorReadersLiveTests
         });
 
     [Fact]
-    public Task TopQueries_StartingBeforeBothFloors_WalkTheIoHourly_AndItsCeilingBoundsTheAnswer() =>
+    public Task TopQueries_WhereTheIoHourlyIsAnHourShortOfTheIntervalHourly_AnswerFromTheIntervalHourly() =>
         WithStoreAsync(async (scratch, connection, ct) =>
         {
             await PlantQueriesAsync(connection, ct);
 
-            /* The io hourly stops before the survivor's hour, the interval hourly holds it. */
+            /* The io hourly stops before the survivor's hour and the interval hourly holds it: the io hourly's ceiling is in an earlier hour than the interval hourly's,
+               so the read names the interval hourly and ends where the interval route ends. */
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
             await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
 
-            var viaIo = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
-            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
-            Assert.DoesNotContain(viaIo.Rows, r => r.QueryHash == "0xQSURV");
-            Assert.NotNull(viaIo.HourlyCeiling);
+            var lagging = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, lagging.Tier);
+            Assert.Contains(lagging.Rows, r => r.QueryHash == "0xQSURV");
+            Assert.NotNull(lagging.HourlyCeiling);
 
             await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
 
             var viaInterval = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
-            Assert.Contains(viaInterval.Rows, r => r.QueryHash == "0xQSURV");
-            Assert.True(viaIo.HourlyCeiling < viaInterval.HourlyCeiling, "the io hourly's own ceiling bounds the answer it served");
+            Assert.Equal(Totals(viaInterval.Rows), Totals(lagging.Rows));
+            Assert.Equal(viaInterval.HourlyFirstBucket, lagging.HourlyFirstBucket);
+            Assert.Equal(viaInterval.HourlyCeiling, lagging.HourlyCeiling);
+        });
+
+    /// <summary>The oracle seed's group A holds two sql_handles under one query_hash, three executions each, in every seeded hour.</summary>
+    private const long FirstHourExecutionsOfGroupA = 6;
+
+    [Fact]
+    public Task TopQueries_WhereOnlyTheIoHourlyHoldsTheFirstHour_TheNonIoArmReadsTheIoHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(
+                connection, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            /* A CPU ranking is not the io route, so the read is the non-io arm: the io hourly answers it, and its first bucket and totals show it. */
+            var viaIo = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
+            Assert.False(viaIo.IoRoute);
+            Assert.Equal(WindowStart, viaIo.HourlyFirstBucket);
+            var groupA = Assert.Single(viaIo.Rows, r => r.QueryHash == "0xQHA");
+
+            await DropViewAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(WindowStart.AddHours(1), viaInterval.HourlyFirstBucket);
+            Assert.Equal(groupA.TotalExecutions - FirstHourExecutionsOfGroupA, Assert.Single(viaInterval.Rows, r => r.QueryHash == "0xQHA").TotalExecutions);
         });
 
     [Fact]
@@ -149,7 +177,7 @@ public sealed class IoHourlySuccessorReadersLiveTests
         });
 
     [Fact]
-    public Task TopProcedures_StartingBeforeBothFloors_WalkTheIoHourly_AndItsCeilingBoundsTheAnswer() =>
+    public Task TopProcedures_WhereTheIoHourlyIsAnHourShortOfTheIntervalHourly_AnswerFromTheIntervalHourly() =>
         WithStoreAsync(async (scratch, connection, ct) =>
         {
             await PlantProceduresAsync(connection, ct);
@@ -157,16 +185,70 @@ public sealed class IoHourlySuccessorReadersLiveTests
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart, WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
             await PurgeRawBeforeAsync(connection, "collect.procedure_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
 
-            var viaIo = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
-            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
-            Assert.DoesNotContain(viaIo.Rows, r => r.ObjectName == "usp_QSURV");
-            Assert.NotNull(viaIo.HourlyCeiling);
+            var lagging = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, lagging.Tier);
+            Assert.Contains(lagging.Rows, r => r.ObjectName == "usp_QSURV");
+            Assert.NotNull(lagging.HourlyCeiling);
 
             await DropViewAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
 
             var viaInterval = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
-            Assert.Contains(viaInterval.Rows, r => r.ObjectName == "usp_QSURV");
-            Assert.True(viaIo.HourlyCeiling < viaInterval.HourlyCeiling, "the io hourly's own ceiling bounds the answer it served");
+            Assert.Equal(Totals(viaInterval.Rows), Totals(lagging.Rows));
+            Assert.Equal(viaInterval.HourlyFirstBucket, lagging.HourlyFirstBucket);
+            Assert.Equal(viaInterval.HourlyCeiling, lagging.HourlyCeiling);
+        });
+
+    [Fact]
+    public Task TopProcedures_WhereOnlyTheIoHourlyHoldsTheFirstHour_TheNonIoArmReadsTheIoHourly() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantProceduresAsync(connection, ct);
+            await RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(
+                connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+            await PurgeRawBeforeAsync(connection, "collect.procedure_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var viaIo = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, viaIo.Tier);
+            Assert.False(viaIo.IoRoute);
+            Assert.Equal(WindowStart, viaIo.HourlyFirstBucket);
+            var groupA = Assert.Single(viaIo.Rows, r => r.ObjectName == "usp_A");
+
+            await DropViewAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+
+            var viaInterval = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(WindowStart.AddHours(1), viaInterval.HourlyFirstBucket);
+            Assert.Equal(groupA.TotalExecutions - FirstHourExecutionsOfGroupA, Assert.Single(viaInterval.Rows, r => r.ObjectName == "usp_A").TotalExecutions);
+        });
+
+    /* ─────────────────────────── the io hourly's sample-count child ─────────────────────────── */
+
+    [Fact]
+    public Task TheIoChildFloor_IsAbsentWhileTheChildIsCold_AndIsTheChildsFirstHourOnceItHoldsRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            var ioView = TimescaleSupport.QueryStatsIoHourlyView;
+            var child = IoHourlySampleCounts.QueryStatsView;
+
+            /* The rung creates the child with no data and its policy fills only the last day: the io hourly has materialized and the child holds no hour. */
+            var cold = await MeasureCoverageAsync(scratch, ct);
+            Assert.Equal(WindowStart, cold.FloorOf(ioView));
+            Assert.DoesNotContain(child, cold.IoChildFloors.Keys);
+            Assert.False(cold.IoChildCovers(ioView, WindowStart));
+
+            /* A child that starts two hours after the io hourly covers a window from its own first hour and not one that starts earlier. */
+            await RefreshAsync(connection, child, WindowStart.AddHours(2), WindowEnd.AddHours(1), ct);
+            var late = await MeasureCoverageAsync(scratch, ct);
+            Assert.Equal(WindowStart.AddHours(2), late.IoChildFloors[child]);
+            Assert.False(late.IoChildCovers(ioView, WindowStart));
+            Assert.True(late.IoChildCovers(ioView, WindowStart.AddHours(2)));
+
+            await RefreshAsync(connection, child, WindowStart, WindowEnd.AddHours(1), ct);
+            var warm = await MeasureCoverageAsync(scratch, ct);
+            Assert.Equal(WindowStart, warm.IoChildFloors[child]);
+            Assert.True(warm.IoChildCovers(ioView, WindowStart));
         });
 
     /* ─────────────────────────── the Daily Summary range read ─────────────────────────── */
@@ -313,7 +395,25 @@ public sealed class IoHourlySuccessorReadersLiveTests
         return await DarlingTrendReader.GetQueryDurationTrendAsync(source, ServerId, BeforeBothFloors, WindowEnd, route, 60, ct);
     }
 
+    /// <summary>The coverage a fresh data source measures: floors, ceilings and the io children's first hours.</summary>
+    private static async Task<RollupCoverage> MeasureCoverageAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+        return coverage;
+    }
+
     /* ─────────────────────────── seed and store ─────────────────────────── */
+
+    /// <summary>
+    /// The interval hourly materializes from the second hour on and the io hourly from the first, both to the same end, so only the io hourly holds the window's first
+    /// hour and the relation a read names shows in what it returns.
+    /// </summary>
+    private static async Task RefreshWithOnlyTheIoHourlyHoldingTheFirstHourAsync(NpgsqlConnection connection, string intervalView, string ioView, CancellationToken ct)
+    {
+        await RefreshAsync(connection, intervalView, WindowStart.AddHours(1), WindowEnd.AddHours(1), ct);
+        await RefreshAsync(connection, ioView, WindowStart, WindowEnd.AddHours(1), ct);
+    }
 
     private static async Task PlantQueriesAsync(NpgsqlConnection connection, CancellationToken ct)
     {

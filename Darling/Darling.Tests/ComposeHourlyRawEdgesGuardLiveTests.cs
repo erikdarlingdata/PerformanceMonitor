@@ -315,6 +315,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         await using var store = await StoreAsync();
         await SeedMixedAsync(store);
         await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
 
         var (io, raw) = await RunBothAsync(store, PanelByDatabase);
         AssertHybridTaken(io, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
@@ -340,6 +341,35 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
     }
 
     /// <summary>
+    /// #10226: the io hourly has materialized and its sample-count child has not (the rung creates the child with no data and its policy fills only the last day), so the
+    /// guard would scan the io hourly's own rows for every hour the child lacks. The route keeps the interval hourly, whose child is warm, until the child holds the
+    /// middle, and then names the io hourly. The rows are the rows raw gives on both reads.
+    /// </summary>
+    [Fact]
+    public async Task TheMiddleReadsTheIntervalHourly_UntilTheIoHourlysChildHoldsTheMiddle_ThenTheIoHourly()
+    {
+        await using var store = await StoreAsync();
+        await SeedMixedAsync(store);
+        await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+
+        var (cold, raw) = await RunBothAsync(store, PanelByDatabase);
+        AssertHybridTaken(cold);
+        var coldSql = (string)cold["sql"]!;
+        Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView, coldSql, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, coldSql, StringComparison.Ordinal);
+        Assert.Equal(raw.ToJsonString(), hybridRows(cold));
+
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
+
+        /* coverage is cached per data source, so the warm read goes through a fresh one */
+        await using var warmSource = NpgsqlDataSource.Create(store.ConnectionString);
+        var warm = await RunAsync(store, PanelByDatabase, source: warmSource);
+        Assert.True(warm.Error is null, $"compose run failed: {warm.Error}");
+        AssertHybridTaken(warm.Payload!, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
+        Assert.Equal(hybridRows(cold), hybridRows(warm.Payload!));
+    }
+
+    /// <summary>
     /// #10226: a row the ledger counts and only the interval hourly has seen. The interval hourly is current and the io hourly is one row behind, so the route
     /// names the io hourly, the guard proves that relation and refuses, and the panel reads raw. A guard that proved the interval hourly would pass here and
     /// serve the io hourly's stale sums.
@@ -350,6 +380,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         await using var store = await StoreAsync();
         await SeedMixedAsync(store);
         await store.RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
+        await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
 
         await QsAsync(store, ServerA, "MixedDb", "HM", "0xM", store.Layout.H2.AddHours(-1).AddMinutes(20), 123456, 300);
         await store.RefreshAsync();

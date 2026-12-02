@@ -50,11 +50,20 @@ public sealed class IoHourlyEdgesRoutingTests
         return plan!;
     }
 
+    /// <summary>The coverage a store reports. The io hourly's sample-count child holds rows from <paramref name="ioChildFloor"/>, or from the io hourly's own floor when none is
+    /// given (a warm child), and holds none when <paramref name="noIoChild"/> is set (an absent, empty or unmeasured child).</summary>
     private static RollupCoverage Coverage(
-        string interval, string io, DateTime? intervalFloor, DateTime? ioFloor, DateTime? intervalCeiling, DateTime? ioCeiling, RollupAvailability? availability = null)
+        string interval, string io, DateTime? intervalFloor, DateTime? ioFloor, DateTime? intervalCeiling, DateTime? ioCeiling, RollupAvailability? availability = null,
+        DateTime? ioChildFloor = null, bool noIoChild = false)
     {
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (!noIoChild && (ioChildFloor ?? ioFloor) is { } childFloor)
+        {
+            childFloors[IoHourlySampleCounts.ChildOf(io)!] = childFloor;
+        }
+
         if (intervalFloor is { } a)
         {
             floors[interval] = a;
@@ -75,7 +84,7 @@ public sealed class IoHourlyEdgesRoutingTests
             ceilings[io] = d;
         }
 
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All, ceilings);
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All, ceilings) { IoChildFloors = childFloors };
     }
 
     private static (ComposeHourlyEdgesCandidate? Candidate, string? Refusal) Decide(PanelPlan plan, RollupCoverage coverage, RollupAvailability? availability = null)
@@ -147,6 +156,31 @@ public sealed class IoHourlyEdgesRoutingTests
         var coverage = Coverage(interval, io, Now.AddDays(-3), Now.AddDays(-3), Now.AddMinutes(-20), null);
 
         Assert.Equal(interval, Decide(Plan(cell), coverage).Candidate!.SuccessorView);
+    }
+
+    /* The window is the last day, so its first whole hour is Now minus a day: a child starting after it does not cover the middle. */
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void TheMiddleStaysOnTheIntervalHourly_WhenTheIoChildStartsAfterTheMiddle(string cell, string interval, string io)
+    {
+        /* Every other gate passes: the io hourly reaches back three days and is as current as the interval hourly, but its child holds the last twelve hours only. */
+        var cold = Coverage(interval, io, Now.AddDays(-3), Now.AddDays(-3), Now.AddMinutes(-20), Now.AddMinutes(-20), ioChildFloor: Now.AddHours(-12));
+        var warm = Coverage(interval, io, Now.AddDays(-3), Now.AddDays(-3), Now.AddMinutes(-20), Now.AddMinutes(-20), ioChildFloor: Now.AddDays(-1));
+
+        var (candidate, refusal) = Decide(Plan(cell), cold);
+
+        Assert.Null(refusal);
+        Assert.Equal(interval, candidate!.SuccessorView);
+        Assert.Equal(io, Decide(Plan(cell), warm).Candidate!.SuccessorView);
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void TheMiddleStaysOnTheIntervalHourly_WhenTheIoChildHasNoMeasuredFloor(string cell, string interval, string io)
+    {
+        var noChild = Coverage(interval, io, Now.AddDays(-3), Now.AddDays(-3), Now.AddMinutes(-20), Now.AddMinutes(-20), noIoChild: true);
+
+        Assert.Equal(interval, Decide(Plan(cell), noChild).Candidate!.SuccessorView);
     }
 
     [Theory]

@@ -71,7 +71,14 @@ public sealed class IoHourlySuccessorReadersTests
             ceilings[io] = oc;
         }
 
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All, ceilings);
+        /* The io hourly's sample-count child is warm: it holds rows from the io hourly's own first hour, so no window the io hourly reaches is one its child does not. */
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (ioFloorDays is double c)
+        {
+            childFloors[IoHourlySampleCounts.ChildOf(io)!] = DaysAgo(c);
+        }
+
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), availability ?? RollupAvailability.All, ceilings) { IoChildFloors = childFloors };
     }
 
     /// <summary>The query_stats pair's coverage, the shape most of the reader tests use.</summary>
@@ -189,9 +196,11 @@ public sealed class IoHourlySuccessorReadersTests
     [Fact]
     public void TheNamedRelationsOwnFloorAndCeiling_AreTheOnesTheMembersAnswer()
     {
-        /* The members that route by name answer the io hourly's own floor, ceiling and first-bucket relation, because it has no successor and no stitch. */
-        var ioCeiling = Now.AddHours(-2);
-        var coverage = QueryCoverage(null, 30, 25, intervalCeiling: Now.AddHours(-1), ioCeiling: ioCeiling);
+        /* The members that route by name answer the io hourly's own floor, ceiling and first-bucket relation, because it has no successor and no stitch.
+           The io hourly's ceiling is an hour past the interval hourly's, so the answer shows whose ceiling is read (an io ceiling behind the interval's
+           keeps the interval hourly, TheIntervalHourly_ServesEveryReader_WhenTheIoHourlysCeilingIsAnHourBehind). */
+        var ioCeiling = Now.AddHours(-1);
+        var coverage = QueryCoverage(null, 30, 25, intervalCeiling: Now.AddHours(-2), ioCeiling: ioCeiling);
         var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, DaysAgo(5));
 
         Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, served);
@@ -199,6 +208,59 @@ public sealed class IoHourlySuccessorReadersTests
         Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", coverage.StitchedRelationSql(served, "f", DaysAgo(5), RollupCoverage.StitchTier.Hourly));
         Assert.Null(coverage.StitchFloor(served, RollupCoverage.StitchTier.Hourly, DaysAgo(5)));
         Assert.Equal(DaysAgo(25), coverage.FloorOf(served));
+    }
+
+    /* ─────────────────────────── the io hourly's ceiling an hour behind the interval hourly's ─────────────────────────── */
+
+    /// <summary>
+    /// The io hourly's refresh runs after the interval hourly's on the policy grid, so between the two its ceiling is an hour below. A reader that named it then would end an
+    /// hour before the interval route's answer does, so every reader that prefers the io hourly names the interval route's relation and ends where the interval route ends. This
+    /// asserts the shared helpers and the duration trend for both pairs. The top reads' relation choice is in IoHourlyTopReadersRelationTests, the heat map, the Daily Summary and
+    /// the compose raw edges are in the test below, and the Viewer's grids and the mid read choose through the same helpers (their live reads are IoHourlySuccessorReadersLiveTests
+    /// and ViewerIoRollupRouteLiveTests).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void TheIntervalHourly_ServesTheHelpersAndTheTrend_WhenTheIoHourlysCeilingIsAnHourBehind(string legacy, string interval, string io)
+    {
+        var intervalCeiling = Now.AddHours(-1);
+        var behind = Coverage(legacy, interval, io, null, 30, 30, intervalCeiling: intervalCeiling, ioCeiling: Now.AddHours(-2));
+        var withoutIo = Coverage(legacy, interval, io, null, 30, 30, NoIo, intervalCeiling: intervalCeiling, ioCeiling: Now.AddHours(-2));
+        var start = DaysAgo(5);
+
+        Assert.Equal(interval, behind.IoHourlyFor(interval, start));
+        Assert.Equal(legacy, behind.IoServedHourlyFor(legacy, start));
+        Assert.Equal(intervalCeiling, behind.HourlyEndCeiling(behind.IoServedHourlyFor(legacy, start), start));
+
+        var trendBehind = TrendRoute(legacy, DaysAgo(10), Now, behind);
+        var trendWithout = TrendRoute(legacy, DaysAgo(10), Now, withoutIo);
+        Assert.Equal(interval, trendBehind.HourlyView);
+        Assert.Equal(trendWithout, trendBehind with { Coverage = trendWithout.Coverage });
+    }
+
+    [Fact]
+    public void TheIntervalHourly_ServesTheHeatmapTheDailySummaryAndTheComposeEdges_WhenTheIoHourlysCeilingIsAnHourBehind()
+    {
+        var intervalCeiling = Now.AddHours(-1);
+        var ioCeiling = Now.AddHours(-2);
+        var behind = QueryCoverage(null, 30, 30, intervalCeiling: intervalCeiling, ioCeiling: ioCeiling);
+        var withoutIo = QueryCoverage(null, 30, 30, NoIo, intervalCeiling: intervalCeiling, ioCeiling: ioCeiling);
+
+        var heatBehind = DarlingQueryHeatmapReader.PlanRollup(behind, HeatmapMetric.Duration, 360, HeatStart, HeatEnd)!;
+        var heatWithout = DarlingQueryHeatmapReader.PlanRollup(withoutIo, HeatmapMetric.Duration, 360, HeatStart, HeatEnd)!;
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView} AS f", heatBehind.HourlyRelation);
+        Assert.Equal(heatWithout.HourlyRelation, heatBehind.HourlyRelation);
+        Assert.Equal(heatWithout.FromUtc, heatBehind.FromUtc);
+        Assert.Equal(intervalCeiling, heatBehind.ToUtc);
+        Assert.Equal(heatWithout.ToUtc, heatBehind.ToUtc);
+
+        var summaryBehind = DailySummary(behind, 10);
+        Assert.Equal(DailySummary(withoutIo, 10), summaryBehind);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, summaryBehind, StringComparison.Ordinal);
+
+        var candidate = ComposeSourceRouter.HourlyRawEdgesCandidate(Plan(), Now, Now - TimeSpan.FromHours(24), Now, RollupAvailability.All, behind);
+        Assert.NotNull(candidate);
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, candidate!.SuccessorView);
     }
 
     /* ─────────────────────────── the Daily Summary range read ─────────────────────────── */
@@ -283,8 +345,9 @@ public sealed class IoHourlySuccessorReadersTests
     [Fact]
     public void Heatmap_PlanRollup_NamesTheIoHourly_AndIsBoundedByItsOwnCeiling()
     {
-        var intervalCeiling = Now.AddHours(-1);
-        var ioCeiling = Now.AddHours(-2);
+        /* The io hourly's ceiling is an hour past the interval hourly's, so the plan's end shows whose ceiling bounds it. */
+        var intervalCeiling = Now.AddHours(-2);
+        var ioCeiling = Now.AddHours(-1);
         var withIo = DarlingQueryHeatmapReader.PlanRollup(
             QueryCoverage(null, 30, 30, intervalCeiling: intervalCeiling, ioCeiling: ioCeiling), HeatmapMetric.Duration, 360, HeatStart, HeatEnd);
         var withoutIo = DarlingQueryHeatmapReader.PlanRollup(
@@ -325,7 +388,7 @@ public sealed class IoHourlySuccessorReadersTests
     [Fact]
     public void Heatmap_NoticeSources_ProbeTheIoHourlyWhole_AsTheyProbeTheIntervalHourly()
     {
-        var ceilings = (interval: Now.AddHours(-1), io: Now.AddHours(-2));
+        var ceilings = (interval: Now.AddHours(-2), io: Now.AddHours(-1));
         var withIoCoverage = QueryCoverage(null, 30, 30, intervalCeiling: ceilings.interval, ioCeiling: ceilings.io);
         var withoutIoCoverage = QueryCoverage(null, 30, 30, NoIo, intervalCeiling: ceilings.interval, ioCeiling: ceilings.io);
         var withIoPlan = DarlingQueryHeatmapReader.PlanRollup(withIoCoverage, HeatmapMetric.Duration, 360, HeatStart, HeatEnd)!;

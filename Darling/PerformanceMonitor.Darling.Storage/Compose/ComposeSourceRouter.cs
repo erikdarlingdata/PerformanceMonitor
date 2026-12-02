@@ -598,21 +598,24 @@ public static class ComposeSourceRouter
     /// <summary>
     /// The relation the hourly-raw-edges route reads its whole-hour middle from (#10226): <paramref name="intervalHourly"/>, or its io hourly
     /// sibling when <see cref="RollupCoverage.IoHourlyFor"/> prefers it for a middle starting at <paramref name="middleStartUtc"/> (it exists, it has
-    /// materialized and it reaches as far back as the interval hourly does) and its measured ceiling is not in an earlier hour than the interval
-    /// hourly's, so the raw edges are never longer than the interval hourly would leave. An io hourly whose ceiling is not measured is never named.
+    /// materialized, it reaches as far back as the interval hourly does and its measured ceiling is not in an earlier hour than the interval
+    /// hourly's, so the raw edges are never longer than the interval hourly would leave) and its sample-count child covers the middle
+    /// (<see cref="RollupCoverage.IoChildCovers"/>). The count guard reads the child for the hours it holds and scans the io hourly's own rows for the rest, so a
+    /// child that starts after the middle (a store just past the V330 rung, whose child holds the last day) would put that scan under the guard's statement cap,
+    /// and the interval hourly, whose child is warm, keeps the middle. An io hourly whose ceiling is not measured is never named.
     /// The io hourly holds the interval hourly's buckets and measure columns, so the route's SQL differs by the relation name only.
     /// </summary>
     private static string RelationForMiddle(string intervalHourly, DateTime middleStartUtc, RollupCoverage coverage)
     {
         var served = coverage.IoHourlyFor(intervalHourly, middleStartUtc);
-        if (string.Equals(served, intervalHourly, StringComparison.Ordinal) || coverage.CeilingOf(served) is not DateTime ioCeiling)
+        if (string.Equals(served, intervalHourly, StringComparison.Ordinal)
+            || coverage.CeilingOf(served) is null
+            || !coverage.IoChildCovers(served, middleStartUtc))
         {
             return intervalHourly;
         }
 
-        return coverage.CeilingOf(intervalHourly) is DateTime intervalCeiling && FloorHour(ioCeiling) < FloorHour(intervalCeiling)
-            ? intervalHourly
-            : served;
+        return served;
     }
 
     /// <summary>Whether <paramref name="servers"/> is the whole fleet (#9883): no server scope, which is how a run with no
