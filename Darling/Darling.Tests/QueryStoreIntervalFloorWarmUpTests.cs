@@ -793,11 +793,18 @@ FROM generate_series(1, $2) AS g;";
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private const string EmitMessageSignature = "pg_catalog.pg_logical_emit_message(boolean, text, text)";
+    /// <summary>
+    /// Every overload of <c>pg_logical_emit_message</c> (the argument lists differ by PostgreSQL version: 17 added the <c>flush</c>
+    /// argument), changed in this scratch database's own catalog.
+    /// </summary>
+    private static string EmitMessageAclSql(string statement) =>
+        "DO $$ DECLARE f pg_catalog.regprocedure; BEGIN FOR f IN SELECT oid::pg_catalog.regprocedure FROM pg_catalog.pg_proc "
+        + "WHERE proname = 'pg_logical_emit_message' AND pronamespace = 'pg_catalog'::pg_catalog.regnamespace LOOP "
+        + "EXECUTE format('" + statement + "', f); END LOOP; END $$";
 
-    private const string EmitMessageRevokeSql = "REVOKE EXECUTE ON FUNCTION " + EmitMessageSignature + " FROM PUBLIC";
+    private static readonly string EmitMessageRevokeSql = EmitMessageAclSql("REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC");
 
-    private const string EmitMessageGrantSql = "GRANT EXECUTE ON FUNCTION " + EmitMessageSignature + " TO PUBLIC";
+    private static readonly string EmitMessageGrantSql = EmitMessageAclSql("GRANT EXECUTE ON FUNCTION %s TO PUBLIC");
 
     private const string RolePassword = "warmup-flush-role-pw";
 
