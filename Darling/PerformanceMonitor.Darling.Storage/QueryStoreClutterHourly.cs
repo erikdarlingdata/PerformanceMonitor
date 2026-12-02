@@ -133,31 +133,36 @@ DELETE FROM collect.query_store_clutter_collections_hourly
 WHERE server_id = $1
   AND hour_utc = $2;";
 
-    /// <summary>Fills one (server, hour) of the plan table from raw <c>query_store_stats</c>: each plan's first and last <c>collection_time</c>
-    /// in the hour. $1 server_id, $2 hour.</summary>
-    public const string BuildPlanHourSql = @"
-INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen)
-SELECT s.server_id, $2, s.database_name, s.query_id, s.plan_id, MIN(s.collection_time), MAX(s.collection_time)
-FROM collect.query_store_stats AS s
-WHERE s.server_id = $1
-  AND s.collection_time >= $2::timestamp
-  AND s.collection_time < $2::timestamp + interval '1 hour'
-GROUP BY s.server_id, s.database_name, s.query_id, s.plan_id;";
-
-    /// <summary>Fills one (server, hour) of the collections table: the distinct <c>collection_time</c> values per database in the hour.
-    /// $1 server_id, $2 hour.</summary>
-    public const string BuildCollectionsHourSql = @"
-INSERT INTO collect.query_store_clutter_collections_hourly (server_id, hour_utc, database_name, collections)
-SELECT c.server_id, $2, c.database_name, COUNT(*)
-FROM
+    /// <summary>
+    /// Fills one (server, hour) of both tables from one read of raw <c>query_store_stats</c>. The hour's rows are read once into a materialized
+    /// CTE that feeds both inserts: the plan table gets each plan's first and last <c>collection_time</c> in the hour, the collections table the
+    /// distinct <c>collection_time</c> values per database. The two inserts are one statement, so both tables take the hour or neither does.
+    /// $1 server_id, $2 hour.
+    /// </summary>
+    public const string BuildHourSql = @"
+WITH hour_rows AS MATERIALIZED
 (
-    SELECT DISTINCT s.server_id, s.database_name, s.collection_time
+    SELECT s.database_name, s.query_id, s.plan_id, s.collection_time
     FROM collect.query_store_stats AS s
     WHERE s.server_id = $1
       AND s.collection_time >= $2::timestamp
       AND s.collection_time < $2::timestamp + interval '1 hour'
+),
+plans AS
+(
+    INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen)
+    SELECT $1, $2, r.database_name, r.query_id, r.plan_id, MIN(r.collection_time), MAX(r.collection_time)
+    FROM hour_rows AS r
+    GROUP BY r.database_name, r.query_id, r.plan_id
+)
+INSERT INTO collect.query_store_clutter_collections_hourly (server_id, hour_utc, database_name, collections)
+SELECT $1, $2, c.database_name, COUNT(*)
+FROM
+(
+    SELECT DISTINCT r.database_name, r.collection_time
+    FROM hour_rows AS r
 ) AS c
-GROUP BY c.server_id, c.database_name;";
+GROUP BY c.database_name;";
 
     /// <summary>
     /// Marks an hour as needing a rebuild. $1 server_id, $2 hour, $3 now. An hour with no built row gets one already marked, so a build of
@@ -683,7 +688,8 @@ ORDER BY b.hour_utc;";
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>Builds one (server, hour) in one transaction: the built row is taken first, the hour is cleared and filled again.</summary>
+    /// <summary>Builds one (server, hour) in one transaction: the built row is taken first, the hour is cleared and filled again, both tables
+    /// from one read of the raw hour (<see cref="BuildHourSql"/>).</summary>
     public static async Task BuildHourAsync(
         NpgsqlConnection connection, int serverId, DateTime hour, DateTime nowUtc, CancellationToken cancellationToken)
     {
@@ -696,7 +702,7 @@ ORDER BY b.hour_utc;";
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        foreach (var sql in new[] { ClaimHourSql, DeletePlanHourSql, DeleteCollectionsHourSql, BuildPlanHourSql, BuildCollectionsHourSql })
+        foreach (var sql in new[] { ClaimHourSql, DeletePlanHourSql, DeleteCollectionsHourSql, BuildHourSql })
         {
             await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
