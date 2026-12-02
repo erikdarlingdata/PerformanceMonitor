@@ -1111,11 +1111,19 @@ public static class DailySummarySql
             var relationEnd = singleSplice.IndexOf(" AS ", relationStart, StringComparison.Ordinal);
             var relationName = singleSplice[relationStart..relationEnd];
 
+            /* #10226: the io hourly serves where the interval hourly alone would and the io view reaches as far back into the window. It holds the
+               same (day, query_hash) pairs under the same WHERE, so the count, the not-carried probe and the closed days are the interval view's. */
+            if (tier == RetentionTier.Hourly)
+            {
+                relationName = coverage.IoHourlyFor(relationName, windowStartUtc);
+            }
+
             /* #8549: the hourly tier's interval-honest relation counts its closed days from the interval daily when the store holds it.
-               The daily tier reads the daily already, and the legacy hourly keeps its own path. */
+               The daily tier reads the daily already, and the legacy hourly keeps its own path. The io hourly is the interval hourly's sibling, so
+               the interval daily built from the interval hourly is the family it pairs with. */
             var heldDaily = tier == RetentionTier.Hourly
                 && coverage.HasQueryStatsIntervalDaily
-                && string.Equals(relationName, TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
+                && string.Equals(TimescaleSupport.IntervalHourlyOf(relationName), TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
                     ? TimescaleSupport.QueryStatsIntervalDailyView
                     : null;
             var singleRouted = RangeSql.Replace(
@@ -1132,6 +1140,15 @@ public static class DailySummarySql
         var successor = tier == RetentionTier.Hourly
             ? TimescaleSupport.SuccessorOf(legacy)!
             : TimescaleSupport.SupersededDailyRollups.First(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal)).SuccessorDaily;
+
+        /* #10226: the successor half reads the io hourly where it reaches the stitch boundary. The window starts below the boundary, so the gate
+           asks the io view to reach the interval view's own floor, the boundary the stitch splits at. The boundary and the interval daily the held
+           days come from are the interval view's, as the io hourly holds the same buckets as the interval hourly from that floor up. */
+        if (tier == RetentionTier.Hourly)
+        {
+            successor = coverage.IoHourlyFor(successor, windowStartUtc);
+        }
+
         var successorDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
             ? TimescaleSupport.QueryStatsIntervalDailyView
             : null;

@@ -153,9 +153,9 @@ public sealed class TopQueriesHourlyRoutingTests
         Assert.Contains("HourlyFirstBucketSingleRelationSql", body, StringComparison.Ordinal);
         Assert.Contains("\"UNION\"", body, StringComparison.Ordinal);
         Assert.Contains("coverage.GetHourlyFirstBucketAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("postgres, io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", source, StringComparison.Ordinal);
-        /* #5329: the procedures arm picks its relation (io or the stitched legacy view) inside the call. */
-        Assert.Contains("postgres, io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,", source, StringComparison.Ordinal);
+        Assert.Contains("postgres, relation,", source, StringComparison.Ordinal);
+        /* #5329: the procedures arm picks its relation (io or the stitched legacy view) once, with the queries arm's rule (#10226). */
+        Assert.Contains("var relation = TopProceduresHourlyRelation(coverage, io, startUtc);", source, StringComparison.Ordinal);
     }
 
     private static string FindReaderSourcePath()
@@ -182,9 +182,10 @@ public sealed class TopQueriesHourlyRoutingTests
         var arm = source.Substring(source.IndexOf("private static async Task<(List<TopQueryRow> Rows, DateTime? FirstBucket)> GetTopQueriesByCpuHourlyAsync", StringComparison.Ordinal));
         arm = arm[..arm.IndexOf("/* ─────────────────────────── top procedures", StringComparison.Ordinal)];
         /* #5329: the io FROM goes through StitchedRelationSql like every other hourly relation (no literal relation name). */
-        Assert.Contains("coverage.StitchedRelationSql(\n            io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("var relation = TopQueriesHourlyRelation(coverage, io, startUtc);", arm, StringComparison.Ordinal);
+        Assert.Contains("coverage.StitchedRelationSql(relation, \"f\", startUtc, RollupCoverage.StitchTier.Hourly)", arm, StringComparison.Ordinal);
         Assert.DoesNotContain("collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", arm, StringComparison.Ordinal);
-        Assert.Contains("io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm, StringComparison.Ordinal);
+        Assert.Contains("io ? TimescaleSupport.QueryStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc)", source, StringComparison.Ordinal);
         Assert.Contains("coverage.GetHourlyFirstBucketAsync(", arm, StringComparison.Ordinal);
         Assert.Contains("TopRankings.HourlyIoFloatSums", arm, StringComparison.Ordinal);
 

@@ -402,6 +402,7 @@ public static class ComposeSourceRouter
             coverage: coverage.For(hourlyView, dailyView));
 
         var tierCoverage = coverage.For(hourlyView, dailyView);
+        var servedHourly = coverage.IoServedHourlyFor(hourlyView, windowStartUtc);
 
         /* #3653 (Q12): the tier is decided over the LEGACY hourly's floor above — it is the deeper of the pair on
            any upgraded store — and only then is the hourly RELATION chosen: the interval-honest successor
@@ -423,10 +424,13 @@ public static class ComposeSourceRouter
                compiler appended " AS f" itself. The route also carries the stitch boundary as a value
                (RollupCoverage.StitchFloor, the F the clause splits at, null when the clause names one relation),
                so the data-start probe reads the successor from that boundary up, as the panel does. */
+            /* #10226: where the interval hourly alone would serve the window and the io hourly reaches as far back into it, the io hourly is the
+               relation named, and the FROM item is its own (one relation, no stitch). It holds the interval hourly's buckets and columns, so the compiled
+               SQL and ComposeCaggValueMapper are unchanged, and the tier and its floor are still the legacy pair's. */
             RetentionTier.Hourly => (new ComposeRoute(
                 ComposeSourceTier.Hourly,
-                coverage.HourlyRelationNameFor(hourlyView, windowStartUtc),
-                coverage.StitchedRelationSql(hourlyView, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
+                string.Equals(servedHourly, hourlyView, StringComparison.Ordinal) ? coverage.HourlyRelationNameFor(hourlyView, windowStartUtc) : servedHourly,
+                coverage.StitchedRelationSql(servedHourly, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
                 coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
@@ -550,6 +554,8 @@ public static class ComposeSourceRouter
             return null;
         }
 
+        /* The whole-hour middle stays on the interval hourly: the count guard (IntervalRollupCountGuard) proves that relation's per-hour
+           sample counts against the ledger, and a verdict for it does not cover the io hourly's buckets. */
         var hStart = CeilHour(windowStartUtc);
         if (coverage.FloorOf(successor) is not DateTime floor || floor > hStart)
         {

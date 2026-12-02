@@ -1077,22 +1077,30 @@ internal static class DarlingTrendReader
            leaves ProbeHourlyView null, so ProbeHourlyViewOrDefault falls back to the legacy — today's
            behaviour, unchanged. */
         var successor = TimescaleSupport.SuccessorOf(hourlyView);
-        var successorFloor = successor is null ? null : coverage.FloorOf(successor);
+
+        /* #10226: the io hourly holds the interval hourly's buckets and columns, so where the interval hourly alone serves the window and the io
+           view reaches as far back into it, the io hourly is the relation the read walks, the one the probe names and the one whose floor decides
+           whether the stitch applies. The tier is still decided over the legacy pair below, so the answer's tier, floor and notice are the interval
+           hourly's. */
+        var served = coverage.IoServedHourlyFor(hourlyView, startUtc);
+        var ioServes = !string.Equals(served, hourlyView, StringComparison.Ordinal);
+        var probed = ioServes ? served : successor;
+        var successorFloor = probed is null ? null : coverage.FloorOf(probed);
         var probeHourlyView = windowEndUtc is DateTime end && successorFloor is DateTime floor && floor <= end
-            ? successor
+            ? probed
             : null;
 
         return new DurationTrendRoute(
             ResolveTier(startUtc, nowUtc, hourlyAvailable, tierCoverage),
             /* Tier over the legacy pair's coverage; relation by the supply rule (#3653, Q12) — see the record. */
-            rawTable, coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
+            rawTable, ioServes ? served : coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
             /* Grain-scoped, not rollups != None — see the record's remarks: the arming gate is per table. */
             RawRetentionApplies: hourlyAvailable,
             ResolvedAtUtc: nowUtc,
             /* #3653 A6: the FROM-clause item for the bucketed/keyed builders — decision 1 keeps HourlyView a
                bare name for probes/logs, and this is StitchedRelationSql's splice-ready answer for the same
                window the tier above was decided over. */
-            HourlyFromClause: coverage.StitchedRelationSql(hourlyView, "h", startUtc, RollupCoverage.StitchTier.Hourly),
+            HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
             ProbeHourlyView: probeHourlyView);
     }
 

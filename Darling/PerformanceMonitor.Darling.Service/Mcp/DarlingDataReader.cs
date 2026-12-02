@@ -1981,6 +1981,20 @@ internal static partial class DarlingDataReader
         => coverage.HourlyEndCeiling(legacy, startUtc);
 
     /// <summary>
+    /// #10226: the hourly relation a ranked top-queries read names, for the splice (<see cref="RollupCoverage.StitchedRelationSql"/>), the ceiling
+    /// (<see cref="RollupCoverage.HourlyEndCeiling"/>) and the first-bucket probe (<see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>) alike: the io hourly
+    /// on the io route; otherwise the io hourly where the interval hourly alone serves the window and the io hourly reaches as far back into it
+    /// (<see cref="RollupCoverage.IoServedHourlyFor"/>); otherwise the legacy hourly, whose stitch is unchanged. The io hourly holds the interval hourly's
+    /// buckets and columns, so the rows and the page are the same whichever is named, and the ceiling and first bucket are the named relation's own.
+    /// </summary>
+    internal static string TopQueriesHourlyRelation(RollupCoverage coverage, bool io, DateTime startUtc) =>
+        io ? TimescaleSupport.QueryStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
+
+    /// <summary><see cref="TopQueriesHourlyRelation"/> for the top-procedures read.</summary>
+    internal static string TopProceduresHourlyRelation(RollupCoverage coverage, bool io, DateTime startUtc) =>
+        io ? TimescaleSupport.ProcedureStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, startUtc);
+
+    /// <summary>
     /// The top-N groups by CPU, ranked over the population that passes every filter. <paramref name="minMaxDop"/>
     /// is the lifetime <c>max_dop</c> floor a group must reach to be ranked at all (#3541 A13): 0 for no
     /// parallelism filter, 2 for <c>parallel_only</c>, the caller's <c>min_dop</c> otherwise — see
@@ -2116,7 +2130,7 @@ internal static partial class DarlingDataReader
         Debug.Assert(!(tier == RetentionTier.Hourly && (minMaxDop > 0 || rollUpByHostObject)));
         if (tier == RetentionTier.Hourly)
         {
-            var ceiling = HourlyEndCeiling(coverage, ioRoute ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView, startUtc);
+            var ceiling = HourlyEndCeiling(coverage, TopQueriesHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket) = await GetTopQueriesByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
             return new TopQueriesReadResult(hourlyRows, RetentionTier.Hourly, HourlyFirstBucket: firstBucket, HourlyCeiling: ceiling, IoRoute: ioRoute);
         }
@@ -2278,10 +2292,11 @@ internal static partial class DarlingDataReader
         int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.query_stats_io_hourly itself — one relation, no successor, no stitch — and
-           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs. */
-        var fromClause = coverage.StitchedRelationSql(
-            io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
-            "f", startUtc, RollupCoverage.StitchTier.Hourly);
+           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
+           #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
+           hourly reaches as far back into it (TopQueriesHourlyRelation); its columns stay the stitched shape's. */
+        var relation = TopQueriesHourlyRelation(coverage, io, startUtc);
+        var fromClause = coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io, floatSums: true)
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -2289,7 +2304,7 @@ internal static partial class DarlingDataReader
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
-            postgres, io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,
+            postgres, relation,
             serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
         List<TopQueryRow> rows;
         try
@@ -2805,7 +2820,7 @@ internal static partial class DarlingDataReader
 
         if (tier == RetentionTier.Hourly)
         {
-            var ceiling = HourlyEndCeiling(coverage, ioRoute ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView, startUtc);
+            var ceiling = HourlyEndCeiling(coverage, TopProceduresHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, cancellationToken);
             return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute);
         }
@@ -2993,10 +3008,11 @@ internal static partial class DarlingDataReader
         int top, DatabaseFilter databases, DateTime? ceiling, TopRanking ranking, bool io, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
         /* #5329: the io route names collect.procedure_stats_io_hourly itself (one relation, no successor, no stitch) and
-           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs. */
-        var fromClause = coverage.StitchedRelationSql(
-            io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,
-            "f", startUtc, RollupCoverage.StitchTier.Hourly);
+           selects the three sums; every other read splices the stitched relation as before and projects typed NULLs.
+           #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
+           hourly reaches as far back into it (TopProceduresHourlyRelation); its columns stay the stitched shape's. */
+        var relation = TopProceduresHourlyRelation(coverage, io, startUtc);
+        var fromClause = coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         var sql = TopRankings.Apply(TopProceduresHourlySql, ranking, hourly: true, io: io)
             .Replace(TopProceduresHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopProceduresHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -3004,7 +3020,7 @@ internal static partial class DarlingDataReader
         sql = QueryTagReadJoin.Apply(sql, serverId, tags);
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
-            postgres, io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,
+            postgres, relation,
             serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var rows = new List<TopProcedureRow>();
         try

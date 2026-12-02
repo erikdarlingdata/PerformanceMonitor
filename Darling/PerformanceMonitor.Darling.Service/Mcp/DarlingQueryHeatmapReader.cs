@@ -360,7 +360,10 @@ internal static class DarlingQueryHeatmapReader
             return null;
         }
 
-        if (coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, startUtc) is not DateTime ceiling
+        /* #10226: the io hourly holds the same buckets and columns as the interval hourly, so where the interval hourly alone would serve the window
+           and the io view reaches as far back into it, the io hourly serves, and its own ceiling bounds the read. */
+        var hourly = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
+        if (coverage.HourlyEndCeiling(hourly, startUtc) is not DateTime ceiling
             || coverage.For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView).HourlyFloorUtc is not DateTime floor)
         {
             return null;
@@ -378,7 +381,7 @@ internal static class DarlingQueryHeatmapReader
         }
 
         return new HeatmapRollupPlan(
-            coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly),
+            coverage.StitchedRelationSql(hourly, "f", startUtc, RollupCoverage.StitchTier.Hourly),
             DateTime.SpecifyKind(from, DateTimeKind.Unspecified),
             DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
     }
@@ -402,14 +405,17 @@ internal static class DarlingQueryHeatmapReader
         var sources = new List<DataWindowFloor.Source> { DataWindowFloor.Source.ForCollectorTable("query_stats") };
         var successor = TimescaleSupport.SuccessorOf(TimescaleSupport.QueryStatsHourlyView);
         var stitchFloor = coverage.StitchFloor(TimescaleSupport.QueryStatsHourlyView, RollupCoverage.StitchTier.Hourly, startUtc);
-        foreach (var relation in new[] { TimescaleSupport.QueryStatsHourlyView, successor })
+
+        /* #10226: the io hourly can name the FROM item in the interval hourly's place, and its notice is the interval hourly's: the same probe over the
+           relation the read named, from the stitch floor up when the clause is a stitch (a stitch names the interval hourly). */
+        foreach (var relation in new[] { TimescaleSupport.QueryStatsHourlyView, successor, successor is null ? null : TimescaleSupport.IoSuccessorOf(successor) })
         {
             if (relation is null || !plan.HourlyRelation.Contains("collect." + relation + " ", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            DateTime? lowerBound = stitchFloor is not null && string.Equals(relation, successor, StringComparison.Ordinal) ? stitchFloor : null;
+            DateTime? lowerBound = stitchFloor is not null && string.Equals(TimescaleSupport.IntervalHourlyOf(relation), successor, StringComparison.Ordinal) ? stitchFloor : null;
             if (DataWindowFloor.Source.TryForRollup(relation, out var rollup, lowerBound))
             {
                 sources.Add(rollup);

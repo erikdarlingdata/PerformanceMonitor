@@ -2921,6 +2921,26 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
+    /// The interval-honest hourly that <paramref name="relation"/> stands for (#10226): <paramref name="relation"/> itself when it is the interval hourly of
+    /// a pair in <see cref="IoSupersededHourlyRollups"/>, that pair's interval hourly when <paramref name="relation"/> is its io hourly, and <c>null</c> for
+    /// any other relation. A reader that decides by relation name which family a rollup belongs to (the interval daily it counts closed days from, the
+    /// floor and ceiling it reads, the relation a notice names) asks this instead of comparing the name with the interval view's, so the io hourly gets the
+    /// answer the interval hourly gets when it serves in its place.
+    /// </summary>
+    public static string? IntervalHourlyOf(string relation)
+    {
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(interval, relation, StringComparison.Ordinal) || string.Equals(io, relation, StringComparison.Ordinal))
+            {
+                return interval;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// THE SUPPLY RULE (#3653), pure so the tests can walk it, and shared: <c>PgBaselineProvider</c> applies it
     /// per metric against one server's reach into the baseline supplies, and
     /// <see cref="RollupCoverage.HourlyRelationFor"/> applies it against a store's materialized floors for the
@@ -19601,6 +19621,43 @@ public sealed class RollupCoverage
                 windowStart: windowStartUtc)
             ? io
             : intervalHourly;
+    }
+
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyHourly"/> (<see cref="TimescaleSupport.QueryStatsHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsHourlyView"/>) hands to the members that route by name (<see cref="StitchedRelationSql"/>,
+    /// <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>, <see cref="FloorOf"/>, <see cref="CeilingOf"/>) for a window
+    /// starting at <paramref name="windowStartUtc"/>. It is the io hourly when the interval hourly ALONE serves the window (the stitch answers
+    /// that one relation) and <see cref="IoHourlyFor"/> prefers the io hourly; it is <paramref name="legacyHourly"/> in every other case.
+    ///
+    /// <para>The io hourly is a relation of its own, with no successor and no stitch, so each of those members answers the io hourly's own floor,
+    /// ceiling and first bucket for it, which is what the reads rankings that name it already rely on. A window the stitch splits (the legacy
+    /// hourly below the interval floor, the interval hourly above it) keeps the stitch and the interval hourly: that text names the interval
+    /// view in the successor half, and a stitch moves only when the legacy hourly is retired.</para>
+    /// </summary>
+    public string IoServedHourlyFor(string legacyHourly, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyHourly);
+
+        var interval = TimescaleSupport.SuccessorOf(legacyHourly);
+        if (interval is null || TimescaleSupport.IoSuccessorOf(interval) is not string io)
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyHourly, "f", windowStartUtc, StitchTier.Hourly), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyHourly;
+        }
+
+        if (!string.Equals(IoHourlyFor(interval, windowStartUtc), io, StringComparison.Ordinal))
+        {
+            return legacyHourly;
+        }
+
+        /* A ceiling measured for the interval hourly and not for the io hourly would leave the io read unbounded where the interval read is
+           bounded (and a heat map with no ceiling reads raw), so the interval hourly keeps the window until the io hourly's ceiling is measured. */
+        return CeilingOf(interval) is not null && CeilingOf(io) is null ? legacyHourly : io;
     }
 
     /// <summary>
