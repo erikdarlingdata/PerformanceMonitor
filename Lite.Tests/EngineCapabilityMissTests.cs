@@ -54,6 +54,7 @@ public sealed class EngineCapabilityMissTests : IClassFixture<SharedDuckDbFixtur
     private readonly int _boxServerId;
     private DuckDBConnection? _seedConn;
     private long _nextCollectionId = -1;
+    private long _nextLogId = 10_235_000;
 
     public EngineCapabilityMissTests(SharedDuckDbFixture fixture)
     {
@@ -321,6 +322,77 @@ VALUES ($1, $2, $3, $4, 1838, 412, 0, 0, $5, 'N/A', 1600, 1500, 1200, 90)";
         cmd.Parameters.Add(new DuckDBParameter { Value = serverName });
         cmd.Parameters.Add(new DuckDBParameter { Value = systemMemoryState });
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// #10235: the engine gate answers ahead of every rung that reads the store and ahead of the collector's newest-run precondition, because the permanent
+    /// gap outranks the fixable one. An Azure SQL Database answers <c>not_collected</c> whatever its store holds: an event of another type is no evidence that
+    /// a session is being read, and a newest <c>PERMISSIONS</c> run names a grant nobody can give there. A box holding the same rows and runs answers the
+    /// precondition, so the assertion is not vacuous. Darling's twin is in <c>EngineCapabilityMissLivePostgresTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task TheEngineGate_AnswersAheadOfTheStoreRowsAndTheNewestRun_WhereTheEngineNeverRunsTheCollector()
+    {
+        await SeedServerPropertiesAsync(_azureServerId, AzureServerName, CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+        await SeedServerPropertiesAsync(_boxServerId, BoxServerName, engineEdition: 3);
+        await SeedHealthEventAndRunsAsync(_azureServerId, AzureServerName);
+        await SeedHealthEventAndRunsAsync(_boxServerId, BoxServerName);
+
+        var service = new LocalDataService(_duckDb);
+
+        /* The read asks for a type none of the stored rows is, so every rung that answers from the store's rows or the newest run has something to say. */
+        var azure = await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, AzureServerName, 24, 50);
+        Assert.Equal("not_collected", StatusOf(azure));
+        Assert.Contains("Azure SQL Database", azure, StringComparison.Ordinal);
+
+        Assert.Equal("precondition", StatusOf(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, BoxServerName, 24, 50)));
+    }
+
+    /// <summary>One <c>system_health_events</c> row of a type the read under test does not ask for, a success of the collector, and a newer run it refused.
+    /// The run ids ascend with the runs because the newest run is the highest <c>log_id</c>.</summary>
+    private async Task SeedHealthEventAndRunsAsync(int serverId, string serverName)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        if (_seedConn is null)
+        {
+            _seedConn = _duckDb.CreateConnection();
+            await _seedConn.OpenAsync();
+        }
+
+        using (var cmd = _seedConn.CreateCommand())
+        {
+            var seen = DateTime.UtcNow.AddMinutes(-5);
+            cmd.CommandText = @"
+INSERT INTO system_health_events
+    (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1, $2, $3, $4, $5, $6, '<seed />')";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextCollectionId-- });
+            cmd.Parameters.Add(new DuckDBParameter { Value = seen });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverName });
+            cmd.Parameters.Add(new DuckDBParameter { Value = seen });
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.SpServerDiagnosticsEvent });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        foreach (var (minutesAgo, status, note) in new (int MinutesAgo, string Status, string? Note)[]
+        {
+            (10, "SUCCESS", null),
+            (1, "PERMISSIONS", "The user does not have permission to perform this action."),
+        })
+        {
+            using var cmd = _seedConn.CreateCommand();
+            cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message)
+VALUES ($1, $2, $3, 'system_health_events', $4, 5, $5, $6)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextLogId++ });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverName });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddMinutes(-minutesAgo) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = status });
+            cmd.Parameters.Add(new DuckDBParameter { Value = (object?)note ?? DBNull.Value });
+            await cmd.ExecuteNonQueryAsync();
+        }
     }
 
     private async Task<long> CountServersRowsAsync()

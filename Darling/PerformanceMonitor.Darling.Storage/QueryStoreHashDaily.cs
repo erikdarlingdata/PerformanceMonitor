@@ -38,10 +38,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// meanwhile is either in both or in neither. The hour builds and the day build take different locks, so a day built from a snapshot
 /// that an hour build then overtakes is recorded with the older fingerprint and reads as invalid until the next tick rebuilds it.</para>
 ///
-/// <para>Granularity: a build is one UTC day for all servers, one transaction with its ledger rows. A rebuild re-sums the day's hourly rows
-/// for every server even when one server changed (the hour builds already rebuild every server of an hour), which keeps the unit of work,
-/// the lock, the cap and the failure record per day. A server whose pairs are not all valid gets no rows and no ledger row in the build,
-/// so it reads as invalid until its hours are rebuilt and the day is rebuilt.</para>
+/// <para>Granularity: a build is one UTC day, one transaction with its ledger rows, which keeps the unit of work, the lock, the cap and the
+/// failure record per day. Inside the day the build writes only the servers whose ledger fingerprint changed (<see cref="BuildDaySql"/>):
+/// a server whose pairs are all valid and whose ledger row matches keeps its rows, because by the rule above no hourly row of it changed. A
+/// server whose pairs are not all valid loses its day rows and its ledger row, so it reads as invalid until its hours are rebuilt and the
+/// day is rebuilt. The day after a build holds the rows and ledger rows a from-scratch build of it would hold.</para>
 /// </summary>
 public static class QueryStoreHashDaily
 {
@@ -68,21 +69,17 @@ SELECT count(*)
 FROM collect.query_store_compose_stamp_hours AS h
 WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day';";
 
-    /// <summary>Clears the day's rows before they are rebuilt: $1 the day. Served by the (day, server_id) index.</summary>
-    public const string DeleteDaySql = @"
-DELETE FROM collect.query_store_hash_daily
-WHERE day = $1;";
-
-    /// <summary>Clears the day's ledger rows before they are rebuilt: $1 the day.</summary>
-    public const string DeleteDayBuiltSql = @"
-DELETE FROM collect.query_store_hash_daily_built
-WHERE day = $1;";
-
     /// <summary>
-    /// Builds one day: $1 the day start, $2 built_at. ONE statement, so the fingerprint (<c>fp</c>: per server, the pair count and the sum
-    /// of <c>hash_built_seq</c> over the day's 24 hours, kept only for a server whose pairs ALL have <c>hash_built_seq = late_seq</c>) and
-    /// the hourly rows summed come from one snapshot. The rows are the day's 24 hourly rows grouped by <c>server_id, query_hash</c>: sums
-    /// stay exact (<c>numeric</c>), <c>mem_max</c> is the MAX, <c>wide_rows</c> the sum. Returns the day rows and the ledger rows written.
+    /// Builds one day for the servers whose ledger fingerprint changed: $1 the day start, $2 built_at. ONE statement, so the fingerprint
+    /// (<c>fp</c>: per server, the pair count and the sum of <c>hash_built_seq</c> over the day's 24 hours, kept only for a server whose pairs ALL
+    /// have <c>hash_built_seq = late_seq</c>) and the hourly rows summed come from one snapshot. A server is <c>chg</c> when it is in <c>fp</c>
+    /// and has no ledger row or a ledger row with another count or sum, and <c>gone</c> when it has a ledger row and is not in <c>fp</c> (a pair
+    /// of it is stale now), so the day ends as a from-scratch build of it would leave it. A <c>chg</c> or <c>gone</c> server's day rows are
+    /// deleted, a <c>gone</c> server's ledger row is deleted, and a <c>chg</c> server's day rows are inserted and its ledger row upserted (the
+    /// two sets are disjoint, so the statement's CTEs never touch one ledger key twice). A server in <c>fp</c> whose ledger row matches keeps
+    /// its day rows and its ledger row: its hourly rows did not change (the class summary has the argument). The rows are the day's 24 hourly
+    /// rows grouped by <c>server_id, query_hash</c>: sums stay exact (<c>numeric</c>), <c>mem_max</c> is the MAX, <c>wide_rows</c> the sum.
+    /// Returns the day rows written, the ledger rows written, the day rows removed, the ledger rows removed and the servers left alone.
     /// </summary>
     public const string BuildDaySql = @"
 WITH fp AS
@@ -93,24 +90,55 @@ WITH fp AS
     GROUP BY b.server_id
     HAVING count(*) FILTER (WHERE b.hash_built_seq IS DISTINCT FROM b.late_seq) = 0
 ),
+chg AS
+(
+    SELECT fp.server_id, fp.pair_count, fp.seq_sum
+    FROM fp
+    LEFT JOIN collect.query_store_hash_daily_built AS l ON l.day = $1 AND l.server_id = fp.server_id
+    WHERE l.server_id IS NULL OR l.pair_count <> fp.pair_count OR l.seq_sum <> fp.seq_sum
+),
+gone AS
+(
+    SELECT l.server_id
+    FROM collect.query_store_hash_daily_built AS l
+    WHERE l.day = $1
+      AND NOT EXISTS (SELECT 1 FROM fp WHERE fp.server_id = l.server_id)
+),
+rows_out AS
+(
+    DELETE FROM collect.query_store_hash_daily AS d
+    WHERE d.day = $1
+      AND d.server_id IN (SELECT c.server_id FROM chg AS c UNION ALL SELECT g.server_id FROM gone AS g)
+    RETURNING 1
+),
+led_out AS
+(
+    DELETE FROM collect.query_store_hash_daily_built AS l
+    WHERE l.day = $1
+      AND l.server_id IN (SELECT g.server_id FROM gone AS g)
+    RETURNING 1
+),
 rows_in AS
 (
     INSERT INTO collect.query_store_hash_daily (day, wide_rows, mem_max, server_id, query_hash, ec_sum, cpu_wsum, dur_wsum, reads_wsum, writes_wsum)
     SELECT $1, sum(h.wide_rows)::bigint, max(h.mem_max), h.server_id, h.query_hash,
            sum(h.ec_sum), sum(h.cpu_wsum), sum(h.dur_wsum), sum(h.reads_wsum), sum(h.writes_wsum)
     FROM collect.query_store_hash_hourly AS h
-    JOIN fp ON fp.server_id = h.server_id
+    JOIN chg ON chg.server_id = h.server_id
     WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day'
     GROUP BY h.server_id, h.query_hash
     RETURNING 1
 ),
 led AS
 (
-    INSERT INTO collect.query_store_hash_daily_built (day, server_id, pair_count, seq_sum, built_at)
-    SELECT $1, fp.server_id, fp.pair_count, fp.seq_sum, $2 FROM fp
+    INSERT INTO collect.query_store_hash_daily_built AS l (day, server_id, pair_count, seq_sum, built_at)
+    SELECT $1, chg.server_id, chg.pair_count, chg.seq_sum, $2 FROM chg
+    ON CONFLICT (day, server_id) DO UPDATE
+    SET pair_count = EXCLUDED.pair_count, seq_sum = EXCLUDED.seq_sum, built_at = EXCLUDED.built_at
     RETURNING 1
 )
-SELECT (SELECT count(*) FROM rows_in), (SELECT count(*) FROM led);";
+SELECT (SELECT count(*) FROM rows_in), (SELECT count(*) FROM led), (SELECT count(*) FROM rows_out), (SELECT count(*) FROM led_out),
+       (SELECT count(*) FROM fp) - (SELECT count(*) FROM chg);";
 
     /// <summary>
     /// The days to build: $1 the cap, $2 the store clock a test passes (NULL in the service: the store's own), $3 the statement-timeout
@@ -230,8 +258,9 @@ WHERE day <= $1 - interval '1 day';";
     /// <summary>One planned day build: <paramref name="Failures"/> its consecutive failed builds, <paramref name="Extended"/> true when the last was a statement timeout.</summary>
     public readonly record struct Build(DateTime Day, int Failures, bool Extended);
 
-    /// <summary>What a day build wrote: the day rows and the ledger rows (one per server whose pairs were all valid).</summary>
-    public readonly record struct DayBuilt(long Rows, long Servers);
+    /// <summary>What a day build did: the day rows written, the ledger rows written (one per server whose fingerprint changed), the day rows
+    /// removed, the ledger rows removed (a server with a stale pair now) and the servers left alone (rows and ledger row untouched).</summary>
+    public readonly record struct DayBuilt(long Rows, long Servers, long RowsRemoved, long ServersRemoved, long ServersUnchanged);
 
     /// <summary>What a tick's days did.</summary>
     public readonly record struct TickResult(int Built, int Failed);
@@ -289,8 +318,8 @@ WHERE day <= $1 - interval '1 day';";
     }
 
     /// <summary>
-    /// Builds one day in one transaction: lock the day, check that its 24 hours are in the hours table, clear the day's rows and ledger
-    /// rows, write both from <see cref="BuildDaySql"/>, clear the day's failure record, commit. Returns null (nothing changed) when an
+    /// Builds one day in one transaction: lock the day, check that its 24 hours are in the hours table, replace the day rows and ledger
+    /// rows of the servers whose fingerprint changed with <see cref="BuildDaySql"/>, clear the day's failure record, commit. Returns null (nothing changed) when an
     /// hour of the day is not in the hours table. <paramref name="statementTimeoutSeconds"/> is the transaction's <c>statement_timeout</c>.
     /// </summary>
     public static async Task<DayBuilt?> BuildDayAsync(
@@ -327,13 +356,6 @@ WHERE day <= $1 - interval '1 day';";
             }
         }
 
-        foreach (var sql in new[] { DeleteDaySql, DeleteDayBuiltSql })
-        {
-            await using var delete = NewCommand(sql);
-            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = dayValue });
-            await delete.ExecuteNonQueryAsync(cancellationToken);
-        }
-
         DayBuilt built;
         await using (var build = NewCommand(BuildDaySql))
         {
@@ -341,7 +363,7 @@ WHERE day <= $1 - interval '1 day';";
             build.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
             await using var reader = await build.ExecuteReaderAsync(cancellationToken);
             await reader.ReadAsync(cancellationToken);
-            built = new DayBuilt(reader.GetInt64(0), reader.GetInt64(1));
+            built = new DayBuilt(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
         }
 
         await using (var clear = NewCommand(ClearFailureSql))
