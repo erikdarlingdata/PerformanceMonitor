@@ -687,16 +687,11 @@ public sealed class McpHealthParserTools
         string noneQualifiedBecause, int? capturedInWindow, DateTime? lastCapturedAt, IReadOnlyDictionary<string, int>? notificationCounts = null,
         bool healthyWhenNoNote = false)
     {
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (a stopped session, a
-           refused grant) is the answer, asked before any rung and any window notice. Darling's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run (a named skip: a stopped session, a refused
+           grant) is asked below, after the rungs that answer from what the window measured. Darling's twin does the same. */
         if (await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, awsRdsKind: AwsRdsKind.None) is { } notCollected)
         {
             return notCollected;
-        }
-
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
-        {
-            return precondition;
         }
 
         var captured = capturedInWindow
@@ -730,6 +725,13 @@ public sealed class McpHealthParserTools
                     coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: captured,
                 hints: notice.AsHints(), notificationCounts: notificationCounts);
+        }
+
+        /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
+           (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        {
+            return precondition;
         }
 
         if (lastOfType is DateTime seen)

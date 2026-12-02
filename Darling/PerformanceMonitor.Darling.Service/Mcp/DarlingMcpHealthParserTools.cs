@@ -946,16 +946,11 @@ public sealed class DarlingMcpHealthParserTools
            as_of read said "in the last 168 hours" about a window that ended earlier. Set it again here, from what the read used. */
         if (c.AsOfNamed) McpHelpers.AnchorAsOf(c.WindowEnd);
 
-        /* #10212: the engine gate first (permanent outranks fixable), then the collector's newest run: a named skip (a stopped session, a
-           refused grant) is the answer, asked before any rung and any window notice. Lite's twin does the same. */
+        /* #10212: the engine gate first (permanent outranks fixable). The collector's newest run (a named skip: a stopped session, a refused
+           grant) is asked below, after the rungs that answer from what the window measured. Lite's twin does the same. */
         if (await DarlingEngineCapability.NotCollectedStatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } notCollected)
         {
             return notCollected;
-        }
-
-        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
-        {
-            return precondition;
         }
 
         /* The type-scoped probe runs on every rung: on rung 1 the type exists in the window so the backward
@@ -987,6 +982,13 @@ public sealed class DarlingMcpHealthParserTools
                     factual: $"{CountText.Plural(c.RawEventCount, $"{eventType} event")} {(c.RawEventCount == 1 ? "was" : "were")} captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
                     coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount, hints: notice.AsHints(), notificationCounts: c.NotificationCounts);
+        }
+
+        /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
+           (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
+        {
+            return precondition;
         }
 
         if (lastOfType is DateTime seen)

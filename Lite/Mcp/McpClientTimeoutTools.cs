@@ -55,10 +55,12 @@ public sealed class McpClientTimeoutTools
                 /* #7005: the window notice (an unavailable answer only; a precondition says its own cause). */
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, Collector)
-                        /* #10212: the attention collector reads Extended Events and can succeed with zero events, and a quiet run writes no row. A fresh
-                           newest run that succeeded is a true negative (empty). A stale newest run is a collector that stopped, and keeps unavailable.
+                        /* #10212: the attention collector reads Extended Events and can succeed with zero events. A fresh newest run that succeeded,
+                           in a window that holds no count rows at all, is a true negative (empty). A window that holds count rows has measured something a
+                           single run cannot span, so it keeps unavailable. A stale newest run is a collector that stopped, and keeps unavailable.
                            Darling's twin. */
-                        ?? (ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
+                        ?? (window.Counts.Count == 0
+                            && ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
                             && await McpRuntimePrecondition.HealthyEmptyMessageAsync(
                                 dataService, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts") is { } healthyEmpty
                                 ? McpHelpers.Status("empty", healthyEmpty)

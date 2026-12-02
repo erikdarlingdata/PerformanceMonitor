@@ -463,7 +463,7 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, bool keepServer = false)
     {
-        var sql = $"DELETE FROM system_health_events WHERE server_id = {ServerId}; DELETE FROM database_size_stats WHERE server_id = {ServerId};";
+        var sql = $"DELETE FROM system_health_events WHERE server_id = {ServerId}; DELETE FROM database_size_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId};";
         if (!keepServer) sql += $" DELETE FROM servers WHERE server_id = {ServerId};";
         using var cleanup = new NpgsqlCommand(sql, connection);
         await cleanup.ExecuteNonQueryAsync(ct);
@@ -479,6 +479,56 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
         $"<data name=\"message\"><value>base-filter probe</value></data>" +
         $"<action name=\"database_id\"><value>1</value></action>" +
         $"</event>";
+
+    /// <summary>
+    /// #10212, review: the collector's newest-run precondition answers only where the window holds no measured answer. Events of the asked type
+    /// captured in the window are rung 1's measurement (the gate dropped them all), so a newest <c>PERMISSIONS</c> run does not replace the healthy
+    /// answer with a <c>precondition</c>. A type never captured is a window that measured nothing, and the same run still answers it. Lite's twin is
+    /// <c>McpZeroIsAMeasurementTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task ARungOneAnswer_IsKept_WhenTheNewestSystemHealthRunWasRefused()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live health-parser-tools test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
+VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), t, ServerId, ServerName, t, SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message)
+VALUES ($1,$2,$3,$4,$5,5,'PERMISSIONS','The user does not have permission to perform this action.')",
+                CollectionIdGenerator.Next(), ServerId, ServerName, "system_health_events", DateTime.UtcNow.AddMinutes(-1));
+
+            var conditions = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryConditions(postgres, ServerName)).RootElement;
+            Assert.Equal("empty", conditions.GetProperty("status").GetString());
+            Assert.True(conditions.GetProperty("events_in_window").GetInt32() > 0);
+
+            var broker = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryBroker(postgres, ServerName)).RootElement;
+            Assert.Equal("precondition", broker.GetProperty("status").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
 
     [Fact]
     public async Task GetSevereErrors_BaseFilter_DropsBelow16AndIgnoredNumbers_KeepsOnly19PlusSignificant()
