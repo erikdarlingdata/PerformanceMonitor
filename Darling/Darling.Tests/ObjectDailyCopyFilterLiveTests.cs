@@ -367,7 +367,7 @@ ON CONFLICT (server_id, day) DO UPDATE SET built_at = EXCLUDED.built_at",
             var first = new Reference("vorders", 40m, 1, T0.AddHours(3), true, "dbo", "vOrders");
             Assert.Equal(1, await UpsertReferencesAsync(connection, ct, first));
             var stored = await VersionsAsync(connection, ObjectReferencesDaily.Table, "referenced_name", ct);
-            Assert.Equal("40/1/2026-01-10 11:00:00/True/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
+            Assert.Equal("40/1/2026-01-10 11:00:00/true/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
 
             /* The same name again, and a name met with a smaller count, an older time and another spelling: the merge leaves the stored row as it is. */
             Assert.Equal(0, await UpsertReferencesAsync(connection, ct, first));
@@ -375,9 +375,9 @@ ON CONFLICT (server_id, day) DO UPDATE SET built_at = EXCLUDED.built_at",
             Assert.Equal(0, await UpsertReferencesAsync(connection, ct, first with { Last = null }));
             Assert.Equal(stored, await VersionsAsync(connection, ObjectReferencesDaily.Table, "referenced_name", ct));
 
-            /* A build that found the name by the text search alone (a false match) replaces a true one, and a later true one leaves it false. */
+            /* The flag is true only while every build found the name by the text search alone: a build that did not turns it false, and a later build that did leaves it false. */
             Assert.Equal(1, await UpsertReferencesAsync(connection, ct, first with { TextMatched = false }));
-            Assert.Equal("40/1/2026-01-10 11:00:00/False/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
+            Assert.Equal("40/1/2026-01-10 11:00:00/false/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
             var afterFalse = await VersionsAsync(connection, ObjectReferencesDaily.Table, "referenced_name", ct);
             Assert.NotEqual(stored["vorders"], afterFalse["vorders"]);
             Assert.Equal(0, await UpsertReferencesAsync(connection, ct, first));
@@ -387,7 +387,7 @@ ON CONFLICT (server_id, day) DO UPDATE SET built_at = EXCLUDED.built_at",
             Assert.Equal(1, await UpsertReferencesAsync(connection, ct, first with { Executions = 45m, TextMatched = false }));
             Assert.Equal(1, await UpsertReferencesAsync(connection, ct, first with { Last = T0.AddHours(9), TextMatched = false }));
             Assert.Equal(1, await UpsertReferencesAsync(connection, ct, first with { Statements = 2, TextMatched = false }));
-            Assert.Equal("45/2/2026-01-10 17:00:00/False/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
+            Assert.Equal("45/2/2026-01-10 17:00:00/false/dbo/vOrders", await ReferenceRowAsync(connection, "vorders", ct));
 
             /* One call with a stored name and a new one writes only the new one. */
             var beforeBoth = await VersionsAsync(connection, ObjectReferencesDaily.Table, "referenced_name", ct);
