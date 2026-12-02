@@ -1199,22 +1199,63 @@ SELECT COALESCE
             return new StepResult(StepOutcome.NotReady, $"{table.Parent} is not promoted yet");
         }
 
-        bool due;
-        await using (var command = Command(
+        return await IsAnalyzeDueAsync(connection, table, utcNow, cancellationToken).ConfigureAwait(false)
+            ? await AnalyzeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false)
+            : new StepResult(StepOutcome.NothingToDo, "analyzed within the last day");
+    }
+
+    /* Whether the parent was last analyzed more than AnalyzeEvery before utcNow, or never. */
+    private static async Task<bool> IsAnalyzeDueAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        await using var command = Command(
             connection,
             "SELECT COALESCE((SELECT s.last_analyze AT TIME ZONE 'UTC' FROM pg_stat_user_tables AS s WHERE s.relid = to_regclass($1)) < $2, true);",
-            ShortTimeoutSeconds))
+            ShortTimeoutSeconds);
+        AddText(command, table.Parent);
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
+            Value = DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) - AnalyzeEvery,
+        });
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    }
+
+    /* Whether the relation $1 (schema-qualified) holds inherited statistics, the only kind an ANALYZE of a partitioned parent writes: the parent has no
+       rows of its own. pg_stats is the view of pg_statistic that every role reads for the columns it may select. */
+    internal const string InheritedStatisticsSql = @"
+SELECT EXISTS
+(
+    SELECT 1
+    FROM pg_stats AS s
+    WHERE s.schemaname || '.' || s.tablename = $1
+    AND   s.inherited
+);";
+
+    /// <summary>
+    /// The first ANALYZE of a parent, whether or not it is promoted. A partitioned parent has statistics only once an ANALYZE writes them
+    /// (autovacuum never does), and <see cref="AnalyzeIfDueAsync"/> waits for the promotion, so a parent made by a migration plans on the
+    /// defaults above its scans (a grouping, a join) until its convert is done. This runs <see cref="AnalyzeAsync"/> when the parent is
+    /// partitioned, holds no inherited statistics and was not analyzed within <see cref="AnalyzeEvery"/>: a parent with no rows is analyzed
+    /// no more than once a day and not on every pass. A parent that has statistics is <see cref="StepOutcome.NothingToDo"/>, so the daily
+    /// rule of <see cref="AnalyzeIfDueAsync"/> is the only one that analyzes it again.
+    /// </summary>
+    public static async Task<StepResult> AnalyzeIfUnanalyzedAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+    {
+        bool hasStatistics;
+        await using (var command = Command(connection, InheritedStatisticsSql, ShortTimeoutSeconds))
         {
             AddText(command, table.Parent);
-            command.Parameters.Add(new NpgsqlParameter
-            {
-                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp,
-                Value = DateTime.SpecifyKind(utcNow, DateTimeKind.Unspecified) - AnalyzeEvery,
-            });
-            due = (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+            hasStatistics = (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
         }
 
-        return due
+        if (hasStatistics)
+        {
+            return new StepResult(StepOutcome.NothingToDo, $"{table.Parent} has statistics");
+        }
+
+        return await IsAnalyzeDueAsync(connection, table, utcNow, cancellationToken).ConfigureAwait(false)
             ? await AnalyzeAsync(connection, table, logger, cancellationToken).ConfigureAwait(false)
             : new StepResult(StepOutcome.NothingToDo, "analyzed within the last day");
     }

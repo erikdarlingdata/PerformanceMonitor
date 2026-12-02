@@ -258,23 +258,24 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             var hourlyTables = QueryStoreRollupPartitions.All.Where(table => table.Group != QueryStoreRollupPartitions.RollupGroup.Compose).ToArray();
             Assert.Equal(QueryStoreRollupPartitions.All.Count, composeTables.Count + hourlyTables.Length);
 
-            /* The background loop's pass: the compose group with its drop step (five steps a table: convert, create ahead, drop expired, analyze, analyze the
-               current partition), then the hourly groups without one (four a table), whose drops run in their own prunes after the ledger prune. */
+            /* The background loop's pass: the first ANALYZE of every parent that has no statistics (one step a table, before any convert), then the compose
+               group with its drop step (five steps a table: convert, create ahead, drop expired, analyze, analyze the current partition), then the hourly
+               groups without one (four a table), whose drops run in their own prunes after the ledger prune. */
             async Task<List<(QueryStoreRollupPartitions.RollupTable Table, QueryStoreRollupPartitions.StepResult Analyze, QueryStoreRollupPartitions.StepResult Current)>> BackgroundPassAsync(DateTime at)
             {
                 var compose = await QueryStoreRollupPartitions.MaintainAsync(connection, at, RetentionDays, log, validate: true, ct);
                 var hourly = await QueryStoreRollupPartitions.MaintainAsync(connection, hourlyTables, at, dropFloor: null, RetentionDays, log, validate: true, ct);
-                Assert.Equal(5 * composeTables.Count, compose.Count);
-                Assert.Equal(4 * hourlyTables.Length, hourly.Count);
+                Assert.Equal(composeTables.Count + 5 * composeTables.Count, compose.Count);
+                Assert.Equal(hourlyTables.Length + 4 * hourlyTables.Length, hourly.Count);
                 var rows = new List<(QueryStoreRollupPartitions.RollupTable, QueryStoreRollupPartitions.StepResult, QueryStoreRollupPartitions.StepResult)>();
                 for (var i = 0; i < composeTables.Count; i++)
                 {
-                    rows.Add((composeTables[i], compose[i * 5 + 3], compose[i * 5 + 4]));
+                    rows.Add((composeTables[i], compose[composeTables.Count + i * 5 + 3], compose[composeTables.Count + i * 5 + 4]));
                 }
 
                 for (var i = 0; i < hourlyTables.Length; i++)
                 {
-                    rows.Add((hourlyTables[i], hourly[i * 4 + 2], hourly[i * 4 + 3]));
+                    rows.Add((hourlyTables[i], hourly[hourlyTables.Length + i * 4 + 2], hourly[hourlyTables.Length + i * 4 + 3]));
                 }
 
                 return rows;
@@ -318,6 +319,141 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             foreach (var table in QueryStoreRollupPartitions.All)
             {
                 Assert.NotEqual("never", await LastAnalyzeAsync(connection, table.DayPartition(s), ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task<long> InheritedStatisticsRowsAsync(NpgsqlConnection connection, QueryStoreRollupPartitions.RollupTable table, CancellationToken ct) =>
+        long.Parse(
+            await TextAsync(connection, $"SELECT count(*) FROM pg_stats WHERE schemaname = 'collect' AND tablename = '{table.Name}' AND inherited", ct),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+    /* Cancels the pass at the first line the first convert step logs, and keeps how many parents had been analyzed by then. */
+    private sealed class FirstConvertLogger(CancellationTokenSource stop) : ILogger
+    {
+        private int _analyzed;
+
+        public int AnalyzedBeforeTheFirstConvert { get; private set; } = -1;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var message = formatter(state, exception);
+            if (message.Contains("analyzed the parent in", StringComparison.Ordinal))
+            {
+                _analyzed++;
+            }
+            else if (AnalyzedBeforeTheFirstConvert < 0 && message.Contains("armed the legacy bound", StringComparison.Ordinal))
+            {
+                AnalyzedBeforeTheFirstConvert = _analyzed;
+                stop.Cancel();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TheFirstBackgroundPass_GivesEveryParentItsStatistics_BeforeAnyConvertStep_WhateverItsConvertState_AndTheNextPassLeavesThemAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var s = QueryStoreRollupPartitions.ArmBound(T0);
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                /* Two rows below S for the ANALYZE to sample, and one row an hour after S, which the VALIDATE of the bound finds and refuses: no table is promoted. */
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-3)), ct);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-2)), ct);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, s.AddHours(1)), ct);
+                Assert.Equal(0, await InheritedStatisticsRowsAsync(connection, table, ct));
+            }
+
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var count = QueryStoreRollupPartitions.All.Count;
+            var first = await QueryStoreRollupPartitions.MaintainAsync(connection, QueryStoreRollupPartitions.All, T0, dropFloor: null, RetentionDays, log, validate: true, ct);
+
+            /* One first ANALYZE a table, ahead of the four steps of each (convert, create ahead, analyze, analyze the current partition). */
+            Assert.Equal(count + (4 * count), first.Count);
+            for (var i = 0; i < count; i++)
+            {
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, first[i].Outcome);
+            }
+
+            /* The tables are not converted, yet every parent has statistics. */
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                Assert.True((await QueryStoreRollupPartitions.ReadStateAsync(connection, table, ct)).LegacyUnbounded, table.Parent);
+                Assert.True(await InheritedStatisticsRowsAsync(connection, table, ct) > 0, table.Parent);
+            }
+
+            /* Every parent was analyzed before the first convert step of any table, so no VALIDATE of the pass delayed one. */
+            int lastAnalyzed;
+            int firstArmed;
+            lock (log.Lines)
+            {
+                lastAnalyzed = log.Lines.FindLastIndex(line => line.Message.Contains("analyzed the parent in", StringComparison.Ordinal));
+                firstArmed = log.Lines.FindIndex(line => line.Message.Contains("armed the legacy bound", StringComparison.Ordinal));
+            }
+
+            Assert.True(lastAnalyzed >= 0 && firstArmed > lastAnalyzed, $"the last first-analyze line is {lastAnalyzed}, the first convert line {firstArmed}");
+
+            /* The next pass finds the statistics there. */
+            var next = await QueryStoreRollupPartitions.MaintainAsync(connection, QueryStoreRollupPartitions.All, T0.AddHours(1), dropFloor: null, RetentionDays, log, validate: true, ct);
+            for (var i = 0; i < count; i++)
+            {
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.NothingToDo, next[i].Outcome);
+            }
+
+            /* The hourly tick takes no ANALYZE step at all. */
+            var tick = await QueryStoreRollupPartitions.MaintainAsync(connection, QueryStoreRollupPartitions.All, T0.AddHours(2), dropFloor: null, RetentionDays, log, validate: false, ct);
+            Assert.Equal(2 * count, tick.Count);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheBackgroundLoop_AnalyzesTheParentsOfEveryGroup_BeforeTheFirstConvertStepOfAnyGroup()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var bodySucceeded = false;
+        try
+        {
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-3)), ct);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-2)), ct);
+            }
+
+            /* The pass ends on its own log: the first line of the first convert step cancels it, so nothing waits and nothing is timed. The compose
+               group's pass alone has analyzed its own four parents by then, so eight means the pass analyzed the hourly groups' parents first too. */
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var log = new FirstConvertLogger(stop);
+            await QueryStoreRollupPartitions.RunDelayedAsync(source, log, TimeSpan.Zero, RetentionDays, stop.Token);
+            Assert.Equal(QueryStoreRollupPartitions.All.Count, log.AnalyzedBeforeTheFirstConvert);
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                Assert.True(await InheritedStatisticsRowsAsync(connection, table, ct) > 0, table.Parent);
             }
 
             bodySucceeded = true;

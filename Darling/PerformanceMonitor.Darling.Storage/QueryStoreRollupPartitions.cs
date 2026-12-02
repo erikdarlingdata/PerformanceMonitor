@@ -1052,7 +1052,9 @@ SELECT
     /// the background pass (<paramref name="validate"/> true), the interval tables' ANALYZE steps (#5571, #5594, #7353): the parent's daily
     /// ANALYZE and the hourly ANALYZE of the day partition that holds <paramref name="utcNow"/>. Autovacuum never analyzes a partitioned parent,
     /// and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and today's partition on stale
-    /// or missing statistics. Both run through <see cref="QueryStoreIntervalPartitions"/> and keep its rules: a lock wait below half of
+    /// or missing statistics. Before any table's convert the pass also analyzes every parent that holds no inherited statistics, promoted or not
+    /// (<see cref="QueryStoreIntervalPartitions.AnalyzeIfUnanalyzedAsync"/>), so a VALIDATE that runs for hours never delays a parent's first
+    /// statistics. These run through <see cref="QueryStoreIntervalPartitions"/> and keep its rules: a lock wait below half of
     /// <c>deadlock_timeout</c>, no lock request while <c>pg_stat_progress_vacuum</c> or <c>pg_stat_progress_analyze</c> shows a worker on the
     /// target, and no ANALYZE by a role that may not run it. Each step of each table is failure-isolated and logged, a lock wait is not an error,
     /// and only cancellation propagates.
@@ -1064,6 +1066,11 @@ SELECT
         ArgumentNullException.ThrowIfNull(tables);
         ArgumentNullException.ThrowIfNull(logger);
         var results = new List<StepResult>();
+        if (validate)
+        {
+            results.AddRange(await AnalyzeUnanalyzedParentsAsync(connection, tables, utcNow, retentionDays, logger, cancellationToken).ConfigureAwait(false));
+        }
+
         foreach (var table in tables)
         {
             /* The hourly tick and the background loop (and a second service on the same store) both run this pass, so a table's steps run under a
@@ -1098,6 +1105,25 @@ SELECT
             {
                 await ReleaseUpkeepLockAsync(connection, table).ConfigureAwait(false);
             }
+        }
+
+        return results;
+    }
+
+    /* A parent has statistics only once an ANALYZE of it has written them (autovacuum never analyzes a partitioned table), and the daily ANALYZE of
+       an unpromoted table waits for the promotion, so a parent that V330 made would plan on defaults above its scans (a grouping, a join) until its
+       own convert is done. The background pass analyzes every parent that has none before the first table's convert, because one table's VALIDATE
+       can run for hours and no parent waits behind another's. The ANALYZE holds no upkeep lock: it is idempotent, and a lock that a DDL step of
+       another pass holds ends it in a lock timeout, which is a retry on the next pass. */
+    internal static async Task<IReadOnlyList<StepResult>> AnalyzeUnanalyzedParentsAsync(
+        NpgsqlConnection connection, IReadOnlyList<RollupTable> tables, DateTime utcNow, int retentionDays, ILogger logger, CancellationToken cancellationToken)
+    {
+        var results = new List<StepResult>();
+        foreach (var table in tables)
+        {
+            var interval = table.AsIntervalTable(retentionDays);
+            results.Add(await TryStepAsync(
+                table, "first analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfUnanalyzedAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
         }
 
         return results;
@@ -1200,6 +1226,10 @@ SELECT
                 {
                     await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.ComposeRollup, cancellationToken).ConfigureAwait(false);
                     var now = DateTime.UtcNow;
+
+                    /* Both groups' parents are analyzed before the first VALIDATE of the pass: the compose group's converts can run for hours, and the hourly
+                       groups' parents would wait behind them. The two passes below find the statistics there. */
+                    await AnalyzeUnanalyzedParentsAsync(connection, All, now, retentionDays, logger, cancellationToken).ConfigureAwait(false);
                     await MaintainAsync(connection, now, retentionDays, logger, validate: true, cancellationToken).ConfigureAwait(false);
                     await MaintainAsync(
                         connection, All.Where(table => table.Group != RollupGroup.Compose).ToArray(), now, dropFloor: null, retentionDays, logger, validate: true, cancellationToken)
