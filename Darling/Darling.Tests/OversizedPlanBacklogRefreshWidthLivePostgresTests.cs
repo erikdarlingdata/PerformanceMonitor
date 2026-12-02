@@ -9,12 +9,14 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -379,6 +381,250 @@ AND   plan_handle = $2;";
         Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xLIVE", ct));
         Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xEDGELIVE", ct));
         Assert.Null(await VersionAsync(store.Postgres, CurrentServer, "0xGONE", ct));
+    }
+
+    /// <summary>
+    /// The tool description is a constant string, so it says the width in words (<see cref="OversizedPlanBacklog.SightingRefreshWidthWords"/>)
+    /// where the payload note formats the minutes. The words are held against the width here: a width that changes fails this test
+    /// until the words say the new one.
+    /// </summary>
+    [Fact]
+    public void TheWidthInWords_IsTheWidthTheConstantHolds()
+    {
+        Assert.Equal(TimeSpan.FromHours(1), Width);
+        Assert.Equal("an hour", OversizedPlanBacklog.SightingRefreshWidthWords);
+    }
+
+    /// <summary>
+    /// The tool's note states the rule the sweep applies, with the width taken from the constant: a plan is superseded only when it was
+    /// last sighted more than the width before the newest sighting of its query, and a stamp can trail a plan's latest sighting by the
+    /// width, so two pending plans of one query stamped minutes apart are not a supersede that failed.
+    /// </summary>
+    [Fact]
+    public async Task TheToolNote_SaysTheWidthTheSupersedeRuleAndTheStampUse_FromTheConstant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+
+        var now = WholeSecond(DateTime.UtcNow);
+        await StoreRowAsync(
+            store.Postgres, CurrentServer, new Stored("0xONE") { QueryHash = "H_ONE", FirstSeen = now - TimeSpan.FromDays(1), LastSeen = now }, ct);
+
+        var json = await DarlingMcpOversizedPlanBacklogTools.GetOversizedPlanBacklog(store.Postgres, cancellationToken: ct);
+        using var document = JsonDocument.Parse(json);
+        var note = document.RootElement.GetProperty("note").GetString() ?? "";
+
+        var width = DarlingMcpOversizedPlanBacklogTools.RefreshWidthText;
+        Assert.Contains("last sighted more than " + width + " before the newest sighting of their query", note, StringComparison.Ordinal);
+        Assert.Contains("last_seen_at (in by_server and in the rows) can sit up to " + width + " behind the plan's latest sighting", note, StringComparison.Ordinal);
+        Assert.Contains("two pending plans of one query stamped less than " + width + " apart are not a supersede that failed", note, StringComparison.Ordinal);
+    }
+
+    /// <summary>The cap the over-cap tests run at, low enough that a cycle of five sightings makes the gate rank.</summary>
+    private const int LowCap = 4;
+
+    /// <summary>The most rows a trim drops in one pass, for the test that makes the simulation's limit tests matter.</summary>
+    private const int LowLimit = 2;
+
+    /// <summary>
+    /// The in-statement simulation of the trim, which runs only while the gate ranks (a cycle that sees more rows than the cap), applies
+    /// the same width as <see cref="OversizedPlanBacklog.SupersedeSql"/>. Query Q holds two plans in cache (both sighted again in this
+    /// cycle) and one not sighted for longer than the width. Query R holds a plan not sighted this cycle, at an age inside the width or
+    /// exactly at it, and a new plan of R that ranks past the cap. A plan inside the width is not superseded by the new one, so the
+    /// trim would drop only the new plan (by the cap) and the statement leaves it out. The same sightings written without the simulation,
+    /// then trimmed, leave the table the statement and its trim leave: the two live plans of Q stay and the stale one goes.
+    /// </summary>
+    [Theory]
+    [InlineData(30, 45, 20)]
+    [InlineData(60, 61, 30)]
+    [InlineData(59, 31, 1)]
+    public async Task WhileTheGateRanks_APlanInsideTheWidthIsNotSuperseded_ByTheSimulationOrTheTrim(
+        int unsightedAgeMinutes, int firstLiveAgeMinutes, int secondLiveAgeMinutes)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+
+        var now = WholeSecond(DateTime.UtcNow);
+        foreach (var server in new[] { ReferenceServer, CurrentServer })
+        {
+            await SeedOverCapAsync(
+                store.Postgres,
+                server,
+                now,
+                new Stored("0xRPLAN") { QueryHash = "H_R", LastSeen = now - TimeSpan.FromMinutes(unsightedAgeMinutes) },
+                TimeSpan.FromMinutes(firstLiveAgeMinutes),
+                TimeSpan.FromMinutes(secondLiveAgeMinutes),
+                ct);
+        }
+
+        var sightings = OverCapSightings();
+        Assert.True(sightings.Count > LowCap, "the cycle sees more rows than the cap, so the gate ranks");
+
+        foreach (var row in sightings)
+        {
+            await UnfilteredUpsertAsync(store.Postgres, ReferenceServer, row, now, ct);
+        }
+
+        await OversizedPlanBacklog.RecordSightingsAsync(store.Postgres, CurrentServer, Collector, sightings, now, LowCap, LowLimit, null, ct);
+
+        /* The gate ranked: a re-sighting inside the width that records nothing new is written only on that path. */
+        Assert.Equal(now, (await VersionAsync(store.Postgres, CurrentServer, "0xQLIVE1", ct))!.LastSeenAt);
+        Assert.Equal(now, (await VersionAsync(store.Postgres, CurrentServer, "0xQLIVE2", ct))!.LastSeenAt);
+
+        /* The new plan of R ranks past the cap and its query holds no plan beyond the width, so the trim would drop it and nothing
+           else depends on it: the statement leaves it out and records that it did. The statement deletes nothing. */
+        Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xNEWA", ct));
+        Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xNEWB", ct));
+        Assert.Null(await VersionAsync(store.Postgres, CurrentServer, "0xRNEW", ct));
+        Assert.Equal(1L, await LeftOutAsync(store.Postgres, CurrentServer, ct));
+        Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xQSTALE", ct));
+        Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xRPLAN", ct));
+
+        foreach (var server in new[] { ReferenceServer, CurrentServer })
+        {
+            await TrimAtAsync(store.Postgres, server, now, LowCap, LowLimit, ct);
+        }
+
+        var kept = new[] { "0xNEWA", "0xNEWB", "0xQLIVE1", "0xQLIVE2" };
+        Assert.Equal(kept, await PlansAsync(store.Postgres, ReferenceServer, ct));
+        Assert.Equal(kept, await PlansAsync(store.Postgres, CurrentServer, ct));
+    }
+
+    /// <summary>
+    /// The other side of the guard in the simulation: when a plan of the newest sighting's query is beyond the width, the newest
+    /// sighting is the row that supersedes it, so the statement keeps the newest sighting in (even though it ranks past the cap) and the
+    /// trim then supersedes the stale plan with it. The stale plan is exactly one second past the width. The table after the trim is
+    /// the one the same sightings written without the simulation leave.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheGateRanks_ANewestSighting_StaysIn_WhenAPlanOfItsQueryIsBeyondTheWidth()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.OpenAsync(ct);
+
+        var now = WholeSecond(DateTime.UtcNow);
+        foreach (var server in new[] { ReferenceServer, CurrentServer })
+        {
+            await SeedOverCapAsync(
+                store.Postgres,
+                server,
+                now,
+                new Stored("0xRSTALE") { QueryHash = "H_R", LastSeen = now - Width - TimeSpan.FromSeconds(1) },
+                TimeSpan.FromMinutes(45),
+                TimeSpan.FromMinutes(20),
+                ct);
+        }
+
+        var sightings = OverCapSightings();
+        foreach (var row in sightings)
+        {
+            await UnfilteredUpsertAsync(store.Postgres, ReferenceServer, row, now, ct);
+        }
+
+        await OversizedPlanBacklog.RecordSightingsAsync(store.Postgres, CurrentServer, Collector, sightings, now, LowCap, Limit, null, ct);
+
+        Assert.NotNull(await VersionAsync(store.Postgres, CurrentServer, "0xRNEW", ct));
+        Assert.Null(await LeftOutAsync(store.Postgres, CurrentServer, ct));
+
+        foreach (var server in new[] { ReferenceServer, CurrentServer })
+        {
+            await TrimAtAsync(store.Postgres, server, now, LowCap, Limit, ct);
+        }
+
+        var kept = new[] { "0xNEWA", "0xNEWB", "0xQLIVE1", "0xQLIVE2" };
+        Assert.Equal(kept, await PlansAsync(store.Postgres, ReferenceServer, ct));
+        Assert.Equal(kept, await PlansAsync(store.Postgres, CurrentServer, ct));
+    }
+
+    /// <summary>
+    /// Query Q: a plan not sighted for longer than the width (<c>0xQSTALE</c>) and two plans in cache (<c>0xQLIVE1</c>, <c>0xQLIVE2</c>).
+    /// Query R: the plan the caller gives. All never tried, first sighted a day ago.
+    /// </summary>
+    private static async Task SeedOverCapAsync(
+        NpgsqlDataSource postgres, int server, DateTime now, Stored queryR, TimeSpan firstLiveAge, TimeSpan secondLiveAge, CancellationToken ct)
+    {
+        var first = now - TimeSpan.FromDays(1);
+        await StoreRowAsync(postgres, server, new Stored("0xQSTALE") { QueryHash = "H_Q", FirstSeen = first, LastSeen = now - Width - TimeSpan.FromMinutes(25) }, ct);
+        await StoreRowAsync(postgres, server, new Stored("0xQLIVE1") { QueryHash = "H_Q", FirstSeen = first, LastSeen = now - firstLiveAge }, ct);
+        await StoreRowAsync(postgres, server, new Stored("0xQLIVE2") { QueryHash = "H_Q", FirstSeen = first, LastSeen = now - secondLiveAge }, ct);
+        await StoreRowAsync(postgres, server, queryR with { FirstSeen = first }, ct);
+    }
+
+    /// <summary>
+    /// The cycle's sightings: the two plans of Q again, two new plans of queries of their own, and a new plan of R. They rank in that
+    /// order (the held rows first, then the new ones by size), so the plan of R is the fifth against a cap of four.
+    /// </summary>
+    private static List<OversizedPlanObservation> OverCapSightings() =>
+    [
+        Seen("0xQLIVE1", "H_Q"),
+        Seen("0xQLIVE2", "H_Q"),
+        Seen("0xNEWA", "H_NEWA", 9000),
+        Seen("0xNEWB", "H_NEWB", 8000),
+        Seen("0xRNEW", "H_R", 7000),
+    ];
+
+    /// <summary>
+    /// The two statements of <see cref="OversizedPlanBacklogSweep.TrimAsync"/> in its order, at a cap and a drop limit the test names: the
+    /// supersede, then the cap when the supersede stopped short of its limit.
+    /// </summary>
+    private static async Task TrimAtAsync(NpgsqlDataSource postgres, int server, DateTime now, int cap, int limit, CancellationToken ct)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+
+        int superseded;
+        await using (var supersede = new NpgsqlCommand(OversizedPlanBacklog.SupersedeSql, connection))
+        {
+            supersede.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = server });
+            supersede.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            supersede.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - OversizedPlanBacklogSweep.DroppedRowHold });
+            supersede.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+            superseded = Convert.ToInt32(await supersede.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+        }
+
+        if (superseded < limit)
+        {
+            await using var overCap = new NpgsqlCommand(OversizedPlanBacklog.DropOverCapSql, connection);
+            overCap.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = server });
+            overCap.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            overCap.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now - OversizedPlanBacklogSweep.DroppedRowHold });
+            overCap.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = cap });
+            overCap.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+            await overCap.ExecuteScalarAsync(ct);
+        }
+    }
+
+    /// <summary>The plan handles of the server's waiting rows, in order.</summary>
+    private static async Task<string[]> PlansAsync(NpgsqlDataSource postgres, int server, CancellationToken ct)
+    {
+        await using var command = postgres.CreateCommand(@"
+SELECT plan_handle
+FROM collect.oversized_plan_backlog
+WHERE server_id = $1
+AND   collector_name = 'query_stats'
+ORDER BY plan_handle;");
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = server });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var plans = new List<string>();
+        while (await reader.ReadAsync(ct))
+        {
+            plans.Add(reader.GetString(0));
+        }
+
+        return [.. plans];
+    }
+
+    /// <summary>The number the sightings recorded as left out for the query_stats collector, or null when none is recorded.</summary>
+    private static async Task<long?> LeftOutAsync(NpgsqlDataSource postgres, int server, CancellationToken ct)
+    {
+        await using var command = postgres.CreateCommand(@"
+SELECT state_value::bigint
+FROM collect.collector_state
+WHERE server_id = $1
+AND   collector_name = '" + OversizedPlanBacklog.LeftOutStateOwner + @"'
+AND   state_key = '" + Collector + @"';");
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = server });
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }
 
     private static OversizedPlanObservation Seen(string planHandle, string? queryHash = null, long bytes = 5000, string? database = TestDatabase) =>

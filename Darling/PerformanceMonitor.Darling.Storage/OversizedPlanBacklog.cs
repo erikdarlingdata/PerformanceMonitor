@@ -44,8 +44,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// to 144.6 days. Another re-keys the same logical queries under fresh <c>plan_handle</c> and offsets as the
 /// plan cache churns, and those rows arrive many times faster than the sweep's claim
 /// (<c>OversizedPlanBacklogSweep.MaxPlansPerServerPerTick</c>) drains them. So each pass first drops, unfetched,
-/// the never-tried rows no claim is going to serve (#8567): every row last sighted before the newest sighting
-/// of its query (<see cref="SupersedeSql"/>), then the least recently sighted rows past the pending cap
+/// the never-tried rows no claim is going to serve (#8567): every row last sighted more than <see cref="SightingRefreshWidthMinutes"/>
+/// before the newest sighting of its query (<see cref="SupersedeSql"/>), then the least recently sighted rows past the pending cap
 /// (<see cref="DropOverCapSql"/>). A dropped row is deleted by the statement that drops it, which adds it to that hour's
 /// count in <c>collect.oversized_plan_backlog_drops</c> (<see cref="CreateDropCountsTableSql"/>, #8691), so the read counts the
 /// day's drops from a few rows per server instead of holding millions of rows for a day to count them.</para>
@@ -281,6 +281,13 @@ AND   statement_end_offset = $6";
     /// </list>
     /// </summary>
     public const int SightingRefreshWidthMinutes = 60;
+
+    /// <summary>
+    /// W in words, for the text that is a compile-time constant and so cannot format <see cref="SightingRefreshWidthMinutes"/>: the
+    /// <c>get_oversized_plan_backlog</c> description, which says when a row is superseded and how stale a <c>last_seen_at</c> can be.
+    /// The payload note is built at run time and formats the minutes itself. A test holds this phrase against the constant.
+    /// </summary>
+    public const string SightingRefreshWidthWords = "an hour";
 
     /// <summary>W as a SQL interval, built from <see cref="SightingRefreshWidthMinutes"/> and written into the statements here. A
     /// constant of this class, never user input.</summary>
@@ -911,8 +918,9 @@ SELECT count(*)::integer
 FROM gone;";
 
     /// <summary>
-    /// #8567: drops, unfetched, every never-tried pending row of one server ($1) that was last sighted before
-    /// the newest sighting among the never-tried pending rows of its query, at most $4 rows, and counts them at $2's hour
+    /// #8567: drops, unfetched, every never-tried pending row of one server ($1) that was last sighted more than
+    /// <see cref="SightingRefreshWidthMinutes"/> before the newest sighting among the never-tried pending rows of its query, at most $4
+    /// rows, and counts them at $2's hour
     /// (#8691: <see cref="DeleteAndCountDroppedRows"/>, which also says what $3 is). Returns how many it dropped.
     ///
     /// <para><b>One query, many keys.</b> Plan-cache churn re-keys one query's plan under a fresh
