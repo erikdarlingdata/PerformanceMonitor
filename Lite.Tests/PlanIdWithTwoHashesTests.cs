@@ -73,13 +73,13 @@ public sealed class PlanIdWithTwoHashesTests : IDisposable
         TimeRangeEnd = Now,
     };
 
-    private string Row(long plan, string hash, long interval, DateTime collected, DateTime lastExec, long executions, double cpu, bool nullTime = false, long query = 1) =>
+    private string Row(long plan, string? hash, long interval, DateTime collected, DateTime lastExec, long executions, double cpu, bool nullTime = false, long query = 1) =>
         $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, replica_role, avg_rowcount)
 VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {plan}, 'Regular', {Ts(lastExec.AddHours(-1))}, {(nullTime ? "NULL" : Ts(lastExec))},
      'SELECT 1 FROM dbo.t', '0xQ1', {executions}, {cpu.ToString(System.Globalization.CultureInfo.InvariantCulture)},
-     {(cpu + 20000).ToString(System.Globalization.CultureInfo.InvariantCulture)}, '{hash}', false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, NULL, 10)";
+     {(cpu + 20000).ToString(System.Globalization.CultureInfo.InvariantCulture)}, {(hash is null ? "NULL" : $"'{hash}'")}, false, 0, {interval}, {Ts(lastExec.AddHours(-1))}, NULL, 10)";
 
     /// <summary>
     /// Query 1: plan 1 carries 0xAAA in an old interval (20,000 us a call) and 0xBBB in a newer one (400,000 us a call), 100 executions each.
@@ -339,5 +339,36 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         var sql2 = Render(rows);
         Assert.Contains("-- query_id = 4, forcing plan_id = 9", sql2, StringComparison.Ordinal);
         Assert.DoesNotContain("is also the plan_id of a different plan of this query", sql2, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_LeavesAGroupWithNoHashOutOfThePlans_SoTheNewestHashedPlanIsTheLatest()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            /* Query 5: the newest rows carry no hash. A group with no hash is not a plan: the costly hashed plan is the latest and the compare is
+               0xBBB against 0xAAA. Were the no-hash group a plan it would be the newest, and a NULL hash is never different from another. */
+            foreach (var sql in new[]
+            {
+                Row(plan: 11, hash: "0xAAA", interval: 6, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 5),
+                Row(plan: 12, hash: "0xBBB", interval: 16, collected: Recent.AddMinutes(1), lastExec: Recent.AddMinutes(-30), executions: 100, cpu: 400_000, query: 5),
+                Row(plan: 13, hash: null, interval: 26, collected: Recent.AddMinutes(2), lastExec: Recent, executions: 100, cpu: 400_000, query: 5),
+            })
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        var row = RowOf(await ReadDrillDownRowsAsync(), 5);
+
+        Assert.Equal("0xBBB", row.GetProperty("latest_plan_hash").GetString());
+        Assert.Equal("0xAAA", row.GetProperty("best_plan_hash").GetString());
+        Assert.Equal(11L, row.GetProperty("best_plan_id").GetInt64());
+        Assert.True(row.GetProperty("best_plan_forceable").GetBoolean());
+        Assert.False(row.GetProperty("best_plan_id_shared").GetBoolean());
     }
 }
