@@ -196,7 +196,7 @@ public sealed class ComposeQueryStoreStampPlanLiveTests
             var promoted = await QueryStoreRollupPartitions.ConvertAsync(connection, stamp, hourNow, validate: true, NullLogger.Instance, ct);
             Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, promoted.Outcome);
             var partitions = await QueryStoreRollupPartitions.ReadPartitionsAsync(connection, stamp, ct);
-            Assert.NotEmpty(partitions.Where(p => !p.IsDefault && !p.UpperUnbounded && p.Lower >= armed.CheckBound!.Value));
+            Assert.Contains(partitions, p => !p.IsDefault && !p.UpperUnbounded && p.Lower >= armed.CheckBound!.Value);
             await ComposeStampLiveSupport.ExecAsync(connection, "ANALYZE collect.query_store_compose_stamp", ct);
             var afterContext = QueryStoreRankedHarness.WideContext(hourNow.AddHours(-28).AddMinutes(17), hourNow.AddMinutes(-40), null) with { QueryStoreStampThrough = through };
             var (_, afterNodes) = await ExplainAsync(connection, Panel, afterContext, ct);
