@@ -726,6 +726,11 @@ public static partial class SensitiveStatements
         /// <summary>Values returned as named because the budget was already spent.</summary>
         public int Unjudged { get; private set; }
 
+        /// <summary>The characters handed to the judge so far: the work the judge does, counted per value it runs, so a
+        /// test can tell a judge whose work grows with its input from one whose work grows faster without reading a
+        /// clock. A value returned unjudged adds nothing.</summary>
+        public long JudgedChars { get; private set; }
+
         /// <summary>Charges time the caller spent on this budget's behalf (for example an XML parse).</summary>
         public void AddElapsed(TimeSpan elapsed)
         {
@@ -757,6 +762,7 @@ public static partial class SensitiveStatements
                 }
             }
 
+            JudgedChars += text.Length;
             var started = _now();
             Verdict verdict;
             try

@@ -159,6 +159,14 @@ public static partial class SensitiveStatements
         /// <summary>Values taken from the process-wide timed-out memo without running the regex.</summary>
         public long TimedOutMemoHits { get; private set; }
 
+        /// <summary>Characters this session handed to the judge: the work it did, not the time it took (see
+        /// <see cref="JudgeBudget.JudgedChars"/>). A value answered from the session memo adds nothing.</summary>
+        internal long JudgedChars => _budget.JudgedChars;
+
+        /// <summary>Nodes the document walk read for this session, both of its passes counted: the other half of the
+        /// work, with <see cref="JudgedChars"/>, that a test reads in place of a clock.</summary>
+        internal long WalkedNodes { get; private set; }
+
         /// <summary>Milliseconds charged to the budget so far.</summary>
         public long ElapsedMs => (long)_budget.Elapsed.TotalMilliseconds;
 
@@ -237,6 +245,8 @@ public static partial class SensitiveStatements
                     value => JudgeText(value, memoizeAnyLength: false) != Outcome.Clean,
                     () =>
                     {
+                        // The walk asks once per node it reads, in either pass, so this counts its reads.
+                        WalkedNodes++;
                         if (_budget.Spent)
                         {
                             sawSpent = true;

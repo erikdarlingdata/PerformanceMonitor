@@ -418,91 +418,121 @@ public sealed partial class StatementCollectionCensusTests
         return (DeadlockReader(graphs.ToArray()), graphs.Count, size);
     }
 
-    /// <summary>Judges one blocked-process buffer of about <paramref name="bytes"/> and returns the seconds it took,
-    /// its size in megabytes, and the writer (for the no-leak check). The input is built before the clock starts.</summary>
-    private static async Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)> TimeBprAsync(int bytes)
+    /// <summary>What one judging run did: its size, the work the statement filter did (characters handed to the judge,
+    /// nodes the document walk read), the seconds it took (written to the test output and held to a hang backstop, never
+    /// compared between runs), and the writer for the no-leak check.</summary>
+    private sealed record JudgingRun(
+        double Seconds, double Megabytes, int Count, long JudgedChars, long WalkedNodes, StatementScrubRecordingWriter Writer)
+    {
+        public double JudgedCharsPerMegabyte => JudgedChars / Megabytes;
+
+        public double WalkedNodesPerMegabyte => WalkedNodes / Megabytes;
+    }
+
+    /// <summary>A context whose statement filter sessions are the ones in <paramref name="sessions"/>: each has a budget
+    /// that cannot run out on a slow runner and its own timed-out memo, so what a session judges depends on the input
+    /// alone, never on the host's speed or on what an earlier test remembered.</summary>
+    private static CollectorContext CountedContext(List<SensitiveStatements.Session> sessions)
+    {
+        var context = BlockingContext();
+        context.ScrubSessionFactory = () =>
+        {
+            var session = new SensitiveStatements.Session(null, null, TimeSpan.FromHours(1), new SensitiveStatements.TimedOutMemo());
+            sessions.Add(session);
+            return session;
+        };
+        return context;
+    }
+
+    /// <summary>Judges one blocked-process buffer of about <paramref name="bytes"/>. The input is built before the clock starts.</summary>
+    private static async Task<JudgingRun> JudgeBprAsync(int bytes)
     {
         var (reader, count, size) = BprInput(bytes);
+        var sessions = new List<SensitiveStatements.Session>();
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunBprAsync(BlockingContext(), reader);
-        return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
+        var (_, writer) = await RunBprAsync(CountedContext(sessions), reader);
+        return new JudgingRun(
+            watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, sessions.Sum(s => s.JudgedChars), sessions.Sum(s => s.WalkedNodes), writer);
     }
 
-    /// <summary>The deadlock-graph twin of <see cref="TimeBprAsync"/>.</summary>
-    private static async Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)> TimeDeadlocksAsync(int bytes)
+    /// <summary>The deadlock-graph twin of <see cref="JudgeBprAsync"/>.</summary>
+    private static async Task<JudgingRun> JudgeDeadlocksAsync(int bytes)
     {
         var (reader, count, size) = GraphInput(bytes);
+        var sessions = new List<SensitiveStatements.Session>();
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunDeadlocksAsync(BlockingContext(), reader);
-        return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
+        var (_, writer) = await RunDeadlocksAsync(CountedContext(sessions), reader);
+        return new JudgingRun(
+            watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, sessions.Sum(s => s.JudgedChars), sessions.Sum(s => s.WalkedNodes), writer);
     }
 
     /// <summary>
-    /// The seconds-per-megabyte of the fastest of <paramref name="runs"/> runs at <paramref name="bytes"/>, with the
-    /// last run's count and writer. The fastest, not the mean: a busy machine only ever adds time, so the minimum is
-    /// the run least touched by it.
-    /// </summary>
-    private static async Task<(double SecondsPerMegabyte, double Seconds, int Count, StatementScrubRecordingWriter Writer)> FastestRateAsync(
-        Func<int, Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)>> run, int bytes, int runs)
-    {
-        var best = double.MaxValue;
-        var bestSeconds = double.MaxValue;
-        var count = 0;
-        StatementScrubRecordingWriter? writer = null;
-        for (var i = 0; i < runs; i++)
-        {
-            var result = await run(bytes);
-            best = Math.Min(best, result.Seconds / result.Megabytes);
-            bestSeconds = Math.Min(bestSeconds, result.Seconds);
-            count = result.Count;
-            writer = result.Writer;
-        }
-
-        return (best, bestSeconds, count, writer!);
-    }
-
-    /// <summary>
-    /// A blocked-process ring buffer and a deadlock set of about 4 MB each are judged in time LINEAR in their size.
-    /// The guard's purpose is a judge that goes quadratic on a big buffer, and it is not a clock test: a fixed
-    /// seconds ceiling failed on a busy machine, because a busy machine slows a correct judge too. So the 4 MB
-    /// seconds-per-megabyte is compared with a 1 MB baseline measured in the SAME run, each the fastest of a few
-    /// runs: load scales both, a quadratic judge makes the 4 MB rate about four times the baseline's, and a linear
-    /// one keeps the two equal. The 2.5 limit sits between. Both sides take the fastest of three runs (#5561: the big side took two,
-    /// so a stall across both could fail a correct judge). The absolute ceiling is only a hang backstop, far above
-    /// anything a loaded machine produces.
+    /// A blocked-process ring buffer and a deadlock set of about 4 MB each are judged with work LINEAR in their size.
+    /// The guard's purpose is a judge that goes quadratic on a big buffer, and it counts the work, not the seconds: a
+    /// fixed seconds ceiling failed on a busy machine, and so did a 4 MB rate compared with a 1 MB rate timed earlier
+    /// in the same run (#10271: a job that starts on the host between the two phases slows only the second, which no
+    /// ratio of two clocks can tell from a judge that went quadratic). The work is what the statement filter's session
+    /// counts: the characters it hands to the judge and the nodes its document walk reads. Each is a function of the
+    /// input alone (the budget cannot run out and the timed-out memo is private to the session), so a linear judge keeps
+    /// the per-megabyte work of 4 MB equal to that of 1 MB, and one that rescans or re-judges per value, or walks a
+    /// document more than a fixed number of times, makes the 4 MB figure grow with the size. The 1.5 limit sits between
+    /// the 1.0 a linear judge measures and the 4 a quadratic one would. The seconds are written to the test output and
+    /// held to a hang backstop, far above anything a loaded machine produces.
     /// </summary>
     [Fact]
-    public async Task ABlockingRingBufferOfAboutFourMegabytes_IsJudgedInTimeLinearInItsSize()
+    public async Task ABlockingRingBufferOfAboutFourMegabytes_IsJudgedWithWorkLinearInItsSize()
     {
         const int Small = 1_000_000;
         const int Big = 4_000_000;
-        const double RateGrowthLimit = 2.5;
-        const double BaselineFloorSecondsPerMegabyte = 0.02;
+        const double WorkGrowthLimit = 1.5;
         const double HangBackstopSeconds = 60;
 
         await StatementFilterWarmUp.EnsureAsync();
-        await TimeBprAsync(Small);
-        await TimeDeadlocksAsync(Small);
+        await JudgeBprAsync(Small);
+        await JudgeDeadlocksAsync(Small);
 
-        var bprBase = await FastestRateAsync(TimeBprAsync, Small, 3);
-        var bprBig = await FastestRateAsync(TimeBprAsync, Big, 3);
-        var deadlockBase = await FastestRateAsync(TimeDeadlocksAsync, Small, 3);
-        var deadlockBig = await FastestRateAsync(TimeDeadlocksAsync, Big, 3);
+        var bprBase = await JudgeBprAsync(Small);
+        var bprBig = await JudgeBprAsync(Big);
+        var deadlockBase = await JudgeDeadlocksAsync(Small);
+        var deadlockBig = await JudgeDeadlocksAsync(Big);
+
+        double Growth(double big, double baseline) => big / baseline;
+        var bprChars = Growth(bprBig.JudgedCharsPerMegabyte, bprBase.JudgedCharsPerMegabyte);
+        var bprNodes = Growth(bprBig.WalkedNodesPerMegabyte, bprBase.WalkedNodesPerMegabyte);
+        var deadlockChars = Growth(deadlockBig.JudgedCharsPerMegabyte, deadlockBase.JudgedCharsPerMegabyte);
+        var deadlockNodes = Growth(deadlockBig.WalkedNodesPerMegabyte, deadlockBase.WalkedNodesPerMegabyte);
 
         TestContext.Current.SendDiagnosticMessage(
-            $"R4 timing: {bprBig.Count} reports in {bprBig.Seconds:F2} s ({bprBig.SecondsPerMegabyte:F3} s/MB; 1 MB baseline {bprBase.SecondsPerMegabyte:F3} s/MB), "
-            + $"{deadlockBig.Count} graphs in {deadlockBig.Seconds:F2} s ({deadlockBig.SecondsPerMegabyte:F3} s/MB; 1 MB baseline {deadlockBase.SecondsPerMegabyte:F3} s/MB)");
+            $"R4 work: {bprBig.Count} reports, {bprBig.JudgedChars} chars judged and {bprBig.WalkedNodes} nodes walked in {bprBig.Seconds:F2} s "
+            + $"(per megabyte, 4 MB against 1 MB: chars x{bprChars:F2}, nodes x{bprNodes:F2}); "
+            + $"{deadlockBig.Count} graphs, {deadlockBig.JudgedChars} chars and {deadlockBig.WalkedNodes} nodes in {deadlockBig.Seconds:F2} s "
+            + $"(chars x{deadlockChars:F2}, nodes x{deadlockNodes:F2})");
         AssertNoNeedle(bprBase.Writer);
         AssertNoNeedle(bprBig.Writer);
         AssertNoNeedle(deadlockBase.Writer);
         AssertNoNeedle(deadlockBig.Writer);
         Assert.True(bprBig.Seconds < HangBackstopSeconds && deadlockBig.Seconds < HangBackstopSeconds,
             $"{bprBig.Seconds:F2} s for reports, {deadlockBig.Seconds:F2} s for graphs: past the hang backstop");
+
+        // A counter that stayed at zero would pass every ratio below as NaN or zero; the judge must have been handed work.
+        Assert.All(
+            new[] { bprBase, bprBig, deadlockBase, deadlockBig },
+            run =>
+            {
+                Assert.True(run.JudgedChars > 0, "the judge was handed no characters, so its work is not being counted");
+                Assert.True(run.WalkedNodes > 0, "the document walk read no nodes, so its work is not being counted");
+            });
         Assert.True(
-            bprBig.SecondsPerMegabyte <= Math.Max(bprBase.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte) * RateGrowthLimit,
-            $"reports: {bprBig.SecondsPerMegabyte:F3} s/MB at 4 MB against {bprBase.SecondsPerMegabyte:F3} s/MB at 1 MB is not linear");
+            bprChars <= WorkGrowthLimit,
+            $"reports: {bprBig.JudgedCharsPerMegabyte:F0} chars judged per MB at 4 MB against {bprBase.JudgedCharsPerMegabyte:F0} at 1 MB is not linear");
         Assert.True(
-            deadlockBig.SecondsPerMegabyte <= Math.Max(deadlockBase.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte) * RateGrowthLimit,
-            $"graphs: {deadlockBig.SecondsPerMegabyte:F3} s/MB at 4 MB against {deadlockBase.SecondsPerMegabyte:F3} s/MB at 1 MB is not linear");
+            bprNodes <= WorkGrowthLimit,
+            $"reports: {bprBig.WalkedNodesPerMegabyte:F0} nodes walked per MB at 4 MB against {bprBase.WalkedNodesPerMegabyte:F0} at 1 MB is not linear");
+        Assert.True(
+            deadlockChars <= WorkGrowthLimit,
+            $"graphs: {deadlockBig.JudgedCharsPerMegabyte:F0} chars judged per MB at 4 MB against {deadlockBase.JudgedCharsPerMegabyte:F0} at 1 MB is not linear");
+        Assert.True(
+            deadlockNodes <= WorkGrowthLimit,
+            $"graphs: {deadlockBig.WalkedNodesPerMegabyte:F0} nodes walked per MB at 4 MB against {deadlockBase.WalkedNodesPerMegabyte:F0} at 1 MB is not linear");
     }
 }
