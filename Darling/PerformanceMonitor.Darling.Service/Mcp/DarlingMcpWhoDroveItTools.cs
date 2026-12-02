@@ -103,18 +103,20 @@ public sealed class DarlingMcpWhoDroveItTools
 
                 var emptyNotice = await CpuNoticeAsync(postgres, resolved.ServerName, planRoute.Hourly, start, windowEnd, emptyAnswer: true, cancellationToken);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status("empty",
-                    $"No statement CPU for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}: the plan cache collector wrote no interval with executions in the window. "
-                    + "Procedure stats are not a substitute, because they count the same work.",
-                    emptyNotice.IsUnavailable
-                        ? new Dictionary<string, object?> { ["statements_window"] = planRoute.Disclosure }
-                        : new Dictionary<string, object?>
-                        {
-                            ["statements_window"] = planRoute.Disclosure,
-                            ["effective_start"] = emptyNotice.EffectiveStart,
-                            ["window_truncated"] = emptyNotice.WindowTruncated,
-                            ["truncation_note"] = emptyNotice.TruncationNote,
-                        }), cancellationToken, start);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status("empty",
+                        $"No statement CPU for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}: the plan cache collector wrote no interval with executions in the window. "
+                        + "Procedure stats are not a substitute, because they count the same work.",
+                        emptyNotice.IsUnavailable
+                            ? new Dictionary<string, object?> { ["statements_window"] = planRoute.Disclosure }
+                            : new Dictionary<string, object?>
+                            {
+                                ["statements_window"] = planRoute.Disclosure,
+                                ["effective_start"] = emptyNotice.EffectiveStart,
+                                ["window_truncated"] = emptyNotice.WindowTruncated,
+                                ["truncation_note"] = emptyNotice.TruncationNote,
+                            }), cancellationToken, start), cancellationToken);
             }
 
             /* #8570: the window notice, the procedure CPU and the statement texts each need only the page, so they run together, each its own

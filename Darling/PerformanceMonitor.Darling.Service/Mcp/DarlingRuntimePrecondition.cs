@@ -185,6 +185,38 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
+    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this
+    /// server, as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked AFTER the engine gate, the named skip
+    /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
+    /// so the empty answer stands. Lite's twin is <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// </summary>
+    public static async Task<string> NeverRanAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        CancellationToken cancellationToken = default)
+    {
+        if (!McpHelpers.IsEmptyEnvelope(answer))
+        {
+            return answer;
+        }
+
+        bool ran;
+        try
+        {
+            ran = await DarlingDataReader.CollectorEverRanAsync(postgres, serverId, collectorName, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return answer;
+        }
+
+        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName);
+    }
+
+    /// <summary>
     /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY: its newest
     /// <c>collection_log</c> run is <c>SUCCESS</c> with no note, so the monitored server answered and had nothing for it. Null
     /// when there is no run, the newest run is anything else (a fault, a denial, a missing session, a note that explains the
