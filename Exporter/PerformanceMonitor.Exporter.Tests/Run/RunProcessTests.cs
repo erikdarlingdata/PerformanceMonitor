@@ -74,11 +74,15 @@ public class RunProcessTests
     {
         using var r = new RunRoot();
         var calls = 0;
-        var memory = new FakeHostMemory(() => { calls++; return 50000; });
-        await Runner(new MemoryGuardSettings { MinFreeMb = 1000 }, memory, new ChildRunnerTiming(TimeSpan.FromMilliseconds(50), 4))
+        var checkTimes = new List<long>();
+        var clock = Stopwatch.StartNew();
+        var memory = new FakeHostMemory(() => { calls++; lock (checkTimes) { checkTimes.Add(clock.ElapsedMilliseconds); } return 50000; });
+        var result = await Runner(new MemoryGuardSettings { MinFreeMb = 1000 }, memory, new ChildRunnerTiming(TimeSpan.FromMilliseconds(50), 4))
             .RunAsync(Call(r, "--tc-sleep-ms", "1000"), CancellationToken.None);
         // ~20 ticks in 1 s: one start check plus about 5 periodic checks, never ~20.
-        Assert.InRange(calls, 2, 12);
+        Assert.True(calls is >= 2 and <= 12,
+            $"free-memory checks {calls} (expected 2 to 12), which is {Math.Max(0, calls - 1) * 4} or more 50 ms ticks; NotStarted '{result.NotStarted}', ExitCode {result.ExitCode}, Aborted {result.Aborted}, "
+            + $"ElapsedSeconds {result.ElapsedSeconds:N2}, test wall {clock.Elapsed.TotalSeconds:N2} s, check times in ms [{string.Join(",", checkTimes)}]");
     }
 
     [Fact]
