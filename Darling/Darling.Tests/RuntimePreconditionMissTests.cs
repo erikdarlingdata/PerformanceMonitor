@@ -1211,7 +1211,9 @@ public sealed class RuntimePreconditionReadWiringTests
 
         foreach (var tool in shared)
         {
-            Assert.Equal(darling[tool].ToArray(), lite[tool].ToArray());
+            /* #10202: Lite has no object_inventory collector, so get_object_usage there asks about index_object_stats only. */
+            var darlingReads = tool == "get_object_usage" ? darling[tool].Where(c => c != "object_inventory") : darling[tool];
+            Assert.Equal(darlingReads.ToArray(), lite[tool].ToArray());
         }
 
         /* And the reads this change was built on are wired on BOTH, named rather than counted, so dropping
