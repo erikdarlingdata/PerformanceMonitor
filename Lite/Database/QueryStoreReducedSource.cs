@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -133,8 +134,11 @@ internal sealed class QueryStoreReducedSource
         /// </summary>
         internal int ExclusivityChecks;
 
-        /// <summary>The checks of the candidate partials' own slots (#10263): one per source built with a candidate, and the only check when no (file, database) can stand.</summary>
+        /// <summary>The checks of the candidate partials' own slots (#10263): one per call whose first hold has a candidate, and the only check when no (file, database) can stand.</summary>
         internal int PartialsOnlyChecks;
+
+        /// <summary>The holds that took the proof an earlier hold of their call made, because its stamp still held, and ran neither check (#10263).</summary>
+        internal int StampReuses;
 
         /// <summary>The partials no database of which stands (every claimed database has a claimed slot another source holds): the derived file is read whole.</summary>
         internal int PartialConflicts;
@@ -176,16 +180,27 @@ internal sealed class QueryStoreReducedSource
     /// <summary>
     /// <see cref="RunAsync{T}(DuckDBConnection, DuckDbInitializer, ArchiveReadPlan, int, IReadOnlyList{Window}, Func{QueryStoreReducedSource, Task{T}}, CancellationToken)"/>
     /// for the two-window cost statement (#9994): with <paramref name="partials"/> the source plans which derived files the statement reads
-    /// from their partials and proves them exclusive in the same transaction (<see cref="UsesPartials"/>, <see cref="ApplyCost"/>).
+    /// from their partials and proves them exclusive in the same transaction (<see cref="UsesPartials"/>, <see cref="ApplyCost"/>). The
+    /// proof is this hold's own: a stamp of its own that no other hold sees.
+    /// </summary>
+    internal static Task<T> RunAsync<T>(
+        DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
+        bool partials, Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken) =>
+        RunAsync(connection, duckDb, plan, serverId, windows, partials ? new ClaimStamp() : null, run, cancellationToken);
+
+    /// <summary>
+    /// The same read with the exclusivity proof carried from hold to hold (#10263): <paramref name="stamp"/> is the one a call passes to
+    /// every hold it makes, and a hold whose stamp still holds does not run the check again (<see cref="ClaimStamp"/>). Null reads no
+    /// partials.
     /// </summary>
     internal static async Task<T> RunAsync<T>(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows,
-        bool partials, Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken)
+        ClaimStamp? stamp, Func<QueryStoreReducedSource, Task<T>> run, CancellationToken cancellationToken)
     {
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
         {
-            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, partials, cancellationToken);
+            var source = await BuildAsync(connection, duckDb, plan, serverId, windows, stamp, cancellationToken);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
             return result;
@@ -215,7 +230,7 @@ internal sealed class QueryStoreReducedSource
 
     private static async Task<QueryStoreReducedSource> BuildAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId,
-        IReadOnlyList<Window> windows, bool partials, CancellationToken cancellationToken)
+        IReadOnlyList<Window> windows, ClaimStamp? stamp, CancellationToken cancellationToken)
     {
         var ready = await IsReadyAsync(connection, cancellationToken);
         var lowest = new DateTime?[windows.Count];
@@ -322,10 +337,10 @@ internal sealed class QueryStoreReducedSource
                 }
             }
 
-            if (partials && windows.Count == PartialWindows && derived.Count > 0)
+            if (stamp is not null && windows.Count == PartialWindows && derived.Count > 0)
             {
                 partialPlan = await PlanPartialsAsync(
-                    connection, duckDb, serverId, windows, ready, derived, unmatched, derivedStraddling, boundsByPath, cancellationToken);
+                    connection, duckDb, serverId, windows, ready, derived, unmatched, derivedStraddling, boundsByPath, stamp, cancellationToken);
             }
         }
 
@@ -355,7 +370,7 @@ internal sealed class QueryStoreReducedSource
     private static async Task<PartialPlan?> PlanPartialsAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, IReadOnlyList<Window> windows, bool ready,
         IReadOnlyList<string> derived, IReadOnlyList<string> unmatched, IReadOnlyList<string> derivedStraddling,
-        Dictionary<string, DerivedBounds> boundsByPath, CancellationToken cancellationToken)
+        Dictionary<string, DerivedBounds> boundsByPath, ClaimStamp stamp, CancellationToken cancellationToken)
     {
         var straddles = new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase);
         var candidates = new List<PartialFile>();
@@ -383,15 +398,35 @@ internal sealed class QueryStoreReducedSource
         var tally = s_tally.Value;
         var partialPaths = candidates.Select(c => c.Partial).ToList();
 
-        /* A (file, database) whose claimed slot another candidate partial lists cannot stand, whatever else the statement reads, and the
-           partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
-           files are not read at all: the check could only confirm what is known. */
-        if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
-        var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
-        if (verdicts.Values.Any(v => v.Stands))
+        /* The proof an earlier hold of the call made stands while every file it read and every hot slot it saw reads the same (ClaimStamp):
+           this hold takes it and runs neither check. */
+        var files = FilesIdentity(ready, partialPaths, raw, unmatched);
+        string? hot = null;
+        Dictionary<string, ClaimVerdict> verdicts;
+        if (stamp.For(files) is { } kept && (kept.Hot is null || kept.Hot == (hot = await HotIdentityAsync(connection, serverId, ready, cancellationToken))))
         {
-            if (tally is not null) Interlocked.Increment(ref tally.ExclusivityChecks);
-            verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, raw, unmatched, partialsOnly: false, cancellationToken);
+            verdicts = kept.Verdicts;
+            if (tally is not null) Interlocked.Increment(ref tally.StampReuses);
+        }
+        else
+        {
+            /* A (file, database) whose claimed slot another candidate partial lists cannot stand, whatever else the statement reads, and the
+               partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
+               files are not read at all: the check could only confirm what is known. */
+            var checkFrom = Stopwatch.GetTimestamp();
+            if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
+            verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
+            string? stamped = null;
+            if (verdicts.Values.Any(v => v.Stands))
+            {
+                /* The hot slots are fingerprinted in this transaction, before the check reads them, so the stamp names the slots the proof saw. */
+                stamped = hot ?? await HotIdentityAsync(connection, serverId, ready, cancellationToken);
+                if (tally is not null) Interlocked.Increment(ref tally.ExclusivityChecks);
+                verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, raw, unmatched, partialsOnly: false, cancellationToken);
+            }
+
+            stamp.Keep(files, stamped, verdicts);
+            stamp.AddCheck(Stopwatch.GetElapsedTime(checkFrom));
         }
 
         var survivors = new List<PartialFile>();
@@ -415,7 +450,7 @@ internal sealed class QueryStoreReducedSource
     private static string Normalized(string path) => Slashed(Path.GetFullPath(path));
 
     /// <summary>The databases a partial claims a slot of, and those of them with a claimed slot some other source holds.</summary>
-    private sealed class ClaimVerdict
+    internal sealed class ClaimVerdict
     {
         internal readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
 
@@ -424,6 +459,100 @@ internal sealed class QueryStoreReducedSource
         /// <summary>True when some claimed database has no conflicting slot: the partial's rows of it are read in place of the derived file's.</summary>
         internal bool Stands => Claimed.Count > Conflicting.Count;
     }
+
+    /// <summary>
+    /// What one call proved about its partials, carried from one of its holds to the next (#10263). The check proves each (file, database)
+    /// exclusive in the read transaction of the hold that runs it, and costs a read of every partial's slots and of the hot part on every
+    /// hold if each hold runs it. A later hold of the same call takes that proof as its own while everything the proof read still reads the
+    /// same, which the hold finds out without running the check:
+    /// <list type="bullet">
+    /// <item>The files the check read, each by path, length and last write time: the candidate partials, the derived files read whole and
+    /// the raw files with no derived file. A partial, a derived file and an archive source are each written once under a name that carries
+    /// the length and the write time of the file it stands for, so the same path, length and time is the same rows.</item>
+    /// <item>The slots the hot part held when the proof read them, as a count of the distinct (database, interval) slots of the server and
+    /// the sum of their hashes (<see cref="HotIdentityAsync"/>), when the proof read them: a proof the partials alone settled does not
+    /// depend on the hot part. A slot stored since by the collector or the backfill, or one that left the hot part, changes both. The
+    /// fingerprint is read in the later hold's own transaction, so the proof is never older than a slot the hold can see.</item>
+    /// </list>
+    /// A hold whose files or hot slots differ runs the check again and replaces the stamp with its own proof.
+    /// </summary>
+    internal sealed class ClaimStamp
+    {
+        private string? _files;
+        private string? _hot;
+        private Dictionary<string, ClaimVerdict>? _verdicts;
+        private TimeSpan _checkSpent;
+
+        /// <summary>Adds the time a check took to the time the hold's source build spent on checks.</summary>
+        internal void AddCheck(TimeSpan spent) => _checkSpent += spent;
+
+        /// <summary>
+        /// The time the checks of the hold that just built its source took, once: the next hold spends none of it while the stamp holds,
+        /// so the read prices that hold's fixed cost without it (<c>NextBatchRows</c>).
+        /// </summary>
+        internal TimeSpan TakeCheckSpent()
+        {
+            var spent = _checkSpent;
+            _checkSpent = TimeSpan.Zero;
+            return spent;
+        }
+
+        /// <summary>The proof, with the hot fingerprint it took (null when it took none), when it read exactly <paramref name="files"/>.</summary>
+        internal (Dictionary<string, ClaimVerdict> Verdicts, string? Hot)? For(string files) =>
+            _verdicts is not null && string.Equals(_files, files, StringComparison.Ordinal) ? (_verdicts, _hot) : null;
+
+        internal void Keep(string files, string? hot, Dictionary<string, ClaimVerdict> verdicts)
+        {
+            _files = files;
+            _hot = hot;
+            _verdicts = verdicts;
+        }
+    }
+
+    /// <summary>The identity of the files a check reads (<see cref="ClaimStamp"/>): each one's path, length and last write time, and whether the hot part is the newest table.</summary>
+    private static string FilesIdentity(bool ready, IEnumerable<string> partials, IEnumerable<string> derived, IEnumerable<string> unmatched)
+    {
+        static string One(string tag, string path)
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                ? string.Create(CultureInfo.InvariantCulture, $"{tag}|{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}")
+                : $"{tag}|{path}|gone";
+        }
+
+        return string.Join("\n", new[] { ready ? "ready" : "raw hot" }
+            .Concat(partials.Select(p => One("p", p)))
+            .Concat(derived.Select(d => One("d", d)))
+            .Concat(unmatched.Select(u => One("u", u))));
+    }
+
+    /// <summary>
+    /// The fingerprint of the slots the hot part holds for the server (<see cref="ClaimStamp"/>): how many distinct (database, interval)
+    /// slots, and the sum of a 64-bit hash of each. Two different sets of slots share both only by a collision of those hashes.
+    /// </summary>
+    private static async Task<string> HotIdentityAsync(DuckDBConnection connection, int serverId, bool ready, CancellationToken cancellationToken)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.CommandText = $@"SELECT count(*)::VARCHAR, coalesce(sum(hash(database_name || chr(31) || iid::VARCHAR)::HUGEINT), 0)::VARCHAR
+FROM (SELECT database_name, iid FROM ({string.Join("\nUNION ALL\n", HotSlotSelects(ready))}) WHERE database_name IS NOT NULL GROUP BY ALL)";
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return reader.GetString(0) + "/" + reader.GetString(1);
+    }
+
+    private const string SlotColumns = "database_name, runtime_stats_interval_id AS iid";
+
+    private const string SlotNotNull = "runtime_stats_interval_id IS NOT NULL";
+
+    /// <summary>The selects of the slots the hot part holds for the server: the newest table and the pending rows, or the raw hot table when the newest table is not ready.</summary>
+    private static List<string> HotSlotSelects(bool ready) => ready
+        ?
+        [
+            $"SELECT '' AS f, {SlotColumns} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {SlotNotNull} GROUP BY ALL",
+            $"SELECT '' AS f, {SlotColumns} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1 AND {SlotNotNull} GROUP BY ALL",
+        ]
+        : [$"SELECT '' AS f, {SlotColumns} FROM query_store_stats WHERE server_id = $1 AND {Regular} AND {SlotNotNull} GROUP BY ALL"];
 
     /// <summary>
     /// For each of <paramref name="partials"/> with a claimed slot, per database, whether some other source holds a claimed slot of it: the
@@ -441,39 +570,29 @@ internal sealed class QueryStoreReducedSource
         DuckDBConnection connection, int serverId, bool ready, IReadOnlyList<string> partials,
         List<string> rawDerived, IReadOnlyList<string> unmatched, bool partialsOnly, CancellationToken cancellationToken)
     {
-        const string slot = "database_name, runtime_stats_interval_id AS iid";
-        const string notNull = "runtime_stats_interval_id IS NOT NULL";
         var held = new List<string>
         {
-            $"SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true) WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1 AND {notNull}",
+            $"SELECT filename AS f, {SlotColumns} FROM read_parquet({List(partials)}, filename=true, union_by_name=true) WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1 AND {SlotNotNull}",
         };
         if (!partialsOnly)
         {
-            if (ready)
-            {
-                held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.NewestTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
-                held.Add($"SELECT '' AS f, {slot} FROM {QueryStoreIntervalNewestSql.PendingTable} WHERE server_id = $1 AND {notNull} GROUP BY ALL");
-            }
-            else
-            {
-                held.Add($"SELECT '' AS f, {slot} FROM query_store_stats WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
-            }
+            held.AddRange(HotSlotSelects(ready));
 
             if (rawDerived.Count > 0)
             {
-                held.Add($"SELECT '' AS f, {slot} FROM read_parquet({List(rawDerived)}, union_by_name=true) WHERE server_id = $1 AND {notNull} GROUP BY ALL");
+                held.Add($"SELECT '' AS f, {SlotColumns} FROM read_parquet({List(rawDerived)}, union_by_name=true) WHERE server_id = $1 AND {SlotNotNull} GROUP BY ALL");
             }
 
             if (unmatched.Count > 0)
             {
-                held.Add($"SELECT '' AS f, {slot} FROM {RawFiles(unmatched)} WHERE server_id = $1 AND {Regular} AND {notNull} GROUP BY ALL");
+                held.Add($"SELECT '' AS f, {SlotColumns} FROM {RawFiles(unmatched)} WHERE server_id = $1 AND {Regular} AND {SlotNotNull} GROUP BY ALL");
             }
         }
 
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
         cmd.CommandText = $@"SELECT c.f, c.database_name, bool_or(h.iid IS NOT NULL) AS conflict
-FROM (SELECT filename AS f, {slot} FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
+FROM (SELECT filename AS f, {SlotColumns} FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
       WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed AND server_id = $1) AS c
 LEFT JOIN ({string.Join("\nUNION ALL\n", held)}) AS h
   ON  h.database_name = c.database_name

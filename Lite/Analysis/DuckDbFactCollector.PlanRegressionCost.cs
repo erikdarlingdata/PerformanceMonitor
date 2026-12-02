@@ -697,6 +697,29 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     }
 
     /// <summary>
+    /// How many rows the next batch may read when the hold that just ended is priced in two parts (#10263): what it spent before its
+    /// statement started (<paramref name="beforeStatement"/>: the connection, the source build, any check and the database list), which the
+    /// next hold spends again as <paramref name="nextBeforeStatement"/> (the same without a check the stamp spares it and without the
+    /// list), and the statement. The statement's time less its fixed cost (<see cref="PlanRegressionStatementFixedCost"/>) over the rows
+    /// it read is the cost of a row, so the next batch is the rows that fill what is left of <paramref name="target"/> after the fixed cost of a hold:
+    /// a hold the estimate says fits does fit, where the rate of the whole hold (<see cref="NextBatchRows(long, TimeSpan, TimeSpan)"/>) charged
+    /// every row for a fixed cost that does not shrink with the batch and shrank each hold's batch until the read ran in a hold per database.
+    /// A cost of a row below a quarter of the price (<see cref="PlanRegressionStatementRowMicroseconds"/>) is not believed, and a
+    /// statement with no time left over its fixed cost is priced at the price. Zero when the fixed cost alone fills the target: the batch is then one
+    /// database, as <see cref="FirstBatchRows"/> gives. A hold with nothing to split is sized by the rate of the whole hold.
+    /// </summary>
+    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan beforeStatement, TimeSpan nextBeforeStatement, TimeSpan target)
+    {
+        if (rowsRead <= 0 || held <= beforeStatement) return NextBatchRows(rowsRead, held, target);
+        var measured = ((held - beforeStatement) - PlanRegressionStatementFixedCost).TotalMicroseconds / rowsRead;
+        var perRow = measured > 0 ? Math.Max(measured, PlanRegressionStatementRowMicroseconds / 4) : PlanRegressionStatementRowMicroseconds;
+        var room = (target - nextBeforeStatement - PlanRegressionStatementFixedCost).TotalMicroseconds;
+        if (!(room > 0)) return 0;
+        var rows = room / perRow;
+        return rows >= long.MaxValue ? long.MaxValue : (long)rows;
+    }
+
+    /// <summary>
     /// The fixed cost of one cost statement's hold: the source build and the decode of the columns every statement reads whichever
     /// databases it keeps. 250 ms, measured on the Windows build box with the statement over the two smallest databases of a lab store.
     /// </summary>
@@ -867,8 +890,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var firstEstimatedHold = TimeSpan.Zero;
         var firstPriced = false;
         var holds = 0;
-        /* #9994: a compare's two-window read takes the derived files that have a partial from it, where the reader proves that exact. */
-        var partials = firstBatchInListHold && reducedWindows is { Count: 2 };
+        /* #9994: a compare's two-window read takes the derived files that have a partial from it, where the reader proves that exact. The
+           proof is made in the call's first hold and every later hold takes it while its stamp holds (#10263). */
+        var stamp = firstBatchInListHold && reducedWindows is { Count: 2 } ? new QueryStoreReducedSource.ClaimStamp() : null;
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -909,6 +933,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var statementFrom = Stopwatch.GetTimestamp();
             var firstBatchRows = 0L;
             var firstCovered = 0L;
+            var firstBeforeStatement = TimeSpan.Zero;
+            var firstNextBefore = TimeSpan.Zero;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
@@ -923,11 +949,15 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             else
             {
                 rows.AddRange(await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows, partials,
+                    connection, duckDb, plan, context.ServerId, reducedWindows, stamp,
                     async source =>
                     {
+                        /* The next hold builds its source as this one did, and takes the proof this hold made (#10263): it spends this hold's
+                           build less its check, and not the list. */
+                        firstNextBefore = Stopwatch.GetElapsedTime(heldFrom) - (stamp?.TakeCheckSpent() ?? TimeSpan.Zero);
                         Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source));
                         var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                        firstBeforeStatement = heldBefore;
                         firstPriced = true;
                         budget = FirstBatchRows(listedRows, heldBefore, target);
                         var (batch, batchRows) = NextBatch();
@@ -949,7 +979,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held);
                 ReportHold(firstCovered, firstEstimatedHold, time.Held);
             }
-            if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
+            if (!first)
+            {
+                budget = stamp is null
+                    ? NextBatchRows(firstBatchRows, time.Held, target)
+                    : NextBatchRows(firstBatchRows, time.Held, firstBeforeStatement, firstNextBefore, target);
+            }
         }
 
         while (first || pending.Count > 0)
@@ -973,13 +1008,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
                statement, as the first hold's do. */
             var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+            var nextBefore = heldBefore;
             rows.AddRange(reducedWindows is null
                 ? await readOne(connection, batch, null)
                 : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows, partials,
+                    connection, duckDb, plan, context.ServerId, reducedWindows, stamp,
                     source =>
                     {
                         heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                        /* The next hold spends this hold's build, and a check only when the stamp no longer holds (#10263). */
+                        nextBefore = heldBefore - (stamp?.TakeCheckSpent() ?? TimeSpan.Zero);
                         return readOne(connection, batch, source);
                     },
                     context.CancellationToken));
@@ -987,7 +1025,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var held = Stopwatch.GetElapsedTime(heldFrom);
             if (held > time.Held) time.Held = held;
             ReportHold(batchRows, heldBefore + EstimatedStatement(batchRows), held);
-            budget = NextBatchRows(batchRows, held, target);
+            budget = stamp is null ? NextBatchRows(batchRows, held, target) : NextBatchRows(batchRows, held, heldBefore, nextBefore, target);
         }
 
         return (rows, time);
