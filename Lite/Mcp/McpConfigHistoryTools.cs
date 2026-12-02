@@ -41,21 +41,6 @@ public sealed class McpConfigHistoryTools
             requestedStart, windowEnd, table, emptyAnswer: emptyAnswer);
     }
 
-    /// <summary>
-    /// #10250: the answer of a change read that found no rows when its collector has no run logged for the server at all. Nobody looked, so
-    /// <c>empty</c> (a true all-clear) is the wrong word: this is <c>unavailable</c>, with the usual "nothing has been collected yet" message.
-    /// Null when the collector has run (the healthy empty answer then stands). Asked after the engine gap and the named skip, so those
-    /// keep their own words. An offline server's answer carries the offline lead (#7724), as the empty answer it replaces does.
-    /// Darling's twin is <c>DarlingMcpConfigHistoryTools.NeverRanStatusAsync</c>.
-    /// </summary>
-    private static async Task<string?> NeverRanStatusAsync(
-        LocalDataService dataService, int serverId, string serverName, string collector, string what, DateTime windowEnd) =>
-        await dataService.HasCollectorRunAsync(serverId, collector)
-            ? null
-            : await McpQueryTools.WithOfflineLeadAsync(dataService, serverId, windowEnd,
-                McpHelpers.Status("unavailable",
-                    $"No run of the {collector} collector has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: there are no snapshots to compare, so {what} cannot be reported either way. Check that collection is running for this server (get_collection_health) before concluding nothing changed."));
-
     [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed, their old vs new configured/in-use values, whether the change requires a restart, and dynamic/advanced flags. NOTE: config is captured on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two.")]
     public static async Task<string> GetServerConfigChanges(
         LocalDataService dataService,
@@ -75,13 +60,13 @@ public sealed class McpConfigHistoryTools
             var rows = await dataService.GetServerConfigChangesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
             if (rows.Count == 0)
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config", awsRdsKind: AwsRdsKind.None)
-                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Then a collector with no run at all is
-                       unavailable, not an all-clear. Darling's twin. */
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config")
-                    ?? await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config", "server configuration changes", windowEnd)
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                        $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
-                        (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                    /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config",
+                        await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
+                            $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
+                            (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
             var notice = await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config");
 
@@ -148,12 +133,12 @@ public sealed class McpConfigHistoryTools
                 return McpHelpers.WithDatabase(await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_config"), database)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? McpHelpers.WithDatabase(await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config"), database)
-                    /* #10250: a collector with no run at all is unavailable, not an all-clear. Darling's twin. */
-                    ?? McpHelpers.WithDatabase(await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config", "database configuration changes", windowEnd), database)
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
-                        $"No database configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
-                        database,
-                        (await WindowNoticeAsync(dataService, QueryWindowRelation.DatabaseConfig, resolved.ServerId, hours_back, windowEnd, "database_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                    /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config",
+                        await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
+                            $"No database configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
+                            database,
+                            (await WindowNoticeAsync(dataService, QueryWindowRelation.DatabaseConfig, resolved.ServerId, hours_back, windowEnd, "database_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
             var notice = await WindowNoticeAsync(dataService, QueryWindowRelation.DatabaseConfig, resolved.ServerId, hours_back, windowEnd, "database_config");
 
@@ -226,13 +211,13 @@ public sealed class McpConfigHistoryTools
             var rows = await dataService.GetTraceFlagChangesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
             if (rows.Count == 0)
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags", awsRdsKind: AwsRdsKind.None)
-                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Then a collector with no run at all is
-                       unavailable, not an all-clear. Darling's twin. */
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags")
-                    ?? await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags", "trace flag changes", windowEnd)
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                        NoTraceFlagChangesMessage(await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "trace_flags", asOfUtc: windowEnd), hours_back),
-                        (await WindowNoticeAsync(dataService, QueryWindowRelation.TraceFlags, resolved.ServerId, hours_back, windowEnd, "trace_flags", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                    /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "trace_flags",
+                        await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
+                            NoTraceFlagChangesMessage(await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "trace_flags", asOfUtc: windowEnd), hours_back),
+                            (await WindowNoticeAsync(dataService, QueryWindowRelation.TraceFlags, resolved.ServerId, hours_back, windowEnd, "trace_flags", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
             var notice = await WindowNoticeAsync(dataService, QueryWindowRelation.TraceFlags, resolved.ServerId, hours_back, windowEnd, "trace_flags");
 

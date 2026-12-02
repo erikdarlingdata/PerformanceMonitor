@@ -206,8 +206,8 @@ public sealed class McpWindowNoticeAggregateToolTests : IDisposable
 
         var root = Root(await TraceAsync(hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
-        AssertNothingHeld(root.GetProperty("hints"), "default_trace_events");
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        /* #10250: nothing was ever collected here, so the answer is unavailable and carries no window notice. */
     }
 
     /* ───────────────────────── get_wait_stats ───────────────────────── */

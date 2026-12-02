@@ -127,10 +127,11 @@ public sealed class McpWhoDroveItToolsTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task CpuByDatabase_EmptyWindow_SaysEmpty()
+    public async Task CpuByDatabase_NoRunEverLogged_SaysUnavailable_NotAnAllClear()
     {
+        /* #10250: the plan cache collector never ran here, so nobody looked: unavailable, not empty. */
         using var doc = JsonDocument.Parse(await McpWhoDroveItTools.GetCpuByDatabase(_data, _serverManager, "TestServer"));
-        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
     }
 
     /* ───────────────────────── get_load_by_caller ───────────────────────── */

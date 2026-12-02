@@ -44,22 +44,6 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpConfigHistoryTools
 {
-    /// <summary>
-    /// #10250: the answer of a change read that found no rows when its collector has no run logged for the server at all. Nobody looked, so
-    /// <c>empty</c> (a true all-clear) is the wrong word: this is <c>unavailable</c>, with the usual "nothing has been collected yet" message.
-    /// Null when the collector has run (the healthy empty answer then stands). Asked after the engine gap and the named skip, so those
-    /// keep their own words. An offline server's answer carries the offline lead (#7724), as the empty answer it replaces does.
-    /// Lite's twin is <c>McpConfigHistoryTools.NeverRanStatusAsync</c>.
-    /// </summary>
-    private static async Task<string?> NeverRanStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collector, string what, DateTime windowEnd, CancellationToken cancellationToken) =>
-        await DarlingDataReader.CollectorEverRanAsync(postgres, serverId, collector, cancellationToken)
-            ? null
-            : await DarlingServerOfflineNote.WithLeadAsync(
-                McpHelpers.Status("unavailable",
-                    $"No run of the {collector} collector has EVER been recorded for {serverName}, so nothing has been collected yet and this is NOT an all-clear: there are no snapshots to compare, so {what} cannot be reported either way. Check that collection is running for this server (get_collection_health) before concluding nothing changed."),
-                postgres, serverId, serverName, cancellationToken, windowEnd);
-
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: this edition captures config on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two; requires_restart and the setting description are not collected and are omitted.")]
     public static async Task<string> GetServerConfigChanges(
@@ -89,22 +73,19 @@ public sealed class DarlingMcpConfigHistoryTools
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
                 var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken)
-                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Then a collector with no run at all is
-                       unavailable, not an all-clear. Lite's twin. */
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;
                 }
 
-                if (await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", "server configuration changes", windowEnd, cancellationToken) is { } neverRan)
-                {
-                    return neverRan;
-                }
-
                 var emptyNotice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice), cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice), cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
@@ -200,9 +181,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 var notCollected = McpHelpers.WithDatabase(
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken)
-                    /* #10250: a collector with no run at all is unavailable, not an all-clear. Lite's twin. */
-                    ?? await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", "database configuration changes", windowEnd, cancellationToken),
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config", cancellationToken),
                     databases.Describe());
                 if (notCollected is not null)
                 {
@@ -210,9 +189,12 @@ public sealed class DarlingMcpConfigHistoryTools
                 }
 
                 var emptyNotice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_config",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.WithDatabase(
                     NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, DatabaseScopeText(databases)),
-                    databases.Describe())!, cancellationToken, windowStart);
+                    databases.Describe())!, cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "database_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
@@ -286,24 +268,21 @@ public sealed class DarlingMcpConfigHistoryTools
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
                 var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken)
-                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Then a collector with no run at all is
-                       unavailable, not an all-clear. Lite's twin. */
+                    /* #10250: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", cancellationToken);
                 if (notCollected is not null)
                 {
                     return notCollected;
                 }
 
-                if (await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags", "trace flag changes", windowEnd, cancellationToken) is { } neverRan)
-                {
-                    return neverRan;
-                }
-
                 var emptyNotice = await ReadNoticeAsync(postgres, "trace_flags", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
                 /* #5633 item 19: a successful run that stored zero rows IS the collector saying no flag is on; only a collector that has not
                    run (or stored rows) really has "fewer than two snapshots". */
                 var runFacts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "trace_flags", null, windowEndNaive, cancellationToken);
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoTraceFlagChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, runFacts), cancellationToken, windowStart);
+                /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
+                   answer). Lite's twin. */
+                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "trace_flags",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoTraceFlagChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, runFacts), cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "trace_flags", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);

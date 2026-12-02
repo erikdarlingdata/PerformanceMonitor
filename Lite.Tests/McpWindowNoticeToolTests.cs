@@ -687,7 +687,8 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpWaitTools.GetWaitingTasks(Service(), _serverManager, ServerName, hours_back: 1));
 
-        AssertNothingHeld(EmptyHints(root), "waiting_tasks");
+        /* #10250: no run of the collector was ever logged here, so the answer is unavailable and carries no window notice. */
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
     }
 
     /// <summary>

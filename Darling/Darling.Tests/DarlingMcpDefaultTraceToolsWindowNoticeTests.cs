@@ -170,12 +170,9 @@ VALUES ($1,$2,$3,$4,$5,'Data File Auto Grow',1500000,256)",
 
             var json = await CallTraceAsync(ds, "none", 168, end);
 
-            /* No engine edition is on record, so there is no capability verdict: the answer is `empty`, and an empty answer over a
-               window nothing covers always carries the not-covered notice under hints. */
+            /* No engine edition is on record, so there is no capability verdict, and no run of the collector was ever logged (#10250): the answer is unavailable, with no window notice. */
             var root = WindowFloorLiveHarness.Parse(json);
-            Assert.Equal("empty", root.GetProperty("status").GetString());
-            Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-            Assert.False(root.TryGetProperty("window_truncated", out _));
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
         });
 
     [Fact]

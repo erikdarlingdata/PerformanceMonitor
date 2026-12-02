@@ -137,7 +137,8 @@ public sealed class EngineCapabilityMissTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("system_health session is started", boxWaits, StringComparison.Ordinal);
 
         Assert.Equal("unavailable", StatusOf(await McpConfigTools.GetTraceFlags(service, _serverManager, BoxServerName)));
-        Assert.Equal("empty", StatusOf(await McpDefaultTraceTools.GetDefaultTraceEvents(service, _serverManager, BoxServerName)));
+        /* #10250: the collector never ran on this empty store, so the box answers unavailable, not empty. */
+        Assert.Equal("unavailable", StatusOf(await McpDefaultTraceTools.GetDefaultTraceEvents(service, _serverManager, BoxServerName)));
         Assert.Equal("unavailable", StatusOf(await McpPlanCacheSchedulerTools.GetCpuSchedulerPressure(service, _serverManager, BoxServerName)));
 
         /* A read whose collector runs on every engine is untouched on BOTH servers — the helper must not
@@ -161,7 +162,8 @@ public sealed class EngineCapabilityMissTests : IClassFixture<SharedDuckDbFixtur
         /* "Old miss" is each family's own: for the health parsers a never-read session is "unavailable"
            (#3541 A12), and the point here is that it is NOT "not_collected" — unknown is not never. */
         Assert.Equal("unavailable", StatusOf(await McpHealthParserTools.GetSystemHealth(service, _serverManager, BoxServerName)));
-        Assert.Equal("empty", StatusOf(await McpDefaultTraceTools.GetDefaultTraceEvents(service, _serverManager, BoxServerName)));
+        /* #10250: the collector never ran on this empty store, so the box answers unavailable, not empty. */
+        Assert.Equal("unavailable", StatusOf(await McpDefaultTraceTools.GetDefaultTraceEvents(service, _serverManager, BoxServerName)));
         Assert.Equal("unavailable", StatusOf(await McpConfigTools.GetTraceFlags(service, _serverManager, BoxServerName)));
     }
 
