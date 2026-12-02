@@ -1,0 +1,94 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.TestShared;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: the test mints its own scratch store database through ScratchPostgres. */
+
+/// <summary>
+/// #10204, Darling's half of the status word differential: the shared oracle (<see cref="StatusWordParity"/>, one file both suites compile)
+/// names the stored states, the tools and the word each answers. This suite seeds those states into a live PostgreSQL store, calls each
+/// tool, and fails when a word differs. Lite.Tests runs the same table against a DuckDB store, so a gap on either side fails its own suite.
+/// </summary>
+public sealed class StatusWordParityDarlingTests
+{
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [Fact]
+    public async Task EveryStoredState_AnswersTheSharedOraclesWord()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live status word test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            foreach (var state in Enum.GetValues<ParityState>())
+            {
+                var name = StatusWordParity.ServerName(state);
+                var serverId = ServerIdHelper.GetDeterministicHashCode(name);
+                await RegisterAsync(connection, ct, serverId, name, StatusWordParity.EngineEdition(state));
+                foreach (var row in StatusWordParity.StoredRows(state))
+                {
+                    await LogAsync(connection, ct, serverId, name, row);
+                }
+            }
+
+            await StatusWordParity.CheckAsync(ParitySku.Darling, (tool, state) => CallAsync(postgres, tool, StatusWordParity.ServerName(state)));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>One call per shared tool, with the arguments the oracle names and nothing else.</summary>
+    private static Task<string> CallAsync(NpgsqlDataSource postgres, ParityTool tool, string server)
+    {
+        tool.Args.TryGetValue("database_name", out var database);
+
+        return tool.Name switch
+        {
+            "get_deadlocks" => DarlingMcpBlockingTools.GetDeadlocks(postgres, server),
+            "get_blocked_process_xml" => DarlingMcpBlockingTools.GetBlockedProcessXml(postgres, server),
+            "get_client_timeouts" => DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, server),
+            "get_default_trace_events" => DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, server),
+            "get_long_query_completions" => DarlingMcpLongQueryTools.GetLongQueryCompletions(postgres, server),
+            "get_query_store_top" => DarlingMcpDataTools.GetQueryStoreTop(postgres, server),
+            "get_running_jobs" => DarlingMcpJobTools.GetRunningJobs(postgres, server),
+            "get_tempdb_trend" => DarlingMcpDataTools.GetTempDbTrend(postgres, server),
+            "get_object_usage" => DarlingMcpObjectUsageTools.GetObjectUsage(postgres, server, database_name: database),
+            "get_index_usage" => DarlingMcpObjectStatsTools.GetIndexUsage(postgres, server, database_name: database),
+            "get_table_index_sizes" => DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, server, database_name: database),
+            _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
+        };
+    }
+
+    private static Task RegisterAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, int engineEdition) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, sql_major_version, engine_kind, created_date, modified_date)
+VALUES ($1, $2, $3, TRUE, $4, 15, 'sqlserver', $5, $5)",
+            serverId, serverName, serverName, engineEdition, DarlingMcpTestData.Naive(DateTime.UtcNow));
+
+    private static Task LogAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, ParityLogRow row) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1,$2,$3,$4,$5,0,$6,$7,0,0,0)",
+            CollectionIdGenerator.Next(), serverId, serverName, row.Collector,
+            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), row.Status, row.Note);
+}
