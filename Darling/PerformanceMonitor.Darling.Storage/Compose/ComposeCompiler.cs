@@ -1032,8 +1032,8 @@ public static class ComposeCompiler
 
                Each (server_name, sql_handle) appears once in m: the overlay keeps one row per pair, the map's primary key is that pair,
                and the NOT EXISTS drops a map row the overlay already carries, so the outer LEFT JOIN and the group references are
-               unchanged. A map row with last_seen before the window start is skipped, so a handle with no procedure_stats row in the
-               window still reads '(ad hoc)'. The map is forward-only, so a handle renamed before the floor reads its newest name from the
+               unchanged. A map row with last_seen more than DarlingModuleMap.LastSeenWidth before the window start is skipped, so a handle
+               with no procedure_stats row in the window still reads '(ad hoc)'. The map is forward-only, so a handle renamed before the floor reads its newest name from the
                map and one renamed after it reads the overlay's. A rename inside the last minute (the gap between the window end and now)
                can show the newer name, and so can a handle whose only procedure_stats row is in that minute (it can show a name where
                the window-wide ranking shows (ad hoc)).
@@ -1312,8 +1312,11 @@ public static class ComposeCompiler
     /// the server's last collection when that is older, so a server that stopped collecting still reads the names it last had.
     /// The overlay is deduplicated per (server_name, sql_handle), newest row first, the map's primary key is that pair, and the NOT
     /// EXISTS drops a map row the overlay already carries, so each pair appears once and the outer LEFT JOIN and the group references are
-    /// unchanged. A map row with <c>last_seen</c> before the window start is skipped, so a handle with no procedure_stats row in the window
-    /// still reads '(ad hoc)'.</para>
+    /// unchanged. A map row with <c>last_seen</c> more than <see cref="DarlingModuleMap.LastSeenWidth"/> before the window start is skipped, so a handle
+    /// with no procedure_stats row in the window still reads '(ad hoc)'. The refresh stamps <c>last_seen</c> only when it is more than that width
+    /// behind the newest time seen for the handle, so a handle seen inside the window carries a stamp no earlier than the window start less that
+    /// width, and the bound keeps every such handle. A handle whose newest row is inside that width before the window start is kept too and reads
+    /// its module name where the window-wide ranking reads '(ad hoc)'.</para>
     ///
     /// <para>What can read differently from the window-wide ranking with a fresh map: a handle older than the overlay reads the map's
     /// name, its newest, which can be newer than the window's end (a rename the map has seen). The overlay is read per registered server,
@@ -1324,7 +1327,7 @@ public static class ComposeCompiler
     /// scope over a renamed server's current name reads its old-name handles from the overlay, but from the map only when the map row
     /// carries a scoped name.</para>
     /// </summary>
-    private static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
+    internal static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
         string? unregisteredParam)
     {
         var schema = PgSchemaGenerator.CollectSchema;
@@ -1409,7 +1412,7 @@ public static class ComposeCompiler
 
         sql.Append("    SELECT mm.server_name, mm.sql_handle, mm.object_name, mm.schema_name, mm.database_name\n");
         sql.Append("    FROM ").Append(schema).Append(".module_map AS mm\n");
-        sql.Append("    WHERE mm.last_seen >= ").Append(startParam).Append('\n');
+        sql.Append("    WHERE mm.last_seen >= ").Append(startParam).Append(" - ").Append(DarlingModuleMap.LastSeenWidthSql).Append('\n');
         if (serverScopeParam is not null)
         {
             sql.Append("      AND mm.server_name = ANY(").Append(serverScopeParam).Append(")\n");
