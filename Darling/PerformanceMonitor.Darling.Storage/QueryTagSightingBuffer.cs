@@ -37,6 +37,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// fails a collection cycle or a map pass. A flush cancelled by a stop puts what it had not written back, and the worker's
 /// shutdown drain makes one last flush (<see cref="FlushOnShutdownAsync"/>), so a query that ran only in the last minute is
 /// still sighted.</para>
+///
+/// <para><b>A flush asks the store only about what it does not already know (#10224).</b> <see cref="Seen"/> holds the identities whose
+/// row is complete and whose stamp is not due, learned from a read of the store after each flush's writes. A flush leaves them out of
+/// both statements and opens no connection when it covers every entry.</para>
 /// </summary>
 public sealed class QueryTagSightingBuffer
 {
@@ -57,12 +61,26 @@ public sealed class QueryTagSightingBuffer
     private Dictionary<int, QueryTagSightingWriter.SightingSet> _byServer = new();
     private int _entries;
 
-    public QueryTagSightingBuffer(NpgsqlDataSource postgres, ILogger? logger = null, int cap = SightingBufferCap)
+    public QueryTagSightingBuffer(NpgsqlDataSource postgres, ILogger? logger = null, int cap = SightingBufferCap, QueryTagSightingSeenCache? seen = null)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _logger = logger;
         _cap = cap > 0 ? cap : SightingBufferCap;
+        Seen = seen ?? new QueryTagSightingSeenCache();
     }
+
+    /// <summary>
+    /// The identities the store's rows already say a flush would leave alone (#10224), so a flush sends the store only the others.
+    /// One per buffer, so one per service. The purge clears it before and after its pass (<see cref="InvalidateSeen"/>).
+    /// </summary>
+    public QueryTagSightingSeenCache Seen { get; }
+
+    /// <summary>
+    /// Forgets every identity the seen cache holds and discards what any flush in progress would learn. The retention purge calls it before
+    /// and after its pass over <c>collect.query_tag_sightings</c>, so an identity whose row the purge moved out is probed, and inserted
+    /// again, by its next sighting.
+    /// </summary>
+    public void InvalidateSeen() => Seen.Clear();
 
     /// <summary>How many distinct sightings are waiting to be flushed.</summary>
     public int Count
@@ -149,7 +167,7 @@ public sealed class QueryTagSightingBuffer
         var progress = new QueryTagSightingWriter.WriteProgress();
         try
         {
-            return await QueryTagSightingWriter.WriteAsync(_postgres, rows, _logger, cancellationToken, progress, stopNotice).ConfigureAwait(false);
+            return await QueryTagSightingWriter.WriteAsync(_postgres, rows, _logger, cancellationToken, progress, stopNotice, Seen).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
