@@ -242,16 +242,18 @@ GROUP BY server_id, database_name, query_id, plan_id, query_hash, execution_type
             Assert.Equal((short)1, built!.Value.Pass);
             Assert.Equal(pass1At, built.Value.BuiltAt);
 
+            /* The source did not change since pass 1, so pass 2 finds the stored rows equal to what a build writes: the day is recorded
+               as final and built_at stays at the build that last wrote the day's rows. */
             var pass2At = dayEnd.AddHours(25);
             await TickBuiltAsync(source, pass2At);
             built = await BuiltRowAsync(connection, 1, Day, ct);
             Assert.Equal((short)2, built!.Value.Pass);
-            Assert.Equal(pass2At, built.Value.BuiltAt);
+            Assert.Equal(pass1At, built.Value.BuiltAt);
 
             await TickBuiltAsync(source, dayEnd.AddDays(3));
             built = await BuiltRowAsync(connection, 1, Day, ct);
             Assert.Equal((short)2, built!.Value.Pass);
-            Assert.Equal(pass2At, built.Value.BuiltAt);
+            Assert.Equal(pass1At, built.Value.BuiltAt);
 
             /* Nothing is planned for the day once it is final. */
             await using var planConnection = await source.OpenConnectionAsync(ct);

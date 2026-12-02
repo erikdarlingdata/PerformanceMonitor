@@ -199,6 +199,12 @@ GROUP BY
     /// row twice and fail the build. The spelling as seen is kept beside the key ($12, $13) for display, the first build's spelling
     /// winning, so a view guessed from the summary where no object list is kept is not reported under a lower-cased name that a
     /// case-sensitive collation does not resolve.</para>
+    ///
+    /// <para><b>The filter is before the insert.</b> A name whose stored row already holds what the merge below would leave is not selected,
+    /// so it is neither locked nor written (a <c>WHERE</c> on the <c>DO UPDATE</c> would still lock and log every conflicting row it
+    /// skips). Each name is probed by the primary key (<c>LEFT JOIN LATERAL ... OFFSET 0</c>) and passes when it has no stored row or when
+    /// the merged values, the same expressions the conflict arm applies, <c>IS DISTINCT FROM</c> the stored ones. The conflict arm stays as
+    /// the safety net for a writer that inserts the same name between the probe and the insert.</para>
     /// </summary>
     internal const string UpsertReferencesSql = @"
 INSERT INTO collect.object_references_daily
@@ -210,6 +216,25 @@ FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[], $8::n
             $12::text[], $13::text[])
      AS u (database_name, referenced_database, referenced_schema, referenced_name, is_function, execution_count, statement_count,
            last_execution_time, text_matched, schema_as_seen, name_as_seen)
+LEFT JOIN LATERAL
+(
+    SELECT x.execution_count, x.statement_count, x.last_execution_time, x.text_matched, x.referenced_schema_as_seen, x.referenced_name_as_seen
+    FROM collect.object_references_daily AS x
+    WHERE x.server_id = $1
+    AND   x.database_name = u.database_name
+    AND   x.referenced_database = u.referenced_database
+    AND   x.referenced_schema = u.referenced_schema
+    AND   x.referenced_name = u.referenced_name
+    AND   x.is_function = u.is_function
+    AND   x.day = $2
+    OFFSET 0
+) AS o ON true
+WHERE o.execution_count IS NULL
+   OR (GREATEST(o.execution_count, u.execution_count), GREATEST(o.statement_count, u.statement_count),
+       GREATEST(o.last_execution_time, u.last_execution_time), o.text_matched AND u.text_matched,
+       COALESCE(o.referenced_schema_as_seen, u.schema_as_seen), COALESCE(o.referenced_name_as_seen, u.name_as_seen))
+      IS DISTINCT FROM
+      (o.execution_count, o.statement_count, o.last_execution_time, o.text_matched, o.referenced_schema_as_seen, o.referenced_name_as_seen)
 ON CONFLICT (server_id, database_name, referenced_database, referenced_schema, referenced_name, is_function, day) DO UPDATE
 SET execution_count = GREATEST(collect.object_references_daily.execution_count, EXCLUDED.execution_count),
     statement_count = GREATEST(collect.object_references_daily.statement_count, EXCLUDED.statement_count),
@@ -218,14 +243,39 @@ SET execution_count = GREATEST(collect.object_references_daily.execution_count, 
     referenced_schema_as_seen = COALESCE(collect.object_references_daily.referenced_schema_as_seen, EXCLUDED.referenced_schema_as_seen),
     referenced_name_as_seen = COALESCE(collect.object_references_daily.referenced_name_as_seen, EXCLUDED.referenced_name_as_seen);";
 
-    /// <summary>Upserts one (server, day)'s database counts from parallel arrays. $1 server_id, $2 day, $3..$7 the columns. The larger
-    /// statement count stays, with the counts that came with it.</summary>
+    /// <summary>
+    /// Upserts one (server, day)'s database counts from parallel arrays. $1 server_id, $2 day, $3..$7 the columns. The larger
+    /// statement count stays, with the counts that came with it.
+    ///
+    /// <para><b>An equal statement count still replaces the counts, so the comparison stays <c>&gt;=</c>.</b> The statement count is the
+    /// number of statements looked at, and it does not move when a day is built again from a source whose executions grew, whose text
+    /// has since been stored (fewer statements without text) or whose statements now parse differently. Those are the counts that come
+    /// with the statement count, and a build with an equal statement count is the only way they are corrected. A strict comparison would
+    /// freeze them at the first build of the day. What is skipped is a database whose stored row already equals the build's in every column.</para>
+    ///
+    /// <para><b>The filter is before the insert</b> (see <see cref="UpsertReferencesSql"/>): a database passes when it has no stored row or
+    /// when its statement count is at least the stored one and some count differs from the stored row. The conflict arm keeps the same
+    /// <c>&gt;=</c> as the safety net for a concurrent writer.</para>
+    /// </summary>
     internal const string UpsertDatabasesSql = @"
 INSERT INTO collect.object_references_daily_databases
     (server_id, database_name, day, statements, statements_without_text, statements_unparsed, execution_count)
 SELECT $1, u.database_name, $2, u.statements, u.statements_without_text, u.statements_unparsed, u.execution_count
 FROM unnest($3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::numeric[])
      AS u (database_name, statements, statements_without_text, statements_unparsed, execution_count)
+LEFT JOIN LATERAL
+(
+    SELECT x.statements, x.statements_without_text, x.statements_unparsed, x.execution_count
+    FROM collect.object_references_daily_databases AS x
+    WHERE x.server_id = $1
+    AND   x.database_name = u.database_name
+    AND   x.day = $2
+    OFFSET 0
+) AS o ON true
+WHERE o.statements IS NULL
+   OR (u.statements >= o.statements
+       AND (u.statements, u.statements_without_text, u.statements_unparsed, u.execution_count)
+           IS DISTINCT FROM (o.statements, o.statements_without_text, o.statements_unparsed, o.execution_count))
 ON CONFLICT (server_id, database_name, day) DO UPDATE
 SET statements = EXCLUDED.statements,
     statements_without_text = EXCLUDED.statements_without_text,
@@ -391,6 +441,7 @@ SET source_built_at = EXCLUDED.source_built_at,
         var databases = aggregator.Databases;
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var written = 0;
         if (references.Count > 0)
         {
             await using var upsert = new NpgsqlCommand(UpsertReferencesSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
@@ -407,7 +458,7 @@ SET source_built_at = EXCLUDED.source_built_at,
             AddArray(upsert, NpgsqlDbType.Boolean, references.Select(r => r.TextMatched).ToArray());
             AddArray(upsert, NpgsqlDbType.Text, references.Select(r => r.SchemaName).ToArray());
             AddArray(upsert, NpgsqlDbType.Text, references.Select(r => r.ObjectName).ToArray());
-            await upsert.ExecuteNonQueryAsync(cancellationToken);
+            written = await upsert.ExecuteNonQueryAsync(cancellationToken);
         }
 
         if (databases.Count > 0)
@@ -433,7 +484,7 @@ SET source_built_at = EXCLUDED.source_built_at,
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return references.Count;
+        return written;
     }
 
     private static void AddArray<T>(NpgsqlCommand command, NpgsqlDbType elementType, T[] values) =>
