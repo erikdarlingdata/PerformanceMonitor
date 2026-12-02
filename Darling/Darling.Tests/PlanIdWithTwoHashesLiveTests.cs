@@ -50,12 +50,14 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// With <paramref name="earlyDailyRowHasNoLastExec"/>, the daily-totals row that carries plan 1001's early hash has no last_exec, as a row
     /// written without a time would: that row never names the plan's hash, so the daily read still picks the newest dated row's hash and
     /// returns what the raw read returns. The raw and interval-table reads drop a row without a last_execution_time in their window filter,
-    /// so the daily totals are where a NULL time reaches the pick.
+    /// so the daily totals are where a NULL time reaches the pick. With <paramref name="aRowHasNoHash"/>, plan 1001 also has an interval whose
+    /// row carries no query_plan_hash: the pick skips it, but its executions and cost still add to the plan's totals in every read.
     /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TheThreePlanRegressionReads_PickThePlanIdsNewestHash_OnEveryRun(bool earlyDailyRowHasNoLastExec)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task TheThreePlanRegressionReads_PickThePlanIdsNewestHash_OnEveryRun(bool earlyDailyRowHasNoLastExec, bool aRowHasNoHash)
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10200 test.");
@@ -68,7 +70,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
 
-        await SeedAsync(runner, ct);
+        await SeedAsync(runner, aRowHasNoHash, ct);
         /* Coverage below every seeded row, as a store that has filled for longer than the window would have. */
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
@@ -88,11 +90,20 @@ public sealed class PlanIdWithTwoHashesLiveTests
         var daily = await DailyRowsAsync(connection, ct);
 
         /* The one regression is query 100's, found only because plan 1001 takes its newest row's hash, and costed over both its hashes' rows
-           (300 executions at 100 us and 40,000 at 1,000 us). */
+           (300 executions at 100 us and 40,000 at 1,000 us, and with a row that has no hash, 100 more at 100 us). */
         var row = Assert.Single(raw);
         var columns = row.Split('|');
         Assert.Equal("100", columns[0]);
-        Assert.InRange(double.Parse(columns[1], CultureInfo.InvariantCulture), 990, 995);
+        var cost = double.Parse(columns[1], CultureInfo.InvariantCulture);
+        if (aRowHasNoHash)
+        {
+            Assert.InRange(cost, 991.0, 991.2);
+        }
+        else
+        {
+            Assert.InRange(cost, 993.2, 993.4);
+        }
+
         Assert.Equal(raw, table);
         Assert.Equal(raw, daily);
 
@@ -206,9 +217,10 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// <summary>
     /// Query 100: plan 1001 carries 0xPA on day 1 (300 executions at 100 us) and 0xPB on days 8 and 9 (20,000 a day at 1,000 us), and its cheap
     /// sibling plan 1002 carries 0xPA on day 2. The newest row of plan 1001 names 0xPB, so plan 1001 is the 0xPB group, the newest one,
-    /// against plan 1002's 0xPA group. The older hash is on the older intervals, which come first in every read's scan.
+    /// against plan 1002's 0xPA group. The older hash is on the older intervals, which come first in every read's scan. With
+    /// <paramref name="aRowHasNoHash"/>, plan 1001 also has 100 executions at 100 us on day 5 with no query_plan_hash.
     /// </summary>
-    private static async Task SeedAsync(DarlingCollectorRunner runner, CancellationToken ct)
+    private static async Task SeedAsync(DarlingCollectorRunner runner, bool aRowHasNoHash, CancellationToken ct)
     {
         var interval = 5000L;
         for (var day = 0; day < 10; day++)
@@ -219,6 +231,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
             if (day == 1) rows.Add(Row("qsA", 100, 1001, interval, start, start.AddMinutes(55), 300, 100, "0xPA"));
             if (day == 2) rows.Add(Row("qsA", 100, 1002, interval, start, start.AddMinutes(55), 300, 100, "0xPA"));
             if (day is 8 or 9) rows.Add(Row("qsA", 100, 1001, interval, start, start.AddMinutes(55), 20000, 1000, "0xPB"));
+            if (aRowHasNoHash && day == 5) rows.Add(Row("qsA", 100, 1001, interval, start, start.AddMinutes(55), 100, 100, null!));
             rows.Add(Row("qsB", 300, 3001, interval, start, start.AddMinutes(55), 1000, 50, "0xP3001"));
             await WriteAsync(runner, rows, start.AddMinutes(65), ct);
         }

@@ -422,7 +422,11 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
        a fixed-width digit string that sorts as the time does ('' for a NULL time, below every date), and the hash carries COLLATE "C", which
        sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate keeps plan_agg a HashAggregate with
        no output order: an ordered array_agg would make it a sort plus GroupAggregate, and that known order lets the planner run the two candidate
-       lookups as a merge join over the whole CTE. Every source column is timestamp (no zone) and text, so the pick reads no session setting. */
+       lookups as a merge join over the whole CTE. The raw and interval table reads aggregate in two levels: the inner level sums the intervals
+       of one plan_id and hash with plain aggregates, and the outer level recombines them per plan_id and runs the pick over those rows, so the
+       pick runs once per plan_id and hash, not once per interval row (the max over text[] costs far more per row than a sum). The daily read's
+       plan_agg input is already one row per plan_id and hash per built day or live group, so it has the outer level only. Every source column is
+       timestamp (no zone) and text, so the pick reads no session setting. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
     /// <summary>
@@ -514,6 +518,9 @@ plan_agg AS
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
+    -- Two levels (#10200): the inner SELECT sums the intervals of one plan_id and hash with plain aggregates, and the outer SELECT
+    -- recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once per interval row: a plan_id
+    -- usually has one hash, so the outer level sees about one row per plan_id.
     SELECT
         database_name,
         query_id,
@@ -525,20 +532,36 @@ plan_agg AS
         -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
         -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run. The pick is a plain max over
         -- (time text, hash), so plan_agg is a HashAggregate (the block comment above PlanRegressionSql says why not an ordered aggregate).
-        (max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        -- A hash group's time is the newest last_execution_time of its rows. A group with a NULL hash still adds its sums to the plan_id.
+        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execution_count::DOUBLE PRECISION) AS execs,
-        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
-        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
+        SUM(execs) AS execs,
+        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
-             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
+        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
+             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec,
-        MAX(last_execution_time) AS last_exec,
+        MAX(last_exec) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM deduped
+    FROM
+    (
+        SELECT
+            database_name, query_id, plan_id, replica_role, query_plan_hash,
+            SUM(execution_count::DOUBLE PRECISION) AS execs,
+            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
+            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
+            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
+            COUNT(*) AS interval_rows,
+            COUNT(avg_rowcount) AS rowcount_rows,
+            MAX(last_execution_time) AS last_exec,
+            bool_or(is_forced_plan) AS is_forced_plan,
+            MAX(force_failure_count) AS force_failure_count
+        FROM deduped
+        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
+    ) AS h
     GROUP BY database_name, query_id, plan_id, replica_role
 ),
 ";
@@ -569,33 +592,53 @@ WITH plan_agg AS
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
+    --
+    -- Two levels (#10200), as the raw twin's plan_agg has them: the inner SELECT sums the intervals of one plan_id and hash with plain
+    -- aggregates, and the outer SELECT recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once
+    -- per interval row, and a plan_id usually has one hash, so the outer level sees about one row per plan_id.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree.
-        (max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree. A hash group's
+        -- time is the newest last_execution_time of its rows; a group with a NULL hash still adds its sums to the plan_id.
+        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execution_count::DOUBLE PRECISION) AS execs,
-        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
-        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
+        SUM(execs) AS execs,
+        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
-             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
+        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
+             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec,
-        MAX(last_execution_time) AS last_exec,
+        MAX(last_exec) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM query_store_interval_latest
-    WHERE server_id = $1
-    AND   last_execution_time >= $2
-    AND   collection_time >= $3
-    AND   first_execution_time >= $4
+    FROM
+    (
+        SELECT
+            database_name, query_id, plan_id, replica_role, query_plan_hash,
+            SUM(execution_count::DOUBLE PRECISION) AS execs,
+            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
+            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
+            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
+            COUNT(*) AS interval_rows,
+            COUNT(avg_rowcount) AS rowcount_rows,
+            MAX(last_execution_time) AS last_exec,
+            bool_or(is_forced_plan) AS is_forced_plan,
+            MAX(force_failure_count) AS force_failure_count
+        FROM query_store_interval_latest
+        WHERE server_id = $1
+        AND   last_execution_time >= $2
+        AND   collection_time >= $3
+        AND   first_execution_time >= $4
 ";
 
-    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role
+    private const string PlanRegressionTableTail = @"        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
+    ) AS h
+    GROUP BY database_name, query_id, plan_id, replica_role
 ),
 ";
 
@@ -610,7 +653,7 @@ WITH plan_agg AS
     /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
     /// of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
     /// </summary>
-    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"    AND   collection_time <= $5
+    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"        AND   collection_time <= $5
 " + PlanRegressionTableTail + PlanRegressionSuffix;
 
     /// <summary>

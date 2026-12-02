@@ -128,13 +128,25 @@ WITH deduped AS (
     -- The hash of the plan_id's newest row, ties on the hash (#10200): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids.
     -- The pick is the second element of the largest (time text, hash) pair, a plain max over text[] the planner can hash-aggregate: the time is a fixed-width digit
     -- string ('' for a NULL time, below every date) and the hash carries COLLATE ""C"", so a tie breaks on the hash's bytes. A NULL hash is never picked.
+    -- Two levels: the inner SELECT sums the intervals of one plan_id and hash with plain aggregates, and the outer SELECT recombines them per plan_id and
+    -- picks the hash, so the pick runs once per plan_id and hash, not once per interval row. A hash group's time is the newest last_execution_time of its
+    -- rows, and a group with a NULL hash still adds its sums to the plan_id.
     SELECT database_name, query_id, plan_id,
            ((max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2])::text AS query_plan_hash,
-           SUM(execution_count) AS executions,
-           SUM(avg_cpu_time_us * execution_count)::double precision / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
+           SUM(executions) AS executions,
+           SUM(cpu_us_sum)::double precision / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
-           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions
-    FROM deduped
+           COALESCE(SUM(window_executions), 0) AS window_executions
+    FROM
+    (
+        SELECT database_name, query_id, plan_id, query_plan_hash,
+               SUM(execution_count) AS executions,
+               SUM(avg_cpu_time_us * execution_count) AS cpu_us_sum,
+               MAX(last_execution_time) AS last_execution_time,
+               SUM(execution_count) FILTER (WHERE last_execution_time >= $3) AS window_executions
+        FROM deduped
+        GROUP BY database_name, query_id, plan_id, query_plan_hash
+    ) AS h
     GROUP BY database_name, query_id, plan_id
 ), ranked AS (
     SELECT p.*,

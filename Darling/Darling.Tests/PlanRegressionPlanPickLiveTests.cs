@@ -116,9 +116,11 @@ public sealed class PlanRegressionPlanPickLiveTests
     /// <summary>
     /// #10200: plan_agg takes a plan_id's hash with a plain aggregate, so it is a HashAggregate. An ordered aggregate there is a sort plus a
     /// GroupAggregate, and the sorted output tells the planner the CTE's order, which it spends on a merge join per candidate lookup.
-    /// Read from the executed plan of each read: the Aggregate whose group key is the plan_id grain (database, query, plan, replica).
-    /// The daily and interval table reads hash it. The raw read's <c>deduped</c> CTE already sorts on the same leading columns for its own
-    /// ordered aggregates, so its plan_agg may stream over that order; what it must not do is sort again on the hash pick.
+    /// Read from the executed plan of each read: the Aggregate whose group key is the plan_id grain (database, query, plan, replica) is the
+    /// pick's level. The daily read hashes it. The raw and interval table reads aggregate in two levels (#10200): an inner Aggregate grouped by
+    /// the plan_id grain and the hash sums the intervals, and the pick's level recombines them, so the interval table read hashes both. The
+    /// raw read's <c>deduped</c> CTE already sorts on the same leading columns for its own ordered aggregates, so its plan_agg may stream over
+    /// that order; what it must not do is sort again on the pick (the time and the hash together).
     /// </summary>
     [Fact]
     public async Task TheDailyReadsPlanAgg_IsAHashAggregate()
@@ -174,31 +176,47 @@ public sealed class PlanRegressionPlanPickLiveTests
                 command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
             }
 
-            AssertPlanAggTakesThePick(JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!), hashed);
+            AssertPlanAggTakesThePick(JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!), hashed, hashedInnerLevel: hashed);
         }
     }
 
-    /// <summary>The plan_agg aggregate sorts nothing on the hash pick, and is a HashAggregate where <paramref name="hashed"/>.</summary>
-    private static void AssertPlanAggTakesThePick(JsonDocument explain, bool hashed)
+    /// <summary>
+    /// The plan_agg aggregate (the plan_id grain) sorts nothing on the pick, and is a HashAggregate where <paramref name="hashed"/>. Where
+    /// <paramref name="hashedInnerLevel"/>, the inner level (the plan_id grain and the hash) is there too, a HashAggregate with no pick sort.
+    /// </summary>
+    private static void AssertPlanAggTakesThePick(JsonDocument explain, bool hashed, bool hashedInnerLevel = false)
     {
-        var found = new List<(string Strategy, string Keys, bool SortsOnHash)>();
-        CollectPlanAggs(explain.RootElement[0].GetProperty("Plan"), found);
+        var found = new List<(string Strategy, string Keys, bool SortsOnPick)>();
+        var inner = new List<(string Strategy, string Keys, bool SortsOnPick)>();
+        CollectPlanAggs(explain.RootElement[0].GetProperty("Plan"), found, inner);
         Assert.NotEmpty(found);
-        Assert.All(found, a => Assert.False(a.SortsOnHash, $"plan_agg ({a.Keys}) reads a sort keyed on query_plan_hash: the pick is an ordered aggregate"));
+        Assert.All(found, a => Assert.False(a.SortsOnPick, $"plan_agg ({a.Keys}) reads a sort keyed on the time and query_plan_hash: the pick is an ordered aggregate"));
         if (hashed)
         {
             Assert.All(found, a => Assert.True(a.Strategy == "Hashed", $"plan_agg ({a.Keys}) ran as the {a.Strategy} aggregate, not a HashAggregate"));
         }
+
+        if (hashedInnerLevel)
+        {
+            Assert.NotEmpty(inner);
+            Assert.All(inner, a => Assert.False(a.SortsOnPick, $"plan_agg's inner level ({a.Keys}) reads a sort keyed on the time and query_plan_hash"));
+            Assert.All(inner, a => Assert.True(a.Strategy == "Hashed", $"plan_agg's inner level ({a.Keys}) ran as the {a.Strategy} aggregate, not a HashAggregate"));
+        }
     }
 
-    private static void CollectPlanAggs(JsonElement node, List<(string Strategy, string Keys, bool SortsOnHash)> found)
+    private static void CollectPlanAggs(JsonElement node, List<(string Strategy, string Keys, bool SortsOnPick)> found, List<(string Strategy, string Keys, bool SortsOnPick)> inner)
     {
         if (node.GetProperty("Node Type").GetString() == "Aggregate" && node.TryGetProperty("Group Key", out var keys))
         {
             var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
-            if (list.Count == 4 && new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal))))
+            var planKey = new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal)));
+            if (planKey && list.Count == 4)
             {
-                found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnQueryPlanHash(node)));
+                found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnThePick(node)));
+            }
+            else if (planKey && list.Count == 5 && list.Any(k => k.EndsWith("query_plan_hash", StringComparison.Ordinal)))
+            {
+                inner.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnThePick(node)));
             }
         }
 
@@ -206,22 +224,26 @@ public sealed class PlanRegressionPlanPickLiveTests
         {
             foreach (var child in children.EnumerateArray())
             {
-                CollectPlanAggs(child, found);
+                CollectPlanAggs(child, found, inner);
             }
         }
     }
 
-    /// <summary>Whether a sort at or below <paramref name="node"/> has the hash in its key (the ordered pick's tie-break).</summary>
-    private static bool SortsOnQueryPlanHash(JsonElement node)
+    /// <summary>Whether a sort at or below <paramref name="node"/> has the time and the hash in its key (the ordered pick: newest row first, ties on the hash).</summary>
+    private static bool SortsOnThePick(JsonElement node)
     {
         var type = node.GetProperty("Node Type").GetString();
-        if ((type == "Sort" || type == "Incremental Sort") && node.TryGetProperty("Sort Key", out var keys)
-            && keys.EnumerateArray().Any(k => (k.GetString() ?? string.Empty).Contains("query_plan_hash", StringComparison.Ordinal)))
+        if ((type == "Sort" || type == "Incremental Sort") && node.TryGetProperty("Sort Key", out var keys))
         {
-            return true;
+            var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
+            if (list.Any(k => k.Contains("query_plan_hash", StringComparison.Ordinal))
+                && list.Any(k => k.Contains("last_execution_time", StringComparison.Ordinal) || k.Contains("last_exec", StringComparison.Ordinal)))
+            {
+                return true;
+            }
         }
 
-        return node.TryGetProperty("Plans", out var children) && children.EnumerateArray().Any(SortsOnQueryPlanHash);
+        return node.TryGetProperty("Plans", out var children) && children.EnumerateArray().Any(SortsOnThePick);
     }
 
     private static NpgsqlCommand BuildCommand(NpgsqlConnection connection, DateTime floor, List<PlanRegressionDaily.BuiltDay> built, bool explain)
