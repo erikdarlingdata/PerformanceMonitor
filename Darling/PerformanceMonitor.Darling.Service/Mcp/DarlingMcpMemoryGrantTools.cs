@@ -60,14 +60,11 @@ public sealed class DarlingMcpMemoryGrantTools
     /// <c>hints</c>, because an empty answer over a window the store does not reach back to is not a true negative.
     /// </summary>
     private static async Task<string> UnavailableAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, DateTime start, DateTime end, string? precondition, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, DateTime start, DateTime end, string? gated, CancellationToken cancellationToken)
     {
-        var notCollected = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, displayName, "memory_grant_stats", cancellationToken);
-        if (notCollected is not null) return notCollected;
-
-        /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". The caller asks it (a precondition
-           question is asked inside the tool method) and it answers after the engine gate. */
-        if (precondition is not null) return precondition;
+        /* #10204: the caller passes the engine gate first and, after it, the collector's named precondition (a precondition question is asked inside the
+           tool method, capability first), so a permanent engine gap still outranks a fixable setup step. */
+        if (gated is not null) return gated;
 
         var notice = await NoticeAsync(postgres, serverName, start, end, emptyAnswer: true, cancellationToken);
         return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable", "No memory grant data available.", notice.AsHints()), notice);
@@ -98,7 +95,9 @@ public sealed class DarlingMcpMemoryGrantTools
             if (rows.Count == 0)
                 return await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
-                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken), cancellationToken);
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
             /* Same window bounds as the latest read, so the window's last_snapshot_at IS captured_at and the
                two halves describe one span of the same rows (#3541 A10). */
@@ -211,7 +210,9 @@ public sealed class DarlingMcpMemoryGrantTools
                 if (points.Count == 0)
                     return await UnavailableAsync(
                         postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
-                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken), cancellationToken);
+                        await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
                 notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
 
@@ -249,7 +250,9 @@ public sealed class DarlingMcpMemoryGrantTools
             if (rows.Count == 0)
                 return await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
-                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken), cancellationToken);
+                    await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        cancellationToken);
 
             var window = await DarlingMemoryGrantReader.GetMemoryGrantsWindowAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
