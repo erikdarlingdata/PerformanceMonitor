@@ -54,7 +54,7 @@ SELECT
     login_name = SUSER_SNAME();";
 
     /// <summary>
-    /// <see cref="ProbeSql"/> plus the second grant the object_dependencies read needs (#10202): SELECT on <c>sys.sql_expression_dependencies</c>,
+    /// <see cref="ProbeSql"/> plus the optional second grant the object_dependencies read can use (#10202): SELECT on <c>sys.sql_expression_dependencies</c>,
     /// which only db_owner holds by default. Microsoft documents both grants for that view.
     /// </summary>
     public const string DependenciesProbeSql = @"
@@ -67,9 +67,9 @@ SELECT
 
     /// <summary>
     /// Reads <see cref="DependenciesProbeSql"/>, which the dependencies batch puts FIRST (its body ends early when SELECT is missing, so a trailing
-    /// probe would never run), and leaves the reader on the batch's row set. Returns the failure to throw when the read then comes back with no rows:
-    /// the user lacks VIEW DEFINITION (the catalog is hidden, with no error) or SELECT on the view (the read's gate shipped nothing). Its message
-    /// names each missing grant. Null when both are held.
+    /// probe would never run), and leaves the reader on the batch's row set. Returns the failure to throw when the read then comes back with no rows
+    /// and the user lacks VIEW DEFINITION (the catalog is hidden, with no error). SELECT on the view is optional (docs/permissions.md): missing alone
+    /// is the documented "no rows stored for that database" and returns null, and missing beside VIEW DEFINITION the message only mentions it.
     /// </summary>
     public static async Task<AzureDatabaseGrantMissingException?> ReadDependenciesProbeAsync(DbDataReader reader, CancellationToken cancellationToken)
     {
@@ -80,13 +80,12 @@ SELECT
         {
             var noView = !reader.IsDBNull(0) && Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 0;
             var noSelect = !reader.IsDBNull(4) && Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture) == 0;
-            if (noView || noSelect)
+            if (noView)
             {
                 failure = new AzureDatabaseGrantMissingException(
                     reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
                     reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
                     reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
-                    viewDefinitionMissing: noView,
                     dependenciesSelectMissing: noSelect);
             }
         }
@@ -126,8 +125,8 @@ SELECT
 /// </summary>
 public sealed class AzureDatabaseGrantMissingException : Exception
 {
-    public AzureDatabaseGrantMissingException(string databaseName, string databaseUser, string loginName = "", bool viewDefinitionMissing = true, bool dependenciesSelectMissing = false)
-        : base(BuildMessage(databaseName, databaseUser, loginName, viewDefinitionMissing, dependenciesSelectMissing))
+    public AzureDatabaseGrantMissingException(string databaseName, string databaseUser, string loginName = "", bool dependenciesSelectMissing = false)
+        : base(BuildMessage(databaseName, databaseUser, loginName, dependenciesSelectMissing))
     {
         DatabaseName = databaseName;
     }
@@ -135,15 +134,10 @@ public sealed class AzureDatabaseGrantMissingException : Exception
     /// <summary>The database whose catalog views came back hidden.</summary>
     public string DatabaseName { get; }
 
-    private static string BuildMessage(string databaseName, string databaseUser, string loginName, bool viewDefinitionMissing, bool dependenciesSelectMissing)
+    private static string BuildMessage(string databaseName, string databaseUser, string loginName, bool dependenciesSelectMissing)
     {
         var user = string.IsNullOrEmpty(databaseUser) ? "your monitoring user" : "[" + databaseUser.Replace("]", "]]", StringComparison.Ordinal) + "]";
         var database = string.IsNullOrEmpty(databaseName) ? "this database" : "database [" + databaseName.Replace("]", "]]", StringComparison.Ordinal) + "]";
-        if (!viewDefinitionMissing)
-        {
-            return DependenciesSelectMessage(database, user);
-        }
-
         var message = $"The monitoring user has no VIEW DEFINITION in {database}, so its catalog views (sys.objects, sys.indexes and the rest) "
                     + "show it no user objects and the read came back empty. Azure SQL Database has no server-level GRANT, so there are two fixes. "
                     + $"Either run in {database}: GRANT VIEW DEFINITION TO {user};";
@@ -159,8 +153,8 @@ public sealed class AzureDatabaseGrantMissingException : Exception
     }
 
     private static string DependenciesSelectMessage(string database, string user) =>
-        $"Reading sys.sql_expression_dependencies in {database} needs SELECT on that view, which only db_owner has by default and VIEW DEFINITION does not include. "
-        + $"Run in {database}: GRANT SELECT ON sys.sql_expression_dependencies TO {user};";
+        $"The optional grant SELECT on sys.sql_expression_dependencies is missing in {database} too (only db_owner has it by default and VIEW DEFINITION does not include it), "
+        + $"so object_dependencies would store no rows there even with VIEW DEFINITION. To enable it, run in {database}: GRANT SELECT ON sys.sql_expression_dependencies TO {user};";
 }
 
 /// <summary>

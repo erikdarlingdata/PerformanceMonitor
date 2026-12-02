@@ -222,8 +222,9 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(context);
 
-        /* #10202: an Azure database that returned nothing because the user lacks VIEW DEFINITION (the catalog is hidden, with no error) or SELECT
-           on the view (the gate ships nothing) is a failed database naming the grants, not a database with no dependencies. */
+        /* #10202: an Azure database that returned nothing because the user lacks VIEW DEFINITION (the catalog is hidden, with no error) is a failed
+           database naming the grant, not a database with no dependencies. The SELECT grant on the view is optional (docs/permissions.md): without it the
+           gate stores no rows and the database stays a success. */
         var grantFailure = context.Target.IsAzureSqlDb
             ? await AzureDatabaseGrantProbe.ReadDependenciesProbeAsync(reader, cancellationToken)
             : null;
