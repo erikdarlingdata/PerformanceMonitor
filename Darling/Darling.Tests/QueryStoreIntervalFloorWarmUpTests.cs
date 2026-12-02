@@ -421,7 +421,10 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             await PgMigrations.MigrateAsync(connection, ct);
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var log = new CapturingTestLogger();
-            var utcNow = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc); // #5608: the test clock override reaches the seed
+            /* #10251: seeded from the real clock, not LiveClock. DarlingRetention.PurgeAsync reads DateTime.UtcNow and takes no
+               clock, so a pinned day ahead of the real day seeds a "whole expired day" the pass does not yet see as expired
+               (the pinned-hour CI job failed this test at 00:30 UTC on the next day). */
+            var utcNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
 
             var dropped = new List<string>();
             foreach (var table in QueryStoreIntervalPartitions.All)
