@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// has no hook that can make the flush time out, so the <c>on</c> arm is asserted on the statement itself.</para>
 /// </summary>
 /* #1776 own-store: the cluster is this class's own, and nothing here touches a ScratchPostgres store or any other class's database. */
+[Collection("timing")]
 public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.ScramTlsCluster target)
     : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>
 {
