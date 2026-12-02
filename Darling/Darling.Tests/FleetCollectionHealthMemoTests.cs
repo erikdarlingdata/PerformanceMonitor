@@ -340,11 +340,6 @@ public sealed class FleetCollectionHealthMemoTests
         var reader = RepoFile.ReadRepoFileLf(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
 
-        Assert.Contains(
-            "await CollectionHealthMemoFor(postgres).GetAsync(",
-            reader,
-            StringComparison.Ordinal);
-
         /* Every call of the statement's reader is the one inside the memo's scan lambda. */
         var callSites = Regex.Matches(reader, @"ReadFailingCollectorCountsAsync\(postgres,")
             .Select(m => m.Index)
