@@ -222,7 +222,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
 
         const int Days = 40;
         const int Hashes = 6;
-        var end = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+        var end = LiveClock.Now().Date;
         var t0 = end.AddDays(-Days);
         foreach (var (id, name, offset) in new[] { (ServerA, NameA, 7_000_000L), (ServerB, NameB, 8_000_000L) })
         {
@@ -364,7 +364,10 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
            chunks and the corrected half several more, with whole chunks between the cut ones. */
         const int Days = 120;
         const int Hashes = 6;
-        var end = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+
+        /* Whole UTC days from the live clock. The window spans about a hundred one-day chunks, and each of the four bounds (the window's
+           two ends and the boundary, once for each half) cuts at most one chunk, so both assertions below hold at any hour and on any day. */
+        var end = LiveClock.Now().Date;
         var t0 = end.AddDays(-Days);
         await using (var seed = new NpgsqlCommand(SeedSql, connection) { CommandTimeout = 300 })
         {
