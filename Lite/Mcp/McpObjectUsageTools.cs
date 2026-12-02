@@ -107,6 +107,8 @@ public sealed class McpObjectUsageTools
                 if (tables.SnapshotCount == 0 && executions.Modules.Count == 0 && references.References.Count == 0)
                 {
                     return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats", awsRdsKind: AwsRdsKind.None)
+                        /* #10202: a newest run that recorded a named skip (the Azure grant a database lacks) is the answer, not a name check. Darling's twin. */
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "index_object_stats")
                         ?? McpHelpers.Status(
                             "empty",
                             $"No index/object stats or module executions for database '{database}' on {resolved.DisplayName} since "

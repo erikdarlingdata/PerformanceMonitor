@@ -62,7 +62,7 @@ internal static class StatusWordParity
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
-    /// reads #10202 was about.
+    /// reads #10202 was about (get_object_usage is wired to the precondition question since #10203).
     /// </summary>
     public static readonly IReadOnlyList<ParityTool> Tools =
     [
@@ -105,28 +105,18 @@ internal static class StatusWordParity
         state == ParityState.EngineGap ? AzureSqlDatabaseEdition : OnPremisesEdition;
 
     /// <summary>
-    /// The states a tool is not asserted for yet, each with the reason. An entry is a gap in coverage and not a ruling: it goes when the
-    /// reason stops being true.
-    /// </summary>
-    public static readonly IReadOnlyList<(string Tool, ParityState State, string Reason)> NotCovered =
-    [
-        ("get_object_usage", ParityState.LastRunNamedSkip, "#10203 wires the precondition arm for index_object_stats on both products. Add the state when it merges."),
-        ("get_index_usage", ParityState.LastRunNamedSkip, "#10203 wires the precondition arm for index_object_stats on both products. Add the state when it merges."),
-        ("get_table_index_sizes", ParityState.LastRunNamedSkip, "#10203 wires the precondition arm for index_object_stats on both products. Add the state when it merges."),
-    ];
-
-    /// <summary>
     /// The ONE list of intentional differences. Anything not listed here must answer the same word on both products.
     /// </summary>
     public static readonly IReadOnlyList<ParityDifference> IntentionalDifferences =
     [
-        /* None for the tools and states covered so far: Lite and Darling answered the same word for every pair on the first run. */
+        /* None for the pairs covered: Lite and Darling answered the same word for every one on the first run. Not seeded: Darling's get_object_usage
+           also reads the object_inventory collector, which Lite does not have, so a denied object_inventory run with a healthy index_object_stats
+           run is a state only Darling can be in. The seeded states leave object_inventory unrun on both. */
     ];
 
     /// <summary>
     /// The word every product answers for a (tool, state) unless <see cref="IntentionalDifferences"/> lists it. One row per tool, one word
-    /// per state in <see cref="ParityState"/> order: never ran, last run succeeded, last run named skip, engine gap. "n/a" is a cell listed in
-    /// <see cref="NotCovered"/>.
+    /// per state in <see cref="ParityState"/> order: never ran, last run succeeded, last run named skip, engine gap.
     ///
     /// <para>The words are what both products answered on the first run of this suite. The suite pins agreement, so a change to a word is
     /// made here once and both suites follow it, and a change on one side only fails that side.</para>
@@ -141,9 +131,9 @@ internal static class StatusWordParity
         ["get_query_store_top"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_running_jobs"] = ["unavailable", "empty", "precondition", "not_collected"],
         ["get_tempdb_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_object_usage"] = ["empty", "empty", "n/a", "empty"],
-        ["get_index_usage"] = ["unavailable", "empty", "n/a", "unavailable"],
-        ["get_table_index_sizes"] = ["unavailable", "empty", "n/a", "unavailable"],
+        ["get_object_usage"] = ["empty", "empty", "precondition", "empty"],
+        ["get_index_usage"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_table_index_sizes"] = ["unavailable", "empty", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
@@ -152,9 +142,6 @@ internal static class StatusWordParity
         var difference = IntentionalDifferences.FirstOrDefault(d => d.Tool == tool.Name && d.State == state && d.Sku == sku);
         return difference?.Word ?? CommonWords[tool.Name][(int)state];
     }
-
-    public static bool IsCovered(ParityTool tool, ParityState state) =>
-        !NotCovered.Any(n => n.Tool == tool.Name && n.State == state);
 
     /// <summary>The top-level <c>status</c> of an answer, or <see cref="DataWord"/> when the answer is data and carries none.</summary>
     public static string StatusOf(string json)
@@ -168,7 +155,7 @@ internal static class StatusWordParity
     }
 
     /// <summary>
-    /// Calls every covered (tool, state) through <paramref name="call"/> and fails once, naming every pair that answered a word other than the
+    /// Calls every (tool, state) through <paramref name="call"/> and fails once, naming every pair that answered a word other than the
     /// oracle's. A tool that throws is reported as <c>threw</c> with the exception type, so one broken read does not hide the others.
     /// </summary>
     public static async Task CheckAsync(ParitySku sku, Func<ParityTool, ParityState, Task<string>> call)
@@ -180,11 +167,6 @@ internal static class StatusWordParity
         {
             foreach (var tool in Tools)
             {
-                if (!IsCovered(tool, state))
-                {
-                    continue;
-                }
-
                 checkedPairs++;
                 var expected = ExpectedWord(tool, state, sku);
                 string actual;

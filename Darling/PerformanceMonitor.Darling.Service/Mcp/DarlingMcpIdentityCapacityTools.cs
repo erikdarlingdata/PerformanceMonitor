@@ -107,6 +107,17 @@ public sealed class DarlingMcpIdentityCapacityTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "identity_capacity", cancellationToken);
                 if (unmet is not null) return unmet;
 
+                /* #10202: every database waiting on a scan was skipped because the monitoring login lacks VIEW DEFINITION there. Waiting does not
+                   change that, and the grant is the monitored server's to give, so this is a precondition that names it. */
+                if (unscanned.Count == 0 && skipped.Count > 0 && skipped.All(sk => sk.Reason == IdentityCapacityCollector.SkipNoViewDefinition))
+                {
+                    return McpHelpers.Status("precondition",
+                        $"No identity capacity scan{where} in the {hours_back}-hour window ending {Format(windowEnd)}: the monitoring login has no VIEW DEFINITION in " +
+                        $"{CountText.Plural(skipped.Count, "database")} ({string.Join(", ", skipped.Take(10).Select(u => u.DatabaseName))}{(skipped.Count > 10 ? ", ..." : "")}), " +
+                        "and without it SQL Server hides identity columns instead of refusing the read. " + IdentityCapacityCollector.NoViewDefinitionFix +
+                        " The next scan uses it.");
+                }
+
                 var noScan = await NoticeAsync(emptyAnswer: true);
                 return DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("unavailable",
                         $"No identity capacity scan{where} in the {hours_back}-hour window ending {Format(windowEnd)}" +
