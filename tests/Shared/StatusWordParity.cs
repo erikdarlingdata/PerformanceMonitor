@@ -194,8 +194,8 @@ internal static class StatusWordParity
         ["get_resource_semaphore"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_server_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
         ["get_session_stats"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_deadlocks"] = ["empty", "empty", "precondition", "empty"],
-        ["get_blocked_process_xml"] = ["empty", "empty", "precondition", "empty"],
+        ["get_deadlocks"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_blocked_process_xml"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_client_timeouts"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_default_trace_events"] = ["empty", "empty", "precondition", "not_collected"],
         ["get_long_query_completions"] = ["not_collected", "empty", "precondition", "not_collected"],
@@ -233,7 +233,7 @@ internal static class StatusWordParity
         ["get_database_config_changes"] = ["empty", "empty", "precondition", "empty"],
         ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
-        ["get_deadlock_detail"] = ["empty", "empty", "precondition", "empty"],
+        ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
