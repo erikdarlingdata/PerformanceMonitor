@@ -909,10 +909,23 @@ SELECT COALESCE
     /// <see cref="StepOutcome.RetryLater"/>. A 23514 means the legacy table holds a row at or after S: the CHECK is
     /// dropped, the table's newest <c>first_execution_time</c> is logged, and the result is
     /// <see cref="StepOutcome.Refused"/> when that time was read (the loop re-arms with a later S at once), or
-    /// <see cref="StepOutcome.RetryLater"/> when it was not (a second VALIDATE would fail the same way).
+    /// <see cref="StepOutcome.RetryLater"/> when it was not (a second VALIDATE would fail the same way). A VALIDATE that reaches
+    /// the statement timeout (57014) is a timeout of the step, not a failed one: the transaction rolls back, the NOT VALID bound
+    /// stays armed and the result is <see cref="StepOutcome.RetryLater"/> for the next pass.
     /// </summary>
-    public static async Task<StepResult> ValidateAsync(
-        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken)
+    public static Task<StepResult> ValidateAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
+        ValidateAsync(connection, table, utcNow, logger, ValidateTimeoutSeconds, cancellationToken);
+
+    /// <summary>
+    /// How long the client waits for the VALIDATE beyond the server's <c>statement_timeout</c>, in seconds: the server's cancel (57014) arrives
+    /// first, so a timeout is always reported as one and never as a client timeout.
+    /// </summary>
+    internal const int ValidateClientMarginSeconds = 30;
+
+    /* The VALIDATE runs under SET LOCAL statement_timeout of timeoutSeconds, and the command's own deadline is that plus ValidateClientMarginSeconds. */
+    internal static async Task<StepResult> ValidateAsync(
+        NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, int timeoutSeconds, CancellationToken cancellationToken)
     {
         var state = await ReadStateAsync(connection, table, cancellationToken).ConfigureAwait(false);
         if (state.Promoted)
@@ -944,9 +957,9 @@ SELECT COALESCE
             /* The server enforces the deadline too: a VALIDATE orphaned by a killed service or a lost cancel request would
                otherwise keep its SHARE UPDATE EXCLUSIVE lock, and every re-arm would hit a lock timeout (#5571 review round 2 L2). */
             await ExecuteAsync(
-                connection, $"SET LOCAL statement_timeout = '{ValidateTimeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
+                connection, $"SET LOCAL statement_timeout = '{timeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
                 .ConfigureAwait(false);
-            await ExecuteAsync(connection, ValidateSql(table), ValidateTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, ValidateSql(table), timeoutSeconds + ValidateClientMarginSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (PostgresException ex) when (IsLockContention(ex))
@@ -954,6 +967,13 @@ SELECT COALESCE
             logger.LogWarning(
                 "Query Store interval table {Table}: validating the legacy bound hit a {Reason}; the background loop retries it.", table.Parent, LockReason(ex));
             return new StepResult(StepOutcome.RetryLater, LockReason(ex));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.QueryCanceled)
+        {
+            logger.LogWarning(
+                "Query Store interval table {Table}: validating the legacy bound of {Legacy} timed out after {Seconds} s; the bound stays armed and the background loop tries again on its next pass.",
+                table.Parent, table.Legacy, timeoutSeconds);
+            return new StepResult(StepOutcome.RetryLater, $"validate timed out after {timeoutSeconds} s");
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
