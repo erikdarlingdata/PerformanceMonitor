@@ -132,10 +132,9 @@
     <None Include="Fixtures\SystemHealth\*.xml" CopyToOutputDirectory="PreserveNewest" />
     <!-- A Lite 3.13.0 store (schema v81) as a script: its DDL, rows, archive files and views, which Lite313StoreUpgradeTests climbs. -->
     <None Include="Fixtures\StoreV81\*.sql" CopyToOutputDirectory="PreserveNewest" />
-    <!-- The three services that build DuckDB COPY/read_parquet path literals, so DataImportPathEscapingTests
-         can pin that none of them interpolates a path without EscapeSqlPath. DataImportService was the one
-         that had drifted from its siblings, and a forgotten call is only visible in the source. -->
-    <None Include="..\Lite\Services\DataImportService.cs" Link="Fixtures\DataImportService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The two services that build DuckDB COPY/read_parquet path literals, so DataImportPathEscapingTests
+         can pin that neither interpolates a path without EscapeSqlPath. A quote in a path silently exports
+         nothing, and no test runs these COPYs with a quoted path. DataImportService is run by a test. -->
     <None Include="..\Lite\Services\ArchiveService.cs" Link="Fixtures\ArchiveService.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Lite\Services\ParquetCompaction.cs" Link="Fixtures\ParquetCompaction.cs" CopyToOutputDirectory="PreserveNewest" />
 
