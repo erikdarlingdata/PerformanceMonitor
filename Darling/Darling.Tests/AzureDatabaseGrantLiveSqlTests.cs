@@ -101,7 +101,10 @@ public sealed class AzureDatabaseGrantLiveSqlTests
     {
         var password = RandomPassword();
 
-        await ExecuteAsync(master, $"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF;", ct);
+        /* VIEW SERVER STATE is the monitoring login's own server grant: since SQL Server 2022 the server-scoped DMVs the collectors' batches read
+           refuse a user without it ("VIEW SERVER PERFORMANCE STATE permission was denied"), where an Azure SQL Database user holds them through
+           VIEW DATABASE STATE. It is not a catalog grant: the user still has no VIEW DEFINITION and sees the same filtered catalog. */
+        await ExecuteAsync(master, $"CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = OFF; GRANT VIEW SERVER STATE TO [{login}];", ct);
         await ExecuteAsync(master, $"CREATE DATABASE [{database}];", ct);
 
         var adminInDb = new SqlConnectionStringBuilder(master.ConnectionString) { InitialCatalog = database };
