@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// #10228: the module map refresh writes a handle only when the map needs it. A handle whose names match the stored row and whose
 /// newest time is no more than <see cref="DarlingModuleMap.LastSeenWidth"/> past the stored <c>last_seen</c> keeps its row untouched
 /// (the same ctid and xmin), a name change or a time past the width writes, and a newest time behind the stored one never writes.
+/// A refresh that loses a race to a concurrent writer of the same row applies the same rule in its update arm.
 /// The module CTE of the raw routes widens its <c>last_seen</c> bound by the same width, so a handle seen inside the window never
 /// drops out for a stamp that has not caught up. Every fact runs the real statements against a live store, on a fixed anchor and an
 /// explicit clock, so none reads the wall clock.
@@ -42,7 +43,11 @@ public sealed class DarlingModuleMapLastSeenWidthLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static async Task RunLiveAsync(Func<NpgsqlConnection, CancellationToken, Task> body)
+    private static Task RunLiveAsync(Func<NpgsqlConnection, CancellationToken, Task> body) =>
+        RunLiveAsync((connection, _, ct) => body(connection, ct));
+
+    /// <summary>The body also gets the scratch database's connection string (password included), for a fact that opens more connections.</summary>
+    private static async Task RunLiveAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -54,7 +59,7 @@ public sealed class DarlingModuleMapLastSeenWidthLiveTests
         var bodySucceeded = false;
         try
         {
-            await body(connection, ct);
+            await body(connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
         finally
@@ -96,6 +101,11 @@ VALUES ($1,$2,1,$3,$4,$5,$6,$7)", c);
     /// a row an <c>ON CONFLICT</c> arm only locked keeps its ctid and xmin but gets an xmax, which this reports too.</summary>
     private static async Task<string?> TupleAsync(NpgsqlConnection c, string sqlHandle, CancellationToken ct) =>
         (string?)await ScalarAsync(c, $"SELECT ctid::text || '/' || xmin::text || '/' || xmax::text FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '{sqlHandle}'", ct);
+
+    /// <summary>One map row's version: ctid and xmin, which a row an <c>ON CONFLICT</c> arm only locks keeps (the lock sets xmax) and a
+    /// row it rewrites does not.</summary>
+    private static async Task<string?> VersionAsync(NpgsqlConnection c, string sqlHandle, CancellationToken ct) =>
+        (string?)await ScalarAsync(c, $"SELECT ctid::text || '/' || xmin::text FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '{sqlHandle}'", ct);
 
     private static async Task<DateTime?> LastSeenAsync(NpgsqlConnection c, string sqlHandle, CancellationToken ct) =>
         (DateTime?)await ScalarAsync(c, $"SELECT last_seen FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '{sqlHandle}'", ct);
@@ -246,6 +256,103 @@ VALUES ($1,$2,1,$3,$4,$5,$6,$7)", c);
             /* Stamped now, so the next unchanged read inside the width leaves it. */
             await InsertProcAsync(connection, Anchor.AddMinutes(15), "0xW_NULLSEEN", "unstamped", ct);
             Assert.Equal((0, 1), await RunStatementAsync(connection, Anchor, ct));
+        });
+    }
+
+    /// <summary>Returns once backend <paramref name="pid"/> waits on another transaction (a lock on a transaction id that is not granted),
+    /// which is where an insert that meets an uncommitted row of the same key stops. It polls a state, not a time: the loop leaves the
+    /// moment the state holds, and a refresh that ends first fails the fact because the interleave did not land.</summary>
+    private static async Task WaitUntilWaitingOnATransactionAsync(NpgsqlConnection c, int pid, Task refresh, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 2400; attempt++)
+        {
+            if (refresh.IsCompleted)
+            {
+                await refresh;
+                Assert.Fail("the second refresh ended while the first transaction was still open, so its insert never met an uncommitted row");
+            }
+
+            if ((bool)(await ScalarAsync(c, $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = {pid} AND locktype = 'transactionid' AND NOT granted)", ct))!)
+            {
+                return;
+            }
+
+            await Task.Delay(25, ct);
+        }
+
+        Assert.Fail("the second refresh never waited on the open transaction");
+    }
+
+    [Fact]
+    public async Task ARefreshThatLosesARaceOverSameNameHandlesInsideTheWidth_LeavesTheWinnersRowsAlone_AndStillStampsAHandlePastIt()
+    {
+        await RunLiveAsync(async (connection, connectionString, ct) =>
+        {
+            /* The interleave is held, not timed. The first refresh runs in a transaction that stays open, so its three rows are
+               uncommitted. The second refresh starts after that: its statement snapshot cannot see them, its stored-row probe finds
+               nothing and passes every handle, and each of its inserts then meets the first refresh's row of the same key and waits on
+               that transaction. Once the first transaction commits, the inserts conflict with rows the probe never saw, so only the update
+               arm's own test decides. The second refresh read a newer time for each handle: two inside the width under the same names,
+               which the arm must leave alone, and one past the width, which it must stamp. */
+            const string SameOne = "0xC_SAME_1";
+            const string SameTwo = "0xC_SAME_2";
+            const string Past = "0xC_PAST";
+            await InsertProcAsync(connection, Anchor, SameOne, "same_one", ct);
+            await InsertProcAsync(connection, Anchor, SameTwo, "same_two", ct);
+            await InsertProcAsync(connection, Anchor, Past, "past", ct);
+
+            await using var holder = new NpgsqlConnection(connectionString);
+            await holder.OpenAsync(ct);
+            await using var holderTransaction = await holder.BeginTransactionAsync(ct);
+            await using var second = new NpgsqlConnection(connectionString);
+            await second.OpenAsync(ct);
+            Task<(int Written, int HandlesRead)>? secondRefresh = null;
+            try
+            {
+                Assert.Equal((3, 3), await RunStatementAsync(holder, Anchor.AddHours(-1), ct));
+                var sameOneWon = await VersionAsync(holder, SameOne, ct);
+                var sameTwoWon = await VersionAsync(holder, SameTwo, ct);
+                var pastWon = await VersionAsync(holder, Past, ct);
+
+                var inside = Anchor.AddMinutes(5);
+                var beyond = Anchor + Width + TimeSpan.FromMinutes(1);
+                Assert.True(inside - Anchor <= Width && beyond - Anchor > Width);
+                await InsertProcAsync(connection, inside, SameOne, "same_one", ct);
+                await InsertProcAsync(connection, inside, SameTwo, "same_two", ct);
+                await InsertProcAsync(connection, beyond, Past, "past", ct);
+
+                var pid = (int)(await ScalarAsync(second, "SELECT pg_backend_pid()", ct))!;
+                secondRefresh = RunStatementAsync(second, Anchor.AddHours(-1), ct);
+                await WaitUntilWaitingOnATransactionAsync(connection, pid, secondRefresh, ct);
+                await holderTransaction.CommitAsync(ct);
+                var (written, handlesRead) = await secondRefresh;
+
+                /* The losing refresh left both same-name rows as the winner wrote them: the same ctid and xmin, the winner's stamp. */
+                Assert.Equal(sameOneWon, await VersionAsync(connection, SameOne, ct));
+                Assert.Equal(sameTwoWon, await VersionAsync(connection, SameTwo, ct));
+                Assert.Equal(Anchor, await LastSeenAsync(connection, SameOne, ct));
+                Assert.Equal(Anchor, await LastSeenAsync(connection, SameTwo, ct));
+
+                /* The handle past the width is stamped, once: a new version of the row carrying the newer time, and the one row written. */
+                Assert.NotEqual(pastWon, await VersionAsync(connection, Past, ct));
+                Assert.Equal(beyond, await LastSeenAsync(connection, Past, ct));
+                Assert.Equal((1, 3), (written, handlesRead));
+            }
+            finally
+            {
+                await holderTransaction.DisposeAsync();
+                if (secondRefresh is not null)
+                {
+                    try
+                    {
+                        await secondRefresh;
+                    }
+                    catch (Exception)
+                    {
+                        /* the fact already failed on its own assertion; a refresh cut short by the rollback adds nothing */
+                    }
+                }
+            }
         });
     }
 
