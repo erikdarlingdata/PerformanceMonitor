@@ -53,6 +53,18 @@ internal sealed class PlanRegressionHoldPrice
     internal static PlanRegressionHoldPrice For(DuckDbInitializer store) => s_prices.GetValue(store, static _ => new PlanRegressionHoldPrice());
 
     /// <summary>
+    /// A test seam: gives <paramref name="store"/> a price at factor 1 with no overrun noted that reads its clock from
+    /// <paramref name="time"/> (the system's when it is null), and returns it. The compare's reads then note and read this price, so a
+    /// test that moves the clock by hand judges the factor to the digit. Production never calls it.
+    /// </summary>
+    internal static PlanRegressionHoldPrice ReplaceForTests(DuckDbInitializer store, TimeProvider? time = null)
+    {
+        var price = new PlanRegressionHoldPrice(time);
+        s_prices.AddOrUpdate(store, price);
+        return price;
+    }
+
+    /// <summary>
     /// Whether a hold that ran for <paramref name="actual"/> overran <paramref name="target"/>: it ended past the target times
     /// <see cref="DuckDbFactCollector.PlanRegressionOneHoldTolerance"/>, the longest hold the estimate lets a read take whole. A hold
     /// between the two is a hold the estimate allowed, whatever its statement cost against the price.

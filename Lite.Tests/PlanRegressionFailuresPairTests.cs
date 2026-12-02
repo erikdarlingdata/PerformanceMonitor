@@ -566,6 +566,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// holds of the plan regression reads are never more than the two one compare keeps. The first compare's two holds are kept
     /// open until the second has either reached the gate or opened its own two holds (a compare with no gate does): the test then lets
     /// the first go and the second runs after it, by the same rendezvous. The peak of the whole is two, as one compare alone has it.
+    /// The first compare starts with both of its reads queued at the store, so no writer in the process comes between its two lock
+    /// acquisitions and its holds open together whatever else the process does (<see cref="Compare.StartWithBothReadsQueuedAsync"/>).
     /// </summary>
     [Fact]
     public async Task TwoComparesAtOnce_HoldTheStoreNoMoreOftenThanOneAlone_TheSecondWaitingForTheFirst()
@@ -581,8 +583,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         one.HoldBothUntil(letTheFirstGo);
         other.HoldBothUntilEachMeetsTheOther();
 
-        one.Start();
-        Assert.True(one.BothHoldsOpen.Wait(HangGuard), "the first compare's holds never opened together");
+        await one.StartWithBothReadsQueuedAsync();
+        Assert.True(one.BothHoldsOpen.Wait(HangGuard), $"the first compare's holds never opened together: {one.Describe()}");
         other.Start();
         var arrived = WaitHandle.WaitAny([parkedAtTheGate.WaitHandle, other.BothHoldsOpen.WaitHandle], HangGuard);
         letTheFirstGo.Set();
@@ -610,8 +612,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var holder = new Compare(_duckDb, "compare that holds the gate");
         using var letTheHolderGo = new ManualResetEventSlim();
         holder.HoldBothUntil(letTheHolderGo);
-        holder.Start();
-        Assert.True(holder.BothHoldsOpen.Wait(HangGuard), "the holder's holds never opened together");
+        await holder.StartWithBothReadsQueuedAsync();
+        Assert.True(holder.BothHoldsOpen.Wait(HangGuard), $"the holder's holds never opened together: {holder.Describe()}");
 
         using var pass = new CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
@@ -674,14 +676,15 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.True(ahead.ComparePairReadGateIsFreeForTests);
     }
 
-    /// <summary>The store's price of a hold, run back to 1 with fitting holds so that a test starts with no overrun noted and ends leaving none.</summary>
-    private PlanRegressionHoldPrice SettledPrice()
-    {
-        var price = PlanRegressionHoldPrice.For(_duckDb);
-        for (var hold = 0; hold < 60; hold++) price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), overran: false);
-        Assert.Equal(1.0, price.Factor);
-        return price;
-    }
+    /// <summary>
+    /// A fresh price for the store (factor 1, no overrun noted) on a clock the test holds still. The compare's reads note and read this
+    /// price, so its factor is judged to the digit, with no time taken off its excess.
+    /// </summary>
+    private PlanRegressionHoldPrice PriceOnAManualClock() =>
+        PlanRegressionHoldPrice.ReplaceForTests(_duckDb, new PlanRegressionHoldPriceTests.ManualTime());
+
+    /// <summary>The store's price as production has it, at factor 1 with no overrun noted and on the system clock, so a test leaves none behind.</summary>
+    private void PriceOnTheSystemClock() => PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
 
     /// <summary>
     /// One compare's read of both windows, on a keep of its own, whose first hold counts as having spent <paramref name="spent"/> when its
@@ -700,6 +703,9 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     private static readonly TimeSpan OverrunSpent = TimeSpan.FromMilliseconds(1300);
     private static readonly TimeSpan OverrunActual = TimeSpan.FromMilliseconds(2050);
 
+    /// <summary>What the compare's one listed row makes of an overrun: its statement's time over the time the row price gives it.</summary>
+    private static readonly double OverrunRatio = (OverrunActual - OverrunSpent) / DuckDbFactCollector.EstimatedStatement(1);
+
     /// <summary>
     /// The wiring from a compare's hold to the store's price. A hold that ended past 1.5 times its target, its statement taking three
     /// times its price, is an overrun, and the first of them leaves the price alone: a hold that stalled says nothing of the next one.
@@ -710,17 +716,17 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task TwoHoldsInARowThatOverranTheirPrice_RaiseTheStoresPriceToTheirRatio_ButOneDoesNot()
     {
         await SeedTheCompareAsync();
-        var price = SettledPrice();
+        var price = PriceOnAManualClock();
         try
         {
             Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
             Assert.Equal(1.0, price.Factor);
             Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
-            Assert.InRange(price.Factor, 2.9, 3.0);
+            Assert.Equal(OverrunRatio, price.Factor, 9);
         }
         finally
         {
-            SettledPrice();
+            PriceOnTheSystemClock();
         }
     }
 
@@ -732,7 +738,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task HoldsPastTheTargetButInsideTheTolerance_NeverRaiseTheStoresPrice_HoweverSlowTheirStatement()
     {
         await SeedTheCompareAsync();
-        var price = SettledPrice();
+        var price = PriceOnAManualClock();
         try
         {
             for (var compare = 0; compare < 3; compare++)
@@ -743,7 +749,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         }
         finally
         {
-            SettledPrice();
+            PriceOnTheSystemClock();
         }
     }
 
@@ -756,27 +762,27 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     public async Task AReadThatFaultsOrIsCancelledInItsHold_LeavesTheStoresPriceAsItWas()
     {
         await SeedTheCompareAsync();
-        var price = SettledPrice();
+        var price = PriceOnAManualClock();
         try
         {
             Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
             Assert.True(await CompareWhoseFirstHoldRanAsync(OverrunSpent, OverrunActual));
-            Assert.InRange(price.Factor, 2.9, 3.0);
+            Assert.Equal(OverrunRatio, price.Factor, 9);
 
             var fitting = TimeSpan.FromMilliseconds(300);
             var faulted = await CompareWhoseFirstHoldRanAsync(TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => throw new InvalidOperationException("the read faulted"));
             Assert.False(faulted);
-            Assert.InRange(price.Factor, 2.9, 3.0);
+            Assert.Equal(OverrunRatio, price.Factor, 9);
 
             using var pass = new System.Threading.CancellationTokenSource();
             var cancelled = await Record.ExceptionAsync(() => CompareWhoseFirstHoldRanAsync(
                 TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => { pass.Cancel(); pass.Token.ThrowIfCancellationRequested(); }, pass.Token));
             Assert.True(cancelled is OperationCanceledException, $"the read {(cancelled is null ? "returned" : "threw " + cancelled.GetType().Name)} under a fired pass token");
-            Assert.InRange(price.Factor, 2.9, 3.0);
+            Assert.Equal(OverrunRatio, price.Factor, 9);
         }
         finally
         {
-            SettledPrice();
+            PriceOnTheSystemClock();
         }
     }
 
@@ -787,6 +793,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// </summary>
     private sealed class Compare
     {
+        private readonly DuckDbInitializer _store;
         private readonly string _name;
         private readonly ManualResetEventSlim _costOpen = new();
         private readonly ManualResetEventSlim _failuresOpen = new();
@@ -794,6 +801,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
 
         internal Compare(DuckDbInitializer store, string name)
         {
+            _store = store;
             _name = name;
             Collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         }
@@ -827,6 +835,43 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
             var (first, second) = (Window(FirstEnd), Window(SecondEnd));
             _result = Task.Run(() => Collector.ReadPlanRegressionCostForBothAsync(first, second, new DuckDbFactCollector.CompareOverlap(first)));
         }
+
+        /// <summary>
+        /// Starts the compare with both of its reads queued at the store, so its two holds open together. The store's lock is one for the
+        /// whole process, and a writer that queues between a compare's two read acquisitions keeps the second from opening while the first
+        /// hold waits for it. A writer holds the store while the compare starts and lets go once both reads wait for the lock: they take
+        /// it in one wake-up, so no acquisition is left for a writer to come between, and a writer already queued has its turn first.
+        /// </summary>
+        internal async Task StartWithBothReadsQueuedAsync()
+        {
+            using var writerHasTheStore = new ManualResetEventSlim();
+            using var letTheWriterGo = new ManualResetEventSlim();
+            var writer = Task.Run(() =>
+            {
+                using var write = _store.AcquireWriteLock(HangGuard);
+                writerHasTheStore.Set();
+                letTheWriterGo.Wait(HangGuard);
+            });
+            try
+            {
+                Assert.True(writerHasTheStore.Wait(HangGuard), $"no writer took the store for {_name}");
+                Start();
+                Assert.True(
+                    SpinWait.SpinUntil(() => _store.WaitingReaderCountForTests >= 2, HangGuard),
+                    $"{_name}'s two reads were not both waiting for the store: {Describe()}");
+            }
+            finally
+            {
+                letTheWriterGo.Set();
+                await writer;
+            }
+        }
+
+        /// <summary>Which of the compare's holds are open, what its read is doing and who holds the store, for the message of a failed wait.</summary>
+        internal string Describe() =>
+            $"{_name}: cost hold open {_costOpen.IsSet}, failures hold open {_failuresOpen.IsSet}, read {(_result is null ? "not started" : _result.Status.ToString())}, " +
+            $"gate free {Collector.ComparePairReadGateIsFreeForTests}, reads waiting for the store {_store.WaitingReaderCountForTests}, " +
+            $"holders [{StoreLockTimeoutException.FormatHolders(StoreLockHolders.Snapshot()).ReplaceLineEndings(" | ")}]";
     }
 
     /// <summary>

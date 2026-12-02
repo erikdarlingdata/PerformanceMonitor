@@ -30,8 +30,11 @@ public sealed class PlanRegressionHoldPriceTests
         price.Note(Priced, Took(ratio), overran: true);
     }
 
+    /// <summary>A price on a clock the test moves by hand: every test of the price takes its time from one, never from the system's.</summary>
+    private static PlanRegressionHoldPrice NewPrice(ManualTime? time = null) => new(time ?? new ManualTime());
+
     /// <summary>A clock a test moves by hand, in place of the one the price reads in production.</summary>
-    private sealed class ManualTime : TimeProvider
+    internal sealed class ManualTime : TimeProvider
     {
         private long _ticks;
 
@@ -45,7 +48,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void ANewPrice_IsOne()
     {
-        Assert.Equal(1.0, new PlanRegressionHoldPrice().Factor);
+        Assert.Equal(1.0, NewPrice().Factor);
     }
 
     /// <summary>A hold that overran whose statement took longer than its price raises the factor to the ratio of the two once the hold before it overran too.</summary>
@@ -67,7 +70,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void TheFactor_IsNeverPastTheCap()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
 
         Assert.Equal(1.0, price.Note(Priced, Took(10), overran: true));
         Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(Priced, Took(10), overran: true));
@@ -79,7 +82,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void AHoldInsideItsTarget_NeverRaisesTheFactor_WhateverItsRatio()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
 
         Assert.Equal(1.0, price.Note(Priced, Took(3), overran: false));
         Assert.Equal(1.0, price.Factor);
@@ -91,7 +94,7 @@ public sealed class PlanRegressionHoldPriceTests
     [InlineData(0.5)]
     public void AHoldPastItsTargetThatRanNoSlowerThanItsPrice_DoesNotRaiseTheFactor(double ratio)
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
 
         Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true));
     }
@@ -100,7 +103,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void AHoldWithNoPriceOrNoTimeToCompare_IsNoOverrun()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
 
         Assert.Equal(1.0, price.Note(TimeSpan.Zero, Took(5), overran: true));
         Assert.Equal(1.0, price.Note(Priced, TimeSpan.Zero, overran: true));
@@ -123,7 +126,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void TheFactor_SettlesAtExactlyOne_AndNoHoldTakesItBelowOne()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
         Raise(price, 10);
         var previous = price.Factor;
 
@@ -162,11 +165,14 @@ public sealed class PlanRegressionHoldPriceTests
             using var one = new DuckDbInitializer(Path.Combine(folder, "one.duckdb"));
             using var other = new DuckDbInitializer(Path.Combine(folder, "other.duckdb"));
 
-            Raise(PlanRegressionHoldPrice.For(one), 3);
+            /* Each store's price reads a clock the test holds still, so the factor is judged to the digit. */
+            var onePrice = PlanRegressionHoldPrice.ReplaceForTests(one, new ManualTime());
+            var otherPrice = PlanRegressionHoldPrice.ReplaceForTests(other, new ManualTime());
+            Raise(onePrice, 3);
 
-            Assert.Same(PlanRegressionHoldPrice.For(one), PlanRegressionHoldPrice.For(one));
-            /* The store's price reads the system clock, which takes a little of the factor's excess between the two lines. */
-            Assert.InRange(PlanRegressionHoldPrice.For(one).Factor, 2.99, 3.0);
+            Assert.Same(onePrice, PlanRegressionHoldPrice.For(one));
+            Assert.Same(otherPrice, PlanRegressionHoldPrice.For(other));
+            Assert.Equal(3.0, PlanRegressionHoldPrice.For(one).Factor, 9);
             Assert.Equal(1.0, PlanRegressionHoldPrice.For(other).Factor);
         }
         finally
@@ -263,7 +269,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void OneStalledHold_DoesNotSplitTheNextFirstHold()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
         var edge = (long)((Target * DuckDbFactCollector.PlanRegressionOneHoldTolerance - Spent - DuckDbFactCollector.PlanRegressionStatementFixedCost).TotalMicroseconds
             / DuckDbFactCollector.PlanRegressionStatementRowMicroseconds);
 
@@ -294,7 +300,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void AHoldThatFitsBetweenTwoOverruns_LeavesThemNoRunOfOverruns()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = NewPrice();
 
         price.Note(Priced, Took(3.0), overran: true);
         price.Note(Priced, Took(0.5), overran: false);

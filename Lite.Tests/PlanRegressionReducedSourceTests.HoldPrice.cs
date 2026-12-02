@@ -36,8 +36,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// the next call's first hold take fewer rows, and holds that fit move the factor back. The first call is priced at 1 and takes
     /// every database in one statement. After two overruns recorded at 3.5 times the price, the same read's first hold takes the
     /// largest database alone, with the same rows in the end. A read whose holds all fit takes the factor one step back toward 1 for
-    /// its one hold, and never below it. The clock halves the factor's excess over 1 for every ten minutes, so the factor is read
-    /// within a range here and never to the digit.
+    /// its one hold, and never below it. The store's price reads a clock the test holds still, so the factor is read to the digit.
     /// </summary>
     [Fact]
     public async Task AnOverrunAboveTwo_MakesTheNextCallsFirstHoldTakeFewerRows_AndAFittingHoldMovesItBack()
@@ -46,7 +45,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
         try
         {
-            var price = PlanRegressionHoldPrice.For(store);
+            var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
 
             var plainBatches = new List<IReadOnlyList<string>?>();
             var plain = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, plainBatches);
@@ -64,7 +63,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             var scaledBatches = new List<IReadOnlyList<string>?>();
             var scaled = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, scaledBatches);
             var scaledPricing = Assert.NotNull(scaled.Time.FirstBatch);
-            Assert.InRange(scaledPricing.PriceFactor, 3.0, 3.5);
+            Assert.Equal(3.5, scaledPricing.PriceFactor);
             Assert.Equal(plainPricing.ListedRows, scaledPricing.ListedRows);
             Assert.False(DuckDbFactCollector.FitsOneHold(scaledPricing.ListedRows, TimeSpan.Zero, SmallHoldTarget, scaledPricing.PriceFactor));
             Assert.True(scaled.Statements > 1);
@@ -73,12 +72,12 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Single(firstBatch);
             Assert.Equal(plain.Rows, scaled.Rows);
 
-            /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1 (and the clock a little more). */
+            /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1. */
             var before = price.Factor;
             var fits = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
             Assert.Equal(1, fits.Statements);
             var oneStepBack = 1.0 + (before - 1.0) * PlanRegressionHoldPrice.FitDecay;
-            Assert.InRange(price.Factor, oneStepBack - 0.25, oneStepBack + 1e-9);
+            Assert.Equal(oneStepBack, price.Factor, 9);
             Assert.True(price.Factor < before);
             Assert.True(price.Factor >= 1.0);
         }
@@ -100,7 +99,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
         try
         {
-            var price = PlanRegressionHoldPrice.For(store);
+            var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
             price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
             price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
             var underReadLock = new List<bool>();
@@ -112,8 +111,8 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(read.Statements, lines.Count);
             Assert.Equal(lines.Count, underReadLock.Count);
             Assert.All(underReadLock, held => Assert.False(held, "a hold's line was written while the writing thread held the store's read lock"));
-            /* The factor is 3 when the two overruns are noted, and the clock has taken a hundredth or so of its excess by the first hold. */
-            Assert.Matches(@", price factor (3\.00|2\.9\d)$", lines[0]);
+            /* The factor is 3 when the two overruns are noted, and the clock the price reads has not moved by the first hold. */
+            Assert.EndsWith(", price factor 3.00", lines[0], StringComparison.Ordinal);
             Assert.All(lines.Skip(1), line => Assert.DoesNotContain("price factor", line, StringComparison.Ordinal));
         }
         finally
