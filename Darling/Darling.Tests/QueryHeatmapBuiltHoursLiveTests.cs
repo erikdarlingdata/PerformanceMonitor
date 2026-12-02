@@ -401,8 +401,10 @@ VALUES ($1, $2, $3, $4, $5, $6, 60, $7::bigint, $8::bigint, $9::bigint, $10::big
     /// so the whole text answered is the dimension row's. A larger count decides first: an inline row with one more execution answers its own text. A row with no hash is
     /// the same. From the raw rows and from the built hours alike.
     /// </summary>
-    [Fact]
-    public Task ARowWithNoInlineText_TyingAnInlineRowOfItsHash_AnswersItsWholeText_ForRawRowsAndBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ARowWithNoInlineText_TyingAnInlineRowOfItsHash_AnswersItsWholeText_ForRawRowsAndBuiltHours(bool built) => RunAsync(async (connection, pg, a, ct) =>
     {
         var h = a.AddHours(-4);
         var prefix = new string('p', 120);
@@ -447,31 +449,25 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         var start = h.AddMinutes(-30);
         var end = h.AddHours(2).AddMinutes(30);
 
-        var whole = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: false, ct);
-        var bounded = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: true, ct);
-        Assert.Equal(0, whole.BuiltHours);
-        Assert.Equal(2, bounded.BuiltHours);
-        Assert.Equal(whole.Rows, bounded.Rows);
-
-        foreach (var read in new[] { whole, bounded })
+        /* built false reads the raw rows alone, built true takes the two whole hours from the hourly cell table. */
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: built, ct);
+        Assert.Equal(built ? 2 : 0, read.BuiltHours);
+        Assert.Equal(6, read.Rows.Count);
+        for (var hour = 0; hour < 2; hour++)
         {
-            Assert.Equal(6, read.Rows.Count);
-            for (var hour = 0; hour < 2; hour++)
-            {
-                var at = h.AddHours(hour);
-                var cells = read.Rows.Where(c => c.TimeBucket >= at && c.TimeBucket < at.AddHours(1)).ToDictionary(c => (int)(c.TimeBucket - at).TotalMinutes);
-                Assert.Equal(3, cells.Count);
-                Assert.All(cells.Values, cell => Assert.Equal(1L, cell.QueryCount));
+            var at = h.AddHours(hour);
+            var cells = read.Rows.Where(c => c.TimeBucket >= at && c.TimeBucket < at.AddHours(1)).ToDictionary(c => (int)(c.TimeBucket - at).TotalMinutes);
+            Assert.Equal(3, cells.Count);
+            Assert.All(cells.Values, cell => Assert.Equal(1L, cell.QueryCount));
 
-                Assert.Equal("0xONE-A", cells[10].TopQueryHash);
-                Assert.Equal(prefix + " dimension a", cells[10].TopQueryText);
+            Assert.Equal("0xONE-A", cells[10].TopQueryHash);
+            Assert.Equal(prefix + " dimension a", cells[10].TopQueryText);
 
-                Assert.Equal("", cells[20].TopQueryHash);
-                Assert.Equal(prefix + " dimension b", cells[20].TopQueryText);
+            Assert.Equal("", cells[20].TopQueryHash);
+            Assert.Equal(prefix + " dimension b", cells[20].TopQueryText);
 
-                Assert.Equal("0xONE-C", cells[30].TopQueryHash);
-                Assert.Equal(prefix + " inline c", cells[30].TopQueryText);
-            }
+            Assert.Equal("0xONE-C", cells[30].TopQueryHash);
+            Assert.Equal(prefix + " inline c", cells[30].TopQueryText);
         }
     });
 
@@ -482,8 +478,10 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
     /// hours alike. The statement this replaced had no key past the tie, so it answered whichever row its plan reached first and the test can pass by chance there: it
     /// is not counted as a red proof.
     /// </summary>
-    [Fact]
-    public Task TwoInlineRowsOfOneHash_TyingOnTheCountAndTheStart_AnswerTheLargerTextInCOrder_ForRawRowsAndBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task TwoInlineRowsOfOneHash_TyingOnTheCountAndTheStart_AnswerTheLargerTextInCOrder_ForRawRowsAndBuiltHours(bool built) => RunAsync(async (connection, pg, a, ct) =>
     {
         var h = a.AddHours(-4);
         var prefix = new string('q', 120);
@@ -503,22 +501,16 @@ FROM query_stats WHERE server_id = $1 LIMIT 1", connection);
         var start = h.AddMinutes(-30);
         var end = h.AddHours(2).AddMinutes(30);
 
-        var whole = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: false, ct);
-        var bounded = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: true, ct);
-        Assert.Equal(0, whole.BuiltHours);
-        Assert.Equal(2, bounded.BuiltHours);
-        Assert.Equal(whole.Rows, bounded.Rows);
-
-        foreach (var read in new[] { whole, bounded })
+        /* built false reads the raw rows alone, built true takes the two whole hours from the hourly cell table. */
+        var read = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: built, ct);
+        Assert.Equal(built ? 2 : 0, read.BuiltHours);
+        Assert.Equal(2, read.Rows.Count);
+        Assert.All(read.Rows, cell =>
         {
-            Assert.Equal(2, read.Rows.Count);
-            Assert.All(read.Rows, cell =>
-            {
-                Assert.Equal(1L, cell.QueryCount);
-                Assert.Equal("0xTIE-T", cell.TopQueryHash);
-                Assert.Equal(larger, cell.TopQueryText);
-            });
-        }
+            Assert.Equal(1L, cell.QueryCount);
+            Assert.Equal("0xTIE-T", cell.TopQueryHash);
+            Assert.Equal(larger, cell.TopQueryText);
+        });
     });
 
     /// <summary>
