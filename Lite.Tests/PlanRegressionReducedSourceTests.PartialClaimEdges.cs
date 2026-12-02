@@ -247,16 +247,16 @@ WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed ORDER BY 1";
         Assert.Equal(2 * tally.Builds, tally.PartialConflicts);
     }
 
-    /// <summary>A store whose archive files have no derived file has no candidate partial: neither check runs.</summary>
+    /// <summary>
+    /// A derived file whose partial is gone is no candidate, though the store has a derived file to plan over: it is read whole and
+    /// neither check runs.
+    /// </summary>
     [Fact]
     public async Task WithNoCandidatePartial_NeitherCheckRuns()
     {
-        var store = await NewStoreAsync();
-        var rows = new List<Row>();
-        SeedClaimEdges(rows, openIntervalTwins: [], claimedIntervalTwins: []);
-        Publish(store, rows);
-        await RefreshAsync(store);
-        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        var store = await ClaimEdgesStoreAsync(openIntervalTwins: [], claimedIntervalTwins: []);
+        var derived = Assert.Single(Directory.GetFiles(QueryStoreDerivedFiles.FolderFor(store.ArchivePath), "*.parquet"));
+        File.Delete(Assert.IsType<string>(QueryStoreDerivedFiles.PartialPathFor(store.ArchivePath, derived)));
 
         Assert.Null(await PlanThePartialsAsync(store));
 
@@ -265,5 +265,6 @@ WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed ORDER BY 1";
         Assert.Equal(full, reduced);
         Assert.Equal(0, tally.PartialsOnlyChecks);
         Assert.Equal(0, tally.ExclusivityChecks);
+        Assert.Equal(0, tally.PartialFileReads);
     }
 }
