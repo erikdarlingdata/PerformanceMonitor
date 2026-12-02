@@ -1085,6 +1085,8 @@ END $$;"),
         // V330 (#10222): the eight Query Store rollups are partitioned tables. It is the probe's newest sentinel, and the sentinel is the hash-hourly table being a partitioned parent.
         // The rewind makes each of the eight a plain table again, rows kept, and puts its indexes back, so a re-run of V330 partitions them again. Safe on a store that never had them.
         new(330, "hasQueryStoreRollupPartitions", RewindRollupPartitionsSql),
+        // V331 (#10222): the fleet_rows and fleet_rows_seq columns on collect.query_store_compose_stamp_hours. It is the probe's newest sentinel. The rewind drops both columns, so a re-run of V331 adds them back, NULL.
+        new(331, "hasQueryStoreComposeFleetRows", "ALTER TABLE IF EXISTS collect.query_store_compose_stamp_hours DROP COLUMN IF EXISTS fleet_rows, DROP COLUMN IF EXISTS fleet_rows_seq;"),
     ];
 
     /* The eight rollup tables as plain tables again, rows and indexes kept (the unique ones with the options they were created with). A table that is not a partitioned parent is left alone. */

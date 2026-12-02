@@ -790,6 +790,9 @@ WHERE b.hour = $1
     /// <summary>The savepoint the top-hourly insert of a full build runs under (#9280).</summary>
     private const string TopSavepoint = "top_hourly_build";
 
+    /// <summary>The savepoint around the write of the hour's fleet row count (V331, #10222): a count that fails to write must not fail the hour.</summary>
+    private const string FleetRowsSavepoint = "fleet_rows_record";
+
     /// <summary>The insert column list: <c>collection_time</c>, the partials in map order, then the dimensions.</summary>
     private static string InsertColumns() =>
         "collection_time, " + string.Join(", ", PartialColumnMap.Select(c => c.Column)) + ", " + string.Join(", ", DimensionColumns);
@@ -1016,11 +1019,16 @@ SET built_seq = EXCLUDED.built_seq,
     source_rows = EXCLUDED.source_rows,
     stamp_rows = EXCLUDED.stamp_rows;";
 
-    /// <summary>Records the hour: $1 the hour, $2 built_at.</summary>
+    /// <summary>
+    /// Records the hour: $1 the hour, $2 built_at. A rewrite of an hour clears its fleet row count and the count's seq (V331, #10222), because this
+    /// statement runs when the hour's fleet rows were just rebuilt: the count of the build before it is no longer the hour's. The count of this
+    /// build is written after it by <see cref="QueryStoreComposeFleetRows.RecordSql"/>, in a savepoint, so a failure of that write leaves the hour
+    /// uncounted and the reader counts it live.
+    /// </summary>
     public const string UpsertHourSql = @"
 INSERT INTO collect.query_store_compose_stamp_hours (hour, built_at)
 VALUES ($1, $2)
-ON CONFLICT (hour) DO UPDATE SET built_at = EXCLUDED.built_at;";
+ON CONFLICT (hour) DO UPDATE SET built_at = EXCLUDED.built_at, fleet_rows = NULL, fleet_rows_seq = NULL;";
 
     /// <summary>
     /// The hours to build, as (hour, stale): $1 the floor (<see cref="FloorHour"/>), $2 the cap PER KIND, so at most that many
@@ -1542,6 +1550,7 @@ WHERE hour < $1;";
         NpgsqlParameter ServerFilter() => new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = whole ? DBNull.Value : (object)coveredServers.ToArray() };
 
         var topBuilt = true;
+        var fleetRows = 0L;
         if (rebuild)
         {
             await using (var delete = NewCommand(DeleteHourSql))
@@ -1586,7 +1595,7 @@ WHERE hour < $1;";
             await using (var insertFleet = NewCommand(BuildFleetHourInsertSql))
             {
                 insertFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-                await insertFleet.ExecuteNonQueryAsync(cancellationToken);
+                fleetRows = await insertFleet.ExecuteNonQueryAsync(cancellationToken);
             }
 
             /* V296 (#9280): the top-hourly rows of the same hour and servers, from the wide rows, in this transaction, inside a savepoint. The stamp insert already runs
@@ -1646,6 +1655,9 @@ WHERE hour < $1;";
                 hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
                 await hours.ExecuteNonQueryAsync(cancellationToken);
             }
+
+            /* V331 (#10222): the hour's fleet row count, from the insert above and the ledger pairs just written. The hours upsert cleared the count of an earlier build. */
+            await RecordFleetRowsAsync(transaction, NewCommand, hourValue, fleetRows, logger, cancellationToken);
         }
 
         await using (var clear = NewCommand(ClearFailureSql))
@@ -1676,7 +1688,7 @@ WHERE hour < $1;";
     /// </summary>
     public static async Task<long?> BuildFleetHourAsync(
         NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = BuildStatementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated = null)
+        int statementTimeoutSeconds = BuildStatementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentOutOfRangeException.ThrowIfLessThan(statementTimeoutSeconds, 1);
@@ -1709,10 +1721,11 @@ WHERE hour < $1;";
             await deleteFleet.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        long fleetRows;
         await using (var insertFleet = NewCommand(BuildFleetHourInsertSql))
         {
             insertFleet.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-            await insertFleet.ExecuteNonQueryAsync(cancellationToken);
+            fleetRows = await insertFleet.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using (var mark = NewCommand(MarkFleetBuiltSql))
@@ -1720,6 +1733,17 @@ WHERE hour < $1;";
             mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
             await mark.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        /* V331 (#10222): the fleet rows of the hour were rewritten, so the count of the build before this one is cleared first, and the count of this
+           build is written in a savepoint after the mark that moves the hour's seq: a failed write leaves the hour uncounted and the reader counts it live. */
+        await using (var clearCount = NewCommand(QueryStoreComposeFleetRows.ClearRangeSql))
+        {
+            clearCount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+            clearCount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue.AddHours(1) });
+            await clearCount.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await RecordFleetRowsAsync(transaction, NewCommand, hourValue, fleetRows, logger, cancellationToken);
 
         long sourceRows;
         await using (var count = NewCommand(SourceRowsSql))
@@ -1736,6 +1760,34 @@ WHERE hour < $1;";
 
         await transaction.CommitAsync(cancellationToken);
         return sourceRows;
+    }
+
+    /// <summary>
+    /// Writes the hour's fleet row count and its seq (V331, #10222: <see cref="QueryStoreComposeFleetRows.RecordSql"/>) inside a savepoint, in the
+    /// transaction that rebuilt the hour's fleet rows. The seq reads the ledger pairs the build has already written, so it matches what the reader
+    /// computes once the build commits. A failure (a statement timeout above all) is rolled back to the savepoint and the hour commits without a
+    /// count, which the reader counts live; a cancellation is not swallowed.
+    /// </summary>
+    private static async Task RecordFleetRowsAsync(
+        NpgsqlTransaction transaction, Func<string, NpgsqlCommand> newCommand, DateTime hourValue, long fleetRows, ILogger? logger, CancellationToken cancellationToken)
+    {
+        await transaction.SaveAsync(FleetRowsSavepoint, cancellationToken);
+        try
+        {
+            await using (var record = newCommand(QueryStoreComposeFleetRows.RecordSql))
+            {
+                record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = fleetRows });
+                await record.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.ReleaseAsync(FleetRowsSavepoint, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await transaction.RollbackAsync(FleetRowsSavepoint, cancellationToken);
+            logger?.LogWarning("Query Store compose rollup: the fleet row count of hour {Hour:yyyy-MM-dd HH}:00 failed ({Message}); the hour commits without a count and is counted live", hourValue, ex.Message);
+        }
     }
 
     /// <summary>
@@ -2009,7 +2061,7 @@ WHERE hour < $1;";
             {
                 /* #7146: an hour stale only for the fleet table needs just its fleet rows, rebuilt from its stamp rows (no wide-table read). */
                 var built = item.FleetOnly
-                    ? await BuildFleetHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
+                    ? await BuildFleetHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds, logger: logger)
                     : item.TopOnly
                         /* #9280: an hour stale only for the top-hourly table needs just its top rows, from the wide rows. */
                         ? await BuildTopHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)

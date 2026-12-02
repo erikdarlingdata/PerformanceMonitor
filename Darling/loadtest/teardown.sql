@@ -93,6 +93,27 @@ BEGIN
             FROM collect.query_store_compose_stamp_built AS b
             JOIN loadtest.server_map AS m ON m.synthetic_server_id = b.server_id
         );
+
+        /* V331 (#10222): the same hours lose their stored fleet row count, because the rows it counted are gone. Only a store that has the columns. */
+        IF EXISTS
+        (
+            SELECT 1
+            FROM pg_attribute AS a
+            WHERE a.attrelid = to_regclass('collect.query_store_compose_stamp_hours')
+            AND   a.attname = 'fleet_rows_seq'
+            AND   NOT a.attisdropped
+        )
+        THEN
+            UPDATE collect.query_store_compose_stamp_hours AS h
+            SET fleet_rows = NULL,
+                fleet_rows_seq = NULL
+            WHERE h.hour IN
+            (
+                SELECT b.hour
+                FROM collect.query_store_compose_stamp_built AS b
+                JOIN loadtest.server_map AS m ON m.synthetic_server_id = b.server_id
+            );
+        END IF;
         COMMIT;
     END IF;
 

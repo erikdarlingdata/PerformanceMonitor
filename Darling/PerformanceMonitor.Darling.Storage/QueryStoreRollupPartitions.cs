@@ -933,6 +933,16 @@ SELECT
                     await relationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                /* V331 (#10222): the hours of a dropped fleet partition lose their stored fleet row count in the same transaction. No ledger pair moves when a
+                   partition drops, so the count's seq guard cannot see the rows go, and the retention cleanup removes the hours rows only afterwards. */
+                if (string.Equals(table.Name, Fleet.Name, StringComparison.Ordinal))
+                {
+                    await using var clearCount = new NpgsqlCommand(QueryStoreComposeFleetRows.ClearRangeSql, connection, transaction) { CommandTimeout = ShortTimeoutSeconds };
+                    clearCount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = (object?)partition.Lower ?? DBNull.Value });
+                    clearCount.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = partition.Upper.GetValueOrDefault() });
+                    await clearCount.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 await AtAsync("drop", cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, $"DROP TABLE IF EXISTS {partition.Name};", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);

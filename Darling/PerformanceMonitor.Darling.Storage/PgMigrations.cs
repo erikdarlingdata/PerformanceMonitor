@@ -4204,6 +4204,10 @@ END $$;";
            DEFAULT partition beside it. Catalog-only: no row moves. The background loop bounds, validates and promotes the legacy table and creates the day partitions.
            An older build reads and deletes by row through the partitioned parent, but its autovacuum ALTER on the parent is refused: see the rollback list. */
         new Migration(QueryStoreRollupPartitions.Version, "query-store-rollup-partitions", V330Sql),
+        /* V331 (#10222): the per-hour fleet row count (collect.query_store_compose_stamp_hours.fleet_rows and fleet_rows_seq), two nullable bigint columns with no default. No rows
+           move and existing hours keep NULL, which the reader counts live. An older build ignores the columns, and the seq guard catches an hour it rebuilds by construction, so the
+           rollback list has no line for this rung. */
+        new Migration(QueryStoreComposeFleetRows.Version, "query-store-compose-fleet-rows", QueryStoreComposeFleetRows.AddColumnsSql),
     };
 
     /// <summary>

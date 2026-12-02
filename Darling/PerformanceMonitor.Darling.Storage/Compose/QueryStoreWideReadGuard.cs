@@ -168,28 +168,55 @@ FROM
     /// #7285: the fleet-served hours of <c>[$1, $2)</c> (counted start, stamp-through) and the fleet table's rows in them. An hour is
     /// fleet-served when the ledger has a row for it and none of its pairs is behind its late writes or its fleet build
     /// (<c>built_seq</c> and <c>fleet_built_seq</c> both equal <c>late_seq</c>), the per-hour test <c>ComposeCompiler.BuildStampRelation</c>
-    /// puts in the fleet arm. One pass over the ledger finds the hours, then one range count per hour on the fleet table's
-    /// <c>(collection_time)</c> index, bounded to the range so the first hour is counted from the start only.
+    /// puts in the fleet arm. One pass over the ledger finds the hours and, for each, the guard value
+    /// (<see cref="QueryStoreComposeFleetRows.SeqSql"/>). An hour wholly inside the range whose hours row holds a fleet row count
+    /// (V331) written at that same guard value contributes the stored count. Every other fit hour (no count, a count written
+    /// at another guard value, or an hour the range cuts) is counted live: one range count per hour on the fleet table's
+    /// <c>(collection_time)</c> index, bounded to the range so the first hour is counted from the start only. The live
+    /// count runs for the uncounted hours only, so a counted hour never reaches the day-partitioned fleet parent.
     /// </summary>
     internal const string FleetServingSql = @"
 WITH fit AS
 (
-    SELECT b.hour
+    SELECT b.hour, " + QueryStoreComposeFleetRows.SeqSql + @" AS seq
     FROM collect.query_store_compose_stamp_built AS b
     WHERE b.hour >= date_trunc('hour', $1::timestamp)
       AND b.hour < $2::timestamp
     GROUP BY b.hour
     HAVING bool_and(b.built_seq IS NOT DISTINCT FROM b.late_seq AND b.fleet_built_seq IS NOT DISTINCT FROM b.late_seq)
-)
-SELECT COUNT(*)::integer, COALESCE(SUM(c.n), 0)::bigint
-FROM fit
-CROSS JOIN LATERAL
+),
+counted AS
 (
-    SELECT COUNT(*) AS n
-    FROM collect.query_store_compose_fleet AS f
-    WHERE f.collection_time >= GREATEST(fit.hour, $1::timestamp)
-      AND f.collection_time < LEAST(fit.hour + interval '1 hour', $2::timestamp)
-) AS c;";
+    SELECT fit.hour,
+           CASE WHEN fit.hour >= $1::timestamp
+                 AND fit.hour + interval '1 hour' <= $2::timestamp
+                 AND h.fleet_rows_seq = fit.seq
+                THEN h.fleet_rows
+           END AS n
+    FROM fit
+    LEFT JOIN collect.query_store_compose_stamp_hours AS h ON h.hour = fit.hour
+)
+SELECT
+    (SELECT COUNT(*) FROM counted)::integer,
+    (
+        COALESCE((SELECT SUM(k.n) FROM counted AS k), 0)
+        + COALESCE
+        (
+            (
+                SELECT SUM(c.n)
+                FROM counted AS k
+                CROSS JOIN LATERAL
+                (
+                    SELECT COUNT(*) AS n
+                    FROM collect.query_store_compose_fleet AS f
+                    WHERE f.collection_time >= GREATEST(k.hour, $1::timestamp)
+                      AND f.collection_time < LEAST(k.hour + interval '1 hour', $2::timestamp)
+                ) AS c
+                WHERE k.n IS NULL
+            ),
+            0
+        )
+    )::bigint;";
 
     /// <summary>
     /// #7285: reads <see cref="FleetServing"/> for the counted range up to <paramref name="stampThrough"/>. Null on any fault other than
