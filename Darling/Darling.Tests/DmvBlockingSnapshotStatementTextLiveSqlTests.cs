@@ -28,7 +28,10 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
 {
     private const string Skip = "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the statement-text live test; DARLING_TEST_SQL_READONLY=1 skips it.";
 
-    private static string? ConnectionString()
+    /* The product's connection (the observer, which runs the real snapshot) reads the main pair, which the leg sets to the monitoring login.
+       The scaffolding (the blocker and the waiter, the scratch table and procedure) takes the admin pair when it is set, and the main pair
+       when it is not, so a run against a dev server with one login is unchanged. */
+    private static string? ConnectionString(bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrEmpty(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")
@@ -37,6 +40,13 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         }
 
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER")))
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = host,
@@ -51,7 +61,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD") ?? string.Empty;
+            builder.Password = password ?? string.Empty;
         }
 
         return builder.ConnectionString;
@@ -86,6 +96,41 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         return await DmvBlockingSnapshotCollector.Instance.ReadAsync(reader, context, ct);
     }
 
+    /* The marker of the first statement of the waiter's two-statement batch. */
+    private const string FirstStatementMarker = "pm7083_first_statement";
+
+    /* Polls the observer until the blocker's session holds an exclusive key lock, so the waiter starts only once there is a lock for it to
+       wait on. Bounded: it fails with what the observer saw when the blocker never gets there. */
+    private static async Task WaitForBlockerHoldingItsLockAsync(SqlConnection observer, int blockerSpid, Task running, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        long granted = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (running.IsFaulted)
+            {
+                await running;
+            }
+
+            await using (var command = new SqlCommand(
+                "SELECT COUNT_BIG(*) FROM sys.dm_tran_locks AS l WHERE l.request_session_id = @spid AND l.resource_type = N'KEY' "
+                + "AND l.request_mode = N'X' AND l.request_status = N'GRANT';", observer))
+            {
+                command.Parameters.AddWithValue("@spid", blockerSpid);
+                granted = (long)(await command.ExecuteScalarAsync(ct))!;
+            }
+
+            if (granted > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+        }
+
+        throw new Xunit.Sdk.XunitException($"the blocker's session {blockerSpid} never held an exclusive key lock (granted key locks seen at the end: {granted}, its statement ended: {running.IsCompleted})");
+    }
+
     /* Polls the real snapshot from the observer until it shows the blocker/waiter pair. The snapshot drops a lock wait under
        two seconds, so the pair appears a little after the waiter starts. */
     private static async Task<DmvBlockingSnapshotCollector.Row> WaitForPairAsync(
@@ -114,7 +159,8 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
     [Fact]
     public async Task BlockerRunningInsideAProcedure_ShowsTheRunningStatement_NotTheProcedureDefinition()
     {
-        var connectionString = ConnectionString();
+        var connectionString = ConnectionString(admin: true);
+        var productConnectionString = ConnectionString();
         Assert.SkipWhen(connectionString is null, Skip);
         var ct = TestContext.Current.CancellationToken;
         var suffix = Guid.NewGuid().ToString("N")[..8];
@@ -129,7 +175,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         {
             blocker = new SqlConnection(connectionString);
             waiter = new SqlConnection(connectionString);
-            observer = new SqlConnection(connectionString);
+            observer = new SqlConnection(productConnectionString);
             await blocker.OpenAsync(ct);
             await waiter.OpenAsync(ct);
             await observer.OpenAsync(ct);
@@ -150,8 +196,9 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             var blockerSpid = await SpidAsync(blocker, ct);
             var waiterSpid = await SpidAsync(waiter, ct);
             running = RunAsync(blocker, "EXEC tempdb." + proc + ";", ct);
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
-            waiting = RunAsync(waiter, "SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
+            await WaitForBlockerHoldingItsLockAsync(observer, blockerSpid, running, ct);
+            /* The waiter's batch holds two statements, so the blocked side's offsets have a first statement to cut away. */
+            waiting = RunAsync(waiter, "SELECT 1 AS " + FirstStatementMarker + "; SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
 
             var row = await WaitForPairAsync(observer, blockerSpid, waiterSpid, waiting, ct);
 
@@ -159,9 +206,10 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
             Assert.DoesNotContain("CREATE PROCEDURE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("UPDATE", row.BlockingSqlText, StringComparison.OrdinalIgnoreCase);
             /* The server may hold the waiter's statement in its parameterized form (SELECT [v] FROM [tempdb].[dbo].[...] WITH ...), so the check is for
-               the statement's verb and its table, not for the text as sent. */
+               the statement's verb and its table, not for the text as sent. The batch's first statement is not the blocked one, so it is not in the text. */
             Assert.Contains("SELECT", row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("pm7083_t_" + suffix, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(FirstStatementMarker, row.BlockedSqlText, StringComparison.OrdinalIgnoreCase);
 
             await running.WaitAsync(TimeSpan.FromSeconds(40), ct);
             await waiting.WaitAsync(TimeSpan.FromSeconds(40), ct);
@@ -184,7 +232,8 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
     [Fact]
     public async Task IdleBlockerWithNoRunningStatement_SaysTheTextIsTheLastBatch()
     {
-        var connectionString = ConnectionString();
+        var connectionString = ConnectionString(admin: true);
+        var productConnectionString = ConnectionString();
         Assert.SkipWhen(connectionString is null, Skip);
         var ct = TestContext.Current.CancellationToken;
         var table = "tempdb.dbo.pm7083_i_" + Guid.NewGuid().ToString("N")[..8];
@@ -196,7 +245,7 @@ public sealed class DmvBlockingSnapshotStatementTextLiveSqlTests
         {
             blocker = new SqlConnection(connectionString);
             waiter = new SqlConnection(connectionString);
-            observer = new SqlConnection(connectionString);
+            observer = new SqlConnection(productConnectionString);
             await blocker.OpenAsync(ct);
             await waiter.OpenAsync(ct);
             await observer.OpenAsync(ct);

@@ -1658,11 +1658,14 @@ jobs:
   # read. The flag comes off when one run of this job on a GitHub-hosted runner (a workflow_dispatch) is green, meaning every class passes,
   # the only skips are the ones allowed_skips names, and the artifact holds no password. It comes off in the same change that adds the job
   # to publish's needs: a job-level continue-on-error reports success to a needs consumer, so a need added while the flag is still set
-  # gates nothing. The run script names the one-test skips it accepts (allowed_skips) and fails the leg on any other skip, on a class that
-  # fails, and on a class that runs no test.
+  # gates nothing. The run script names the one-test skips it accepts (allowed_skips, by class and test name) and fails the leg on any
+  # other skip, on a class that fails, on a class that runs no test, on a class that exceeds its time limit, and on a labelled test file
+  # the Linux build left out. Its step summary grows as each class ends.
   #
-  # What a green leg proves: the SQL the collectors send is correct on a real SQL Server 2022. It does not prove the product's monitoring
-  # login holds enough permission, because the live classes connect as sa and not as the login MonitoringGrantScript makes. The store is a
+  # What a green leg proves: the SQL the collectors send is correct on a real SQL Server 2022, and, for the classes that connect as the
+  # monitoring login, that the login MonitoringGrantScript makes holds the permissions those collectors use. The login is made in the step
+  # after the build, with the product's own grant script. sa only scaffolds. A class listed in runs_as_sa in the run script still runs
+  # entirely as sa until its scaffolding is split from its product connections, and the step summary names each. The store is a
   # trust-authentication superuser here, where an install owns its store as a plain role.
   darling-live-sql:
     name: Darling live SQL Server tests
@@ -1730,10 +1733,11 @@ jobs:
           docker exec darling-test-store psql -h 127.0.0.1 -U darling -d darling -v ON_ERROR_STOP=1 -q \
             -c "CREATE DATABASE darlingtest" -c "CREATE DATABASE probe"
 
-      # The login is `sa`. The password has the character classes SQL Server asks for, is masked before the first use, and reaches the
-      # container through a file (a command line is visible to every process on the runner). It leaves this step as a step output. The two
-      # steps that need it, the test run and the scrub of the results, name it in their own env:. It is not written to GITHUB_ENV, which
-      # would hand it to every later step.
+      # Two passwords are made here: `sa`'s, which scaffolds (databases, Extended Events sessions, the blocker workload), and the one the
+      # monitoring login gets in the step after the build, which the product connections use. Each has the character classes SQL Server
+      # asks for and is masked before the first use. The sa password reaches the container through a file (a command line is visible to
+      # every process on the runner). Both leave this step as step outputs. The steps that need them (the login step, the test run and
+      # the scrub of the results) name them in their own env:. Neither is written to GITHUB_ENV, which would hand it to every later step.
       # darling_live_sql_seed is the user database QueryStatsInlinePlanRankLiveSqlTests runs its statements in: it skips on a server with none.
       # 'blocked process threshold (s)' is 0 on a new server, and the blocked-process batch then reads no gate counter, so
       # XeTargetByAddressLiveSqlTests has no gate verdict to read. The threshold is set to 5. The one XeShredGateLiveSqlTests test that runs only
@@ -1747,6 +1751,9 @@ jobs:
           password="Pm1-$(openssl rand -hex 16)-Zz"
           echo "::add-mask::${password}"
           echo "password=${password}" >> "${GITHUB_OUTPUT}"
+          monitor_password="Pm1-$(openssl rand -hex 16)-Zz"
+          echo "::add-mask::${monitor_password}"
+          echo "monitor_password=${monitor_password}" >> "${GITHUB_OUTPUT}"
           envfile="${RUNNER_TEMP}/darling-live-sql.env"
           trap 'rm -f "${envfile}"' EXIT
           ( umask 077; printf 'ACCEPT_EULA=Y\nMSSQL_SA_PASSWORD=%s\n' "${password}" > "${envfile}" )
@@ -1792,15 +1799,29 @@ jobs:
         timeout-minutes: 15
         run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
 
+      # The monitoring login the product connections use, made by the product's own grant script (the one the CLI's --grant-script prints,
+      # with the FinOps and column_stats grants), run as sa. It is not a sysadmin, so a collector that needs a permission the script does
+      # not give fails the leg, as it would on an install.
+      - name: Make the monitoring login with the product's grant script
+        timeout-minutes: 5
+        shell: bash
+        env:
+          LIVE_SQL_ADMIN_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          LIVE_SQL_MONITOR_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
+        run: bash .github/scripts/create-darling-live-sql-login.sh pm_live_sql_monitor
+
       # `localhost` and not 127.0.0.1: McpMachineIdentitySqlServerLiveTests reaches the server by a second name (the address the host name
-      # resolves to) and skips when the host is already an address.
+      # resolves to) and skips when the host is already an address. The classes read the monitoring login for what the product connects
+      # with and the admin pair (sa) for scaffolding; the run script says which classes still run entirely as sa.
       - name: Run the live SQL classes
         timeout-minutes: 35
         shell: bash
         env:
           DARLING_TEST_SQL: localhost
-          DARLING_TEST_SQL_USER: sa
-          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          DARLING_TEST_SQL_USER: pm_live_sql_monitor
+          DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
+          DARLING_TEST_SQL_ADMIN_USER: sa
+          DARLING_TEST_SQL_ADMIN_PASSWORD: ${{ steps.sqlserver.outputs.password }}
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
         run: bash .github/scripts/run-darling-live-sql.sh "${RUNNER_TEMP}/darling-live-sql"
 
@@ -1812,13 +1833,16 @@ jobs:
         shell: bash
         env:
           DARLING_TEST_SQL_PASSWORD: ${{ steps.sqlserver.outputs.password }}
+          LIVE_SQL_MONITOR_PASSWORD: ${{ steps.sqlserver.outputs.monitor_password }}
         run: |
           mkdir -p "${RUNNER_TEMP}/darling-live-sql"
           docker logs darling-live-sql > "${RUNNER_TEMP}/darling-live-sql/sqlserver.log" 2>&1 || true
           docker logs darling-test-store > "${RUNNER_TEMP}/darling-live-sql/store.log" 2>&1 || true
-          if [ -n "${DARLING_TEST_SQL_PASSWORD:-}" ]; then
-            find "${RUNNER_TEMP}/darling-live-sql" -type f -exec sed -i "s|${DARLING_TEST_SQL_PASSWORD}|***|g" {} +
-          fi
+          for secret in "${DARLING_TEST_SQL_PASSWORD:-}" "${LIVE_SQL_MONITOR_PASSWORD:-}"; do
+            if [ -n "${secret}" ]; then
+              find "${RUNNER_TEMP}/darling-live-sql" -type f -exec sed -i "s|${secret}|***|g" {} +
+            fi
+          done
 
       - name: Upload the results
         if: always()
