@@ -26,6 +26,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 - Finish, or stop at a committed and pushed checkpoint with a handoff, by `<DEADLINE>`.
 - **Never stop to ask.** Park an item that needs a decision with the question in your report and move on. If the fix needs a store migration nobody pre-approved, stop and report.
 - Before you call a failure pre-existing, re-run it alone on a fresh database after merging `origin/dev`. If it passes, the cause was your database or base. If it still fails and dev's latest CI run passes it, the failure is yours, even in a file you never opened.
+- A test that fails intermittently is fixed at its root cause. Never add a retry, a sleep, a longer timeout without a measured reason, or a skip to make it pass, and a rerun that passes is not a fix. If the cause isn't found in about an hour, delete the test and record in the PR body what it checked, how it failed (with run links) and what was tried (#10208).
 
 ## Worktree and branch
 
@@ -67,6 +68,11 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
   - Revert proof comes from a behaviour test. If none can reach a line (for example SQL Server-side SQL, with no SQL Server in the suites), say so in one PR body sentence instead of pinning its text.
   - A census, pin or ratchet that a correct change breaks is moved only when its rule still holds. A test whose rule is spelling is deleted and named in the PR body.
   - Answer a review's UNCOVERED line with a behaviour test, or one PR body sentence saying why none is needed. Name in the body any line your change leaves untested (a host loop, a write-back).
+- **Speed rewrites of a store read (#10206).** A PR that rewrites a store read for speed and says the rows stay the same adds a differential test for it.
+  - Use `StoreQueryDifferential.AssertSameRowsAsync` in `Darling.Tests` (PostgreSQL, with `ScratchPostgres`) and the twin in `Lite.Tests` (DuckDB, on a temp file). It runs the old and the new text with one parameter set and fails once, with the first differing row, when they differ.
+  - The old query is a string literal in the test, taken with `git show <merge commit>^1:<file>`, with a comment naming the commit and the PR. The new query is the product's own constant or method. Never read a source file as text.
+  - Seed NULLs in sort and group keys, ties, microsecond-apart timestamps, several snapshots per key, an empty window and a one-row window. Name a float tolerance column and say why, or leave it exact.
+  - Delete the test after the next release. If it fails on a rewrite already merged, do not change the product query: file an issue titled "Store read rewrite changed results: ...", skip the test with that issue as the reason, and say so in the PR body.
 - **Waits (#10075).** Wait on a condition with `TestWait.UntilAsync(condition, what, timeout, ct)`, never a fixed `Task.Delay` or `Thread.Sleep` before a check. Its timeout names what never came true, so `what` says what the test was waiting for.
 - **Loosening a bound (#10075).** Before you loosen a test's bound, timeout or retry count, run that test alone 5 times on a fresh database and put the measured cause in the PR body. A bound raised with no named cause can hide a regression.
 - **Settings that combine.** When a fix's behavior depends on several independent settings (for example store type, raw table or hypertable, default or custom retention, engine version), name those settings in the PR body and cover every pair of their values with a test. With 2 or 3 settings, write out the combinations by hand. No tool is needed.
