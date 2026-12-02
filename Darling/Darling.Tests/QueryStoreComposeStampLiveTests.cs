@@ -412,8 +412,10 @@ SELECT md5(
             }
 
             Assert.Equal(before, await TextAsync(connection, Fingerprint, ct));
-            /* Four since V189 (#5867) added the failure record. */
-            Assert.Equal(4, await CountAsync(connection, "SELECT count(*) FROM pg_class WHERE relnamespace = 'collect'::regnamespace AND relname LIKE 'query_store_compose_stamp%' AND relkind = 'r'", ct));
+            /* Four since V189 (#5867) added the failure record. V330 (#10222) makes the stamp table a partitioned parent (relkind p) and gives it a legacy and a DEFAULT partition, so the ordinary tables are
+               the built, hours and failure tables and those two partitions. */
+            Assert.Equal(5, await CountAsync(connection, "SELECT count(*) FROM pg_class WHERE relnamespace = 'collect'::regnamespace AND relname LIKE 'query_store_compose_stamp%' AND relkind = 'r'", ct));
+            Assert.Equal(1, await CountAsync(connection, "SELECT count(*) FROM pg_class WHERE relnamespace = 'collect'::regnamespace AND relname LIKE 'query_store_compose_stamp%' AND relkind = 'p'", ct));
             bodySucceeded = true;
         }
         finally
