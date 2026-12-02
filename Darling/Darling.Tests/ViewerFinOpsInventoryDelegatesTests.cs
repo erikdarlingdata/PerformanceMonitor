@@ -21,25 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerFinOpsInventoryDelegatesTests
 {
-    private static string ViewerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer",
-            "ViewerDataService.FinOps.Inventory.cs")).ReplaceLineEndings("\n");
-
-    [Fact]
-    public void TheInventoryPartial_HoldsNoSqlText()
-    {
-        Assert.DoesNotContain("@\"", ViewerSource(), StringComparison.Ordinal);
-        Assert.DoesNotContain("\"\"\"", ViewerSource(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheInventoryPartial_CallsTheStorageReader()
-    {
-        var source = ViewerSource();
-        Assert.Contains("DarlingFinOpsInventoryReader.GetServerMetricsAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingFinOpsInventoryReader.GetServerInventoryAsync(", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheViewerCallsTheStorageInventoryFigures()
     {

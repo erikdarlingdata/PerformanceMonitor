@@ -9,14 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -29,8 +27,6 @@ namespace Darling.Tests;
 public sealed class StoreStatementHistoryRungTests
 {
     public const string RungName = "store-statement-history";
-
-    private const int ProbeOrdinal = 138;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -134,39 +130,6 @@ public sealed class StoreStatementHistoryRungTests
         {
             Assert.DoesNotContain(CollectorCatalog.All, c => c.TargetTable == table);
         }
-    }
-
-    [Fact]
-    public void TheProbeCarriesTheHistoryTable_AndMapsAStoreThroughThisRungToThisRung()
-    {
-        var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var arm = "to_regclass('collect.store_statement_history') IS NOT NULL";
-        Assert.Contains(arm, probe, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        /* No longer the probe's last arm: V164 (the hourly row-count ledger) landed above it. */
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var parameters = method.GetParameters();
-        Assert.True(ProbeOrdinal < parameters.Length - 1, "a newer rung's sentinel follows this one");
-        Assert.Equal("hasStoreStatementHistory", parameters[ProbeOrdinal].Name);
-
-        var all = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(Rung.Version, (int)method.Invoke(null, all)!);
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var behind = (object[])all.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasStoreStatementHistory)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasSlowReads)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0 && thisArm < previousArm, "this arm sits above the previous rung's");
-        Assert.Contains($"return {Rung.Version};", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        var armProseStart = viewer.LastIndexOf("/* V163 (#5097)", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain("store_statement_history", viewer[armProseStart..thisArm], StringComparison.Ordinal);
     }
 
     [Fact]

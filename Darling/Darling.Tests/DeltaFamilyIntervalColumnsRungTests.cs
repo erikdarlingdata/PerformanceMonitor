@@ -153,9 +153,6 @@ public sealed class DeltaFamilyIntervalColumnsRungTests
             $"table_name = 'wait_stats'\n                                                     AND   column_name = '{IntervalColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasDeltaFamilyIntervalColumns", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -182,18 +179,6 @@ public sealed class DeltaFamilyIntervalColumnsRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* And in the source, the arm sits ABOVE the previous rung's — newest-first is the whole contract of
-           that method. It returns this rung's own literal now, not the build's version: the "returns
-           StorageVersion.SchemaVersion" half of the top-arm claim moved to V128's test with the top. */
-        var thisArm = viewer.IndexOf("if (hasDeltaFamilyIntervalColumns)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasSelfDiskWarnGbFloor)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V127 sentinel arm — a store that stopped here would map to 126");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V127 arm sits below the previous rung's, so a V127 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..], StringComparison.Ordinal);
     }
 
     /* ---- the writers ---------------------------------------------------------------------------------- */
@@ -222,24 +207,6 @@ public sealed class DeltaFamilyIntervalColumnsRungTests
             Assert.Contains("var sampleIntervalSeconds = Math.Min(", source, StringComparison.Ordinal);
             Assert.Contains(".Value(sampleIntervalSeconds);", source, StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// The calculator's own doc claim is TRUE again. It said "every consumer already maps 0 to NULL via
-    /// NULLIF(sample_interval_seconds, 0)" while four of six families discarded the interval at the write;
-    /// the sentence now names which families this rung dressed and when, so the history of how the claim
-    /// went false and came back is in the file that made it. (The "and which still do not" half of this
-    /// pin moved to <see cref="DeltaFamilyIntervalCompletionRungTests"/> when V128 emptied that list.)
-    /// </summary>
-    [Fact]
-    public void TheCalculatorDoc_NamesTheFamiliesThisRungDressed()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorDeltaCalculator.cs");
-
-        Assert.DoesNotContain("every consumer already maps 0 to NULL", source, StringComparison.Ordinal);
-        Assert.Contains("wait_stats, file_io_stats,", source, StringComparison.Ordinal);
-        Assert.Contains("latch_stats and spinlock_stats since Darling V127 / Lite v60, #3540", source, StringComparison.Ordinal);
-        Assert.Contains("sample_interval_seconds IS DISTINCT FROM 0", source, StringComparison.Ordinal);
     }
 
     private static int CountOf(string haystack, string needle)

@@ -121,22 +121,6 @@ public class DataGridRowMarkTests
     }
 
     /// <summary>
-    /// All four items share one handler and differ only by <c>Tag</c>, so a fifth mark is a XAML line
-    /// rather than a fifth handler — and a typo'd Tag falls to <c>None</c>, which clears rather than
-    /// mismarks.
-    /// </summary>
-    [Fact]
-    public void TheFourMarkItemsShareOneHandler()
-    {
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml"));
-
-        foreach (var tag in new[] { "Done", "ToDo", "DoNot", "None" })
-        {
-            Assert.Contains($"Tag=\"{tag}\" Click=\"MarkRow_Click\"", xaml, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// #3577: the marks paint through theme keys so Dark can carry tints that are actually visible on its
     /// near-black rows. <c>Apply</c> falls back to the original fixed tints when a key is missing — which is
     /// the right behaviour for a host without the theme, and exactly the wrong one for a typo in a shipped

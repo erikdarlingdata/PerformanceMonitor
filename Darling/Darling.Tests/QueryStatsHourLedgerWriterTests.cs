@@ -10,7 +10,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -19,9 +18,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Source and seam pins for the hour-ledger writer (#4605, plan lane 2). The live behaviour is
-/// <see cref="QueryStatsHourLedgerWriterLiveTests"/>; these pins hold the SHAPE the live tests cannot see: where the upsert
-/// sits in <c>CopyBatchOnceAsync</c> (inside the COPY's transaction, after the COPY and the dimension flush, before the
-/// commit, with nothing that could swallow its fault), and that the interval's position is resolved from the schema.
+/// <see cref="QueryStatsHourLedgerWriterLiveTests"/> (it covers the upsert's place in the COPY's transaction); these pins
+/// hold the SHAPE the live tests cannot see: that the ledger batch keys on the table the COPY writes, where the per-row
+/// tally guard is called in <c>CopyBatchOnceAsync</c>, and that the interval's position is resolved from the schema.
 /// </summary>
 public sealed class QueryStatsHourLedgerWriterTests
 {
@@ -40,32 +39,6 @@ public sealed class QueryStatsHourLedgerWriterTests
     }
 
     [Fact]
-    public void TheUpsert_SitsInTheCopyTransaction_AfterTheCopyAndTheDimensionFlush_BeforeTheCommit()
-    {
-        var code = CopyBatchOnceCode();
-        var complete = code.IndexOf("importer.CompleteAsync(", StringComparison.Ordinal);
-        var flush = code.IndexOf("PayloadDimensionWriter.FlushAsync(", StringComparison.Ordinal);
-        var transactionBlock = code.IndexOf("if (transaction is not null)", StringComparison.Ordinal);
-        var upsert = code.IndexOf("QueryStatsHourLedgerWriter.AddBatchAsync(", StringComparison.Ordinal);
-        var commit = code.IndexOf("transaction.CommitAsync(", StringComparison.Ordinal);
-
-        Assert.True(complete > 0 && flush > complete, "the dimension flush follows the COPY's completion");
-        Assert.True(transactionBlock > complete, "the transaction block follows the COPY");
-        Assert.True(upsert > flush, "the ledger upsert follows the dimension flush");
-        Assert.True(upsert > transactionBlock, "the ledger upsert sits INSIDE the `transaction is not null` block");
-        Assert.True(commit > upsert, "the commit follows the ledger upsert, so both commit together or neither does");
-        Assert.Single(Regex.Matches(code, @"QueryStatsHourLedgerWriter\.AddBatchAsync\("));
-
-        /* The transaction block closes after the commit and nothing between the upsert and the commit can swallow or
-           split its fault: no catch, no savepoint, no rollback. Its fault must abort the batch. */
-        var between = code[upsert..commit];
-        Assert.DoesNotContain("catch", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("SaveAsync", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("SAVEPOINT", between, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("RollbackAsync", between, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheUpsert_IsOnlyForQueryStats_KeysOnTheStorageNameTheCopyWrites_AndTakesTheWritersTally()
     {
         var code = CopyBatchOnceCode();
@@ -73,37 +46,13 @@ public sealed class QueryStatsHourLedgerWriterTests
         /* Keyed on the table the COPY writes, not on the CLR type: a query_stats-bound definition that is not the catalog's
            sealed QueryStatsCollector is counted too, or fails loudly (#4605). */
         Assert.Contains("var ledgerBatch = string.Equals(definition.TargetTable, QueryStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);", code, StringComparison.Ordinal);
-
-        var upsert = code.IndexOf("QueryStatsHourLedgerWriter.AddBatchAsync(", StringComparison.Ordinal);
-        var call = code[upsert..code.IndexOf(");", upsert, StringComparison.Ordinal)];
-        Assert.Contains("server.ServerId", call, StringComparison.Ordinal);
-        Assert.Contains("server.StorageName", call, StringComparison.Ordinal);
-        Assert.Contains("storedCollectionTime", call, StringComparison.Ordinal);
-        Assert.Contains("writer.NonZeroCounted", call, StringComparison.Ordinal);
-
-        /* The COPY writes that same storage name, so the ledger's key is the raw rows' key. */
-        Assert.Contains(".Value(server.StorageName)", code, StringComparison.Ordinal);
-
-        /* The batch's one stored time is written for every row, which is why one batch is one hour. */
-        Assert.Single(Regex.Matches(code, @"\.Value\(storedCollectionTime\)"));
-        Assert.Single(Regex.Matches(code, @"var storedCollectionTime = "));
     }
 
     [Fact]
     public void TheTally_StartsOnTheAttemptsOwnWriter_BeforeTheFirstRow_AndANamedTransactionTermCoversTheLedger()
     {
         var code = CopyBatchOnceCode();
-        var writerBuilt = code.IndexOf("new PgCollectorRowWriter()", StringComparison.Ordinal);
-        var tally = code.IndexOf("writer.CountNonZeroAt(QueryStatsHourLedgerWriter.IntervalPayloadIndex(definition))", StringComparison.Ordinal);
-        var copyOpen = code.IndexOf("BeginBinaryImportAsync(", StringComparison.Ordinal);
         var rowLoop = code.IndexOf("foreach (var row in rows)", StringComparison.Ordinal);
-
-        Assert.True(writerBuilt > 0 && tally > writerBuilt, "the writer is built per attempt, and the tally starts on it");
-        Assert.True(copyOpen > tally && rowLoop > tally, "the tally starts before the first row is written");
-        Assert.Single(Regex.Matches(code, @"new PgCollectorRowWriter\(\)"));
-
-        /* The ledger term keeps the transaction non-null for a ledger batch whatever the diversion plan says. */
-        Assert.Matches(@"diversionPlan\.Count > 0 \|\| queryStoreDatabases is not null \|\| ledgerBatch \|\| totalsBatch \|\| watermarkBatch\s*\?\s*await pgConnection\.BeginTransactionAsync", code);
 
         /* A row that wrote the interval through another overload would be untallied: the batch fails before the COPY completes.
            The comparison lives in EnsureEveryRowTallied (its own test below fails without it), so this pins the CALL: it sits

@@ -647,6 +647,11 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     public async Task GetActiveQueries_AnEmptyOneHourWindow_WithNoRunInIt_IsNotCovered()
     {
         await _duckDb.InitializeFromTemplateAsync();
+        var now = DateTime.UtcNow;
+        /* #10204: empty means the collector ran, so the store holds a run of it, an old one outside the one-hour window. A server with no
+           run of the collector at all answers unavailable (the next test). */
+        await SeedLogRunsAsync("query_snapshots", now.AddHours(-5), now.AddHours(-5), everyMinutes: 30);
+        await SeedLogRunsAsync("wait_stats", now.AddMinutes(-1), now.AddMinutes(-1), everyMinutes: 1);
 
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 1));
 
@@ -659,9 +664,21 @@ public sealed class McpWindowNoticeToolTests : IDisposable
     {
         await _duckDb.InitializeFromTemplateAsync();
 
+        /* #10204: no run of the collector was ever logged, so nobody looked: unavailable, not an all-clear, and no window notice. */
         var root = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168));
 
-        AssertNothingHeld(EmptyHints(root), "query_snapshots");
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.False(root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_truncated", out _));
+
+        /* The true-negative twin: the same read once the collector has a logged run (an old one, outside the window) is empty and still not covered. */
+        var now = DateTime.UtcNow;
+        await SeedLogRunsAsync("query_snapshots", now.AddDays(-10), now.AddDays(-9), everyMinutes: 60);
+        await SeedLogRunsAsync("wait_stats", now.AddMinutes(-1), now.AddMinutes(-1), everyMinutes: 1);
+
+        var ran = Root(await McpSessionTools.GetActiveQueries(Service(), _serverManager, ServerName, hours_back: 168));
+
+        Assert.Equal("empty", ran.GetProperty("status").GetString());
+        AssertNothingHeld(EmptyHints(ran), "query_snapshots");
     }
 
     /// <summary>#5015, RED: runs 9 and 10 days old are not in a 168-hour window, so nothing waiting there is not a verdict on it.</summary>
