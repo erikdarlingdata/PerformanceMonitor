@@ -695,13 +695,15 @@ RESET ROLE", ct);
             /* The first start has no group yet, so nothing is left out and the line is written. */
             Assert.True((await File.ReadAllTextAsync(hbaPath, ct)).Contains(groupLine, StringComparison.Ordinal), firstLog.Joined);
 
-            await using (var c = new NpgsqlConnection(ownerCs.ConnectionString))
+            /* The test opens through the product's factory, so its handshakes with the store's self-signed certificate build the chain
+               the way the product's own opens do (#10270). */
+            await using (var c = PostgresTlsChainPolicy.CreateConnection(ownerCs.ConnectionString))
             {
                 await c.OpenAsync(ct);
                 await PgMigrations.MigrateAsync(c, ct);
             }
 
-            await using (var dataSource = NpgsqlDataSource.Create(ownerCs.ConnectionString))
+            await using (var dataSource = PostgresTlsChainPolicy.CreateDataSource(ownerCs.ConnectionString))
             {
                 await DarlingManagedRoles.EnsureProvisionedAsync(dataSource, config.DataDirectory, NullLogger.Instance, ct);
                 await using var c = await dataSource.OpenConnectionAsync(ct);
@@ -721,7 +723,7 @@ RESET ROLE", ct);
                 string.Join(" | ", secondLog.Joined.Split(" | ").Where(l => l.Contains("pg_hba", StringComparison.Ordinal))));
 
             /* The provisioning of that start revokes the member, then the worker runs the network pass again. */
-            await using (var dataSource = NpgsqlDataSource.Create(ownerCs.ConnectionString))
+            await using (var dataSource = PostgresTlsChainPolicy.CreateDataSource(ownerCs.ConnectionString))
             {
                 await DarlingManagedRoles.EnsureProvisionedAsync(dataSource, config.DataDirectory, NullLogger.Instance, ct);
                 await using var c = await dataSource.OpenConnectionAsync(ct);
@@ -730,7 +732,7 @@ RESET ROLE", ct);
 
             await second.ReconcileNetworkAfterRoleProvisioningAsync(ct);
             Assert.Contains(groupLine, await File.ReadAllTextAsync(hbaPath, ct), StringComparison.Ordinal);
-            await using (var c = new NpgsqlConnection(ownerCs.ConnectionString))
+            await using (var c = PostgresTlsChainPolicy.CreateConnection(ownerCs.ConnectionString))
             {
                 await c.OpenAsync(ct);
                 Assert.True(await ScalarAsync<bool>(c,

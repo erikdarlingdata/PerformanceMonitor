@@ -189,7 +189,8 @@ internal sealed class TlsChainLab : IDisposable
     public static TlsChainLab Create(bool expiredIssuing = false, bool revokeLeaf = false) => new(expiredIssuing, revokeLeaf);
 
     /// <summary>A connection string for this lab. Unpooled, so no earlier open shapes this one, and without GSS so no
-    /// Kerberos attempt comes first.</summary>
+    /// Kerberos attempt comes first. The connect budget outlasts two waits of the platform's chain URL retrieval timeout, because
+    /// the first handshake in a process can spend one in the server's TLS stack and one in the client's chain build.</summary>
     public string ConnectionString(SslMode mode, bool withRootCertificate = false, bool checkRevocation = false) =>
         new NpgsqlConnectionStringBuilder
         {
@@ -200,7 +201,7 @@ internal sealed class TlsChainLab : IDisposable
             SslMode = mode,
             GssEncryptionMode = GssEncryptionMode.Disable,
             Pooling = false,
-            Timeout = 20,
+            Timeout = 90,
             RootCertificate = withRootCertificate ? RootPemPath : null,
             CheckCertificateRevocation = checkRevocation,
         }.ConnectionString;
