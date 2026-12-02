@@ -137,13 +137,13 @@ HAVING sum(delta_execution_count) > 0
 ORDER BY sum(delta_elapsed_time) DESC
 LIMIT $6";
 
-    /* #10246: the plan-cache query hashes of Query Store queries. $1 server, $2 and $3 parallel arrays of database and query_id, $4/$5 the collection_time
-       bound. Query Store and the plan cache hold the same query_hash text for a query, so a query automatic plan correction acted on (named by query_id)
+    /* #10246: the plan-cache query hashes of Query Store queries. $1 server, $2/$3 the collection_time bound, $4 and $5 parallel arrays of database and query_id.
+       Query Store and the plan cache hold the same query_hash text for a query, so a query automatic plan correction acted on (named by query_id)
        is found in the plan cache top list by its hash. */
     private const string QueryHashSql = @"
 SELECT DISTINCT s.database_name, s.query_hash
 FROM query_store_stats AS s
-JOIN unnest($6::text[], $7::bigint[]) AS a(d, q) ON a.d = s.database_name AND a.q = s.query_id
+JOIN unnest($4::text[], $5::bigint[]) AS a(d, q) ON a.d = s.database_name AND a.q = s.query_id
 WHERE s.server_id = $1 AND s.collection_time >= $2 AND s.collection_time <= $3 AND s.query_hash IS NOT NULL";
 
     /* $1 server, $2 database, $3 query_id, $4/$5 the window. The same dedup the Query Store duration trend runs: an interval is snapshotted
