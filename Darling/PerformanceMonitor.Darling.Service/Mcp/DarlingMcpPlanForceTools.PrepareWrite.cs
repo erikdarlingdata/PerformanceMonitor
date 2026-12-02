@@ -164,20 +164,25 @@ ORDER BY database_name, query_hash, query_plan_hash";
     /// <item>A live hash that is none of the collected ones refuses (<see cref="PlanHashChanged"/>).</item>
     /// <item>A triple collected under two or more hashes refuses unless the call named the live one (<see cref="PlanHashAmbiguous"/>).</item>
     /// </list>
-    /// No live hash (the plan is not on the server, which the block check refuses on its own) and no collected hash (every row carries none, so the store says
-    /// nothing about which plan the triple belonged to) leave nothing to compare, so only a named hash is then checked, and only against a live one.
+    /// No live hash (the plan is not on the server, which the block check refuses on its own, or the server reports none for it) and no collected hash (every row
+    /// carries none, so the store says nothing about which plan the triple belonged to) leave nothing to compare, so a call that names no hash is not refused for them.
+    /// A call that names a hash is never run on a plan nothing confirms: with no live hash it is refused as <see cref="PlanHashNotExpected"/>, and with no collected
+    /// hash as <see cref="PlanHashChanged"/>, the live hash being none of the collected ones.
     /// </summary>
     internal static (string Reason, string Message)? PlanHashRefusal(string serverDisplayName, string database, long queryId, long planId,
         IEnumerable<string?> collectedHashes, string? liveHash, string? expectedHash)
     {
-        if (liveHash is null)
-            return null;
         var known = collectedHashes.Where(hash => hash is not null).Select(hash => hash!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var carried = known.Count == 0 ? "none" : string.Join(", ", known);
+        if (liveHash is null)
+            return expectedHash is null
+                ? null
+                : (PlanHashNotExpected,
+                    $"expected_plan_hash {expectedHash} cannot be confirmed against the plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName}: the server reports no query_plan_hash for it, and the collected rows carry {carried}. Read the query again with get_query_store_top and pass the ids of a current row. Nothing was run.");
         if (expectedHash is not null && !string.Equals(expectedHash, liveHash, StringComparison.OrdinalIgnoreCase))
             return (PlanHashNotExpected,
                 $"expected_plan_hash {expectedHash} is not the plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName} now: the server's query_plan_hash is {liveHash}, and the collected rows carry {carried}. Read the query again with get_query_store_top and pass the hash of the plan you mean. Nothing was run.");
-        if (known.Count > 0 && !known.Contains(liveHash, StringComparer.OrdinalIgnoreCase))
+        if ((known.Count > 0 || expectedHash is not null) && !known.Contains(liveHash, StringComparer.OrdinalIgnoreCase))
             return (PlanHashChanged,
                 $"The plan behind plan_id {planId} for query {queryId} in {database} on {serverDisplayName} is not one Darling collected under that plan_id: the server's query_plan_hash is {liveHash}, and the collected rows carry {carried}. Query Store reuses a plan_id after its ids restart, so the same plan_id can name another plan than the one the row or card described. Read the query again with get_query_store_top and pass the ids of a current row. Nothing was run.");
         if (known.Count >= 2 && expectedHash is null)

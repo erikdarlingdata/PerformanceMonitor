@@ -108,7 +108,40 @@ public sealed class PlanHashGuardTests
         Assert.Null(Check([null, null], HashA, null));
         /* The server has no plan behind the id: the block check refuses that on its own. */
         Assert.Null(Check([HashA, HashB], null, null));
-        Assert.Null(Check([HashA], null, HashA));
+        Assert.Null(Check([], null, null));
+    }
+
+    /// <summary>A call that names a plan is never run on a plan nothing confirms: the server reports no hash for the plan_id's plan, so the named hash cannot be checked against it.</summary>
+    [Fact]
+    public void ANamedHashWithNoLiveHash_IsRefusedAsPlanHashNotExpected_AndSaysItCannotBeConfirmed()
+    {
+        foreach (string?[] collected in new[] { new string?[] { HashA }, new string?[] { HashA, HashB }, new string?[] { }, new string?[] { null } })
+        {
+            var refusal = Check(collected, null, HashA);
+            Assert.NotNull(refusal);
+            Assert.Equal(DarlingMcpPlanForceTools.PlanHashNotExpected, refusal.Value.Reason);
+            Assert.Contains(HashA, refusal.Value.Message, StringComparison.Ordinal);
+            Assert.Contains("cannot be confirmed", refusal.Value.Message, StringComparison.Ordinal);
+            Assert.Contains("Nothing was run", refusal.Value.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The store collected no hash for the plan_id (every row carries none), so nothing says the named plan is the one the triple belonged to: a named hash is refused, even the live
+    /// one, as the live hash being none of the collected ones. The same call with no hash named is not refused.
+    /// </summary>
+    [Fact]
+    public void ANamedHashWithNoCollectedHash_IsRefusedAsPlanHashChanged_EvenWhenItIsTheLiveOne()
+    {
+        foreach (string?[] collected in new[] { new string?[] { }, new string?[] { null }, new string?[] { null, null } })
+        {
+            var refusal = Check(collected, HashA, HashA.ToLowerInvariant());
+            Assert.NotNull(refusal);
+            Assert.Equal(DarlingMcpPlanForceTools.PlanHashChanged, refusal.Value.Reason);
+            Assert.Contains(HashA, refusal.Value.Message, StringComparison.Ordinal);
+            Assert.Contains("none", refusal.Value.Message, StringComparison.Ordinal);
+            Assert.Null(Check(collected, HashA, null));
+        }
     }
 
     /// <summary>
