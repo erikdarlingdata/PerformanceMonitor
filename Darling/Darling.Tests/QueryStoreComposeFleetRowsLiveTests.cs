@@ -33,6 +33,10 @@ public sealed class QueryStoreComposeFleetRowsLiveTests
 
     private const string NoGuardReplacement = "AND h.fleet_rows_seq IS NOT NULL";
 
+    private const string NoRangeEndTarget = "AND fit.hour + interval '1 hour' <= $2::timestamp";
+
+    private const string NoRangeEndReplacement = "AND TRUE";
+
     private static string Hour(DateTime h) => ComposeStampLiveSupport.At(h);
 
     private static string LiveRowsSql(DateTime from, DateTime to) =>
@@ -80,6 +84,13 @@ public sealed class QueryStoreComposeFleetRowsLiveTests
         return sql;
     }
 
+    private static string WithoutTheRangeEndGuard()
+    {
+        var sql = QueryStoreWideReadGuard.FleetServingSql.Replace(NoRangeEndTarget, NoRangeEndReplacement, StringComparison.Ordinal);
+        Assert.NotEqual(QueryStoreWideReadGuard.FleetServingSql, sql);
+        return sql;
+    }
+
     [Fact]
     public async Task TheBuildRecordsEachHoursFleetRowCountAtTheGuardValue_AndTheReaderTakesTheStoredCountOfAWholeHour()
     {
@@ -116,6 +127,42 @@ public sealed class QueryStoreComposeFleetRowsLiveTests
             var sentinel = await ServingAsync(source, start, through, ct);
             Assert.Equal(baseline.Hours, sentinel.Hours);
             Assert.Equal(baseline.Rows + 1000, sentinel.Rows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await ComposeStampLiveSupport.CleanupAsync(scratch, connection, source, bodySucceeded);
+        }
+    }
+
+    [Fact]
+    public async Task AnHourTheRangeCutsAtItsEnd_IsCountedLive_NotFromItsStoredWholeHourCount()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ComposeStampLiveSupport.BaseConnectionString), ComposeStampLiveSupport.SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source, hourNow) = await ComposeStampLiveSupport.ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            /* The range holds one whole hour and ends twenty minutes into the next, the hour whose stored count is then moved off its rows. */
+            var start = hourNow.AddHours(-4);
+            var through = hourNow.AddHours(-3).AddMinutes(20);
+            var cutHour = hourNow.AddHours(-3);
+            var live = await ComposeStampLiveSupport.CountAsync(connection, LiveRowsSql(start, through), ct);
+            Assert.True(live > 0);
+            var unmoved = await ServingAsync(source, start, through, ct);
+            Assert.Equal(2, unmoved.Hours);
+            Assert.Equal(live, unmoved.Rows);
+
+            await ComposeStampLiveSupport.ExecAsync(connection, $"UPDATE collect.query_store_compose_stamp_hours SET fleet_rows = fleet_rows + 7000 WHERE {HourRowSql(cutHour)}", ct);
+            var moved = await ServingAsync(source, start, through, ct);
+            Assert.Equal(2, moved.Hours);
+            Assert.Equal(live, moved.Rows);
+
+            /* The same state with the end of the range taken out of the stored count's test takes the count of the whole hour, so it is that test that keeps the cut hour live. */
+            var withoutEnd = await RunServingSqlAsync(connection, WithoutTheRangeEndGuard(), start, through, ct);
+            Assert.NotEqual(live, withoutEnd.Rows);
 
             bodySucceeded = true;
         }
