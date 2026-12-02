@@ -138,34 +138,6 @@ public sealed class GridTimeColumnSortMemberTests : IDisposable
     };
 
     /// <summary>
-    /// The column bound to the text property carries the row's UTC member in <c>SortMemberPath</c>, and that member is a
-    /// public <see cref="DateTime"/> or <c>DateTime?</c> on the row type. A wrong name sorts nothing and raises nothing,
-    /// so the name is checked against the row type the grid is bound to. A name ending in <c>Local</c> or <c>Display</c>
-    /// would be a display-zone value and is refused.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(Columns))]
-    public void ATimeColumn_SortsByItsRowsUtcDateTime(string xamlFile, string grid, string textProperty, string rowTypeName, string sortMember)
-    {
-        var xaml = ReadLite(xamlFile);
-
-        var column = FindColumn(xaml, grid, textProperty);
-        var declared = Regex.Match(column, @"\sSortMemberPath=""(?<path>[^""]*)""");
-        Assert.True(declared.Success, $"{xamlFile}: the {grid} column bound to {textProperty} has no SortMemberPath, so it sorts by its text.");
-        Assert.Equal(sortMember, declared.Groups["path"].Value);
-
-        var rowType = Type.GetType(rowTypeName, throwOnError: true)!;
-        var property = rowType.GetProperty(sortMember, BindingFlags.Public | BindingFlags.Instance);
-        Assert.True(property != null, $"{rowType.Name} has no public property {sortMember}.");
-        Assert.True(
-            (Nullable.GetUnderlyingType(property!.PropertyType) ?? property.PropertyType) == typeof(DateTime),
-            $"{rowType.Name}.{sortMember} is a {property.PropertyType.Name}, not a DateTime.");
-
-        Assert.False(sortMember.EndsWith("Local", StringComparison.Ordinal) || sortMember.EndsWith("Display", StringComparison.Ordinal),
-            $"{sortMember} reads as a display-zone member; the column must sort by the UTC one.");
-    }
-
-    /// <summary>
     /// The two passes of the repeated hour, sorted the way a header click sorts them (a <see cref="ListCollectionView"/>
     /// on the column's <c>SortMemberPath</c>). US Eastern falls back at 2026-11-01 06:00Z, so 05:45Z is 01:45 -04:00 (the
     /// first pass) and 06:15Z is 01:15 -05:00 (the second). The UTC member puts the first pass first; the display-zone

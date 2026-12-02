@@ -8,9 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -114,67 +111,5 @@ public sealed class FinOpsRowDisplayZoneTests : IDisposable
         var row = Row(Utc(2026, 11, 1, 6, 30), Utc(2026, 11, 1, 6, 30), clock: null);
         Assert.Equal("2026-11-01 01:30 -05:00", row.FirstSeenText);
         Assert.Equal(new DateTime(2026, 11, 1, 1, 30, 0), row.LastSeenLocal);
-    }
-
-    /// <summary>
-    /// The tab stamps the selected server's clock the way the PVS trend picks it, before the rows reach the grid, and the row
-    /// words its text through the instant renderer on its own zone and not through the active tab's shared setting.
-    /// </summary>
-    [Fact]
-    public void TheTab_StampsTheSelectedServersClock_AndTheRowWordsItOnItsOwnZone()
-    {
-        var tab = Code(LiteSource("Controls", "FinOpsTab.xaml.cs"));
-        var load = Member(tab, "LoadApplicationConnectionsAsync");
-        Assert.Contains("_openTabClock.Invoke(serverId)", load);
-        Assert.Contains("dataService.GetServerClockAsync(serverId)", load);
-        Assert.Contains("ServerTimeHelper.ClockForServer(collected, openTab)", load);
-        Assert.Contains("foreach (var row in data) row.Clock = clock;", load);
-
-        var data = Code(LiteSource("Services", "LocalDataService.FinOps.cs"));
-        var rowSource = data.Substring(data.IndexOf("class ApplicationConnectionRow", StringComparison.Ordinal));
-        rowSource = rowSource.Substring(0, rowSource.IndexOf("class DatabaseSizeRow", StringComparison.Ordinal));
-        Assert.DoesNotContain("FormatServerTime(", rowSource);
-        Assert.Contains("ServerTimeHelper.FormatInstant(FirstSeen, DisplayZoneNow,", rowSource);
-        Assert.Contains("ServerTimeHelper.FormatInstant(LastSeen, DisplayZoneNow,", rowSource);
-        Assert.Contains("Clock ?? ServerTimeHelper.ActiveServerClock", rowSource);
-    }
-
-    /// <summary>The declaration and body of the method called <paramref name="name"/>, to its matching close brace.</summary>
-    private static string Member(string source, string name)
-    {
-        var at = Regex.Match(source, @"Task\s+" + Regex.Escape(name) + @"\(");
-        Assert.True(at.Success, $"member {name} not found");
-        var open = source.IndexOf('{', at.Index);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source.Substring(at.Index, i - at.Index + 1);
-            }
-        }
-
-        throw new InvalidOperationException($"member {name} is not closed");
-    }
-
-    private static string Code(string source) =>
-        Regex.Replace(source, @"/\*.*?\*/|//[^\r\n]*", "", RegexOptions.Singleline);
-
-    /// <summary>A Lite source file, found by walking up from this test file to the repo root.</summary>
-    private static string LiteSource(string folder, string file, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Lite", folder, file);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
     }
 }

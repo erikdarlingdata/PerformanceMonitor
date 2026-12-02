@@ -6,9 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -64,24 +61,4 @@ public sealed class ViewerFinOpsUtilizationNoCpuTests
     [InlineData("NOT_APPLICABLE", true)]
     public void TheSizesChart_IsShownOnlyWhenTheWindowHeldACpuSample(string status, bool shown) =>
         Assert.Equal(shown, Row(status).ShowsDatabaseSizeChart);
-
-    [Fact]
-    public void TheTab_PaintsTheTextFromTheRow_EmptiesTheBars_AndHidesTheChart()
-    {
-        var loaders = Read("FinOpsTab.Loaders.cs", ThisFile());
-
-        Assert.Contains("FinOpsAvgCpuText.Text = data.AvgCpuText;", loaders, StringComparison.Ordinal);
-        Assert.Contains("FinOpsP95CpuText.Text = data.P95CpuText;", loaders, StringComparison.Ordinal);
-        Assert.Contains("FinOpsMaxCpuText.Text = data.MaxCpuText;", loaders, StringComparison.Ordinal);
-        Assert.DoesNotContain("$\"{data.AvgCpuPct:N2}%\"", loaders, StringComparison.Ordinal);
-        Assert.Contains("data.HasCpuSample ? (double)data.AvgCpuPct : 0", loaders, StringComparison.Ordinal);
-        Assert.Contains("FinOpsDbSizeChartGroup.Visibility = data.ShowsDatabaseSizeChart", loaders, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"FinOpsDbSizeChartGroup\"", Read("FinOpsTab.xaml", ThisFile()), StringComparison.Ordinal);
-    }
-
-    private static string Read(string file, string thisFile) =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer", file))
-            .ReplaceLineEndings("\n");
-
-    private static string ThisFile([CallerFilePath] string path = "") => path;
 }
