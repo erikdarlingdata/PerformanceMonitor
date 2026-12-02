@@ -173,6 +173,15 @@ internal sealed class TlsChainLab : IDisposable
     /// <summary>A PEM file holding this lab's root, for a Root Certificate setting.</summary>
     public string RootPemPath { get; }
 
+    private volatile bool _responderSilent;
+
+    /// <summary>True makes the responder take every client request and never answer it, for a server whose fetch points hang.</summary>
+    public bool ResponderSilent
+    {
+        get => _responderSilent;
+        set => _responderSilent = value;
+    }
+
     /// <summary>The thumbprint of this lab's root, so a test can tell which root a chain policy trusts.</summary>
     public string RootThumbprint { get; }
 
@@ -312,6 +321,11 @@ internal sealed class TlsChainLab : IDisposable
                 var fromServer = Volatile.Read(ref _serverBuilding) > 0;
                 (fromServer ? _serverPaths : _paths).Enqueue(path);
                 Log($"responder: {(fromServer ? "the server's TLS stack" : "the client")} asked {path}");
+                if (!fromServer && ResponderSilent)
+                {
+                    /* A fetch point that takes the request and never answers: the connection stays open until the lab stops. */
+                    await new TaskCompletionSource().Task.WaitAsync(_stop.Token);
+                }
 
                 var (status, contentType, body) =
                     fromServer ? ("404 Not Found", "text/plain", Array.Empty<byte>())
