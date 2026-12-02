@@ -19,4 +19,20 @@ internal static class EventCaptureNeverRanAnswer
     public static string Message(string serverName, string collectorName, string captured) =>
         $"No {captured} have been collected yet for '{serverName}': nothing has been collected yet, the {collectorName} collector has no logged run for this server, " +
         "so this is not an all-clear. Check get_collection_health for the collector, and read again after it has run.";
+
+    /// <summary>True when <paramref name="answerJson"/> is a status envelope whose <c>status</c> is <c>empty</c>: the only word the never-ran answer replaces.</summary>
+    public static bool IsEmptyAnswer(string answerJson)
+    {
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(answerJson) is System.Text.Json.Nodes.JsonObject node
+                && node["status"] is System.Text.Json.Nodes.JsonValue status
+                && status.TryGetValue<string>(out var word)
+                && word == "empty";
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
 }

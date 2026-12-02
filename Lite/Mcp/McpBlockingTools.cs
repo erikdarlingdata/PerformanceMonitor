@@ -46,14 +46,15 @@ public sealed class McpBlockingTools
                        forever, which is byte-identical to a server that simply did not deadlock — the one
                        answer nobody should be given without being told. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
-                    /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below. */
-                    ?? await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlocks")
+                    /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
+                       offline server's answer still comes first (NeverRanInsteadOfEmptyAsync leaves anything but an empty answer alone). */
+                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlocks",
                     /* #4966: an empty answer over a window the store may not reach back to is not a true negative, so
                        the window keys ride on it under hints. not_collected and the precondition stay bare. */
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlocks found in this window.",
+                    await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlocks found in this window.",
                         (await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
-                            null, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)),
+                            null, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back))),
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd));
             }
 
@@ -166,11 +167,11 @@ public sealed class McpBlockingTools
                     /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_deadlocks gives it. Darling's twin. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
-                    ?? await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlock graphs")
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlock XML available in this window.",
+                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlock graphs",
+                    await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlock XML available in this window.",
                         (await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
-                            null, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                            null, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
             }
 
             /* #4966: where this server's deadlocks data starts for the window. An event list, so the floor is the
@@ -439,11 +440,11 @@ public sealed class McpBlockingTools
                        collector cannot read is indistinguishable here from a server that never blocked. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
-                    ?? await NeverRanStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", "blocked process reports")
-                    ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabase(database)}.",
+                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", "blocked process reports",
+                    await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabase(database)}.",
                         (await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, includeAlsoCovered: false),
-                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
             }
 
             /* #4966: the XML exists only in the XE arm, so the probe is the XE collector's alone (the DMV snapshots are not
@@ -852,22 +853,23 @@ public sealed class McpBlockingTools
         McpDatabaseSelection.ForChosen(database == null ? null : new[] { database });
 
     /// <summary>
-    /// #10250: the <c>unavailable</c> answer of an event read that found no rows, when the collector has no run of any status ever logged for the
-    /// server: nobody looked, so the healthy <c>empty</c> would be an all-clear. Null when the collector has run (the read's own miss stands) and
-    /// when the probe fails (no verdict). Darling's twin is <c>DarlingMcpBlockingTools.NeverRanStatusAsync</c>.
+    /// #10250: an event read's answer when it found no rows. <paramref name="answer"/> is the read's own miss, already through the offline check;
+    /// when it is still the healthy <c>empty</c> and the collector has no run of any status ever logged for the server, nobody looked, so it
+    /// becomes <c>unavailable</c> instead of an all-clear. An offline server's answer and a failed probe (no verdict) leave
+    /// <paramref name="answer"/> as it was. Darling's twin is <c>DarlingMcpBlockingTools.NeverRanInsteadOfEmptyAsync</c>.
     /// </summary>
-    private static async Task<string?> NeverRanStatusAsync(
-        LocalDataService dataService, int serverId, string serverName, string collectorName, string captured)
+    private static async Task<string> NeverRanInsteadOfEmptyAsync(
+        LocalDataService dataService, int serverId, string serverName, string collectorName, string captured, string answer)
     {
         try
         {
-            return await dataService.HasCollectorRunAsync(serverId, collectorName)
-                ? null
-                : McpHelpers.Status("unavailable", EventCaptureNeverRanAnswer.Message(serverName, collectorName, captured));
+            return EventCaptureNeverRanAnswer.IsEmptyAnswer(answer) && !await dataService.HasCollectorRunAsync(serverId, collectorName)
+                ? McpHelpers.Status("unavailable", EventCaptureNeverRanAnswer.Message(serverName, collectorName, captured))
+                : answer;
         }
         catch (Exception)
         {
-            return null;
+            return answer;
         }
     }
 }

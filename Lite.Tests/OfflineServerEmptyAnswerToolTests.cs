@@ -257,7 +257,11 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     {
         var root = JsonDocument.Parse(await ReadAsync("deadlocks")).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        /* #10250: the tool's own answer for a collector that never ran is `unavailable` (not an all-clear), and it is not the offline lead. */
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Contains("not an all-clear", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("is offline", message, StringComparison.Ordinal);
     }
 
     /// <summary>

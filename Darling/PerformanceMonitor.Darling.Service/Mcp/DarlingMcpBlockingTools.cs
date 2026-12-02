@@ -393,22 +393,23 @@ public sealed class DarlingMcpBlockingTools
     private const string BlockingPageTables = "blocked_process_reports and dmv_blocking_snapshots";
 
     /// <summary>
-    /// #10250: the <c>unavailable</c> answer of an event read that found no rows, when the collector has no run of any status ever logged for the
-    /// server: nobody looked, so the healthy <c>empty</c> would be an all-clear. Null when the collector has run (the read's own miss stands) and
-    /// when the probe fails (no verdict). Lite's twin is <c>McpBlockingTools.NeverRanStatusAsync</c>.
+    /// #10250: an event read's answer when it found no rows. <paramref name="answer"/> is the read's own miss, already through the offline check;
+    /// when it is still the healthy <c>empty</c> and the collector has no run of any status ever logged for the server, nobody looked, so it
+    /// becomes <c>unavailable</c> instead of an all-clear. An offline server's answer and a failed probe (no verdict) leave
+    /// <paramref name="answer"/> as it was. Lite's twin is <c>McpBlockingTools.NeverRanInsteadOfEmptyAsync</c>.
     /// </summary>
-    private static async Task<string?> NeverRanStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, string captured, CancellationToken cancellationToken)
+    private static async Task<string> NeverRanInsteadOfEmptyAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, string captured, CancellationToken cancellationToken, string answer)
     {
         try
         {
-            return await DarlingDataReader.CollectorEverRanAsync(postgres, serverId, collectorName, cancellationToken)
-                ? null
-                : McpHelpers.Status("unavailable", EventCaptureNeverRanAnswer.Message(serverName, collectorName, captured));
+            return EventCaptureNeverRanAnswer.IsEmptyAnswer(answer) && !await DarlingDataReader.CollectorEverRanAsync(postgres, serverId, collectorName, cancellationToken)
+                ? McpHelpers.Status("unavailable", EventCaptureNeverRanAnswer.Message(serverName, collectorName, captured))
+                : answer;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return answer;
         }
     }
 
@@ -497,15 +498,16 @@ public sealed class DarlingMcpBlockingTools
                        and then returns zero rows forever, which is byte-identical to a server that simply
                        did not deadlock — the one answer nobody should be given without being told. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
-                    /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below. Lite's twin. */
-                    ?? await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlocks", cancellationToken)
+                    /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
+                       offline server's answer still comes first (NeverRanInsteadOfEmptyAsync leaves anything but an empty answer alone). Lite's twin. */
+                    ?? await NeverRanInsteadOfEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlocks", cancellationToken,
                     /* #4966: the window keys ride on an empty answer under hints; not_collected and the precondition stay bare. */
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlocks found in this window.",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlocks found in this window.",
                         /* #8146: the deadlock collector's ring-buffer loss rides beside the window keys. */
                         RingBufferLossAnswer.WithLoss((await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints(),
-                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken))), cancellationToken, windowStart);
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken))), cancellationToken, windowStart));
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
             if (scanTruncated) rows = rows.Take(DarlingBlockingReader.FingerprintScanCeiling).ToList();
@@ -700,12 +702,12 @@ public sealed class DarlingMcpBlockingTools
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", cancellationToken)
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Lite's twin. */
-                    ?? await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlock graphs", cancellationToken)
+                    ?? await NeverRanInsteadOfEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlock graphs", cancellationToken,
                     /* #4966: the window keys ride on an empty answer under hints; not_collected stays bare. */
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlock XML available in this window.",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No deadlock XML available in this window.",
                         (await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
+                            null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart));
 
             var examined = candidates.Count;
             var keys = DarlingIncidentFingerprint.DeadlockKeys(
@@ -853,13 +855,13 @@ public sealed class DarlingMcpBlockingTools
                        session is gone is indistinguishable here from a server that never blocked. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Lite's twin. */
-                    ?? await NeverRanStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", "blocked process reports", cancellationToken)
+                    ?? await NeverRanInsteadOfEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", "blocked process reports", cancellationToken,
                     /* #4966: the report XML exists only in the XE arm, so the probe is the XE collector's alone: the DMV snapshots are
                        not a source of these rows, and their longer history must not read as coverage of reports they cannot hold. */
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabases(databases)}.",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabases(databases)}.",
                         (await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
-                            null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
+                            null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart));
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
                #6180: "shown" is the reports the page SERVES, and the size target decides how many that is after this point, so the
