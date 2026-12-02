@@ -569,6 +569,65 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         await AssertNoOpenTransactionAsync(store.Connection, ct);
     }, TestContext.Current.CancellationToken);
 
+    /// <summary>Waits until a session of the store waits on a lock held by the backend <paramref name="blockerPid"/>; false when none does within the deadline.</summary>
+    private static async Task<bool> WaitForSessionBlockedByAsync(NpgsqlConnection connection, int blockerPid, CancellationToken ct)
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < until)
+        {
+            await using var blocked = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND $1 = ANY (pg_blocking_pids(pid))", connection);
+            blocked.Parameters.Add(new NpgsqlParameter<int> { TypedValue = blockerPid });
+            if ((long)(await blocked.ExecuteScalarAsync(ct))! > 0)
+            {
+                return true;
+            }
+
+            await Task.Delay(50, ct);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A cancel while the server works on a statement stops the read: a second connection holds an exclusive lock on the raw table, the step's statement waits on it
+    /// (pg_stat_activity shows the wait, so the cancel reaches a statement that is running on the server), and the cancel ends the read with an
+    /// <see cref="OperationCanceledException"/>. Once the second connection lets go, no session of the store is left idle in a transaction.
+    /// </summary>
+    [Fact]
+    public Task ACancelWhileTheServerWorksOnAStatement_PropagatesOperationCanceled_AndLeavesNoOpenTransaction() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        await using var holder = new NpgsqlConnection(store.Scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var lockTransaction = await holder.BeginTransactionAsync(ct);
+        await using (var lockTable = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", holder, lockTransaction))
+        {
+            await lockTable.ExecuteNonQueryAsync(ct);
+        }
+
+        var read = DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, DatabaseFilter.One(null), Bin, 41, 80, cancel.Token);
+        try
+        {
+            Assert.True(await WaitForSessionBlockedByAsync(store.Connection, holder.ProcessID, ct), "the read's statement waits on the lock the second connection holds");
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        }
+        finally
+        {
+            cancel.Cancel();
+            await lockTransaction.RollbackAsync(ct);
+        }
+
+        await AssertNoOpenTransactionAsync(store.Connection, ct);
+    }, TestContext.Current.CancellationToken);
+
     /// <summary>The hourly rollup route at 60-minute bins: every bin filled with four cells, a first slice of 3 bins holds 12 cells, and twice those bins hold the cap, so it widens once to 6 bins, and the reply is the whole-window reply.</summary>
     [Fact]
     public Task RollupRoute_EveryBinFilled_WidensOnce_AndTheReplyIsTheWholeWindowReply() => RunAsync(async (store, end, ct) =>
@@ -684,6 +743,79 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.Equal(0, await ProbeLoopsAsync(pg, slice, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 500, ct));
         Assert.True(await ProbeLoopsAsync(pg, slice, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 21, ct) >= 21);
         Assert.True(await ProbeLoopsAsync(pg, lastRead, plan.FromUtc, plan.ToUtc, start, windowEnd, 60, 500, ct) > 0);
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// The routed read passes the short-answer gate to the rollup slices it reads again, which a test of the statement alone cannot tell. Every bin filled with four cells
+    /// at 60-minute bins and a cap of 21: the first slice (3 bins, 12 cells) answers fewer cells than the cap and none of its cells comes back with a text, so it probed no
+    /// text; the second slice (6 bins) answers the cap and every one of its cells comes back with a text. The reply is the whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task TheRoutedRollupRead_ASliceThatAnswersFewerCellsThanTheCap_ProbesNoText_AndTheAnsweringSliceProbesEveryCell() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddHours(-60), end.AddHours(1), 60, hashes: 8, "Alpha", ct);
+        await RefreshAsync(store.Connection, end.AddHours(-61), end, ct);
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var windowEnd = end.AddMinutes(30);
+        var start = windowEnd.AddHours(-48);
+
+        var steps = new List<(int, int)>();
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterRollupStep: (cells, withText) =>
+        {
+            steps.Add((cells, withText));
+            return Task.CompletedTask;
+        });
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, windowEnd, DatabaseFilter.One(null), 60, 21, 80, boundTheRead: true, hooks, ct);
+        Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, read.Source);
+        Assert.Equal(2, read.Statements);
+        Assert.Equal(new[] { (12, 0), (21, 21) }, steps.ToArray());
+
+        var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, windowEnd, DatabaseFilter.One(null), 60, 21, 80, boundTheRead: false, ct);
+        Assert.Equal(1, oracle.Statements);
+        Assert.Equal(oracle.Rows, read.Rows);
+    }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// A slice that adds a cell resets the count of slices in a row that add none. 56 cells sit in the newest 14 bins of a 168-hour window at 5-minute bins and single cells
+    /// sit 100, 450 and 1,500 minutes back, so the slices at a cap of 101 (15, 30, 60, 120, 240, 480 and 960 bins) answer 56, 57, 57, 58, 58, 59 and 59 cells: no slice follows
+    /// two that added none, and the window is read whole as the 8th statement, once the next slice would span half of it. A count that never reset would reach two at the
+    /// 5th slice and read the window whole as the 6th statement. The reply is the whole-window reply.
+    /// </summary>
+    [Fact]
+    public Task AWindowTheSlicesCannotFill_KeepsSlicing_WhenASliceThatAddsACellFollowsOneThatAddedNone() => RunAsync(async (store, end, ct) =>
+    {
+        await SeedAsync(store.Connection, end.AddMinutes(-70), end, Bin, hashes: 8, "Alpha", ct);
+        foreach (var minutesBack in new[] { 100, 450, 1500 })
+        {
+            await SeedAsync(store.Connection, end.AddMinutes(-minutesBack), end.AddMinutes(-minutesBack + Bin), Bin, hashes: 1, "Alpha", ct);
+        }
+
+        var pg = NpgsqlDataSource.Create(store.Scratch.ConnectionString);
+        await using var _ = pg;
+        var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
+        var start = end.AddHours(-168);
+
+        var slices = new List<int>();
+        var hooks = new DarlingQueryHeatmapReader.HeatmapReadHooks(AfterShortSlice: statements =>
+        {
+            slices.Add(statements);
+            return Task.CompletedTask;
+        });
+        var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: true, hooks, ct);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7 }, slices);
+        Assert.Equal(8, read.Statements);
+        Assert.Equal(start, read.ReadFromUtc);
+        Assert.Equal(59, read.Rows.Count);
+
+        var oracle = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+            pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 101, 80, boundTheRead: false, ct);
+        Assert.Equal(1, oracle.Statements);
+        Assert.Equal(oracle.Rows, read.Rows);
     }, TestContext.Current.CancellationToken);
 
     /// <summary>Five bins of four cells (20 cells). A cap of exactly 20 is not truncated, a cap of 19 is, with the partial oldest column dropped, and each reply is the whole-window reply.</summary>

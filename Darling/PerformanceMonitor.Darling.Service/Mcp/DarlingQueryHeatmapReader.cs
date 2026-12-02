@@ -710,10 +710,13 @@ internal static class DarlingQueryHeatmapReader
 
     /// <summary>
     /// Test seams of a read, null in production. <c>AfterShortSlice</c> is called with the slices read so far after each slice that answered too few cells, before the
-    /// next one is read. <c>AfterPlan</c> is called inside a step, after the plan of built hours was read and before any raw statement of that step runs, on the step's
-    /// own transaction: a test commits a change from it. <c>BeforeLookup</c> is called inside a step before its whole-text lookup statement runs.
+    /// next one is read. <c>AfterPlan</c> is called inside a raw step, after the plan of built hours was read and before any raw statement of that step runs, on the step's
+    /// own transaction: a test commits a change from it. <c>BeforeLookup</c> is called inside a raw step before its whole-text lookup statement runs.
+    /// <c>AfterRollupStep</c> is called after each rollup step's statement was read, with the cells it answered and how many of them came back with a text: the
+    /// statement's text probes run only when its winners reach the cap, so a text on a cell is a probe that ran and found one.
     /// </summary>
-    internal sealed record HeatmapReadHooks(Func<int, Task>? AfterShortSlice = null, Func<Task>? AfterPlan = null, Func<Task>? BeforeLookup = null);
+    internal sealed record HeatmapReadHooks(
+        Func<int, Task>? AfterShortSlice = null, Func<Task>? AfterPlan = null, Func<Task>? BeforeLookup = null, Func<int, int, Task>? AfterRollupStep = null);
 
     /// <summary>The slices that add no cell to the one before them, in a row, after which the read goes to the whole window: nested slices that find the same cells twice
     /// over twice the bins are not going to find more in the next, and each one read is a plan read, its raw ranges and a cell read.</summary>
@@ -809,6 +812,11 @@ internal static class DarlingQueryHeatmapReader
                 reader.IsDBNull(4) ? null : reader.GetString(4)));
         }
 
+        if (hooks?.AfterRollupStep is { } afterRollupStep)
+        {
+            await afterRollupStep(cells.Count, cells.Count(c => c.Preview is not null));
+        }
+
         if (fullStepsOnly && cells.Count < limit)
         {
             return new StepRead(new List<HeatmapCellRow>(), cells.Count, 0, 0, 0);
@@ -843,8 +851,10 @@ internal static class DarlingQueryHeatmapReader
     /// the viewer's plan) and the raw rows are read only for the edges and the hours the table does not hold whole: a built hour is read from the table
     /// and never from raw, and cells of different hours never share a bin, so the sources' cells are concatenated, never summed. A filter of two or more
     /// databases has no set in the table and reads raw. The plan, the table read, each raw range and the text lookup run on one repeatable-read
-    /// transaction, so a build or a late row between them cannot change what the plan answered. Each source answers its newest <paramref name="limit"/>
-    /// cells, which holds the newest <paramref name="limit"/> of their union, and the cap is applied to the union before any whole text is read.
+    /// transaction, so a build or a late row between them cannot change what the plan answered: one snapshot per step. Each slice of a call is its own step with
+    /// its own transaction, and a rollup slice is one bare statement with its own snapshot, so the slices of one call do not share a snapshot. Each source
+    /// answers its newest <paramref name="limit"/> cells, which holds the newest <paramref name="limit"/> of their union, and the cap is applied to the union
+    /// before any whole text is read.
     /// <paramref name="useBuiltHours"/> false reads raw alone. <paramref name="fullStepsOnly"/> true is a slice that the caller reads again over a wider
     /// window when it answers fewer than <paramref name="limit"/> cells: such a step returns its count of cells and no rows, and runs no whole-text lookup.
     /// </summary>
