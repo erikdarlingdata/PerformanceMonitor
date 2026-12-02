@@ -190,8 +190,8 @@ public sealed class RollupRowsBelowTheFloorLiveTests
     /// The compose group. The hash route plans its table pairs from the hours ledger and the pairs' build levels: over a window that starts hours
     /// below the floor it plans exactly the four hours from the floor for each server, and no pair below it. The fleet read counts the fleet table's rows
     /// of the hours its ledger serves: the four hours' rows, not the row below the floor that sits in the same table and the same window. The top
-    /// hourly reader (<c>QueryStoreTopBuiltDaysAndHoursSql</c>), the stamp relation of the compose route (<c>ComposeCompiler.BuildStampRelation</c>)
-    /// and the day fold (<c>QueryStoreHashDaily.PlanSql</c>, 24 hours in the ledger) take their hours from the same two ledger tables, which hold no hour below the floor.
+    /// hourly reader (<c>QueryStoreTopBuiltDaysAndHoursSql</c>) and the day fold (<c>QueryStoreHashDaily.PlanSql</c>, 24 hours in the ledger) take their
+    /// hours from the same two ledger tables, which hold no hour below the floor. The stamp relation of the compose route has its own fact below.
     /// </summary>
     [Fact]
     public Task TheComposeRollups_ReturnNoRowBelowTheFloor_ThroughTheHashRouteAndTheFleetRead() => RunAsync(Compose, async (store, ct) =>
@@ -218,6 +218,70 @@ public sealed class RollupRowsBelowTheFloorLiveTests
         Assert.Equal((long)Servers.Length * AboveHours + Servers.Length, inWindow);
         Assert.Equal(AboveHours, serving!.Value.Hours);
         Assert.Equal((long)Servers.Length * AboveHours, serving.Value.Rows);
+    });
+
+    private const string StampPanel = "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}";
+
+    /// <summary>Compiles <see cref="StampPanel"/> over the window with the given stamp-through (null: the wide-table text) and runs it: the compiled text and its (bucket, value) rows, oldest bucket first.</summary>
+    private static async Task<(string Sql, List<(DateTime Bucket, double Value)> Rows)> RunStampPanelAsync(
+        NpgsqlConnection connection, DateTime start, DateTime end, DateTime? through, CancellationToken ct)
+    {
+        var context = QueryStoreRankedHarness.WideContext(start, end) with { QueryStoreStampThrough = through };
+        var (compiled, error) = QueryStoreRankedHarness.Product(QueryStoreRankedHarness.Parse(StampPanel), context);
+        Assert.True(error is null, error);
+        await using var command = new NpgsqlCommand(compiled!.Sql, connection) { CommandTimeout = 120 };
+        foreach (var parameter in compiled.Parameters)
+        {
+            command.Parameters.Add(parameter);
+        }
+
+        var rows = new List<(DateTime Bucket, double Value)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            Assert.Equal(2, reader.FieldCount);
+            rows.Add((reader.GetDateTime(0), Convert.ToDouble(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        return (compiled.Sql, rows.OrderBy(r => r.Bucket).ToList());
+    }
+
+    /// <summary>
+    /// The compose stamp route (<c>ComposeCompiler.BuildStampRelation</c>, the planner of every Query Store compose panel that reads the rollup). Each of the
+    /// table's rows below the floor holds an execution sum, and the stamp table still holds them. A window that starts below the floor is not served from the
+    /// stamp at all: the lookup of the stamp-through (<c>ResolveQueryStoreStampThroughAsync</c>) finds its first hour unbuilt and answers null, so the panel
+    /// compiles to the wide-table text, which names no stamp table. A window that starts at the floor is served: the four hours from the floor, two servers
+    /// each. A lookup that answered before the retention trimmed the ledger is the case the rollup arm's own guard covers: the stamp-through one hour past the
+    /// last built hour over a window that starts below the floor still reads the four built hours only, because arm 1 takes a row of an hour only when the
+    /// ledger holds a built pair for it, and the hour below the floor has none.
+    /// </summary>
+    [Fact]
+    public Task TheComposeStampRoute_ReadsNoRowBelowTheFloor_ThroughItsLookupOrItsRollupArm() => RunAsync(Compose, async (store, ct) =>
+    {
+        await ExecAsync(store.Connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (1, 'srv1', TRUE), (2, 'srv2', TRUE) ON CONFLICT (server_id) DO NOTHING", ct);
+        await ExecAsync(store.Connection, "UPDATE collect.query_store_compose_stamp SET ec_sum = 10", ct);
+        Assert.Equal((long)Servers.Length, await CountAsync(store.Connection, $"SELECT count(*) FROM collect.query_store_compose_stamp WHERE collection_time = TIMESTAMP '{At(store.Below)}'", ct));
+        var allThrough = store.Floor.AddHours(AboveHours);
+        var end = store.Floor.AddHours(AboveHours).AddMinutes(40);
+        var expected = store.Above.Select(hour => (hour, 10d * Servers.Length)).ToList();
+
+        /* The window starts below the floor: the lookup answers null, the compile is the wide-table text, and the wide table is empty. */
+        var below = store.Floor.AddHours(-9).AddMinutes(17);
+        Assert.Null(await ComposeStampLiveSupport.StampThroughAsync(store.Connection, below, end, ct));
+        var (wideSql, wideRows) = await RunStampPanelAsync(store.Connection, below, end, null, ct);
+        Assert.DoesNotContain("query_store_compose_stamp", wideSql, StringComparison.Ordinal);
+        Assert.Empty(wideRows);
+
+        /* The window starts at the floor: the lookup answers the first hour no ledger row covers, and the stamp serves the four hours. */
+        Assert.Equal(allThrough, await ComposeStampLiveSupport.StampThroughAsync(store.Connection, store.Floor, end, ct));
+        var (servedSql, served) = await RunStampPanelAsync(store.Connection, store.Floor, end, allThrough, ct);
+        Assert.Contains("query_store_compose_stamp", servedSql, StringComparison.Ordinal);
+        Assert.Equal(expected, served.Select(r => (r.Bucket, r.Value)).ToList());
+
+        /* A stamp-through that the trim has overtaken, over a window that starts below the floor: the rollup arm leaves the hour below the floor out. */
+        var (guardedSql, guarded) = await RunStampPanelAsync(store.Connection, below, end, allThrough, ct);
+        Assert.Contains("query_store_compose_stamp", guardedSql, StringComparison.Ordinal);
+        Assert.Equal(expected, guarded.Select(r => (r.Bucket, r.Value)).ToList());
     });
 
     /// <summary>
