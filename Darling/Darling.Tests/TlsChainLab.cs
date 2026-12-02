@@ -28,6 +28,18 @@ using Npgsql;
 namespace Darling.Tests;
 
 /// <summary>
+/// The collection for every class that builds a <see cref="TlsChainLab"/>. xunit runs a DisableParallelization collection on its own,
+/// after the parallel classes. On Windows the first handshake in a process can wait out the platform's chain URL retrieval timeout
+/// twice, so the classes that build a lab run apart from the others and no other class runs while a lab handshake is in flight.
+/// </summary>
+[Xunit.CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class TlsChainLabCollection
+{
+    /// <summary>The collection name.</summary>
+    public const string Name = "tls-chain-lab";
+}
+
+/// <summary>
 /// #10270: a PostgreSQL TLS lab on loopback, built fresh for each test. A root, an issuing CA the root signed and a server
 /// certificate the issuing CA signed, all new, so nothing .NET cached from another test (it keeps the intermediates it fetches)
 /// can answer for this one. The server certificate names this lab's own responder for its issuer (AIA) and its revocation list

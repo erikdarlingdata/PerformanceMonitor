@@ -74,6 +74,7 @@ public sealed class TimingTestCensusTests
         ["StatementScrubSnapshotTests.cs"] = HangGuard + " (2 minutes for a worst-case snapshot read)",
         ["StaTestThread.cs"] = "the hang guard's own report (#6216): tick counts say how long ago a stuck body named its step and started its last operation, and are only printed in the timeout message",
         ["StoreCopyPhaseLivePostgresTests.cs"] = "live-postgres member; lower bound only (the start phase must not give up before the sweep deadline less a second); the upper bound moved to the exact fault type and message asserts, which tell the deadline from Npgsql's own timeout (#5602)",
+        ["TlsChainLab.cs"] = Diagnostic + " (each event's time since the lab was built is stamped into the log that a failed assertion prints)",
         ["TrendStaleStatsLiveTests.cs"] = Diagnostic + " (the assertions are on the answer status)",
         ["TrigramCleanIntervalLiveTests.cs"] = "own-store live test; the clocks only record insert and clean milliseconds into the measurement table, and the asserts are on pending-list pages and inline-merge counts, with no time bound",
         ["TuningDropLockRecoveryLiveTests.cs"] = HangGuard + " (60 s against a single blocked drop)",

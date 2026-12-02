@@ -12,6 +12,7 @@ namespace PerformanceMonitor.Exporter.Tests;
 /// the callback. Each test builds its own certificate authority and a loopback responder that counts every request (the lab is
 /// linked from Darling.Tests), so the checks count requests and read outcomes and never read a clock.
 /// </summary>
+[Collection(TlsChainLabCollection.Name)]
 public sealed class StoreConnectionFactoryTlsChainTests
 {
     [Theory]

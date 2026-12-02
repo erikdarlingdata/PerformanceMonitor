@@ -28,6 +28,7 @@ namespace Darling.Tests;
 /// AIA and CRL request, so the checks count requests and read outcomes and never read a clock. The server sends its
 /// certificate alone, so the issuer is fetched by the client or the chain is partial.
 /// </summary>
+[Collection(TlsChainLabCollection.Name)]
 public sealed class PostgresTlsChainPolicyTests
 {
     public static TheoryData<string, SslMode> NonVerifyingOpens()
