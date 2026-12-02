@@ -826,9 +826,9 @@ psp_signature AS
     -- AnalysisContext.PlanRegressionOffenders), otherwise every query ($5 NULL). The top five this read
     -- returns are the head of the ranking the fact has already computed -- the same detection over the same
     -- window -- so deduplicating the server's whole slice again to find them was the pass's most expensive
-    -- read run twice. The one way the two rankings can part: the fact folds each plan_id into one
-    -- query_plan_hash and this read folds rows by their own, so a plan_id whose snapshots carry two hashes
-    -- can score differently here (#2312 measured 0 of 38,420 plans changing hash in a day). The arrays are
+    -- read run twice. The fact groups its rows by (plan_id, query_plan_hash) and sums the plan_ids of a hash,
+    -- and this read sums the rows of a hash, so both cost the same hash groups, a plan_id that carries two
+    -- hashes included (#10260). The arrays are
     -- matched independently, which admits every pairing of the listed databases and query ids: a superset
     -- of the offenders, never a subset.
     AND   ($5::text[] IS NULL OR (database_name = ANY($5::text[]) AND query_id = ANY($6::bigint[])))

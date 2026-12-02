@@ -416,18 +416,15 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
-    /* PG port: a plan_id's query_plan_hash is the second element of the largest (time text, hash) pair, a plain max(text[]), the twin of
-       DuckDB's arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
-       the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. The time is to_char(..., 'YYYYMMDDHH24MISSUS'),
-       a fixed-width digit string that sorts as the time does ('' for a NULL time, below every date), and the hash carries COLLATE "C", which
-       sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate adds no sort keyed on the pick: an
-       ordered array_agg would make plan_agg a sort on the time and hash plus a GroupAggregate, and that known order lets the planner run the two
-       candidate lookups as a merge join over the whole CTE. The daily and interval table reads' plan_agg is a HashAggregate with no output order,
-       and the raw read's may stream over the plan-key order its deduped CTE already has. The raw and interval table reads aggregate in two levels: the inner level sums the intervals
-       of one plan_id and hash with plain aggregates, and the outer level recombines them per plan_id and runs the pick over those rows, so the
-       pick runs once per plan_id and hash, not once per interval row (the max over text[] costs far more per row than a sum). The daily read's
-       plan_agg input is already one row per plan_id and hash per built day or live group, so it has the outer level only. Every source column is
-       timestamp (no zone) and text, so the pick reads no session setting. The interval table read runs with enable_sort and
+    /* plan_agg is keyed by (plan_id, query_plan_hash) in every variant of the read, with replica_role and the query: one row per plan_id and hash,
+       each with its own executions and cost, and no pick of a hash for a plan_id. One plan_id can carry two hashes: Query Store renumbers its ids
+       from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two generations share a (database,
+       query_id, plan_id), and a plan can change its content under its id. Each hash is then its own plan in the compare, costed on its own
+       executions, where a plan_id's rows summed under one hash would blend a cheap plan and an expensive one into a single cost. plan_dedup sums
+       the rows that share a hash, and the latest_plan and best_plan lookups return a plan_id from the plan_agg rows of the hash they name. A NULL
+       hash is a group of its own (GROUP BY puts NULLs together), and plan_dedup's group of NULL hashes is never compared, because the compare
+       needs two different hashes and a NULL one is neither. The raw and interval table reads aggregate their interval rows in one level, and the
+       daily read aggregates its built days and live rows in one level. The interval table read runs with enable_sort and
        enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why); the raw and daily reads keep the server's settings. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
@@ -516,56 +513,32 @@ WITH deduped AS
 ),
 plan_agg AS
 (
-    -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
+    -- Execution-weighted per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
-    -- Two levels (#10200): the inner SELECT sums the intervals of one plan_id and hash with plain aggregates, and the outer SELECT
-    -- recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once per interval row: a plan_id
-    -- usually has one hash, so the outer level sees about one row per plan_id.
+    -- The hash is in the grain too (#10260, the block comment above PlanRegressionSql says why): a plan_id that carries two hashes is two
+    -- rows, each summed over its own intervals, and a NULL hash is a row of its own.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash (#10200), as Lite's reads pick it (arg_max over
-        -- (last_execution_time, query_plan_hash), a NULL time ranked last); a NULL hash is skipped. One plan_id can carry two hashes: Query
-        -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
-        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
-        -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run. The pick is a plain max over
-        -- (time text, hash), so plan_agg adds no sort keyed on the pick: it hashes, or streams over the order deduped's own ordered
-        -- aggregates leave on the plan key (the block comment above PlanRegressionSql says why not an ordered aggregate).
-        -- A hash group's time is the newest last_execution_time of its rows. A group with a NULL hash still adds its sums to the plan_id.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        SUM(execution_count::DOUBLE PRECISION) AS execs,
+        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
+        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
-             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
+             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
+        MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM
-    (
-        SELECT
-            database_name, query_id, plan_id, replica_role, query_plan_hash,
-            SUM(execution_count::DOUBLE PRECISION) AS execs,
-            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
-            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
-            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
-            COUNT(*) AS interval_rows,
-            COUNT(avg_rowcount) AS rowcount_rows,
-            MAX(last_execution_time) AS last_exec,
-            bool_or(is_forced_plan) AS is_forced_plan,
-            MAX(force_failure_count) AS force_failure_count
-        FROM deduped
-        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
-    ) AS h
-    GROUP BY database_name, query_id, plan_id, replica_role
+    FROM deduped
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -591,60 +564,42 @@ WITH plan_agg AS
     -- cumulative, so if any passes the maximal one does, and the maximal one is the table's row. $4 bounds the
     -- table's partitioning column (first_execution_time) for chunk exclusion, bare for #2387's reason; it is
     -- implied by last_execution_time >= $2, because one Query Store interval spans at most a day.
-    -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
+    -- Execution-weighted per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
     --
-    -- Two levels (#10200), as the raw twin's plan_agg has them: the inner SELECT sums the intervals of one plan_id and hash with plain
-    -- aggregates, and the outer SELECT recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once
-    -- per interval row, and a plan_id usually has one hash, so the outer level sees about one row per plan_id. The collector runs this read
+    -- The hash is in the grain too (#10260), as the raw twin's plan_agg has it, so the two reads agree: a plan_id that carries two hashes
+    -- is two rows, each summed over its own intervals, and a NULL hash is a row of its own. The collector runs this read
     -- with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql): the planner estimates the (plan key, hash) groups
-    -- far above the real count, costs both hash levels as spilling, and takes a sorted path (Merge Append, Incremental Sort and two
-    -- GroupAggregates) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off both levels hash.
+    -- far above the real count, costs the hash aggregate as spilling, and takes a sorted path (Merge Append, Incremental Sort and a
+    -- GroupAggregate) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off it hashes.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree. A hash group's
-        -- time is the newest last_execution_time of its rows; a group with a NULL hash still adds its sums to the plan_id.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        SUM(execution_count::DOUBLE PRECISION) AS execs,
+        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
+        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
-             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
+             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
+        MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM
-    (
-        SELECT
-            database_name, query_id, plan_id, replica_role, query_plan_hash,
-            SUM(execution_count::DOUBLE PRECISION) AS execs,
-            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
-            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
-            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
-            COUNT(*) AS interval_rows,
-            COUNT(avg_rowcount) AS rowcount_rows,
-            MAX(last_execution_time) AS last_exec,
-            bool_or(is_forced_plan) AS is_forced_plan,
-            MAX(force_failure_count) AS force_failure_count
-        FROM query_store_interval_latest
-        WHERE server_id = $1
-        AND   last_execution_time >= $2
-        AND   collection_time >= $3
-        AND   first_execution_time >= $4
+    FROM query_store_interval_latest
+    WHERE server_id = $1
+    AND   last_execution_time >= $2
+    AND   collection_time >= $3
+    AND   first_execution_time >= $4
 ";
 
-    private const string PlanRegressionTableTail = @"        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
-    ) AS h
-    GROUP BY database_name, query_id, plan_id, replica_role
+    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -659,7 +614,7 @@ WITH plan_agg AS
     /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
     /// of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
     /// </summary>
-    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"        AND   collection_time <= $5
+    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"    AND   collection_time <= $5
 " + PlanRegressionTableTail + PlanRegressionSuffix;
 
     /// <summary>
@@ -734,9 +689,9 @@ WITH plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row (the row's last_exec), ties on the hash: the raw twin's pick (#10200). Each row here is one
-        -- plan_id and hash, so a plan_id that carries two hashes has a row per hash, and the newest row names the plan's hash.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
+        -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
+        query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -812,7 +767,7 @@ WITH plan_agg AS
         AND   l.first_execution_time >= COALESCE(($6::timestamp[])[array_position($3::date[], l.last_execution_time::date)], '-infinity'::timestamp)
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash
     ) AS u
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
