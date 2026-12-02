@@ -226,8 +226,11 @@ public sealed class ActionProposalPress
     {
         var queryId = target["query_id"]!.GetValue<long>();
         var planId = target["plan_id"]!.GetValue<long>();
+        /* The plan the agent's call named when it proposed the force: the press checks it against the plan the server has behind the plan_id now, as the call did.
+           A proposal that named none, or an unforce, has none. */
+        var expectedPlanHash = force && target["expected_plan_hash"] is { } named ? named.GetValue<string>() : null;
         var prepared = await DarlingMcpPlanForceTools.PrepareForcePlanAsync(_owner, _owner, _logger, permit, proposal.ServerId, permit.ServerName, force,
-            Text(target, "database"), queryId, planId, dryRun: true, NoRefusalRow, ct);
+            Text(target, "database"), queryId, planId, dryRun: true, NoRefusalRow, expectedPlanHash, ct);
         if (prepared.Facts is not { } facts)
             return PlanStop(prepared.Answer, permit.ServerName);
         var executor = prepared.Executor!;

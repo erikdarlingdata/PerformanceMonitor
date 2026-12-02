@@ -208,15 +208,19 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
 
     /// <summary>
     /// Query Store plan rows: the plan asked about, and any plan of the query that is forced now, each with the query's <c>query_hash</c> as <c>0x</c> text
-    /// (the form the store keeps it in), so a caller can tell whether the query behind this query_id is the one whose rows it collected.
+    /// (the form the store keeps it in), so a caller can tell whether the query behind this query_id is the one whose rows it collected, and the plan's own
+    /// <c>query_plan_hash</c> in the collectors' form (<c>CONVERT(varchar(64), ..., 1)</c>, <c>0x</c> and uppercase hex), so a caller can tell whether the plan
+    /// behind this plan_id is one whose rows it collected. Query Store reuses a plan_id after its ids restart, so the same id can name another plan.
     /// </summary>
     internal const string PlanFactsSql =
-        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1) " +
+        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1), " +
+        "query_plan_hash = CONVERT(varchar(64), p.query_plan_hash, 1) " +
         "FROM sys.query_store_plan AS p JOIN sys.query_store_query AS q ON q.query_id = p.query_id WHERE p.query_id = @query_id AND (p.plan_id = @plan_id OR p.is_forced_plan = 1) OPTION(RECOMPILE);";
 
     /// <summary><see cref="PlanFactsSql"/> with the forcing type, for SQL Server 2022 and later.</summary>
     internal const string PlanFactsWithTypeSql =
-        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, p.plan_forcing_type_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1) " +
+        "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, p.plan_forcing_type_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1), " +
+        "query_plan_hash = CONVERT(varchar(64), p.query_plan_hash, 1) " +
         "FROM sys.query_store_plan AS p JOIN sys.query_store_query AS q ON q.query_id = p.query_id WHERE p.query_id = @query_id AND (p.plan_id = @plan_id OR p.is_forced_plan = 1) OPTION(RECOMPILE);";
 
     /// <summary>SQL Server 2022 and later say how a plan was forced (<c>plan_forcing_type_desc</c>: MANUAL or AUTO); earlier versions have no such column.</summary>
@@ -254,12 +258,14 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
                 read.Parameters.Add(new SqlParameter("@plan_id", SqlDbType.BigInt) { Value = planId });
                 read.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = queryId });
                 var hashOrdinal = hasType ? 5 : 4;
+                var planHashOrdinal = hashOrdinal + 1;
                 await using var reader = await read.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
                     var row = new PlanRow(reader.GetInt64(0), reader.GetBoolean(1),
                         reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetString(3),
-                        hasType ? (reader.IsDBNull(4) ? "unknown" : reader.GetString(4)) : "unknown");
+                        hasType ? (reader.IsDBNull(4) ? "unknown" : reader.GetString(4)) : "unknown",
+                        reader.IsDBNull(planHashOrdinal) ? null : reader.GetString(planHashOrdinal));
                     if (row.PlanId == planId)
                         requested = row;
                     if (row.IsForced)
@@ -270,7 +276,7 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
             }
 
             state = new PlanForceState(database, queryId, planId,
-                requested is null ? null : new RequestedPlanState(requested.PlanId, requested.IsForced, requested.FailureCount, requested.FailureReason),
+                requested is null ? null : new RequestedPlanState(requested.PlanId, requested.IsForced, requested.FailureCount, requested.FailureReason, requested.QueryPlanHash),
                 forced is null ? null : new ForcedPlanState(forced.PlanId, forced.ForcingType, forced.FailureCount, forced.FailureReason),
                 queryHash);
             return RemediationResult.Done(name, true, wrote: false, "Read the Query Store state of the query. Nothing was written.");
@@ -278,7 +284,7 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
         return PlanStateRead.From(result, state);
     }
 
-    private sealed record PlanRow(long PlanId, bool IsForced, long? FailureCount, string? FailureReason, string ForcingType);
+    private sealed record PlanRow(long PlanId, bool IsForced, long? FailureCount, string? FailureReason, string ForcingType, string? QueryPlanHash);
 
     public Task<RemediationResult> ForcePlanAsync(ServerActionPermit permit, long queryId, long planId, bool dryRun, CancellationToken ct) =>
         ForceOrUnforceAsync(permit, ServerActionNames.ForcePlan, "force_plan", queryId, planId, dryRun, force: true, ct);
@@ -794,12 +800,16 @@ public static class PlanEvictStatement
     }
 }
 
-/// <summary>The plan asked about, as the server's Query Store holds it now.</summary>
+/// <summary>
+/// The plan asked about, as the server's Query Store holds it now. <see cref="QueryPlanHash"/> is the plan's <c>query_plan_hash</c> as <c>0x</c> text in the
+/// collectors' form, so a caller can tell which of the plans the store collected under this plan_id the server holds behind it now.
+/// </summary>
 public sealed record RequestedPlanState(
     [property: JsonPropertyName("plan_id")] long PlanId,
     [property: JsonPropertyName("is_forced")] bool IsForced,
     [property: JsonPropertyName("force_failure_count")] long? ForceFailureCount,
-    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason);
+    [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
+    [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
 /// <summary>The plan of the query that is forced now. <c>forcing_type</c> is MANUAL or AUTO on SQL Server 2022 and later, else "unknown".</summary>
 public sealed record ForcedPlanState(
