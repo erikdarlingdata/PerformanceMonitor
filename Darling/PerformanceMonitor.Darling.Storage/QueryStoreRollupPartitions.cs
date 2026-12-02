@@ -414,6 +414,19 @@ SELECT
     private static bool IsAlreadyDone(PostgresException ex) =>
         ex.SqlState == PostgresErrorCodes.DuplicateTable || ex.SqlState == PostgresErrorCodes.DuplicateObject;
 
+    /// <summary>
+    /// A test seam: a delegate set in a test's own async flow, awaited with the step's cancellation token at each named point of the upkeep:
+    /// <c>upkeep-lock-reply</c> (the server's answer to the upkeep lock request is read, granted or not), <c>arm</c>, <c>validate</c>, <c>promote</c>
+    /// (each inside its transaction, before the statement that does the work), <c>create</c> (inside a day's transaction, before the probe of DEFAULT),
+    /// <c>create-day</c> (the probe found no DEFAULT row of the day, before the CREATE), <c>drain-before-attach</c> (the day's rows are moved out of
+    /// DEFAULT, before the ATTACH), <c>drop</c> (inside the DROP's transaction, before the statement), <c>analyze</c> and <c>current partition analyze</c>
+    /// (before the interval tables' ANALYZE step). Production code never sets it, so each point costs one read of an unset slot.
+    /// </summary>
+    internal static readonly AsyncLocal<Func<string, CancellationToken, Task>?> StepSeam = new();
+
+    private static Task AtAsync(string point, CancellationToken cancellationToken) =>
+        StepSeam.Value is { } seam ? seam(point, cancellationToken) : Task.CompletedTask;
+
     private static async Task ExecuteAsync(
         NpgsqlConnection connection, string sql, int timeoutSeconds, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
     {
@@ -649,6 +662,7 @@ SELECT
         {
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+            await AtAsync("arm", cancellationToken).ConfigureAwait(false);
             if (reArm)
             {
                 await ExecuteAsync(connection, DropCheckSql(table), ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
@@ -668,7 +682,7 @@ SELECT
     }
 
     /// <summary>How long the client waits for the VALIDATE beyond the server's <c>statement_timeout</c>, in seconds: the server's cancel (57014) arrives first, so a timeout is always reported as one.</summary>
-    internal const int ValidateClientMarginSeconds = 30;
+    internal const int ValidateClientMarginSeconds = QueryStoreIntervalPartitions.ValidateClientMarginSeconds;
 
     private static Task<StepResult> ValidateAsync(
         NpgsqlConnection connection, RollupTable table, ILogger logger, CancellationToken cancellationToken) =>
@@ -687,6 +701,7 @@ SELECT
             await ExecuteAsync(
                 connection, $"SET LOCAL statement_timeout = '{timeoutSeconds}s';", ShortTimeoutSeconds, transaction, cancellationToken)
                 .ConfigureAwait(false);
+            await AtAsync("validate", cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, ValidateSql(table), timeoutSeconds + ValidateClientMarginSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -725,8 +740,9 @@ SELECT
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, LockTimeoutFor(lockTimeout), ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, $"LOCK TABLE {table.Parent} IN ACCESS EXCLUSIVE MODE;", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+            await AtAsync("promote", cancellationToken).ConfigureAwait(false);
 
-            var locked = await ReadStateAsync(connection, table, cancellationToken, transaction).ConfigureAwait(false);
+            var locked =await ReadStateAsync(connection, table, cancellationToken, transaction).ConfigureAwait(false);
             if (!locked.LegacyUnbounded)
             {
                 await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
@@ -787,7 +803,9 @@ SELECT
     /// <summary>
     /// Creates the day partitions from the newest bound through today plus <see cref="DaysAhead"/>, with no holes. A day that has rows in the
     /// DEFAULT partition (a day the job missed) is created standalone, takes those rows, and is attached, so the attach finds DEFAULT empty of the day.
-    /// A table with an unbounded legacy partition is not ready.
+    /// A writer's row for the day that reaches DEFAULT after the move and before the attach (or after the probe and before the create) fails the
+    /// default partition's check with 23514: the day's transaction rolls back whole and the result is <see cref="StepOutcome.RetryLater"/>, so the next
+    /// pass drains the day again. A table with an unbounded legacy partition is not ready.
     /// </summary>
     public static async Task<StepResult> CreateAheadAsync(
         NpgsqlConnection connection, RollupTable table, DateTime utcNow, int retentionDays, ILogger logger, CancellationToken cancellationToken)
@@ -810,6 +828,7 @@ SELECT
             {
                 await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await AtAsync("create", cancellationToken).ConfigureAwait(false);
                 var drain = false;
                 if (hasDefault)
                 {
@@ -826,6 +845,7 @@ SELECT
                         connection,
                         $"WITH moved AS (DELETE FROM {table.Default} WHERE {DayRangeWhereSql(table, day)} RETURNING *) INSERT INTO {name} SELECT * FROM moved;",
                         DrainTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                    await AtAsync("drain-before-attach", cancellationToken).ConfigureAwait(false);
                     await ExecuteAsync(
                         connection,
                         $"ALTER TABLE {table.Parent} ATTACH PARTITION {name} FOR VALUES FROM ('{QueryStoreIntervalPartitions.Literal(day)}') TO ('{QueryStoreIntervalPartitions.Literal(day.AddDays(1))}');",
@@ -833,6 +853,7 @@ SELECT
                 }
                 else
                 {
+                    await AtAsync("create-day", cancellationToken).ConfigureAwait(false);
                     await ExecuteAsync(connection, CreateDaySql(table, day), ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                 }
 
@@ -843,6 +864,16 @@ SELECT
             {
                 logger.LogInformation("Query Store rollup table {Table}: creating the day {Day:yyyy-MM-dd} hit a lock wait; the next pass retries.", table.Parent, day);
                 return new StepResult(StepOutcome.RetryLater, "lock wait", created);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+            {
+                /* The day is not a partition until it is created or attached, so a writer's row for it lands in DEFAULT. A row committed after the probe or the
+                   DELETE and before the CREATE or the ATTACH is in the default partition's check scan, which fails with 23514. The day's transaction rolls
+                   back whole (the standalone table, the moved rows and the row that arrived all stay where they were), so the next pass drains the day again. */
+                logger.LogWarning(
+                    "Query Store rollup table {Table}: a row for the day {Day:yyyy-MM-dd} reached the DEFAULT partition while the day was being created, so the day's transaction was rolled back; the next pass drains it again.",
+                    table.Parent, day);
+                return new StepResult(StepOutcome.RetryLater, $"a row of {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} reached the DEFAULT partition during its creation", created);
             }
             catch (PostgresException ex) when (IsAlreadyDone(ex))
             {
@@ -880,6 +911,7 @@ SELECT
                     await relationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                await AtAsync("drop", cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, $"DROP TABLE IF EXISTS {partition.Name};", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 dropped++;
@@ -1071,20 +1103,45 @@ SELECT
             results.AddRange(await AnalyzeUnanalyzedParentsAsync(connection, tables, utcNow, retentionDays, logger, cancellationToken).ConfigureAwait(false));
         }
 
+        results.AddRange(await MaintainAsync(connection, tables, () => utcNow, dropFloor, retentionDays, logger, validate, cancellationToken).ConfigureAwait(false));
+        return results;
+    }
+
+    /// <summary>
+    /// <see cref="MaintainAsync(NpgsqlConnection, IReadOnlyList{RollupTable}, DateTime, DateTime?, int, ILogger, bool, CancellationToken)"/> with the
+    /// time read from <paramref name="clock"/> once for each table, when its upkeep lock is held. One table's VALIDATE can run for
+    /// <see cref="ValidateTimeoutSeconds"/> and a pass over eight tables can run for hours, so a table that waits behind the others judges
+    /// <see cref="CanStartValidate"/>, <see cref="ShouldReArm"/> and its days ahead on the time its own steps start. <paramref name="dropFloor"/> is
+    /// computed by the caller once for the pass: a floor from an earlier reading is never later than the current one, so it can only keep a partition longer.
+    /// The first analyze of the parents runs before this method, in the overload above and in <see cref="RunPassAsync"/>.
+    /// </summary>
+    internal static async Task<IReadOnlyList<StepResult>> MaintainAsync(
+        NpgsqlConnection connection, IReadOnlyList<RollupTable> tables, Func<DateTime> clock, DateTime? dropFloor, int retentionDays, ILogger logger, bool validate, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(tables);
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentNullException.ThrowIfNull(logger);
+        var results = new List<StepResult>();
         foreach (var table in tables)
         {
             /* The hourly tick and the background loop (and a second service on the same store) both run this pass, so a table's steps run under a
                session advisory lock. A pass that finds it held skips the table and leaves it to the pass that holds it: every step is idempotent
-               and the next pass retries. */
-            if (!await TryTakeUpkeepLockAsync(connection, table, cancellationToken).ConfigureAwait(false))
-            {
-                logger.LogInformation("Query Store rollup table {Table}: another pass holds its upkeep; the next pass retries it.", table.Parent);
-                results.Add(new StepResult(StepOutcome.RetryLater, "another pass holds the upkeep of the table"));
-                continue;
-            }
-
+               and the next pass retries. The request is inside the try: a token that fires after the server granted the lock and before the reply
+               is read ends the request with an exception while the session holds the lock, so every way out of the request but the server's
+               answer that another session holds it runs the release. */
+            var mayHoldLock = true;
             try
             {
+                if (!await TryTakeUpkeepLockAsync(connection, table, cancellationToken).ConfigureAwait(false))
+                {
+                    mayHoldLock = false;
+                    logger.LogInformation("Query Store rollup table {Table}: another pass holds its upkeep; the next pass retries it.", table.Parent);
+                    results.Add(new StepResult(StepOutcome.RetryLater, "another pass holds the upkeep of the table"));
+                    continue;
+                }
+
+                var utcNow = clock();
                 results.Add(await TryStepAsync(table, "convert", () => ConvertAsync(connection, table, utcNow, validate, logger, cancellationToken), logger).ConfigureAwait(false));
                 results.Add(await TryStepAsync(table, "create ahead", () => CreateAheadAsync(connection, table, utcNow, retentionDays, logger, cancellationToken), logger).ConfigureAwait(false));
                 if (dropFloor is { } floor)
@@ -1096,14 +1153,31 @@ SELECT
                 {
                     var interval = table.AsIntervalTable(retentionDays);
                     results.Add(await TryStepAsync(
-                        table, "analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                        table,
+                        "analyze",
+                        async () =>
+                        {
+                            await AtAsync("analyze", cancellationToken).ConfigureAwait(false);
+                            return FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
+                        },
+                        logger).ConfigureAwait(false));
                     results.Add(await TryStepAsync(
-                        table, "current partition analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                        table,
+                        "current partition analyze",
+                        async () =>
+                        {
+                            await AtAsync("current partition analyze", cancellationToken).ConfigureAwait(false);
+                            return FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false));
+                        },
+                        logger).ConfigureAwait(false));
                 }
             }
             finally
             {
-                await ReleaseUpkeepLockAsync(connection, table).ConfigureAwait(false);
+                if (mayHoldLock)
+                {
+                    await ReleaseUpkeepLockAsync(connection, table).ConfigureAwait(false);
+                }
             }
         }
 
@@ -1152,7 +1226,9 @@ SELECT
         await using var command = new NpgsqlCommand(TryUpkeepLockSql, connection) { CommandTimeout = ShortTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = UpkeepLockClass });
         command.Parameters.Add(Text(table.Parent));
-        return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        var granted = (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        await AtAsync("upkeep-lock-reply", cancellationToken).ConfigureAwait(false);
+        return granted;
     }
 
     /* Runs after cancellation too, so it takes no token. A connection that broke ends its session, and the session's locks end with it. */
@@ -1208,6 +1284,31 @@ SELECT
     }
 
     /// <summary>
+    /// One pass of the background loop over all eight tables with the VALIDATE allowed: the compose group (which also drops its expired days), then
+    /// the other groups (whose drops run in their own hourly prunes). Each table reads <paramref name="clock"/> when its own steps start
+    /// (<see cref="MaintainAsync(NpgsqlConnection, IReadOnlyList{RollupTable}, Func{DateTime}, DateTime?, int, ILogger, bool, CancellationToken)"/>),
+    /// and the first analyze of the parents and the compose group's drop floor take one reading at the start of the pass.
+    /// </summary>
+    internal static async Task RunPassAsync(
+        NpgsqlConnection connection, Func<DateTime> clock, int retentionDays, ILogger logger, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentNullException.ThrowIfNull(logger);
+        var passStart = clock();
+
+        /* Both groups' parents are analyzed before the first VALIDATE of the pass: the compose group's converts can run for hours, and the hourly
+           groups' parents would wait behind them. The two passes below find the statistics there. */
+        await AnalyzeUnanalyzedParentsAsync(connection, All, passStart, retentionDays, logger, cancellationToken).ConfigureAwait(false);
+        await MaintainAsync(
+            connection, InGroup(RollupGroup.Compose), clock, QueryStoreComposeStamp.FloorHour(passStart, retentionDays), retentionDays, logger, validate: true, cancellationToken)
+            .ConfigureAwait(false);
+        await MaintainAsync(
+            connection, All.Where(table => table.Group != RollupGroup.Compose).ToArray(), clock, dropFloor: null, retentionDays, logger, validate: true, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// The background loop: after <paramref name="delay"/>, and then every <see cref="BackgroundInterval"/> until shutdown, one maintenance pass
     /// over every group with the VALIDATE allowed. The compose group drops its expired days in the pass. The other groups' converts, create-ahead
     /// and ANALYZE steps run here and their drops run in their own hourly prunes. <paramref name="retentionDays"/> is the compose retention. It never throws.
@@ -1225,15 +1326,7 @@ SELECT
                 try
                 {
                     await using var connection = await dataSource.OpenConnectionAsync(StoreSessionNames.ComposeRollup, cancellationToken).ConfigureAwait(false);
-                    var now = DateTime.UtcNow;
-
-                    /* Both groups' parents are analyzed before the first VALIDATE of the pass: the compose group's converts can run for hours, and the hourly
-                       groups' parents would wait behind them. The two passes below find the statistics there. */
-                    await AnalyzeUnanalyzedParentsAsync(connection, All, now, retentionDays, logger, cancellationToken).ConfigureAwait(false);
-                    await MaintainAsync(connection, now, retentionDays, logger, validate: true, cancellationToken).ConfigureAwait(false);
-                    await MaintainAsync(
-                        connection, All.Where(table => table.Group != RollupGroup.Compose).ToArray(), now, dropFloor: null, retentionDays, logger, validate: true, cancellationToken)
-                        .ConfigureAwait(false);
+                    await RunPassAsync(connection, static () => DateTime.UtcNow, retentionDays, logger, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
