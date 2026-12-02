@@ -183,10 +183,12 @@ public sealed class InvestigationEvidenceHashGroupsLiveTests
         var goodHash = reader.GetOrdinal("good_plan_hash");
         var badId = reader.GetOrdinal("bad_plan_id");
         var badHash = reader.GetOrdinal("bad_plan_hash");
+        /* A side with no hash shows as NULL, so a pair that names one is a row the scenarios judge, not a read that throws. */
+        string Hash(int ordinal) => reader.IsDBNull(ordinal) ? "NULL" : reader.GetString(ordinal);
         while (await reader.ReadAsync(ct))
         {
             rows.Add(string.Join("|", Convert.ToString(reader.GetValue(queryId), CultureInfo.InvariantCulture), Convert.ToString(reader.GetValue(goodId), CultureInfo.InvariantCulture),
-                reader.GetString(goodHash), Convert.ToString(reader.GetValue(badId), CultureInfo.InvariantCulture), reader.GetString(badHash)));
+                Hash(goodHash), Convert.ToString(reader.GetValue(badId), CultureInfo.InvariantCulture), Hash(badHash)));
         }
 
         return rows;
