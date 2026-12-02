@@ -224,7 +224,7 @@ internal static class StatusWordParity
     private static readonly IReadOnlyDictionary<string, string[]> CommonWords = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         ["audit_config"] = ["unavailable", "unavailable", "precondition", "not_collected"],
-        ["get_pvs_stats"] =["unavailable", "empty", "precondition", "unavailable"],
+        ["get_pvs_stats"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_query_pileups"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_load_by_caller"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_trace_flags"] = ["unavailable", "empty", "precondition", "not_collected"],

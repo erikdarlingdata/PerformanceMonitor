@@ -211,7 +211,8 @@ ORDER BY lower(database_name), database_name";
         string serverName,
         string collectorName,
         string answer,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? unavailableMessage = null)
     {
         if (!McpHelpers.IsEmptyEnvelope(answer))
         {
@@ -228,7 +229,7 @@ ORDER BY lower(database_name), database_name";
             return answer;
         }
 
-        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName);
+        return ran ? answer : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName, unavailableMessage);
     }
 
     /// <summary>
