@@ -247,13 +247,19 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
     /// 0.8 of the budget with the writers' default tail, as a 4.6 s hold is against the writers' 5 s) takes the lock when the hold
     /// ends, if the hold ends inside the budget. The writer polls until its tail and parks, and a parked writer takes the lock the moment
     /// the read lets go, whatever the tail was. The hold here ends once the writer has parked, so no clock decides the order: the
-    /// times are the writers' 5 s budget and 1 s tail at a fifth of their scale.
+    /// writer raises <see cref="DuckDbInitializer.WriterParkedForTests"/> as it parks and the test waits on that, never on a sample of
+    /// the park, which lasts only as long as the tail. The tail is the most of the writers' 5 s budget the adaptive tail may take (0.8
+    /// of it), so the hold's release after the signal falls inside it however late the test thread runs, and the test waits for the
+    /// polling part of the budget and never for the budget itself.
     /// </summary>
     [Fact]
     public void AWriterThatArrivesAtTheStartOfAHoldLongerThanItsPollingPart_TakesTheLockWhenTheHoldEndsInsideItsBudget()
     {
-        var budget = TimeSpan.FromSeconds(1);
-        using var initializer = NewInitializer(TimeSpan.FromMilliseconds(200));
+        var budget = TimeSpan.FromSeconds(5);
+        using var initializer = NewInitializer(TimeSpan.FromSeconds(4));
+        var parked = new ManualResetEventSlim(false);
+        var writerEnded = new ManualResetEventSlim(false);
+        initializer.WriterParkedForTests = parked.Set;
 
         var held = new ManualResetEventSlim(false);
         var release = new ManualResetEventSlim(false);
@@ -268,7 +274,7 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
 
         Exception? writerFailure = null;
         Thread? writer = null;
-        var polledAndParkedBeforeTheHoldEnded = false;
+        var parkedBeforeTheHoldEnded = false;
         try
         {
             Assert.True(held.Wait(HangBackstop), "the hold never took the read lock");
@@ -284,8 +290,17 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
                 {
                     writerFailure = ex;
                 }
+                finally
+                {
+                    writerEnded.Set();
+                }
             });
-            polledAndParkedBeforeTheHoldEnded = TestWait.TryWaitUntil(() => initializer.ParkedWriterCountForTests > 0, HangBackstop, TimeSpan.FromMilliseconds(1));
+            parkedBeforeTheHoldEnded = parked.Wait(HangBackstop);
+
+            /* The hold ends once the writer waits in the lock, or has given up: a writer that cannot take the lock after its park has
+               tried, and failed, before the hold lets go. The class runs in the timing collection, which runs alone, so the lock's
+               own count of waiting writers is this writer's. */
+            TestWait.TryWaitUntil(() => DuckDbInitializer.WaitingWriteCountForTests > 0 || writerEnded.IsSet, HangBackstop, TimeSpan.FromMilliseconds(1));
         }
         finally
         {
@@ -293,7 +308,7 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
             hold.Join(HangBackstop);
         }
 
-        Assert.True(polledAndParkedBeforeTheHoldEnded, "the writer never parked: the hold ended inside the part of the budget it polls for, which is not the case this pins");
+        Assert.True(parkedBeforeTheHoldEnded, "the writer never parked: the hold ended inside the part of the budget it polls for, which is not the case this pins");
         Assert.True(writer!.Join(HangBackstop), "the writer neither got the lock nor gave up");
         Assert.True(writerFailure is null, $"a writer that arrived at the start of a hold that outlasted its polling part did not get the lock when the hold ended inside its budget: {writerFailure}");
     }

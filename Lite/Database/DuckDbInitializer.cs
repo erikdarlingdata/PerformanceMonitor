@@ -220,6 +220,11 @@ public partial class DuckDbInitializer : IDisposable
     internal int PollingWriterCountForTests => Volatile.Read(ref _pollingWriters);
     internal int ParkedWriterCountForTests => Volatile.Read(ref _parkedWriters);
 
+    /* Test seam (#9994): runs on the budgeted writer's own thread as it becomes a parked writer, after it is counted in
+       ParkedWriterCountForTests and before it waits for the lock. A test waits on what it signals rather than sampling the count,
+       which is above zero only for the length of the tail, a window a starved sampler can miss. Null in the product. */
+    internal Action? WriterParkedForTests { get; set; }
+
     /* Test seam (#8490): this initializer's own readers between asking for the read lock and holding it. Per instance, unlike
        WaitingReadCountForTests, for the same reason as the writer counts above. */
     internal int WaitingReaderCountForTests => Volatile.Read(ref _waitingReaders);
@@ -450,6 +455,7 @@ public partial class DuckDbInitializer : IDisposable
         Interlocked.Increment(ref _parkedWriters);
         try
         {
+            WriterParkedForTests?.Invoke();
             if (!s_dbLock.TryEnterWriteLock(remaining))
             {
                 return null;
