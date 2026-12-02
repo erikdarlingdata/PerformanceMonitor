@@ -167,12 +167,12 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// Two of the file's three databases hold a claimed interval elsewhere, so one of three (pairs) can stand, below the share the partials
-    /// need to pay: the call reads the derived files as it does without partials. The full check does not run, no statement reads a
-    /// partial, and the rows are the full read's.
+    /// Two of the file's three databases hold a claimed interval in the hot table, which only the full check reads: one of three pairs
+    /// stands, below the share the partials need to pay, so the call reads the derived files as it does without partials. The full check
+    /// ran once for the call (the stamp spares the later holds), no statement reads a partial, and the rows are the full read's.
     /// </summary>
     [Fact]
-    public async Task WhenFewerThanTheFloorOfThePairsCanStand_TheCallReadsWithoutPartials()
+    public async Task WhenFewerThanTheFloorOfThePairsStandAfterTheFullCheck_NoStatementReadsAPartial()
     {
         var store = await ClaimEdgesStoreAsync(openIntervalTwins: ["Db1", "Db2", "Db3"], claimedIntervalTwins: ["Db1", "Db2"]);
 
@@ -183,9 +183,46 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(full, reduced);
         Assert.Equal(tally.Builds, tally.BelowShareFloor);
         Assert.Equal(1, tally.PartialsOnlyChecks);
-        Assert.Equal(0, tally.ExclusivityChecks);
+        Assert.Equal(1, tally.ExclusivityChecks);
         Assert.Equal(0, tally.PartialFileReads);
         Assert.Equal(0, tally.DatabasesDropped);
+    }
+
+    /// <summary>
+    /// Two archive files claim the same interval for two of the first file's three databases, so one of the five pairs the partials list
+    /// can stand: the partials' own slots show it is below the share the partials need to pay, and neither the full check (the hot table,
+    /// the pending rows and the raw files) nor any statement over a partial runs. The rows are the full read's.
+    /// </summary>
+    [Fact]
+    public async Task WhenFewerThanTheFloorOfThePairsCanStandOnThePartialsAlone_TheFullCheckDoesNotRun()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedClaimEdges(rows, openIntervalTwins: [], claimedIntervalTwins: []);
+        /* A second archive file: Db1 and Db2 hold interval 2 (claimed in the first file) between their own first and last collection. */
+        var at = Now.AddMinutes(-300);
+        for (var k = 0; k < 2; k++)
+        {
+            rows.Add(Snapshot(82, 20, at.AddMinutes(-10 * k), at.AddMinutes(-10 * k - 1), 20_000, database: ClaimDatabases[k]));
+            rows.Add(Snapshot(83, 2, at.AddMinutes(20), at.AddMinutes(19), 20_000, database: ClaimDatabases[k]));
+            rows.Add(Snapshot(84, 21, at.AddMinutes(60 - 10 * k), at.AddMinutes(59 - 10 * k), 20_000, database: ClaimDatabases[k]));
+        }
+
+        Publish(store, rows);
+        await RefreshAsync(store);
+        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
+        await ArchiveBeforeAsync(store, Now.AddMinutes(-200), "20260102_000000_query_store_stats.parquet");
+        await ReconcileAsync(store);
+
+        Assert.Null(await PlanThePartialsAsync(store));
+
+        var (full, reduced, tally) = await ReadThePairFromPartialsAsync(store);
+        Assert.NotEmpty(full);
+        Assert.Equal(full, reduced);
+        Assert.Equal(tally.Builds, tally.BelowShareFloor);
+        Assert.Equal(1, tally.PartialsOnlyChecks);
+        Assert.Equal(0, tally.ExclusivityChecks);
+        Assert.Equal(0, tally.PartialFileReads);
     }
 
     /// <summary>Every database holds a claimed interval of the file elsewhere: no database stands, the file is read whole and no partial is read.</summary>
