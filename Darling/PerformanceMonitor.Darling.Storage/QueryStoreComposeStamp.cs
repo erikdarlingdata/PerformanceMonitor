@@ -962,7 +962,7 @@ WHERE collection_time >= $1
   AND ($2::integer[] IS NULL OR server_id = ANY($2::integer[]));";
 
     /// <summary>
-    /// Rolls up one hour of the wide table and returns the number of wide rows it read: $1 the hour, $2 the servers to roll up (NULL: every server). The partial expressions are
+    /// Rolls up one hour of the wide table: $1 the hour, $2 the servers to roll up (NULL: every server). The partial expressions are
     /// the map's <see cref="PartialColumn.FactExpression"/> verbatim (the compiler's text), so a rollup column is exactly the
     /// aggregate the single-scan read computes over the same rows. <c>ORDER BY collection_time, server_id</c> lays the
     /// rows down in index order.
@@ -985,8 +985,9 @@ WHERE {FactAlias}.collection_time >= $1
 GROUP BY {FactAlias}.collection_time, {string.Join(", ", DimensionColumns.Select(d => FactAlias + "." + d))}
 ORDER BY {FactAlias}.collection_time, {FactAlias}.server_id;";
 
-    /// <summary>The wide rows the hour read, as the sum of the rollup's <c>wide_rows</c>: $1 the hour. A separate statement from
-    /// the insert, on the rollup rows the transaction just wrote (a few thousand).</summary>
+    /// <summary>The wide rows the hour's rollup rows cover, every server's, as the sum of the rollup's <c>wide_rows</c>: $1 the hour. On a
+    /// build of the stale servers it counts the servers left as they were as well as the ones rebuilt. A separate statement from the
+    /// insert, on the hour's rollup rows (a few thousand).</summary>
     public const string SourceRowsSql = @"
 SELECT COALESCE(sum(wide_rows), 0)::bigint
 FROM collect.query_store_compose_stamp
@@ -1499,7 +1500,8 @@ WHERE collection_time >= $1
     }
 
     /// <summary>
-    /// Builds one hour in one transaction (the five steps in the type's summary). Returns the wide rows read, or null when the hour
+    /// Builds one hour in one transaction (the five steps in the type's summary). Returns the wide rows the hour's rollup rows cover,
+    /// every server's (<see cref="SourceRowsSql"/>), or null when the hour
     /// was DEFERRED because a writing transaction that could hold an unmarked row of it is still open (<see cref="OpenWriterSql"/>);
     /// a deferred hour changes nothing and is planned again next tick. An hour with no wide rows still gets its row in the hours table.
     /// <paramref name="statementTimeoutSeconds"/> is the transaction's <c>statement_timeout</c>: <see cref="BuildStatementTimeoutSeconds"/>,
