@@ -23,8 +23,9 @@ namespace Darling.Tests;
 /* #1776 own-store: this class mints its own scratch databases through ScratchPostgres and never touches another test's rows. */
 
 /// <summary>
-/// #9965: get_query_heatmap keeps the newest cells, so it reads the newest bins first and reads the whole window only when those answer too few
-/// cells. The whole-window read (<c>boundTheRead: false</c>) is the oracle: the two replies must be the same text.
+/// #9965: get_query_heatmap keeps the newest cells, so it reads the newest bins first. #10243: the first read is the fewest bins that can answer the cap
+/// (a bin holds seven cells at most), a slice that answers too few cells is read again over twice the bins, and the whole window is read only when the
+/// slice would start inside it. The whole-window read (<c>boundTheRead: false</c>) is the oracle: the two replies must be the same text.
 /// </summary>
 public sealed class QueryHeatmapNewestBinsLiveTests
 {
@@ -184,7 +185,10 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         }
     }
 
-    /// <summary>Every bin filled: the newest 41 bins answer the cap, so one statement runs, over the slice only, and the reply is the whole-window reply.</summary>
+    /// <summary>
+    /// Every bin filled with four cells: the first slice is 6 bins (a cap of 41 over at most seven cells a bin) and holds 20 cells, short of the cap, so the read
+    /// widens once to 12 bins, which answers. The statements run over the slices only, and the reply is the whole-window reply.
+    /// </summary>
     [Fact]
     public Task EveryBinFilled_ReadsOnlyTheNewestBins_AndTheReplyIsTheWholeWindowReply() => RunAsync(async (store, end, ct) =>
     {
@@ -196,8 +200,8 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var start = end.AddHours(-168);
 
         var routed = await RoutedAsync(pg, coverage, start, end, Bin, cap: 41, ct);
-        Assert.Equal(1, routed.Read.Statements);
-        Assert.Equal(end.AddMinutes(-200), routed.Read.ReadFromUtc);
+        Assert.Equal(2, routed.Read.Statements);
+        Assert.Equal(end.AddMinutes(-55), routed.Read.ReadFromUtc);
         Assert.Equal(41, routed.Read.Rows.Count);
         Assert.True(routed.Pages * 10 < routed.WholePages, $"the slice read {routed.Pages} data pages, the whole window {routed.WholePages}");
 
@@ -209,9 +213,12 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.True(reply.GetProperty("cell_count").GetInt32() > 0);
     }, TestContext.Current.CancellationToken);
 
-    /// <summary>Empty bins fill the newest of the slice: it answers fewer cells than the cap, the read falls back to the whole window, and the reply is the whole-window reply.</summary>
+    /// <summary>
+    /// Empty bins fill the newest of the slice: a slice that answers fewer cells than the cap is read again over twice the bins (6, 12, 24, 48, 96), step by step and
+    /// never straight to the whole window, and the 96-bin slice, which holds the cells, answers. The reply is the whole-window reply.
+    /// </summary>
     [Fact]
-    public Task EmptyBinsInTheSlice_FallBackToTheWholeWindow_WithTheSameReply() => RunAsync(async (store, end, ct) =>
+    public Task EmptyBinsInTheSlice_WidenTheSliceStepByStep_WithTheSameReply() => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct);
         await DeleteAfterAsync(store.Connection, end.AddMinutes(-190), ct);
@@ -221,8 +228,8 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var start = end.AddHours(-168);
 
         var routed = await RoutedAsync(pg, coverage, start, end, Bin, cap: 41, ct);
-        Assert.Equal(2, routed.Read.Statements);
-        Assert.Equal(start, routed.Read.ReadFromUtc);
+        Assert.Equal(5, routed.Read.Statements);
+        Assert.Equal(end.AddMinutes(-475), routed.Read.ReadFromUtc);
         Assert.Equal(41, routed.Read.Rows.Count);
 
         var bounded = await ToolAsync(pg, end, 168, Bin, 40, DatabaseFilter.One(null), bound: true, ct);
@@ -231,9 +238,9 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.True(Root(bounded).GetProperty("cell_count").GetInt32() > 0);
     }, TestContext.Current.CancellationToken);
 
-    /// <summary>A database filter that matches only old bins leaves the slice empty: the read falls back and the filtered reply is the whole-window reply.</summary>
+    /// <summary>A database filter that matches only old bins leaves the slices empty: the read widens the slice step by step (6 to 384 bins, seven statements) and the filtered reply is the whole-window reply.</summary>
     [Fact]
-    public Task ADatabaseFilter_MatchingOnlyOldBins_FallsBack_WithTheSameReply() => RunAsync(async (store, end, ct) =>
+    public Task ADatabaseFilter_MatchingOnlyOldBins_WidensStepByStep_WithTheSameReply() => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddHours(-167), end, Bin, hashes: 8, "Alpha", ct);
         await SeedAsync(store.Connection, end.AddHours(-30), end.AddHours(-20), Bin, hashes: 8, "Beta", ct);
@@ -244,7 +251,7 @@ public sealed class QueryHeatmapNewestBinsLiveTests
 
         var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
             pg, coverage, ServerId, HeatmapMetric.Duration, end.AddHours(-168), end, beta, Bin, 41, 80, ct);
-        Assert.Equal(2, read.Statements);
+        Assert.Equal(7, read.Statements);
         Assert.Equal(41, read.Rows.Count);
 
         var bounded = await ToolAsync(pg, end, 168, Bin, 40, beta, bound: true, ct);
@@ -252,9 +259,9 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.Equal(whole, bounded);
     }, TestContext.Current.CancellationToken);
 
-    /// <summary>The hourly rollup route at 60-minute bins: every bin filled reads one slice statement, and the reply is the whole-window reply.</summary>
+    /// <summary>The hourly rollup route at 60-minute bins: every bin filled with four cells, a first slice of 3 bins holds 12 cells and widens once to 6 bins, and the reply is the whole-window reply.</summary>
     [Fact]
-    public Task RollupRoute_EveryBinFilled_ReadsOneSlice_AndTheReplyIsTheWholeWindowReply() => RunAsync(async (store, end, ct) =>
+    public Task RollupRoute_EveryBinFilled_WidensOnce_AndTheReplyIsTheWholeWindowReply() => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddHours(-60), end.AddHours(1), 60, hashes: 8, "Alpha", ct);
         await RefreshAsync(store.Connection, end.AddHours(-61), end, ct);
@@ -266,8 +273,8 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
             pg, coverage, ServerId, HeatmapMetric.Duration, windowEnd.AddHours(-48), windowEnd, DatabaseFilter.One(null), 60, 21, 80, ct);
         Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, read.Source);
-        Assert.Equal(1, read.Statements);
-        Assert.Equal(end.AddHours(-20), read.ReadFromUtc);
+        Assert.Equal(2, read.Statements);
+        Assert.Equal(end.AddHours(-5), read.ReadFromUtc);
 
         var bounded = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: true, ct);
         var whole = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: false, ct);
@@ -277,9 +284,9 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         Assert.True(reply.GetProperty("truncated").GetBoolean());
     }, TestContext.Current.CancellationToken);
 
-    /// <summary>The rollup route with empty hours in the slice: the read falls back to the whole window and the reply is the whole-window reply.</summary>
+    /// <summary>The rollup route with empty hours in the slice: the slice widens step by step (3, 6, 12, 24, 48 bins) and the reply is the whole-window reply.</summary>
     [Fact]
-    public Task RollupRoute_EmptyBinsInTheSlice_FallBack_WithTheSameReply() => RunAsync(async (store, end, ct) =>
+    public Task RollupRoute_EmptyBinsInTheSlice_WidenStepByStep_WithTheSameReply() => RunAsync(async (store, end, ct) =>
     {
         await SeedAsync(store.Connection, end.AddHours(-60), end.AddHours(1), 60, hashes: 8, "Alpha", ct);
         await DeleteAfterAsync(store.Connection, end.AddHours(-19), ct);
@@ -292,7 +299,8 @@ public sealed class QueryHeatmapNewestBinsLiveTests
         var read = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
             pg, coverage, ServerId, HeatmapMetric.Duration, windowEnd.AddHours(-48), windowEnd, DatabaseFilter.One(null), 60, 21, 80, ct);
         Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, read.Source);
-        Assert.Equal(2, read.Statements);
+        Assert.Equal(5, read.Statements);
+        Assert.Equal(end.AddHours(-47), read.ReadFromUtc);
 
         var bounded = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: true, ct);
         var whole = await ToolAsync(pg, windowEnd, 48, 60, 20, DatabaseFilter.One(null), bound: false, ct);
