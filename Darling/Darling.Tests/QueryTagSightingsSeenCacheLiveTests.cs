@@ -243,8 +243,8 @@ public sealed class QueryTagSightingsSeenCacheLiveTests
         Assert.Equal(100, await CountAsync(store, "SELECT count(*) FROM collect.query_tag_sightings WHERE seen_count = 2", ct));
 
         /* Filled, the rows are covered again for the same flush. */
-        long scansFilled = await ScansAsync(store, ct);
         var versions = await VersionsAsync(store, ct);
+        long scansFilled = await ScansAsync(store, ct);
         await FlushAsync(scratch.ConnectionString, full, cache, ct);
         Assert.Equal(scansFilled, await ScansAsync(store, ct));
         Assert.Equal(versions, await VersionsAsync(store, ct));
