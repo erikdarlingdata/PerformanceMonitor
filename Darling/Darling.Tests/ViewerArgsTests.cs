@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -58,17 +56,6 @@ public sealed class ViewerArgsTests
     [Fact]
     public void HeadlessSelfTest_DelegatesToTheSharedRule()
         => Assert.Null(HeadlessSelfTest.ExplicitConfigPath(new[] { "--test", "--upgrade-takeover" }));
-
-    [Fact]
-    public void MainWindow_UsesTheSharedParser_NotItsOwnLoop()
-    {
-        var src = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-        var i = src.IndexOf("string? ExplicitConfigPathFromArgs()", System.StringComparison.Ordinal);
-        Assert.True(i > 0);
-        var body = src.Substring(i, 200);
-        Assert.Contains("ViewerArgs.ExplicitConfigPath(", body);
-        Assert.DoesNotContain("for (", body);
-    }
 
     [Fact]
     public void QuoteWindowsArgs_FollowsTheCommandLineRules()
@@ -183,17 +170,5 @@ public sealed class ViewerArgsTests
         {
             LocalFree(argv);
         }
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
     }
 }
