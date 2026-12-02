@@ -396,6 +396,118 @@ VALUES ($1, $2, $3, $4, $5, $6, 60, $7::bigint, $8::bigint, $9::bigint, $10::big
     });
 
     /// <summary>
+    /// One hash with two rows in a 5-minute bin that tie on the execution count and share their first 120 characters, one keeping its text inline and one keeping it in the
+    /// text dimension, the two statements differing past the 120th character. The cell's array holds the row with no inline text (a NULL element is larger than any other),
+    /// so the whole text answered is the dimension row's. A larger count decides first: an inline row with one more execution answers its own text. A row with no hash is
+    /// the same. From the raw rows and from the built hours alike.
+    /// </summary>
+    [Fact]
+    public Task ARowWithNoInlineText_TyingAnInlineRowOfItsHash_AnswersItsWholeText_ForRawRowsAndBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var h = a.AddHours(-4);
+        var prefix = new string('p', 120);
+        var digestA = new byte[32];
+        digestA[0] = 1;
+        var digestB = new byte[32];
+        digestB[0] = 2;
+        var digestC = new byte[32];
+        digestC[0] = 3;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO query_text_dim (digest, query_text, last_seen) VALUES ($1, $2, $3), ($4, $5, $3), ($6, $7, $3)",
+            digestA, prefix + " dimension a", h, digestB, prefix + " dimension b", digestC, prefix + " dimension c");
+
+        for (var hour = 0; hour < 2; hour++)
+        {
+            var at = h.AddHours(hour);
+
+            /* The inline row is written first in one hour and second in the other. The cells at minutes 10 and 20 tie on the count, so the row with no inline text is the cell's.
+               The cell at minute 30 has the inline row one execution ahead, so the count decides. */
+            foreach (var inline in hour == 1 ? new[] { true, false } : new[] { false, true })
+            {
+                await PlantAsync(connection, at.AddMinutes(11), "Alpha", "0xONE-A", 10, 5, inline ? prefix + " inline a" : null, inline ? null : digestA, ct);
+                await PlantAsync(connection, at.AddMinutes(21), "Alpha", null, 10, 5, inline ? prefix + " inline b" : null, inline ? null : digestB, ct);
+                await PlantAsync(connection, at.AddMinutes(31), "Alpha", "0xONE-C", inline ? 11 : 10, 5, inline ? prefix + " inline c" : null, inline ? null : digestC, ct);
+            }
+        }
+
+        await LedgerAndBuildAsync(connection, h, h.AddHours(2), Hours(h, 2), ct);
+        var start = h.AddMinutes(-30);
+        var end = h.AddHours(2).AddMinutes(30);
+
+        var whole = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: false, ct);
+        var bounded = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: true, ct);
+        Assert.Equal(0, whole.BuiltHours);
+        Assert.Equal(2, bounded.BuiltHours);
+        Assert.Equal(whole.Rows, bounded.Rows);
+
+        foreach (var read in new[] { whole, bounded })
+        {
+            Assert.Equal(6, read.Rows.Count);
+            for (var hour = 0; hour < 2; hour++)
+            {
+                var at = h.AddHours(hour);
+                var cells = read.Rows.Where(c => c.TimeBucket >= at && c.TimeBucket < at.AddHours(1)).ToDictionary(c => (int)(c.TimeBucket - at).TotalMinutes);
+                Assert.Equal(3, cells.Count);
+                Assert.All(cells.Values, cell => Assert.Equal(1L, cell.QueryCount));
+
+                Assert.Equal("0xONE-A", cells[10].TopQueryHash);
+                Assert.Equal(prefix + " dimension a", cells[10].TopQueryText);
+
+                Assert.Equal("", cells[20].TopQueryHash);
+                Assert.Equal(prefix + " dimension b", cells[20].TopQueryText);
+
+                Assert.Equal("0xONE-C", cells[30].TopQueryHash);
+                Assert.Equal(prefix + " inline c", cells[30].TopQueryText);
+            }
+        }
+    });
+
+    /// <summary>
+    /// One hash with two inline rows in a 5-minute bin that tie on the execution count, share their first 120 characters and differ past them. The cell's array holds
+    /// neither over the other (its elements are equal and neither row has a digest), so the lookup's last key picks the text: the larger one in <c>C</c> collation order,
+    /// whichever row was written first and whatever order the database's own collation gives (in <c>C</c> order 'a' is above 'Z'). From the raw rows and from the built
+    /// hours alike. The statement this replaced had no key past the tie, so it answered whichever row its plan reached first and the test can pass by chance there: it
+    /// is not counted as a red proof.
+    /// </summary>
+    [Fact]
+    public Task TwoInlineRowsOfOneHash_TyingOnTheCountAndTheStart_AnswerTheLargerTextInCOrder_ForRawRowsAndBuiltHours() => RunAsync(async (connection, pg, a, ct) =>
+    {
+        var h = a.AddHours(-4);
+        var prefix = new string('q', 120);
+        var larger = prefix + " abc tail";
+        var smaller = prefix + " Zed tail";
+
+        for (var hour = 0; hour < 2; hour++)
+        {
+            var at = h.AddHours(hour);
+
+            /* The larger text is written second in one hour and first in the other. */
+            await PlantAsync(connection, at.AddMinutes(21), "Alpha", "0xTIE-T", 10, 5, hour == 0 ? smaller : larger, null, ct);
+            await PlantAsync(connection, at.AddMinutes(22), "Alpha", "0xTIE-T", 10, 5, hour == 0 ? larger : smaller, null, ct);
+        }
+
+        await LedgerAndBuildAsync(connection, h, h.AddHours(2), Hours(h, 2), ct);
+        var start = h.AddMinutes(-30);
+        var end = h.AddHours(2).AddMinutes(30);
+
+        var whole = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: false, ct);
+        var bounded = await ReadAsync(pg, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), Bin, 1000, 100_000, bound: true, ct);
+        Assert.Equal(0, whole.BuiltHours);
+        Assert.Equal(2, bounded.BuiltHours);
+        Assert.Equal(whole.Rows, bounded.Rows);
+
+        foreach (var read in new[] { whole, bounded })
+        {
+            Assert.Equal(2, read.Rows.Count);
+            Assert.All(read.Rows, cell =>
+            {
+                Assert.Equal(1L, cell.QueryCount);
+                Assert.Equal("0xTIE-T", cell.TopQueryHash);
+                Assert.Equal(larger, cell.TopQueryText);
+            });
+        }
+    });
+
+    /// <summary>
     /// A slice that already answers the cap is not widened: seven cells a bin and a cap of 29 read the newest 5 bins in one statement. A slice that answers too few is
     /// widened to twice the bins, once (6, then 12 bins for a cap of 41 over four cells a bin), and over a quiet stretch step by step (6, 12, 24, then 48 bins, four
     /// statements) and never straight to the whole window. Each reply is the whole-window reply.

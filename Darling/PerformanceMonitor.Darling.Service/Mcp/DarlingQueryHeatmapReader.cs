@@ -273,15 +273,20 @@ internal static class DarlingQueryHeatmapReader
     /// answers.
     /// <para>The text is the text of the cell's own top row. The row is one of the cell's rows: the same server, hash (a NULL hash matches only NULL
     /// hashes, so each arm names the index it reads), bin, magnitude bucket and database filter as the cell's statement, whose first 120 characters of
-    /// <c>COALESCE(query_text, dimension text)</c> are the cell's preview. Of those the most-executed row answers, then the larger digest, the order the
-    /// cell's array chose its top row by. A probe is one range of <c>idx_query_stats_server_hash_time</c> over the cell's own bin, so it reads the
+    /// <c>COALESCE(query_text, dimension text)</c> are the cell's preview. Of those the row the cell's array holds answers. The array is
+    /// <c>MAX(ARRAY[count bytes, hash, inline preview, digest])</c> and compares its elements in that order, a NULL element above any other, so the lookup orders by the
+    /// count, then the rows with no inline text first (their text is in the dimension, and a NULL preview is the larger element), then the larger digest with a NULL
+    /// digest first (an inline row has none), then the larger whole text under the <c>C</c> collation. The array has no element for that last key. It separates inline
+    /// rows of one hash that tie on the count and share their first 120 characters but differ after them, so one text answers whatever plan the statement takes.
+    /// The text column carries that collation, so the order over the two arms (one answers, by whether the hash is NULL) compares bytes as each arm's does.
+    /// A probe is one range of <c>idx_query_stats_server_hash_time</c> over the cell's own bin, so it reads the
     /// few rows one hash has in five minutes, not the hash's whole history.</para>
     /// </summary>
     public static string BuildWholeTextSql(HeatmapMetric metric)
     {
         var metricExpr = MetricExpression(metric);
         string Arm(string hashPredicate) => $"""
-                    SELECT COALESCE(q.query_text, d.query_text) AS whole_text, q.delta_execution_count AS delta_execution_count, q.query_text_digest AS query_text_digest
+                    SELECT COALESCE(q.query_text, d.query_text) COLLATE "C" AS whole_text, q.delta_execution_count AS delta_execution_count, (q.query_text IS NULL) AS inline_is_null, q.query_text_digest AS query_text_digest
                     FROM query_stats AS q
                     LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
                     WHERE {hashPredicate}
@@ -293,7 +298,7 @@ internal static class DarlingQueryHeatmapReader
                     AND   {metricExpr} IS NOT NULL
                     AND   {QueryHeatmapHourly.MagnitudeCase(metricExpr)} = t.bucket_index
                     AND   LEFT(COALESCE(q.query_text, d.query_text), {QueryHeatmapHourly.PreviewWidth}) = t.preview
-                    ORDER BY q.delta_execution_count DESC, q.query_text_digest DESC NULLS FIRST
+                    ORDER BY q.delta_execution_count DESC, (q.query_text IS NULL) DESC, q.query_text_digest DESC NULLS FIRST, COALESCE(q.query_text, d.query_text) COLLATE "C" DESC
                     LIMIT 1
             """;
         return $"""
@@ -308,7 +313,7 @@ internal static class DarlingQueryHeatmapReader
                 (
             {Arm("t.query_hash IS NULL AND q.query_hash IS NULL")}
                 )
-                ORDER BY delta_execution_count DESC, query_text_digest DESC NULLS FIRST
+                ORDER BY delta_execution_count DESC, inline_is_null DESC, query_text_digest DESC NULLS FIRST, whole_text DESC
                 LIMIT 1
             ) AS l ON TRUE
             ORDER BY t.ord
