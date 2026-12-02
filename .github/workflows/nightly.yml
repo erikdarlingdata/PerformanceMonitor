@@ -1766,6 +1766,18 @@ jobs:
             exit 1
           fi
 
+      # DarlingCollectorRunnerTests' Query Store plan test collects what Query Store holds and skips when it holds nothing, which is
+      # what a new server's seed database does. Query Store is switched on in it explicitly with capture mode ALL (the default AUTO can
+      # leave a cheap statement out), a table is filled, one statement runs three times, and the flush to disk makes the plan and its
+      # runtime stats readable at once, so the test runs on every leg and is not in allowed_skips.
+      - name: Seed Query Store activity in the seed database
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          SQLCMDPASSWORD="${DARLING_TEST_SQL_PASSWORD}" docker exec -e SQLCMDPASSWORD darling-live-sql /opt/mssql-tools18/bin/sqlcmd -C -No -S localhost -U sa -b \
+            -Q "ALTER DATABASE darling_live_sql_seed SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL); USE darling_live_sql_seed; IF OBJECT_ID(N'dbo.qs_seed') IS NULL BEGIN CREATE TABLE dbo.qs_seed (id int NOT NULL PRIMARY KEY, v int NOT NULL); INSERT dbo.qs_seed (id, v) SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), 1 FROM sys.all_columns; END; DECLARE @i int = 0; WHILE @i < 3 BEGIN SELECT COUNT_BIG(*) FROM dbo.qs_seed WHERE v = 1; SET @i += 1; END; EXEC sp_query_store_flush_db;" >/dev/null
+
       # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
       - name: Build the suite without the Viewer
         timeout-minutes: 15

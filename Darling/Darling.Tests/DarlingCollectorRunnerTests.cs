@@ -275,6 +275,7 @@ public sealed class DarlingCollectorRunnerTests
 
         var runtime = await DarlingServerConnector.ConnectAsync(config, null, ct);
         await CleanServerRowsAsync(dataSource, "query_store_stats", runtime.ServerId, ct);
+        await CleanServerRowsAsync(dataSource, QueryStorePlanMap.TableName, runtime.ServerId, ct);
 
         var bodySucceeded = false;
         try
@@ -285,16 +286,22 @@ public sealed class DarlingCollectorRunnerTests
             var on = await onRunner.RunAsync(QueryStoreCollector.Instance, runtime, ct);
             Assert.SkipWhen(on.Rows == 0, "No Query Store-enabled database with recent activity on the target; skipping.");
 
-            var planText = await FirstNonEmptyAsync(dataSource, "query_store_stats", "query_plan_text", runtime.ServerId, ct);
-            Assert.False(string.IsNullOrEmpty(planText), "flag-on capture should store at least one non-empty Query Store plan");
-            Assert.Equal("ShowPlanXML", XDocument.Parse(planText!).Root!.Name.LocalName);
+            /* The runtime-stats read ships query_plan_text as a NULL placeholder (QueryStoreCollector.cs:759). The plan
+               XML comes from the by-ids fetch (DarlingCollectorRunner.TargetQueryStoreFetch.cs:1114), which lands it in
+               query_plan_dim (QueryStorePlanWriter.cs:122-123, flushed at :147) and points a collect.query_store_plan_map
+               row at its digest (QueryStorePlanWriter.cs:149-157). A fact row reaches its plan only through that map. */
+            var planXml = await FirstPlanViaMapAsync(dataSource, runtime.ServerId, ct);
+            Assert.False(string.IsNullOrEmpty(planXml), "flag-on capture should store at least one non-empty Query Store plan, reachable through the plan map and the plan dimension");
+            Assert.Equal("ShowPlanXML", XDocument.Parse(planXml!).Root!.Name.LocalName);
 
-            /* Flag OFF (Lite parity): reset, re-collect the same window, every plan is NULL. */
+            /* Flag OFF (Lite parity): reset the facts AND the server's map rows (the map is keyed apart from the facts and
+               would keep answering), re-collect the same window, no fact row reaches a plan. */
             await CleanServerRowsAsync(dataSource, "query_store_stats", runtime.ServerId, ct);
+            await CleanServerRowsAsync(dataSource, QueryStorePlanMap.TableName, runtime.ServerId, ct);
             var offRunner = new DarlingCollectorRunner(dataSource, new CollectorDeltaCalculator(), null, capturePlans: () => false);
             var off = await offRunner.RunAsync(QueryStoreCollector.Instance, runtime, ct);
             Assert.True(off.Rows > 0, "the same window should re-collect after the reset");
-            Assert.Equal(0L, await CountNonEmptyAsync(dataSource, "query_store_stats", "query_plan_text", runtime.ServerId, ct));
+            Assert.Equal(0L, await CountPlansViaMapAsync(dataSource, runtime.ServerId, ct));
 
             bodySucceeded = true;
         }
@@ -307,7 +314,10 @@ public sealed class DarlingCollectorRunnerTests
                LiveStoreCleanup supplies both, and its explicit SET search_path is a third thing the data
                source's own connections never did (#1902). */
             await LiveStoreCleanup.RunAsync(pg!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await CleanServerRowsAsync(cleanup, "query_store_stats", runtime.ServerId, cleanupCt));
+            {
+                await CleanServerRowsAsync(cleanup, "query_store_stats", runtime.ServerId, cleanupCt);
+                await CleanServerRowsAsync(cleanup, QueryStorePlanMap.TableName, runtime.ServerId, cleanupCt);
+            });
         }
     }
 
@@ -726,22 +736,38 @@ LIMIT 1", connection);
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<long> CountNonEmptyAsync(NpgsqlDataSource dataSource, string table, string column, int serverId, CancellationToken ct)
+    /* A Query Store fact row reaches its plan through (server_id, database_name, plan_id) in the plan map, whose digest keys
+       query_plan_dim. The content is text or gzip bytes, the rule every product reader applies (#2069). */
+    private const string QueryStorePlanViaMapFrom = @"
+FROM query_store_stats AS qs
+JOIN collect.query_store_plan_map AS m
+  ON m.server_id = qs.server_id AND m.database_name = qs.database_name AND m.plan_id = qs.plan_id
+JOIN query_plan_dim AS pd ON pd.digest = m.digest
+WHERE qs.server_id = $1
+AND ((pd.query_plan_xml IS NOT NULL AND pd.query_plan_xml <> '') OR pd.query_plan_gz IS NOT NULL)";
+
+    private static async Task<long> CountPlansViaMapAsync(NpgsqlDataSource dataSource, int serverId, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        using var command = new NpgsqlCommand(
-            $"SELECT COUNT(*) FROM {table} WHERE server_id = $1 AND {column} IS NOT NULL AND {column} <> ''", connection);
+        using var command = new NpgsqlCommand("SELECT COUNT(*)" + QueryStorePlanViaMapFrom, connection);
         command.Parameters.AddWithValue(serverId);
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    private static async Task<string?> FirstNonEmptyAsync(NpgsqlDataSource dataSource, string table, string column, int serverId, CancellationToken ct)
+    private static async Task<string?> FirstPlanViaMapAsync(NpgsqlDataSource dataSource, int serverId, CancellationToken ct)
     {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
-        using var command = new NpgsqlCommand(
-            $"SELECT {column} FROM {table} WHERE server_id = $1 AND {column} IS NOT NULL AND {column} <> '' LIMIT 1", connection);
+        using var command = new NpgsqlCommand("SELECT pd.query_plan_xml, pd.query_plan_gz" + QueryStorePlanViaMapFrom + " LIMIT 1", connection);
         command.Parameters.AddWithValue(serverId);
-        return await command.ExecuteScalarAsync(ct) as string;
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return PayloadDimensions.ResolveContent(
+            reader.IsDBNull(0) ? null : reader.GetString(0),
+            reader.IsDBNull(1) ? null : reader.GetFieldValue<byte[]>(1));
     }
 }
 
