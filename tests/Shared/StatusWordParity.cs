@@ -130,10 +130,30 @@ internal static class StatusWordParity
         new("get_database_sizes", "database_size_stats", NoArgs),
         new("get_deadlock_detail", "deadlocks", NoArgs),
 
-        /* #10204 fourth batch, part A. Not added: the eight get_health_parser_* reads other than significant_waits (both products answer `unavailable` on a healthy last run, see the PR body). */
+        /* #10204 fourth batch, part A. */
         new("get_deadlock_trend", "deadlocks", NoArgs),
         new("get_wait_trend", "wait_stats", WaitTypeArgs),
+
+        /* #10204 fourth batch, part C: the eight system_health parser reads part A left out. Their healthy state is the one a healthy pass leaves (see StoredRows). */
+        new("get_health_parser_cpu_tasks", SystemHealthCollector, NoArgs),
+        new("get_health_parser_io_issues", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_broker", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_conditions", SystemHealthCollector, NoArgs),
+        new("get_health_parser_memory_node_oom", SystemHealthCollector, NoArgs),
+        new("get_health_parser_scheduler_issues", SystemHealthCollector, NoArgs),
+        new("get_health_parser_severe_errors", SystemHealthCollector, NoArgs),
+        new("get_health_parser_system_health", SystemHealthCollector, NoArgs),
     ];
+
+    /// <summary>The collector the system_health parser reads serve their miss path from.</summary>
+    private const string SystemHealthCollector = "system_health_events";
+
+    /// <summary>
+    /// The note a healthy system_health_events pass leaves (#6453): <c>event_file_events=N</c> when the pass read the live session through its
+    /// event_file target to the end, N the rows it stored, 0 included. A SUCCESS run with no note is one the per-pass cap stopped, which the
+    /// readers do not take for a true negative, so the healthy state carries this note for that one collector and no other.
+    /// </summary>
+    private const string HealthySystemHealthNote = "event_file_events=0";
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
     public static string ServerName(ParityState state) => "parity-" + state.ToString().ToLowerInvariant();
@@ -151,7 +171,7 @@ internal static class StatusWordParity
 
         return Tools.Select(t => t.Collector).Distinct(StringComparer.Ordinal)
             .Select(collector => state == ParityState.LastRunSucceeded
-                ? new ParityLogRow(collector, "SUCCESS", null)
+                ? new ParityLogRow(collector, "SUCCESS", collector == SystemHealthCollector ? HealthySystemHealthNote : null)
                 : new ParityLogRow(collector, "PERMISSIONS", $"The server principal is not able to access the database \"msdb\" under the current security context ({collector})."))
             .ToArray();
     }
@@ -247,6 +267,14 @@ internal static class StatusWordParity
         ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_deadlock_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
         ["get_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
+        ["get_health_parser_cpu_tasks"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_io_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_broker"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_conditions"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_node_oom"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_scheduler_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_severe_errors"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_system_health"] = ["unavailable", "empty", "precondition", "not_collected"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>

@@ -235,6 +235,14 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
             "get_deadlock_detail" => McpBlockingTools.GetDeadlockDetail(d, m, server),
             "get_deadlock_trend" => McpBlockingTools.GetDeadlockTrend(d, m, server),
             "get_wait_trend" => McpWaitTools.GetWaitTrend(d, m, waitType!, server),
+            "get_health_parser_cpu_tasks" => McpHealthParserTools.GetCPUTasks(d, m, server),
+            "get_health_parser_io_issues" => McpHealthParserTools.GetIOIssues(d, m, server),
+            "get_health_parser_memory_broker" => McpHealthParserTools.GetMemoryBroker(d, m, server),
+            "get_health_parser_memory_conditions" => McpHealthParserTools.GetMemoryConditions(d, m, server),
+            "get_health_parser_memory_node_oom" => McpHealthParserTools.GetMemoryNodeOOM(d, m, server),
+            "get_health_parser_scheduler_issues" => McpHealthParserTools.GetSchedulerIssues(d, m, server),
+            "get_health_parser_severe_errors" => McpHealthParserTools.GetSevereErrors(d, m, server),
+            "get_health_parser_system_health" => McpHealthParserTools.GetSystemHealth(d, m, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }
