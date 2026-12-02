@@ -32,7 +32,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>(server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset)</c>
 /// — the full <c>sys.dm_exec_query_stats</c> row identity, for the reason that collector's own delta key
 /// records: keying on <c>plan_handle</c> alone cross-contaminates multi-statement plans, where one handle
-/// carries many statements at different offsets. A re-sighting touches <c>last_seen_at</c>; it does not
+/// carries many statements at different offsets. A re-sighting refreshes <c>last_seen_at</c> once per
+/// <see cref="SightingRefreshWidthMinutes"/> and when what it records changed (<see cref="RecordSightingsSql"/>); it does not
 /// insert a second row and does not re-fetch content already held.</para>
 ///
 /// <para><b>Growth is bounded twice: by the horizon, and by what the sweep can reach.</b> Retention prunes on
@@ -263,6 +264,48 @@ AND   statement_end_offset = $6";
     private static string SameKey(string alias) => SameKeyAs.Replace("{0}", alias, StringComparison.Ordinal);
 
     /// <summary>
+    /// The refresh width W, in minutes: how far behind a stored <c>last_seen_at</c> may be before a re-sighting rewrites it. A
+    /// re-sighting inside W that records nothing new writes nothing, so a plan seen on every cycle is written once per W and not
+    /// once per cycle. W is at or above a store's checkpoint interval because the cost of a rewrite is the page image: the first
+    /// change to a page after each checkpoint writes the whole page to the WAL, so a stamp refreshed more often than checkpoints
+    /// come pays that image again for no reader's benefit. Every reader of the stamp therefore sees one up to W old:
+    /// <list type="bullet">
+    /// <item>the supersede rule compares against the query's newest stamp less W (<see cref="SupersedeSql"/> and the simulation in
+    /// <see cref="RecordSightingsSql"/>), so a plan still in cache is never superseded by another plan of its query whose refresh came
+    /// later, and a plan not sighted for more than W is;</item>
+    /// <item>retention (<c>DarlingRetention.OversizedPlanBacklogRetentionDays</c>, whole days) trails the stamp by far more than W;</item>
+    /// <item>the pending cap ranks by the stored stamp (<see cref="PendingRankOrder"/>), which resolves recency to W: the rows it
+    /// drops are the stalest, and rows sighted in the last W are told apart by first sighting;</item>
+    /// <item>the gate's second test counts rows by the stored stamp too (<see cref="RecentPendingFilter"/>), the one the ranking
+    /// reads, so a stale stamp can only send a cycle past the ranking, never lose a row.</item>
+    /// </list>
+    /// </summary>
+    public const int SightingRefreshWidthMinutes = 60;
+
+    /// <summary>W as a SQL interval, built from <see cref="SightingRefreshWidthMinutes"/> and written into the statements here. A
+    /// constant of this class, never user input.</summary>
+    private static readonly string RefreshWidth =
+        "interval '" + SightingRefreshWidthMinutes.ToString(CultureInfo.InvariantCulture) + " minutes'";
+
+    /// <summary>
+    /// The sightings <see cref="RecordSightingsSql"/> writes while the gate does not rank: an incoming row (alias <c>i</c>) against
+    /// the row stored for its key (alias <c>e</c>, the <c>existing</c> CTE joined on the key). One of these keeps it: no row is
+    /// stored, the stored row is expired (the sighting clears it), the stored <c>last_seen_at</c> is more than
+    /// <see cref="SightingRefreshWidthMinutes"/> behind the sighting time, the observed bytes differ, or the sighting names a
+    /// database or query hash the stored row lacks or holds differently (the columns the conflict arm takes with COALESCE, so
+    /// each of the two is compared the way the arm would change it). Every other sighting would write the row it already is, and
+    /// is dropped before the INSERT because a WHERE on <c>DO UPDATE</c> still locks and logs the row it skips.
+    /// </summary>
+    private static readonly string KeepSightingPredicate = @"(
+        e.plan_handle IS NULL
+        OR    e.expired_at IS NOT NULL
+        OR    e.last_seen_at < $10::timestamp - " + RefreshWidth + @"
+        OR    e.observed_bytes IS DISTINCT FROM i.observed_bytes
+        OR    (i.database_name IS NOT NULL AND i.database_name IS DISTINCT FROM e.database_name)
+        OR    (i.query_hash IS NOT NULL AND i.query_hash IS DISTINCT FROM e.query_hash)
+    )";
+
+    /// <summary>
     /// The pending rows seen at or after the sighting time ($10): the rows that can rank ahead of a new row. The second test of the
     /// gate of <see cref="RecordSightingsSql"/> counts them.
     /// </summary>
@@ -316,7 +359,13 @@ gate AS
 
        #9452: the first test reads the pending count from the partial index alone. The second test needs last_seen_at, which no index
        holds (one would end the heap-only update of a re-sighting), so it reads the heap. CASE is the one construct that evaluates its
-       branches in order, so the heap is read only when the first test is already over the cap, and the decision is the AND it was. */
+       branches in order, so the heap is read only when the first test is already over the cap, and the decision is the AND it was.
+
+       #10219: the second test reads stored stamps, which a re-sighting inside the refresh width leaves up to that width old. A row
+       whose stamp the sighting leaves behind $10 ranks behind a new row in the trim, so it is not counted here and the count can be
+       lower than the incoming-row bound assumed. Counting fewer rows can only skip the ranking: a new row the trim then drops is
+       inserted first and dropped by the trim (the churn the ranking avoids), and no row is lost. The trim's own ranking, by the
+       same stored stamps, decides what is dropped. */
     SELECT
         CASE
             WHEN
@@ -361,9 +410,17 @@ gate AS
     /// (<c>OversizedPlanBacklogSweep.PendingRowsPerServerCap</c> and <c>MaxRowsDroppedPerServerPerTick</c>). It returns how many
     /// new rows it did not insert, see below.
     ///
-    /// <para><b>One upsert, as before.</b> <c>first_seen_at</c> and <c>last_seen_at</c> both take $10 on the insert, so a first
+    /// <para><b>One upsert.</b> <c>first_seen_at</c> and <c>last_seen_at</c> both take $10 on the insert, so a first
     /// sighting reads as seen-once rather than as a row with an unknown age. A key given twice in one batch ends as the two
-    /// statements it used to be: the later observed bytes, and the later database and query hash that is not null.</para>
+    /// statements it would be one at a time: the later observed bytes, and the later database and query hash that is not null.</para>
+    ///
+    /// <para><b>A sighting that records nothing new is not written (#10219).</b> The statement keeps a sighting only when
+    /// <see cref="KeepSightingPredicate"/> holds against the row stored for its key, which it reads in the <c>existing</c> CTE, and
+    /// that filter is in the SELECT that feeds the INSERT: a WHERE on the conflict arm would still lock and log every row it
+    /// skips. A plan seen on every cycle so writes its row once per <see cref="SightingRefreshWidthMinutes"/>, not once per cycle.
+    /// The conflict arm stays as it is, the safety net for a row a concurrent writer stored after the statement read it. While the
+    /// gate ranks (<c>over_cap</c>), every sighting is written: the simulation below gives each incoming row the sighting time, and
+    /// writing them all makes that what the table holds. That cycle is the rare one that sees more rows than the cap.</para>
     ///
     /// <para><b><c>expired_at</c> is CLEARED on a re-sighting, and that is load-bearing.</b> A collector only
     /// sees a row while its plan is in cache, so a fresh sighting is positive evidence the handle resolves —
@@ -462,7 +519,7 @@ superseded AS
         FROM pending_after AS p
         WHERE p.query_hash IS NOT NULL
     ) AS s
-    WHERE s.last_seen_at < s.newest_sighting_at
+    WHERE s.last_seen_at < s.newest_sighting_at - " + RefreshWidth + @"
 ),
 ranked AS
 (
@@ -523,7 +580,7 @@ unsafe_queries AS
         q.database_name,
         q.query_hash
     HAVING bool_and(q.would_drop) FILTER (WHERE q.last_seen_at = q.newest_sighting_at)
-    AND    bool_or(q.last_seen_at < q.newest_sighting_at)
+    AND    bool_or(q.last_seen_at < q.newest_sighting_at - " + RefreshWidth + @")
 ),
 skipped AS
 (
@@ -552,6 +609,8 @@ written AS
         $1, $2, i.plan_handle, i.sql_handle, i.statement_start_offset, i.statement_end_offset,
         i.database_name, i.query_hash, i.observed_bytes, $10, $10
     FROM incoming AS i
+    LEFT JOIN existing AS e
+      ON " + SameKey("e") + @"
     WHERE NOT EXISTS
     (
         SELECT 1
@@ -561,6 +620,7 @@ written AS
         AND   s.statement_start_offset = i.statement_start_offset
         AND   s.statement_end_offset = i.statement_end_offset
     )
+    AND   ((SELECT g.over_cap FROM gate AS g) OR " + KeepSightingPredicate + @")
     ON CONFLICT ON CONSTRAINT pk_oversized_plan_backlog DO UPDATE SET
         last_seen_at = EXCLUDED.last_seen_at,
         observed_bytes = EXCLUDED.observed_bytes,
@@ -866,7 +926,9 @@ FROM gone;";
     /// <para><b>Only a LATER sighting supersedes.</b> Rows of one query sighted in the same collection are plans
     /// that were in cache together, so all of them keep waiting and each is claimable. Keeping one of them would
     /// drop the others before every claim while the collector's next sighting returned them to pending, and
-    /// they would read as waiting without ever being claimed.</para>
+    /// they would read as waiting without ever being claimed. Later means by more than <see cref="SightingRefreshWidthMinutes"/>
+    /// (#10219): a plan in cache has a stamp up to that far behind the stamps its query's other plans were last refreshed
+    /// to, so a smaller gap is a refresh phase and not a later sighting.</para>
     ///
     /// <para>A row with no <c>query_hash</c> is left alone: the module-grain collector describes none, and its
     /// fallbacks key on the handles, so each such row is a plan of its own. A dropped row is not gone for good:
@@ -876,7 +938,7 @@ FROM gone;";
     /// <para>Oldest sighting first under the limit, so a server far over it sheds its stalest rows first and
     /// the rest on later passes.</para>
     /// </summary>
-    public const string SupersedeSql = DeleteDroppedRowsHead + @"
+    public static readonly string SupersedeSql = DeleteDroppedRowsHead + @"
     SELECT
         row_id
     FROM
@@ -894,7 +956,7 @@ FROM gone;";
         AND   query_hash IS NOT NULL
         AND   " + NeverTriedPendingPredicate + @"
     ) AS sighted
-    WHERE last_seen_at < newest_sighting_at
+    WHERE last_seen_at < newest_sighting_at - " + RefreshWidth + @"
     ORDER BY last_seen_at, " + RowKeyColumns + @"
     LIMIT $4
 " + DeleteAndCountDroppedRows;
@@ -1049,8 +1111,10 @@ LIMIT 1;";
     /// <para>Never throws. A best-effort backlog that cannot be written is a lost opportunity to go back for
     /// a plan, not a reason to fail a collection cycle that stored every row it read.</para>
     /// </summary>
-    /// <returns>How many sightings were written: the batch less the new rows the statement left out for the trim (#8789), all or nothing
-    /// in one transaction, or 0 when none were attempted or the write failed.</returns>
+    /// <returns>How many sightings were recorded: the batch less the new rows the statement left out for the trim (#8789), all or nothing
+    /// in one transaction, or 0 when none were attempted or the write failed. A re-sighting inside
+    /// <see cref="SightingRefreshWidthMinutes"/> that records nothing new counts as recorded and writes no row, so this is the
+    /// number of sightings the table now reflects, not the number of rows written.</returns>
     public static async Task<int> RecordSightingsAsync(
         NpgsqlDataSource postgres,
         int serverId,
