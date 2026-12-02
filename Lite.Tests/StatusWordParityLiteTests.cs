@@ -68,15 +68,127 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
         await StatusWordParity.CheckAsync(ParitySku.Lite, (tool, state) => CallAsync(tool, StatusWordParity.ServerName(state)));
     }
 
+    /// <summary>
+    /// #10204 review round 1: a named skip on the newest perfmon_stats run answers `precondition` only for a counter the skip could be
+    /// hiding. Page Life Expectancy (permanent) and a counter the window does not hold (the caller's input) keep the answer they give
+    /// without the skip, so a fixable-sounding word never replaces a permanent or an input answer.
+    /// </summary>
+    [Fact]
+    public async Task GetPerfmonTrend_OnANamedSkip_KeepsThePermanentAndTheInputAnswers()
+    {
+        var skipRows = StatusWordParity.StoredRows(ParityState.LastRunNamedSkip);
+        var skipWithRows = await SeedServerAsync("swp-trend-skip-rows", StatusWordParity.OnPremisesEdition, skipRows);
+        var openWithRows = await SeedServerAsync("swp-trend-open-rows", StatusWordParity.OnPremisesEdition, []);
+        var skipNoRows = await SeedServerAsync("swp-trend-skip-empty", StatusWordParity.OnPremisesEdition, skipRows);
+        await SeedPerfmonAsync(skipWithRows, "swp-trend-skip-rows", "Batch Requests/sec");
+        await SeedPerfmonAsync(openWithRows, "swp-trend-open-rows", "Batch Requests/sec");
+
+        async Task<string> TrendAsync(string server, string counter) =>
+            StatusWordParity.StatusOf(await McpPerfmonTools.GetPerfmonTrend(_dataService, _serverManager, counter, server));
+
+        /* (a) Page Life Expectancy: permanent, the same word with and without the skip. */
+        var pleOpen = await TrendAsync("swp-trend-open-rows", "Page life expectancy");
+        Assert.Equal("not_collected", pleOpen);
+        Assert.Equal(pleOpen, await TrendAsync("swp-trend-skip-rows", "Page life expectancy"));
+
+        /* (b) A counter the window does not hold, over a window that holds others: the caller's input, the same word with and without the skip. */
+        var unknownOpen = await TrendAsync("swp-trend-open-rows", "No Such Counter");
+        Assert.Equal("not_collected", unknownOpen);
+        Assert.Equal(unknownOpen, await TrendAsync("swp-trend-skip-rows", "No Such Counter"));
+
+        /* (c) A valid counter with nothing collected in the window: the skip is the answer. */
+        Assert.Equal("precondition", await TrendAsync("swp-trend-skip-empty", "Batch Requests/sec"));
+    }
+
+    /// <summary>
+    /// #10204 review round 1: a `precondition` answer from a read that takes database_name carries the database echo, the key a data
+    /// answer and every other miss answer carries, for the read that wraps the engine gate and the precondition together (file I/O) and
+    /// the one that wraps the precondition alone (database config changes).
+    /// </summary>
+    [Fact]
+    public async Task PreconditionAnswers_OfReadsThatTakeADatabase_CarryTheDatabaseEcho()
+    {
+        await SeedServerAsync("swp-echo-skip", StatusWordParity.OnPremisesEdition, StatusWordParity.StoredRows(ParityState.LastRunNamedSkip));
+        await SeedServerAsync("swp-echo-ok", StatusWordParity.OnPremisesEdition, StatusWordParity.StoredRows(ParityState.LastRunSucceeded));
+
+        var skipIo = await McpIoTools.GetFileIoStats(_dataService, _serverManager, "swp-echo-skip", "ParityDb");
+        var okIo = await McpIoTools.GetFileIoStats(_dataService, _serverManager, "swp-echo-ok", "ParityDb");
+        Assert.Equal("precondition", StatusWordParity.StatusOf(skipIo));
+        Assert.Equal("ParityDb", DatabaseEchoOf(skipIo));
+        Assert.Equal(DatabaseEchoOf(okIo), DatabaseEchoOf(skipIo));
+
+        var skipConfig = await McpConfigHistoryTools.GetDatabaseConfigChanges(_dataService, _serverManager, "swp-echo-skip", database_name: "ParityDb");
+        var okConfig = await McpConfigHistoryTools.GetDatabaseConfigChanges(_dataService, _serverManager, "swp-echo-ok", database_name: "ParityDb");
+        Assert.Equal("precondition", StatusWordParity.StatusOf(skipConfig));
+        Assert.Equal("ParityDb", DatabaseEchoOf(skipConfig));
+        Assert.Equal(DatabaseEchoOf(okConfig), DatabaseEchoOf(skipConfig));
+    }
+
+    /// <summary>The answer's top-level database_name, or null when the key is missing or null.</summary>
+    private static string? DatabaseEchoOf(string json)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        return document.RootElement.TryGetProperty("database_name", out var echo) && echo.ValueKind == System.Text.Json.JsonValueKind.String
+            ? echo.GetString()
+            : null;
+    }
+
+    /// <summary>Registers a server with its engine edition and collection_log rows, and returns its store id.</summary>
+    private async Task<int> SeedServerAsync(string name, int engineEdition, System.Collections.Generic.IReadOnlyList<ParityLogRow> rows)
+    {
+        var server = new ServerConnection { ServerName = name, DisplayName = name };
+        _serverManager.AddServer(server);
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        await SeedServerPropertiesAsync(serverId, name, engineEdition);
+        foreach (var row in rows)
+        {
+            await SeedCollectionLogAsync(serverId, name, row);
+        }
+
+        return serverId;
+    }
+
+    /// <summary>One perfmon_stats row for a counter, half an hour old, so the window holds the counter.</summary>
+    private async Task SeedPerfmonAsync(int serverId, string serverName, string counter)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+INSERT INTO perfmon_stats
+    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name,
+     cntr_value, delta_cntr_value, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
+        command.Parameters.Add(new DuckDBParameter { Value = _nextId-- });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-30), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = serverName });
+        command.Parameters.Add(new DuckDBParameter { Value = counter });
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
     /// <summary>One call per shared tool, with the arguments the oracle names and nothing else.</summary>
     private Task<string> CallAsync(ParityTool tool, string server)
     {
         tool.Args.TryGetValue("database_name", out var database);
+        tool.Args.TryGetValue("counter_name", out var counter);
         var d = _dataService;
         var m = _serverManager;
 
         return tool.Name switch
         {
+            "get_file_io_stats" => McpIoTools.GetFileIoStats(d, m, server),
+            "get_memory_clerks" => McpMemoryTools.GetMemoryClerks(d, m, server),
+            "get_memory_grants" => McpMemoryTools.GetMemoryGrants(d, m, server),
+            "get_memory_pressure_events" => McpMemoryTools.GetMemoryPressureEvents(d, m, server),
+            "get_memory_stats" => McpMemoryTools.GetMemoryStats(d, m, server),
+            "get_perfmon_stats" => McpPerfmonTools.GetPerfmonStats(d, m, server),
+            "get_plan_corrections" => McpPlanCorrectionTools.GetPlanCorrections(d, m, server),
+            "get_query_store_health" => McpConfigTools.GetQueryStoreHealth(d, m, new McpCollectorRunTimes(null, m), server),
+            "get_resource_semaphore" => McpMemoryTools.GetResourceSemaphore(d, m, server),
+            "get_server_config" => McpConfigTools.GetServerConfig(d, m, server),
+            "get_session_stats" => McpSessionTools.GetSessionStats(d, m, server),
             "get_deadlocks" => McpBlockingTools.GetDeadlocks(d, m, server),
             "get_blocked_process_xml" => McpBlockingTools.GetBlockedProcessXml(d, m, server),
             "get_client_timeouts" => McpClientTimeoutTools.GetClientTimeouts(d, m, server),
@@ -103,6 +215,20 @@ public sealed class StatusWordParityLiteTests : IClassFixture<SharedDuckDbFixtur
             "get_latch_stats" => McpLatchSpinlockTools.GetLatchStats(d, m, server),
             "get_lock_wait_trend" => McpBlockingTools.GetLockWaitTrend(d, m, server),
             "get_memory_trend" => McpMemoryTools.GetMemoryTrend(d, m, server),
+            "get_perfmon_trend" => McpPerfmonTools.GetPerfmonTrend(d, m, counter!, server),
+            "get_plan_cache_bloat" => McpPlanCacheSchedulerTools.GetPlanCacheBloat(d, m, server),
+            "get_spinlock_stats" => McpLatchSpinlockTools.GetSpinlockStats(d, m, server),
+            "get_top_procedures_by_cpu" => McpQueryTools.GetTopProceduresByCpu(d, m, server),
+            "get_top_queries_by_cpu" => McpQueryTools.GetTopQueriesByCpu(d, m, server),
+            "get_wait_stats" => McpWaitTools.GetWaitStats(d, m, server),
+            "get_wait_types" => McpWaitTools.GetWaitTypes(d, m, server),
+            "get_blocking_trend" => McpBlockingTools.GetBlockingTrend(d, m, server),
+            "get_cpu_by_database" => McpWhoDroveItTools.GetCpuByDatabase(d, m, server),
+            "get_database_config" => McpConfigTools.GetDatabaseConfig(d, m, server),
+            "get_database_config_changes" => McpConfigHistoryTools.GetDatabaseConfigChanges(d, m, server),
+            "get_database_scoped_config" => McpConfigTools.GetDatabaseScopedConfig(d, m, server),
+            "get_database_sizes" => McpServerInfoTools.GetDatabaseSizes(d, m, server),
+            "get_deadlock_detail" => McpBlockingTools.GetDeadlockDetail(d, m, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }
