@@ -22,9 +22,9 @@ namespace Darling.Tests;
 /// #10222: a day partition drops only when it lies wholly below the floor, and a row delete never reaches a day partition, so the day that holds the
 /// floor keeps the rows of its hours below the floor until the whole day drops. The hour ledgers are trimmed at hour grain, and every reader plans the
 /// hours it takes from a rollup table out of its ledger, so none of them returns those rows. Each fact builds one group's store to the state after the
-/// retention has run (converted, day partitions ahead, the writer's own prune or cleanup at a floor inside a kept day), plants one row five hours below
-/// the floor in that day's partition of every table of the group and four built hours at and above the floor, proves the row is still there, and then
-/// calls the product readers over a window that spans the floor: none of them takes the row.
+/// retention has run (converted, day partitions ahead, the writer's own prune or cleanup at a floor inside a kept day), plants a row for each server five
+/// hours below the floor in that day's partition of every table of the group and four built hours at and above the floor, proves the rows are still there,
+/// and then calls the product readers over a window that spans the floor: none of them takes those rows.
 /// </summary>
 /* #1776 own-store: every test mints its own scratch database through ScratchPostgres and touches nothing on the shared one. */
 public sealed class RollupRowsBelowTheFloorLiveTests
@@ -110,8 +110,8 @@ public sealed class RollupRowsBelowTheFloorLiveTests
     private sealed record Store(NpgsqlConnection Connection, string ConnectionString, DateTime Floor, DateTime Below, IReadOnlyList<DateTime> Above);
 
     /// <summary>
-    /// Converts and promotes the group's tables at <see cref="T0"/>, creates the day partitions ahead three days later, plants for each table one row
-    /// five hours below the floor and a row per server in each of four hours from the floor, plants the group's ledger for all five hours, and runs the
+    /// Converts and promotes the group's tables at <see cref="T0"/>, creates the day partitions ahead three days later, plants for each table and server
+    /// one row five hours below the floor and one row in each of four hours from the floor, plants the group's ledger for all five hours, and runs the
     /// group's own retention at a clock five days after that, which puts the floor inside the third day. Asserts the state a reader meets: the ledger holds
     /// no hour below the floor, and the one row below it is still in the partition of its day.
     /// </summary>
@@ -187,7 +187,7 @@ public sealed class RollupRowsBelowTheFloorLiveTests
     }
 
     /// <summary>
-    /// The compose group. The hash route plans its table pairs from the hours ledger and the pairs' build levels: over a window that starts ten hours
+    /// The compose group. The hash route plans its table pairs from the hours ledger and the pairs' build levels: over a window that starts hours
     /// below the floor it plans exactly the four hours from the floor for each server, and no pair below it. The fleet read counts the fleet table's rows
     /// of the hours its ledger serves: the four hours' rows, not the row below the floor that sits in the same table and the same window. The top
     /// hourly reader (<c>QueryStoreTopBuiltDaysAndHoursSql</c>), the stamp relation of the compose route (<c>ComposeCompiler.BuildStampRelation</c>)
@@ -245,8 +245,8 @@ public sealed class RollupRowsBelowTheFloorLiveTests
     /// <summary>
     /// The heatmap cells. The Viewer's read (<c>ViewerDataService.ReadQueryHeatmapCellsAsync</c>) takes the table's cells for the whole hours of its
     /// window minus the hours the plan excludes (<see cref="QueryHeatmapHourly.PlanReadAsync"/>: no built row, a stale one, or an hour before the
-    /// ledger's start). The window starts nine hours below the floor, so eight hours of its mid have no built row and are excluded, among them the hour of
-    /// the row planted five hours below the floor, and the table read returns the four hours from the floor and no cell below it.
+    /// ledger's start). The window starts hours below the floor, so the hours of its mid below the floor have no built row and are excluded, among them the
+    /// hour of the rows planted five hours below the floor, and the table read returns the four hours from the floor and no cell below it.
     /// </summary>
     [Fact]
     public Task TheHeatmapCells_ReturnNoRowBelowTheFloor_ThroughThePlanAndTheTableRead() => RunAsync(Heatmap, async (store, ct) =>
@@ -268,8 +268,8 @@ public sealed class RollupRowsBelowTheFloorLiveTests
     /// <summary>
     /// The host rollup. The top-queries read (<c>DarlingDataReader.GetTopQueriesByCpuRoutedAsync</c>) and the Viewer's query stats read take the table's
     /// rows of <c>[MidStart, MidEnd)</c> only to the end <see cref="QueryStatsHostHourly.UsableMidEndAsync"/> answers, and it answers null when an hour
-    /// of the mid is not built anywhere but at its end. A mid that starts below the floor, at the floor's day start or five hours below the floor,
-    /// has no built first hour, so the read takes everything from raw. A mid that starts at the floor reads the table through its last built hour.
+    /// of the mid is not built anywhere but at its end. A mid that starts below the floor (eight, five or one hour below it) has no built first hour,
+    /// so the read takes everything from raw. A mid that starts at the floor reads the table through its last built hour.
     /// </summary>
     [Fact]
     public Task TheHostRows_ReturnNoRowBelowTheFloor_ThroughTheUsableMidGate() => RunAsync(Host, async (store, ct) =>
