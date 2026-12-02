@@ -58,14 +58,76 @@ internal static class StoreLockHolders
     internal static long Register(string? member, string? file, bool write, long startedTimestamp)
     {
         var id = Interlocked.Increment(ref s_nextId);
-        s_holds[id] = new Entry(Name(member, file), write, startedTimestamp);
+        var name = Name(member, file);
+        s_holds[id] = new Entry(name, write, startedTimestamp);
+        if (!write)
+        {
+            foreach (var watch in Volatile.Read(ref s_watches)) watch.Opened(id, name);
+        }
+
         return id;
+    }
+
+    private static ReadHoldWatch[] s_watches = [];
+    private static readonly object s_watchGate = new();
+
+    /// <summary>
+    /// A test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, and the most of
+    /// them open at once. Dispose it to stop counting. A hold that opened before the watch started is never counted, so the peak
+    /// is the watch's own.
+    /// </summary>
+    internal static ReadHoldWatch WatchReadHoldsForTests(Func<string, bool> match)
+    {
+        var watch = new ReadHoldWatch(match, Volatile.Read(ref s_nextId));
+        lock (s_watchGate) s_watches = [.. s_watches, watch];
+        return watch;
+    }
+
+    /// <summary>What <see cref="WatchReadHoldsForTests"/> counts.</summary>
+    internal sealed class ReadHoldWatch : IDisposable
+    {
+        private readonly Func<string, bool> _match;
+        private readonly long _after;
+        private int _open;
+        private int _peak;
+
+        internal ReadHoldWatch(Func<string, bool> match, long after)
+        {
+            _match = match;
+            _after = after;
+        }
+
+        /// <summary>The most holds the watch counted open at once.</summary>
+        internal int Peak => Volatile.Read(ref _peak);
+
+        internal void Opened(long id, string name)
+        {
+            if (id <= _after || !_match(name)) return;
+            var open = Interlocked.Increment(ref _open);
+            int peak;
+            while (open > (peak = Volatile.Read(ref _peak)) && Interlocked.CompareExchange(ref _peak, open, peak) != peak) { }
+        }
+
+        internal void Closed(long id, string name)
+        {
+            if (id <= _after || !_match(name)) return;
+            Interlocked.Decrement(ref _open);
+        }
+
+        public void Dispose()
+        {
+            lock (s_watchGate) s_watches = s_watches.Where(w => !ReferenceEquals(w, this)).ToArray();
+        }
     }
 
     /// <summary>The registered name of hold <paramref name="id"/>, or "unknown caller" once it is gone (#5731 hold watchdog).</summary>
     internal static string HolderName(long id) => s_holds.TryGetValue(id, out var e) ? e.Name : "unknown caller";
 
-    internal static void Unregister(long id) => s_holds.TryRemove(id, out _);
+    internal static void Unregister(long id)
+    {
+        if (!s_holds.TryRemove(id, out var entry) || entry.Write) return;
+        foreach (var watch in Volatile.Read(ref s_watches)) watch.Closed(id, entry.Name);
+    }
 
     /// <summary>
     /// The current holders, longest-held first, except that a hold past <see cref="StaleAfter"/> is marked

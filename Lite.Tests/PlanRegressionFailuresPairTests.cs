@@ -9,7 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -17,6 +17,7 @@ using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Tests;
 using Xunit;
+using Xunit.v3;
 
 namespace Lite.Tests;
 
@@ -53,6 +54,18 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     public void Dispose() => _seedConn?.Dispose();
+
+    /// <summary>
+    /// The runner's own record of this test's collection says it runs alone (no attribute is read), so a class that leaves
+    /// <see cref="StoreLockRendezvousCollection"/> fails here whatever else stays in the collection.
+    /// </summary>
+    [Fact]
+    public void TheClass_RunsInACollectionThatRunsAlone()
+    {
+        var test = Assert.IsAssignableFrom<IXunitTest>(TestContext.Current.Test);
+
+        Assert.True(test.TestCase.TestCollection.DisableParallelization, "the class runs beside other classes: a foreign writer can be queued between the two holds a test keeps open");
+    }
 
     private static AnalysisContext Window(DateTime end, IReadOnlySet<string>? secondaries = null) => new()
     {
@@ -198,7 +211,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// <summary>
     /// The one failures read and the cost read's first hold have the store's read lock at the same time. Each hold waits inside itself
     /// for the other to be open, so a failures read that ran before the cost read's hold, or after it, never meets that hold: the wait
-    /// ends without the other side and the test fails on it. The read count is still one, and no window reads its own.
+    /// ends without the other side and the test fails on it. The read count is still one, and no window reads its own. Two holds of
+    /// the plan regression reads are the most open at once.
     /// </summary>
     [Fact]
     public async Task TheOneFailuresRead_HoldsTheStoreAtTheSameTimeAsTheCostReadsHold()
@@ -208,6 +222,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         /* A Regular run, so the two-window cost read has a database to hold the store for. */
         await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
 
+        using var holds = WatchPlanRegressionHolds();
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         using var costHoldOpen = new System.Threading.ManualResetEventSlim();
         using var failuresHoldOpen = new System.Threading.ManualResetEventSlim();
@@ -231,23 +246,17 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
         Assert.Equal(2, otherSideMet.Count);
         Assert.All(otherSideMet, met => Assert.True(met, "a hold ended its wait without the other read's hold open"));
+        Assert.Equal(2, holds.Peak);
     }
 
     /// <summary>
-    /// The rendezvous above needs the store lock to itself: its class sits in a collection that xunit runs alone, after the parallel
-    /// classes, so no writer of another class is queued between the cost read's acquisition and the failures read's.
+    /// The read holds of the plan regression reads, counted from here: the name each hold is registered under is the file and member
+    /// that took it, and the plan regression reads are the ones whose member says so. The collection this class sits in runs alone, so
+    /// no hold of another class is open, and the other collectors of a pass, whose members say otherwise, are not counted.
     /// </summary>
-    [Fact]
-    public void TheClass_RunsInACollectionThatRunsAlone()
-    {
-        var member = typeof(PlanRegressionFailuresPairTests).GetCustomAttribute<CollectionAttribute>();
-        var definition = typeof(StoreLockRendezvousCollection).GetCustomAttribute<CollectionDefinitionAttribute>();
-
-        Assert.NotNull(member);
-        Assert.NotNull(definition);
-        Assert.Equal(definition.Name, member.Name);
-        Assert.True(definition.DisableParallelization, "the collection must run alone, or the rendezvous shares the store lock with other classes' writers");
-    }
+    private static StoreLockHolders.ReadHoldWatch WatchPlanRegressionHolds() =>
+        StoreLockHolders.WatchReadHoldsForTests(name =>
+            name.StartsWith("DuckDbFactCollector.", StringComparison.Ordinal) && name.Contains("PlanRegression", StringComparison.Ordinal));
 
     /// <summary>The compare's two windows, both under one pass token as a pass's contexts are.</summary>
     private static (AnalysisContext First, AnalysisContext Second) WindowsUnder(System.Threading.CancellationToken pass)
@@ -312,6 +321,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.All(met, ok => Assert.True(ok, "a read waited for the other without it arriving"));
         Assert.Equal(2, met.Count);
         Assert.True(thrown is OperationCanceledException, $"the call {ended} under a fired pass token");
+        Assert.True(collector.ComparePairReadGateIsFreeForTests, "the call left the store's gate taken");
     }
 
     /// <summary>The bound on a wait that only stops a stuck test: it never decides what a test finds.</summary>
@@ -361,6 +371,9 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         }
 
         Assert.True(thrown is OperationCanceledException, $"the call {(thrown is null ? "returned" : "threw " + thrown.GetType().Name)} under a fired pass token");
+        /* The call let go of the gate when it ended, while the abandoned read was still held: a call that is abandoned frees the store's
+           next compare, whose reads open beside the abandoned one only until that read meets its fired token. */
+        Assert.True(collector.ComparePairReadGateIsFreeForTests, "the abandoned call left the store's gate taken");
 
         /* The released read meets the fired token and lets go: a write lock is had once no read holds the store, and no statement ran. */
         using (_duckDb.AcquireWriteLock(HangGuard)) { }
@@ -396,6 +409,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.True(thrown is null && ended == "returned False", $"the call {ended}, not false");
         /* The failures read had read its rows and counted itself when the call ended. */
         Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.True(collector.ComparePairReadGateIsFreeForTests, "a cost read that failed left the store's gate taken");
     }
 
     /// <summary>
@@ -413,9 +427,10 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         using var pass = new System.Threading.CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var costKeptEvent = new System.Threading.ManualResetEventSlim();
         var costKept = false;
-        collector.BeforePlanRegressionFailuresPairHoldForTests = () =>
-            costKept = System.Threading.SpinWait.SpinUntil(() => collector.CostKeep.Count >= 2, HangGuard);
+        collector.AfterComparePairCostKeptForTests = costKeptEvent.Set;
+        collector.BeforePlanRegressionFailuresPairHoldForTests = () => costKept = costKeptEvent.Wait(HangGuard);
         collector.InPlanRegressionFailuresPairHoldForTests = () =>
         {
             pass.Cancel();
@@ -473,26 +488,207 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>
-    /// A failures read that faults hands each window its own read at once, not when the cost read ends. The cost read is held, with
-    /// no lock held, until both windows have started their own failures reads, so a failures read that left the windows waiting for
-    /// the cost read to end would keep the cost read held: the wait ends on its guard and the test fails on it.
+    /// A failures read that faults leaves each window to read its own once the cost read has let go of its last hold, not before: the
+    /// cost read's holds and the windows' own failures reads are never open together, so the plan regression reads hold the store at
+    /// most twice at once (the cost read's hold and the failures read's, at the time it faulted). The cost read's hold waits for the
+    /// failures read to have ended, and then, only if the windows have already been told to read their own (a compare that tells them
+    /// as the failures read faults), keeps its hold open until both windows' own reads hold the store as well: that compare has three
+    /// holds open and the peak says so. A compare that tells them when the cost read ends never waits there, and its two own reads
+    /// meet each other alone.
     /// </summary>
     [Fact]
-    public async Task AFailuresReadThatFaults_HandsEachWindowItsOwnReadBeforeTheCostReadEnds()
+    public async Task AFailuresReadThatFaults_LeavesEachWindowToReadItsOwn_OnlyOnceTheCostReadHasLetGoOfItsLastHold()
+    {
+        await SeedTheCompareAsync();
+        var (firstOwn, secondOwn) = await OwnFactsAsync();
+
+        var first = Window(FirstEnd);
+        var second = Window(SecondEnd);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresReadEnded = new ManualResetEventSlim();
+        using var ownHoldsOpen = new CountdownEvent(2);
+        var windowsToldInsideTheCostHold = false;
+        collector.InPlanRegressionFailuresPairHoldForTests = () => throw new InvalidOperationException("the failures read failed");
+        collector.AfterPlanRegressionFailuresPairReadForTests = failuresReadEnded.Set;
+        collector.InPlanRegressionFailuresOwnHoldForTests = () =>
+        {
+            ownHoldsOpen.Signal();
+            ownHoldsOpen.Wait(HangGuard);
+        };
+        collector.InPlanRegressionComparePairHoldForTests = () =>
+        {
+            failuresReadEnded.Wait(HangGuard);
+            windowsToldInsideTheCostHold = collector.CompareFailuresDecidedForTests(first);
+            if (windowsToldInsideTheCostHold) ownHoldsOpen.Wait(HangGuard);
+        };
+
+        using var holds = WatchPlanRegressionHolds();
+        var (firstFacts, secondFacts) = await collector.CollectFactsForBothAsync(first, second, pairCostReads: true);
+
+        Assert.False(windowsToldInsideTheCostHold, "the windows were told to read their own failures while the cost read's hold was open");
+        Assert.True(holds.Peak <= 2, $"{holds.Peak} holds of the plan regression reads were open at once");
+        /* Not vacuous: the two own reads did hold the store together, and the cost read's hold was open when the failures read ended. */
+        Assert.True(ownHoldsOpen.IsSet, "the windows' own reads never held the store together");
+        Assert.True(failuresReadEnded.IsSet);
+        Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(2, collector.PlanRegressionFailureOwnReadsForTests);
+        var firstPaired = Assert.Single(firstFacts, f => f.Key == "PLAN_REGRESSION");
+        var secondPaired = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
+        Assert.Equal(firstOwn.Metadata, firstPaired.Metadata);
+        Assert.Equal(secondOwn.Metadata, secondPaired.Metadata);
+        Assert.True(collector.ComparePairReadGateIsFreeForTests);
+    }
+
+    /// <summary>
+    /// One compare's read of both windows (its cost read and the failures read beside it) at a time on the store. A second compare
+    /// that starts while the first holds the store finds the store's gate taken and waits for it, holding no store lock, so the
+    /// holds of the plan regression reads are never more than the two one compare keeps. The first compare's two holds are kept
+    /// open until the second has either reached the gate or opened its own two holds (a compare with no gate does): the test then lets
+    /// the first go and the second runs after it, by the same rendezvous. The peak of the whole is two, as one compare alone has it.
+    /// </summary>
+    [Fact]
+    public async Task TwoComparesAtOnce_HoldTheStoreNoMoreOftenThanOneAlone_TheSecondWaitingForTheFirst()
     {
         await SeedTheCompareAsync();
 
+        using var holds = WatchPlanRegressionHolds();
+        var one = new Compare(_duckDb, "first compare");
+        var other = new Compare(_duckDb, "second compare");
+        using var parkedAtTheGate = new ManualResetEventSlim();
+        using var letTheFirstGo = new ManualResetEventSlim();
+        other.Collector.ComparePairReadWaitsForGateForTests = parkedAtTheGate.Set;
+        one.HoldBothUntil(letTheFirstGo);
+        other.HoldBothUntilEachMeetsTheOther();
+
+        one.Start();
+        Assert.True(one.BothHoldsOpen.Wait(HangGuard), "the first compare's holds never opened together");
+        other.Start();
+        var arrived = WaitHandle.WaitAny([parkedAtTheGate.WaitHandle, other.BothHoldsOpen.WaitHandle], HangGuard);
+        letTheFirstGo.Set();
+
+        Assert.True(await one.Result.WaitAsync(HangGuard), "the first compare did not read both windows");
+        Assert.True(await other.Result.WaitAsync(HangGuard), "the second compare did not read both windows");
+        Assert.Equal(0, arrived);
+        Assert.True(parkedAtTheGate.IsSet, "the second compare did not wait for the first");
+        Assert.Equal(2, holds.Peak);
+        Assert.True(one.Collector.ComparePairReadGateIsFreeForTests);
+        Assert.Equal(1, one.Collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(1, other.Collector.PlanRegressionFailurePairReadsForTests);
+    }
+
+    /// <summary>
+    /// A compare that waits for the store's gate is abandoned by its pass token, and ends with that abandonment at once, not when the
+    /// compare that holds the gate ends. It never took the gate, so it gives none back: the compare that held the gate lets it go, and
+    /// the next compare gets it and reads both windows.
+    /// </summary>
+    [Fact]
+    public async Task ACompareWaitingForTheGate_EndsWithTheAbandonmentWhenItsTokenFires_AndTheGateIsFreeForTheNextCompare()
+    {
+        await SeedTheCompareAsync();
+
+        var holder = new Compare(_duckDb, "compare that holds the gate");
+        using var letTheHolderGo = new ManualResetEventSlim();
+        holder.HoldBothUntil(letTheHolderGo);
+        holder.Start();
+        Assert.True(holder.BothHoldsOpen.Wait(HangGuard), "the holder's holds never opened together");
+
+        using var pass = new CancellationTokenSource();
+        var (first, second) = WindowsUnder(pass.Token);
+        var waiter = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var parkedAtTheGate = new ManualResetEventSlim();
+        waiter.ComparePairReadWaitsForGateForTests = parkedAtTheGate.Set;
+        var waiting = Task.Run(() => waiter.ReadPlanRegressionCostForBothAsync(first, second, new DuckDbFactCollector.CompareOverlap(first)));
+        Assert.True(parkedAtTheGate.Wait(HangGuard), "the second compare never reached the gate");
+        pass.Cancel();
+
+        var ended = await Task.WhenAny(waiting, Task.Delay(HangGuard));
+        Assert.True(ReferenceEquals(waiting, ended), "the waiting compare was not abandoned while the other held the gate");
+        Assert.True(await Record.ExceptionAsync(() => waiting) is OperationCanceledException);
+        Assert.False(holder.Collector.ComparePairReadGateIsFreeForTests, "the abandoned compare let go of a gate it never took");
+
+        letTheHolderGo.Set();
+        Assert.True(await holder.Result.WaitAsync(HangGuard));
+        Assert.True(holder.Collector.ComparePairReadGateIsFreeForTests);
+
+        var next = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        Assert.True(await next.ReadPlanRegressionCostForBothAsync(Window(FirstEnd), Window(SecondEnd), new DuckDbFactCollector.CompareOverlap(Window(FirstEnd))).WaitAsync(HangGuard));
+        Assert.True(next.ComparePairReadGateIsFreeForTests);
+    }
+
+    /// <summary>
+    /// One compare's read of both windows on a collector of its own, with the two seams that keep its cost hold and its failures hold
+    /// open: each waits for the other to be open, and a compare held by <see cref="HoldBothUntil"/> keeps both open until the test lets
+    /// it go.
+    /// </summary>
+    private sealed class Compare
+    {
+        private readonly string _name;
+        private readonly ManualResetEventSlim _costOpen = new();
+        private readonly ManualResetEventSlim _failuresOpen = new();
+        private Task<bool>? _result;
+
+        internal Compare(DuckDbInitializer store, string name)
+        {
+            _name = name;
+            Collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        }
+
+        internal DuckDbFactCollector Collector { get; }
+
+        /// <summary>Set once both of the compare's holds have been open at the same time.</summary>
+        internal ManualResetEventSlim BothHoldsOpen { get; } = new();
+
+        internal Task<bool> Result => _result ?? throw new InvalidOperationException($"{_name} was not started");
+
+        internal void HoldBothUntilEachMeetsTheOther() => HoldBothUntil(null);
+
+        /// <summary>Each hold waits for the other to be open, and then, with <paramref name="release"/>, for the test to let it go.</summary>
+        internal void HoldBothUntil(ManualResetEventSlim? release)
+        {
+            Collector.InPlanRegressionComparePairHoldForTests = () => Rendezvous(_costOpen, _failuresOpen, release);
+            Collector.InPlanRegressionFailuresPairHoldForTests = () => Rendezvous(_failuresOpen, _costOpen, release);
+        }
+
+        private void Rendezvous(ManualResetEventSlim mine, ManualResetEventSlim theirs, ManualResetEventSlim? release)
+        {
+            mine.Set();
+            if (!theirs.Wait(HangGuard)) return;
+            BothHoldsOpen.Set();
+            release?.Wait(HangGuard);
+        }
+
+        internal void Start()
+        {
+            var (first, second) = (Window(FirstEnd), Window(SecondEnd));
+            _result = Task.Run(() => Collector.ReadPlanRegressionCostForBothAsync(first, second, new DuckDbFactCollector.CompareOverlap(first)));
+        }
+    }
+
+    /// <summary>
+    /// A compare whose window holds no Regular run runs no cost statement: the database list names none, so its hold ends after the
+    /// list. Its failures read still runs, because the failures read takes the rows of every other outcome and a compare of windows
+    /// that hold failures alone is one the failures raise the fact for. The windows' facts are the facts their own reads give.
+    /// </summary>
+    [Fact]
+    public async Task ACompareOverWindowsWithNoRegularRun_RunsNoCostStatement_ButReadsTheFailuresOfBothWindowsOnce()
+    {
+        await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
+        await SeedAsync("Aborted", "FailDb1", 1, 7, lastExecution: FirstEnd.AddHours(-1), collected: FirstEnd.AddHours(1));
+        await SeedAsync("Exception", "FailDb1", 2, 5, lastExecution: SecondEnd.AddHours(-2), collected: FirstEnd.AddHours(1));
+        var (firstOwn, secondOwn) = await OwnFactsAsync();
+
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
-        collector.InPlanRegressionFailuresPairHoldForTests = () => throw new InvalidOperationException("the failures read failed");
-        var ownReadsStartedInFlight = false;
-        collector.ComparePairReadInFlightForTests = () =>
-            ownReadsStartedInFlight = System.Threading.SpinWait.SpinUntil(() => collector.PlanRegressionFailureOwnReadsForTests >= 2, HangGuard);
+        var statements = 0;
+        collector.InPlanRegressionComparePairHoldForTests = () => Interlocked.Increment(ref statements);
+        var (firstFacts, secondFacts) = await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
 
-        await collector.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true);
-
-        Assert.True(ownReadsStartedInFlight, "the windows were not handed their own failures reads while the cost read was still in flight");
-        Assert.Equal(0, collector.PlanRegressionFailurePairReadsForTests);
-        Assert.Equal(2, collector.PlanRegressionFailureOwnReadsForTests);
+        Assert.Equal(0, statements);
+        Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
+        var firstPaired = Assert.Single(firstFacts, f => f.Key == "PLAN_REGRESSION");
+        var secondPaired = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
+        Assert.Equal(firstOwn.Metadata, firstPaired.Metadata);
+        Assert.Equal(secondOwn.Metadata, secondPaired.Metadata);
     }
 
     /// <summary>

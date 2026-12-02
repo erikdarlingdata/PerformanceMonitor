@@ -566,6 +566,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
                    that regresses into timeouts or errors is found here. A failed read costs the failure half only. */
                 var statementFrom = Stopwatch.GetTimestamp();
                 System.Threading.Interlocked.Increment(ref _planRegressionFailureOwnReads);
+                InPlanRegressionFailuresOwnHoldForTests?.Invoke();
                 try
                 {
                     failures = await ReadPlanRegressionFailuresAsync(connection, context, plan);

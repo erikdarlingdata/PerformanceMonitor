@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -1050,7 +1051,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// #9994: the failures of both windows of a compare, read in one scan on a connection and a hold of the read lock of their own, at
     /// the same time as the cost read (as each window's own read would run beside it, but one read and one lock instead of two). The
     /// rows go to <paramref name="overlap"/> as soon as they are read, and it hands each window its own. A read that fails is reported
-    /// and leaves each window to read its own. Returns the time the read took.
+    /// and leaves each window to read its own, which it does once the cost read has let go of its last hold (the call that ran the cost
+    /// read tells <paramref name="overlap"/> then): the failed read's own hold has ended, so the cost read's holds and the two windows'
+    /// own reads are never open together. Returns the time the read took.
     /// </summary>
     private async Task<TimeSpan> ReadPlanRegressionFailuresBesideAsync(AnalysisContext first, AnalysisContext second, ArchiveReadPlan plan, CompareOverlap overlap)
     {
@@ -1068,13 +1071,30 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         }
         catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, first.CancellationToken))
         {
-            /* record: false logs the failure without marking the family unread: each window's own read still runs. */
+            /* record: false logs the failure without marking the family unread: each window's own read still runs, and the windows are
+               told so when the cost read ends, not now: their own reads would otherwise open beside the cost read's hold. */
             ReportCollectionFailure(ex, first, record: false);
-            overlap.NoFailuresRead();
+        }
+        finally
+        {
+            AfterPlanRegressionFailuresPairReadForTests?.Invoke();
         }
 
         return Stopwatch.GetElapsedTime(started);
     }
+
+    /// <summary>
+    /// A test seam: runs when a compare's one read of both windows' failures has ended, whatever it ended with, holding no store lock
+    /// (#9994), so a test can look at what the compare has told its windows by then. Null in production.
+    /// </summary>
+    internal Action? AfterPlanRegressionFailuresPairReadForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: whether <paramref name="context"/>'s compare has told its windows what became of the failures read beside its cost
+    /// read, rows or a decision to read their own (#9994). False for a pass that is not part of a compare.
+    /// </summary>
+    internal bool CompareFailuresDecidedForTests(AnalysisContext context) =>
+        _compareOverlaps.TryGetValue(context, out var overlap) && overlap.Failures.IsCompleted;
 
     /// <summary>
     /// A test seam: runs inside the hold of the read lock of a compare's one read of both windows' failures, before its statement
@@ -1083,15 +1103,49 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal Action? InPlanRegressionFailuresPairHoldForTests { get; set; }
 
     /// <summary>
+    /// A test seam: runs in a compare's two-window cost read once both windows' rows are in the keep, holding no store lock (#9994), so
+    /// a test can let a read that waits for the kept rows go on without polling the keep. Null in production.
+    /// </summary>
+    internal Action? AfterComparePairCostKeptForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: runs inside the hold of the read lock of a window's own failures read (#9994), before its statement, so a test can
+    /// keep that hold open and see which other holds are open at the same time. Null in production.
+    /// </summary>
+    internal Action? InPlanRegressionFailuresOwnHoldForTests { get; set; }
+
+    /// <summary>
+    /// A test seam: whether the gate of this store's compare cost reads is free now (#9994): no compare holds it, and none has left it
+    /// taken. True for a store that never made a compare read.
+    /// </summary>
+    internal bool ComparePairReadGateIsFreeForTests => !s_pairReadGates.TryGetValue(_duckDb, out var gate) || gate.CurrentCount == 1;
+
+    /// <summary>
     /// A test seam: runs in a compare's one read of both windows' failures before it asks for the read lock (#9994), holding none, so
     /// a test can let the cost read end first. A read that holds the lock while it waits for a read that still needs it is a cycle
     /// as soon as a writer from another test class queues between them, and the lock is one for the whole process. Null in production.
     /// </summary>
     internal Action? BeforePlanRegressionFailuresPairHoldForTests { get; set; }
 
+    /// <summary>
+    /// One gate for each store's compare cost reads: a compare's read of both windows (its cost holds and the failures read beside them)
+    /// holds it from before the failures read starts to after the last hold is let go, so a second compare at the same time waits
+    /// instead of opening its own holds beside the first's. The most holds one compare's read has open is two, and two compares at
+    /// once keep to that. Keyed by the store's initializer, which is one for the app, so a test's own store has a gate of its own.
+    /// </summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, SemaphoreSlim> s_pairReadGates = new();
+
+    /// <summary>
+    /// A test seam: runs when a compare's read of both windows finds the store's gate taken, before it waits for it, holding no store
+    /// lock (#9994). Null in production.
+    /// </summary>
+    internal Action? ComparePairReadWaitsForGateForTests { get; set; }
+
     private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
     {
         Task<TimeSpan>? failuresRead = null;
+        SemaphoreSlim? gate = null;
+        var gateTaken = false;
         try
         {
             var readStarted = Stopwatch.GetTimestamp();
@@ -1108,6 +1162,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
+
+            /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
+            gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
+            if (!gate.Wait(0))
+            {
+                ComparePairReadWaitsForGateForTests?.Invoke();
+                await gate.WaitAsync(first.CancellationToken);
+            }
+
+            gateTaken = true;
 
             /* The failures read starts on a thread of its own, before the cost read asks for the lock, and ends when its one statement does. */
             if (overlap is { } handOver)
@@ -1134,6 +1198,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var firstRows = rows.Where(r => r.Window == 0).Select(r => r.Row).ToList();
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
+            AfterComparePairCostKeptForTests?.Invoke();
 
             var failuresTime = failuresRead is null ? TimeSpan.Zero : await failuresRead.WaitAsync(first.CancellationToken);
             var total = Stopwatch.GetElapsedTime(readStarted);
@@ -1161,8 +1226,17 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                hold when this returns. A fired token ends the wait at once, and the call ends with that abandonment whatever the cost read
                ended with: the read does not hold the call up, because its statement is interrupted by the same token (DuckDB.NET aborts a
                running statement when the token passed to it fires) and its lock wait gives way to it. That read reports every fault but
-               the abandonment of the call's token, so what the wait throws is that abandonment and nothing else. */
-            if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
+               the abandonment of the call's token, so what the wait throws is that abandonment and nothing else. The gate is let go on
+               every exit, after that wait, so a second compare's read starts once this one's holds are over (an abandoned call lets
+               go while its failures read is still ending at its next cancellation point). */
+            try
+            {
+                if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
+            }
+            finally
+            {
+                if (gateTaken) gate!.Release();
+            }
         }
     }
 
