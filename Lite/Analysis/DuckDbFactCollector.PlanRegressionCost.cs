@@ -547,11 +547,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// The longest hold of the store's read lock one batch of databases aims for in a compare's two-window read (#9994). Longer than
     /// <see cref="PlanRegressionHoldTarget"/>, because each batch is a statement of its own and the compare's first call waits for all of
-    /// them. Three seconds, because a budgeted writer that arrives during a batch still gets in: its park tail is 1.25 times the
-    /// longest recent read hold, and a hold counts toward the tail only up to 0.8 of the writer's budget (#9196), 4 s of the 5 s the
-    /// housekeeping writers wait. So a hold up to 3.2 s is outwaited in full.
+    /// them. 1.3 s, so that the largest first hold the read takes whole, <see cref="PlanRegressionOneHoldTolerance"/> times the target
+    /// priced at 1.95 s, ends inside the 4 s a budgeted writer's park tail can follow even when its rows cost twice their price. The tail
+    /// is 1.25 times the longest recent read hold, and a hold counts toward it only up to 0.8 of the writer's budget (#9196), 4 s of the
+    /// 5 s the housekeeping writers wait; a hold past that is outwaited only by a writer that arrives while it runs. Twice the price is
+    /// the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy loop) with every derived file removed
+    /// and the failures read beside the statement.
     /// </summary>
-    internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromMilliseconds(1300);
 
     /// <summary>
     /// How many rows the next batch may read: the rows the last batch read, scaled by how far its hold was from <paramref name="target"/>.
@@ -573,21 +576,22 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     internal static readonly TimeSpan PlanRegressionStatementFixedCost = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// What one row of the window costs the cost statement, in microseconds (#9994). The slow-host lab regime (one DuckDB thread, the
-    /// lab process sharing its core with a busy loop) is the slowest host the lab has measured: its slowest statement ran at about 1.37
-    /// microseconds a row once the fixed cost (<see cref="PlanRegressionStatementFixedCost"/>) is taken out. 1.25 prices a row a little
-    /// under that, and <see cref="PlanRegressionOneHoldTolerance"/> times the target leaves the rest: the largest read the estimate puts
-    /// within it ends inside the 5 s the housekeeping writers wait at the slow-host lab rate, and on a faster host the estimate errs
-    /// long and a read splits a little early. The estimate comes from the rows the list returns, not from the list's time, which moves
-    /// by a factor of several from one run to the next on the same store.
+    /// What one row of the window is priced at for the cost statement, in microseconds (#9994). A row costs the lab's build box about a
+    /// quarter of that. The slow-host lab regime (one DuckDB thread, the lab process sharing its core with a busy loop) is the slowest
+    /// host the lab has measured: its rows cost up to 2 microseconds with the derived files in use and up to 2.5 with every one removed,
+    /// once the fixed cost (<see cref="PlanRegressionStatementFixedCost"/>) is taken out. The price is the same on every host because it
+    /// comes from the rows the list returns, not from the list's time, which moves by a factor of several from one run to the next on
+    /// the same store; the target and <see cref="PlanRegressionOneHoldTolerance"/> are chosen so that a read priced at its limit still
+    /// ends inside the 4 s a writer's park tail can follow when its rows cost twice the price, and on a faster host the price errs long
+    /// and a read splits a little early.
     /// </summary>
     internal const double PlanRegressionStatementRowMicroseconds = 1.25;
 
     /// <summary>
-    /// How far past the target a read that nearly fits is let run in one hold (#9994): 1.5 times the target, 4.5 s of the 5 s the
-    /// housekeeping writers wait for a compare's 3 s target. A read estimated within it is one statement, because splitting it costs
-    /// more than the hold does (every statement decodes the window's columns again). A hold that runs past the target logs its estimate
-    /// and its actual time (<see cref="DescribeHoldPastTarget"/>).
+    /// How far past the target a read that nearly fits is let run in one hold (#9994): 1.5 times the target, 1.95 s for a compare's 1.3 s
+    /// target. A read estimated within it is one statement, because splitting it costs more than the hold does (every statement decodes
+    /// the window's columns again). A hold that runs past the target logs its estimate and its actual time
+    /// (<see cref="DescribeHoldPastTarget"/>).
     /// </summary>
     internal const double PlanRegressionOneHoldTolerance = 1.5;
 
@@ -836,14 +840,24 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             await connection.OpenAsync(context.CancellationToken);
 
             var statementFrom = Stopwatch.GetTimestamp();
+            /* What the hold has spent when its statement starts: the connection open and, for a reduced read, the source build. The
+               estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
+               statement, as the first hold's do. */
+            var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
             rows.AddRange(reducedWindows is null
                 ? await readOne(connection, batch, null)
                 : await QueryStoreReducedSource.RunAsync(
-                    connection, duckDb, plan, context.ServerId, reducedWindows, source => readOne(connection, batch, source), context.CancellationToken));
+                    connection, duckDb, plan, context.ServerId, reducedWindows,
+                    source =>
+                    {
+                        heldBefore = Stopwatch.GetElapsedTime(heldFrom);
+                        return readOne(connection, batch, source);
+                    },
+                    context.CancellationToken));
             time.Statement += Stopwatch.GetElapsedTime(statementFrom);
             var held = Stopwatch.GetElapsedTime(heldFrom);
             if (held > time.Held) time.Held = held;
-            ReportHold(batchRows, EstimatedStatement(batchRows), held);
+            ReportHold(batchRows, heldBefore + EstimatedStatement(batchRows), held);
             budget = NextBatchRows(batchRows, held, target);
         }
 
@@ -983,6 +997,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var started = Stopwatch.GetTimestamp();
         try
         {
+            BeforePlanRegressionFailuresPairHoldForTests?.Invoke();
             using var readLock = _duckDb.AcquireReadLock(first.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(first.CancellationToken);
@@ -1007,6 +1022,13 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal Action? InPlanRegressionFailuresPairHoldForTests { get; set; }
 
+    /// <summary>
+    /// A test seam: runs in a compare's one read of both windows' failures before it asks for the read lock (#9994), holding none, so
+    /// a test can let the cost read end first. A read that holds the lock while it waits for a read that still needs it is a cycle
+    /// as soon as a writer from another test class queues between them, and the lock is one for the whole process. Null in production.
+    /// </summary>
+    internal Action? BeforePlanRegressionFailuresPairHoldForTests { get; set; }
+
     private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
     {
         Task<TimeSpan>? failuresRead = null;
@@ -1028,7 +1050,14 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", both.ScanStart, first.CancellationToken);
 
             /* The failures read starts on a thread of its own, before the cost read asks for the lock, and ends when its one statement does. */
-            if (overlap is { } handOver) failuresRead = Task.Run(() => ReadPlanRegressionFailuresBesideAsync(first, second, plan, handOver));
+            if (overlap is { } handOver)
+            {
+                failuresRead = Task.Run(() => ReadPlanRegressionFailuresBesideAsync(first, second, plan, handOver));
+                /* A call that ends under a fired token does not wait for the read, which ends at its next cancellation point: this marks its
+                   abandonment observed, so it is never an unobserved task exception. */
+                _ = failuresRead.ContinueWith(
+                    static read => read.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
 
             Interlocked.Increment(ref _planRegressionCostStatementRuns);
             ComparePairReadInFlightForTests?.Invoke();
@@ -1046,7 +1075,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var secondRows = rows.Where(r => r.Window == 1).Select(r => r.Row).ToList();
             keep.Store(firstKey, firstRows, secondKey, secondRows);
 
-            var failuresTime = failuresRead is null ? TimeSpan.Zero : await failuresRead;
+            var failuresTime = failuresRead is null ? TimeSpan.Zero : await failuresRead.WaitAsync(first.CancellationToken);
             var total = Stopwatch.GetElapsedTime(readStarted);
             if (total > ReadLockWaitTally.SlowReadThreshold)
             {
@@ -1068,10 +1097,12 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         }
         finally
         {
-            /* No read of this call outlives it, a failed cost read included: the failures read has let go of its hold when this returns.
-               That read reports every fault but the abandonment of the call's token, so awaiting it throws that abandonment and nothing else,
-               and the call lets it through whatever the cost read ended with. */
-            if (failuresRead is not null) await failuresRead;
+            /* No read of this call outlives a call that is not abandoned, a failed cost read included: the failures read has let go of its
+               hold when this returns. A fired token ends the wait at once, and the call ends with that abandonment whatever the cost read
+               ended with: the read does not hold the call up, because its statement is interrupted by the same token (DuckDB.NET aborts a
+               running statement when the token passed to it fires) and its lock wait gives way to it. That read reports every fault but
+               the abandonment of the call's token, so what the wait throws is that abandonment and nothing else. */
+            if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
         }
     }
 

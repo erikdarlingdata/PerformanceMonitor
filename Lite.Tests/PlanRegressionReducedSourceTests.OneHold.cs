@@ -175,28 +175,54 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// The largest read the first hold takes whole ends inside the 5 s the housekeeping writers wait when every row costs what it did in
-    /// the slow-host lab regime, the slowest the lab has measured (one DuckDB thread, the lab process sharing its core with a busy
-    /// loop). The estimate prices a row a little under that rate, and the tolerance leaves the rest.
+    /// The largest read the first hold takes whole ends inside what a budgeted writer's park tail can follow when every row costs what
+    /// it did in the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy loop, every derived file
+    /// removed, the failures read running beside the statement), twice its price. The tail follows a read hold only up to 0.8 of the
+    /// writer's budget (#9196), so the hold is one the tail counts when the tail the initializer gives a writer is at least as long as it.
     /// </summary>
     [Fact]
-    public void TheLargestReadTheFirstHoldTakesWhole_EndsInsideTheWritersBudget_AtTheSlowHostLabRate()
+    public void TheLargestReadTheFirstHoldTakesWhole_EndsInsideWhatAWritersParkTailFollows_AtTheSlowestLabRate()
     {
-        /* Microseconds a row, the fixed cost taken out: the slowest single statement of the slow-host lab regime. */
-        const double slowHostLabRowMicroseconds = 1.37;
+        /* Microseconds a row, the fixed cost taken out: the slowest statement of the slowest lab regime, the failures read beside it. */
+        const double slowestLabRowMicroseconds = 2.5;
         var fixedCost = DuckDbFactCollector.PlanRegressionStatementFixedCost;
+        var budget = LocalDataService.DefaultWriteLockBudget;
 
         /* The largest read the first hold takes whole, whatever the list and the source have already held, ends at that rate inside
-           what the writers wait. One more row than it does not fit. */
+           what the tail follows. One more row than it does not fit. */
+        var run = 0;
         foreach (var spent in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(1) })
         {
             var edge = RowsFor(HoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance - spent);
             Assert.True(DuckDbFactCollector.FitsOneHold(edge, spent, HoldTarget));
             Assert.False(DuckDbFactCollector.FitsOneHold(edge + 1_000, spent, HoldTarget));
 
-            var endsAt = spent + fixedCost + TimeSpan.FromMicroseconds(edge * slowHostLabRowMicroseconds);
-            Assert.True(endsAt <= LocalDataService.DefaultWriteLockBudget, $"a hold of {edge} rows spent {spent.TotalMilliseconds:0} ms before it ends at {endsAt.TotalMilliseconds:0} ms");
+            var endsAt = spent + fixedCost + TimeSpan.FromMicroseconds(edge * slowestLabRowMicroseconds);
+            using var initializer = new DuckDbInitializer(Path.Combine(_tempDir, $"park-tail-{run++}.duckdb"));
+            initializer.RecordReadHold(endsAt);
+            var tail = initializer.EffectiveWriteLockParkTail(budget);
+            Assert.True(tail >= endsAt, $"a hold of {edge} rows spent {spent.TotalMilliseconds:0} ms before it ends at {endsAt.TotalMilliseconds:0} ms, past the {tail.TotalMilliseconds:0} ms a writer's tail follows");
         }
+    }
+
+    /// <summary>
+    /// The compare's first hold takes a read whole up to 1.5 times its 1.3 s target, priced at 1.95 s: twice the price of every row of
+    /// a read at that limit, and its fixed cost, end inside 0.8 of what the housekeeping writers wait. The constants are pinned so that
+    /// a change to the target, the tolerance or a price has to be argued against the lab figures.
+    /// </summary>
+    [Fact]
+    public void TheOneHoldLimit_IsTheTargetTimesTheTolerance_AndTheTargetIsAboveTheSingleWindowTarget()
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(1300), HoldTarget);
+        Assert.Equal(1.5, DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        Assert.Equal(1.25, DuckDbFactCollector.PlanRegressionStatementRowMicroseconds);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), DuckDbFactCollector.PlanRegressionStatementFixedCost);
+        Assert.True(HoldTarget > DuckDbFactCollector.PlanRegressionHoldTarget);
+        /* Twice the price of every row of the largest read the first hold takes whole, and its fixed cost, end inside 0.8 of what the
+           writers wait: the slowest regime costs a row up to twice its price. */
+        var limit = HoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+        var atTwiceThePrice = DuckDbFactCollector.PlanRegressionStatementFixedCost + (limit - DuckDbFactCollector.PlanRegressionStatementFixedCost) * 2;
+        Assert.True(atTwiceThePrice < LocalDataService.DefaultWriteLockBudget * 0.8, $"{atTwiceThePrice.TotalMilliseconds:0} ms");
     }
 
     [Fact]

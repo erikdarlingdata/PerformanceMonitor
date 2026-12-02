@@ -242,6 +242,62 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
         AssertNear(TimeSpan.FromMinutes(3.75), initializer.EffectiveWriteLockParkTail(TimeSpan.FromMinutes(5)));
     }
 
+    /// <summary>
+    /// #9994: a budgeted writer that arrives at the start of a read hold longer than the part of its budget it polls for (more than
+    /// 0.8 of the budget with the writers' default tail, as a 4.6 s hold is against the writers' 5 s) takes the lock when the hold
+    /// ends, if the hold ends inside the budget. The writer polls until its tail and parks, and a parked writer takes the lock the moment
+    /// the read lets go, whatever the tail was. The hold here ends once the writer has parked, so no clock decides the order: the
+    /// times are the writers' 5 s budget and 1 s tail at a fifth of their scale.
+    /// </summary>
+    [Fact]
+    public void AWriterThatArrivesAtTheStartOfAHoldLongerThanItsPollingPart_TakesTheLockWhenTheHoldEndsInsideItsBudget()
+    {
+        var budget = TimeSpan.FromSeconds(1);
+        using var initializer = NewInitializer(TimeSpan.FromMilliseconds(200));
+
+        var held = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var hold = StartThread(() =>
+        {
+            using (initializer.AcquireReadLock())
+            {
+                held.Set();
+                release.Wait(HangBackstop);
+            }
+        });
+
+        Exception? writerFailure = null;
+        Thread? writer = null;
+        var polledAndParkedBeforeTheHoldEnded = false;
+        try
+        {
+            Assert.True(held.Wait(HangBackstop), "the hold never took the read lock");
+            writer = StartThread(() =>
+            {
+                try
+                {
+                    using (initializer.AcquireWriteLock(budget))
+                    {
+                    }
+                }
+                catch (Exception ex)
+                {
+                    writerFailure = ex;
+                }
+            });
+            polledAndParkedBeforeTheHoldEnded = TestWait.TryWaitUntil(() => initializer.ParkedWriterCountForTests > 0, HangBackstop, TimeSpan.FromMilliseconds(1));
+        }
+        finally
+        {
+            release.Set();
+            hold.Join(HangBackstop);
+        }
+
+        Assert.True(polledAndParkedBeforeTheHoldEnded, "the writer never parked: the hold ended inside the part of the budget it polls for, which is not the case this pins");
+        Assert.True(writer!.Join(HangBackstop), "the writer neither got the lock nor gave up");
+        Assert.True(writerFailure is null, $"a writer that arrived at the start of a hold that outlasted its polling part did not get the lock when the hold ended inside its budget: {writerFailure}");
+    }
+
     [Fact]
     public void AReadLongerThanTheCapAlone_LeavesTheConfiguredTail()
     {
