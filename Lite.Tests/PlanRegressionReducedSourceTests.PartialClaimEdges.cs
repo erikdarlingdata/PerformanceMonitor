@@ -163,6 +163,29 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(tally.PartialFileReads > 0, "no statement read the partial");
         Assert.Equal(tally.Builds, tally.DatabasesDropped);
         Assert.Equal(0, tally.PartialConflicts);
+        Assert.Equal(0, tally.BelowShareFloor);
+    }
+
+    /// <summary>
+    /// Two of the file's three databases hold a claimed interval elsewhere, so one of three (pairs) can stand, below the share the partials
+    /// need to pay: the call reads the derived files as it does without partials. The full check does not run, no statement reads a
+    /// partial, and the rows are the full read's.
+    /// </summary>
+    [Fact]
+    public async Task WhenFewerThanTheFloorOfThePairsCanStand_TheCallReadsWithoutPartials()
+    {
+        var store = await ClaimEdgesStoreAsync(openIntervalTwins: ["Db1", "Db2", "Db3"], claimedIntervalTwins: ["Db1", "Db2"]);
+
+        Assert.Null(await PlanThePartialsAsync(store));
+
+        var (full, reduced, tally) = await ReadThePairFromPartialsAsync(store);
+        Assert.NotEmpty(full);
+        Assert.Equal(full, reduced);
+        Assert.Equal(tally.Builds, tally.BelowShareFloor);
+        Assert.Equal(1, tally.PartialsOnlyChecks);
+        Assert.Equal(0, tally.ExclusivityChecks);
+        Assert.Equal(0, tally.PartialFileReads);
+        Assert.Equal(0, tally.DatabasesDropped);
     }
 
     /// <summary>Every database holds a claimed interval of the file elsewhere: no database stands, the file is read whole and no partial is read.</summary>

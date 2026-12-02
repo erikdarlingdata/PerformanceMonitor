@@ -140,6 +140,9 @@ internal sealed class QueryStoreReducedSource
         /// <summary>The holds that took the proof an earlier hold of their call made, because its stamp still held, and ran neither check (#10263).</summary>
         internal int StampReuses;
 
+        /// <summary>The builds that read the derived files as they are read without partials because fewer than <see cref="PartialShareFloor"/> of the candidates' (file, database) pairs stand (#10263).</summary>
+        internal int BelowShareFloor;
+
         /// <summary>The partials no database of which stands (every claimed database has a claimed slot another source holds): the derived file is read whole.</summary>
         internal int PartialConflicts;
 
@@ -417,7 +420,7 @@ internal sealed class QueryStoreReducedSource
             if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
             verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
             string? stamped = null;
-            if (verdicts.Values.Any(v => v.Stands))
+            if (verdicts.Values.Any(v => v.Stands) && !BelowShareFloor(candidates, verdicts))
             {
                 /* The hot slots are fingerprinted in this transaction, before the check reads them, so the stamp names the slots the proof saw. */
                 stamped = hot ?? await HotIdentityAsync(connection, serverId, ready, cancellationToken);
@@ -427,6 +430,14 @@ internal sealed class QueryStoreReducedSource
 
             stamp.Keep(files, stamped, verdicts);
             stamp.AddCheck(Stopwatch.GetElapsedTime(checkFrom));
+        }
+
+        /* The share of (file, database) pairs that can stand is known before any statement reads a partial: when it is below what pays for the
+           partials' check and statements, the call reads the derived files as it does without partials (no full check, no partial statement). */
+        if (BelowShareFloor(candidates, verdicts))
+        {
+            if (tally is not null) Interlocked.Increment(ref tally.BelowShareFloor);
+            return null;
         }
 
         var survivors = new List<PartialFile>();
@@ -440,7 +451,7 @@ internal sealed class QueryStoreReducedSource
             else
             {
                 raw.Add(candidate.Derived);
-                if (tally is not null && verdict is not null) Interlocked.Increment(ref tally.PartialConflicts);
+                if (tally is not null && verdict is { Claimed.Count: > 0 }) Interlocked.Increment(ref tally.PartialConflicts);
             }
         }
 
@@ -449,9 +460,38 @@ internal sealed class QueryStoreReducedSource
 
     private static string Normalized(string path) => Slashed(Path.GetFullPath(path));
 
+    /// <summary>
+    /// The least share of the candidate partials' (file, database) pairs that must stand for the partials to be read (#10263): a pair stands
+    /// when its database claims a slot and none of its claimed slots is held by another source. Below it the partials' check, the anti join
+    /// of each surviving file and the partial statement cost more than the standing pairs save, and the call reads exactly as it does
+    /// without partials. Set from the lab (NOTES-10263, round 3).
+    /// </summary>
+    internal const double PartialShareFloor = 0.5;
+
+    /// <summary>
+    /// True when some (file, database) pair stands, and fewer than <see cref="PartialShareFloor"/> of the candidates' pairs do. With no
+    /// pair standing the plan is already the one without partials. The pairs are every database a candidate partial lists a slot of.
+    /// </summary>
+    private static bool BelowShareFloor(IReadOnlyList<PartialFile> candidates, Dictionary<string, ClaimVerdict> verdicts)
+    {
+        var standing = 0;
+        var listed = 0;
+        foreach (var candidate in candidates)
+        {
+            if (!verdicts.TryGetValue(Normalized(candidate.Partial), out var verdict)) continue;
+            listed += verdict.Listed.Count;
+            if (verdict.Stands) standing += verdict.Claimed.Count - verdict.Conflicting.Count;
+        }
+
+        return standing > 0 && standing < PartialShareFloor * listed;
+    }
+
     /// <summary>The databases a partial claims a slot of, and those of them with a claimed slot some other source holds.</summary>
     internal sealed class ClaimVerdict
     {
+        /// <summary>Every database the partial lists a slot of, claimed or not: the (file, database) pairs the file has.</summary>
+        internal readonly HashSet<string> Listed = new(StringComparer.Ordinal);
+
         internal readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
 
         internal readonly HashSet<string> Conflicting = new(StringComparer.Ordinal);
@@ -591,11 +631,12 @@ FROM (SELECT database_name, iid FROM ({string.Join("\nUNION ALL\n", HotSlotSelec
 
         using var cmd = connection.CreateCommand();
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-        cmd.CommandText = $@"SELECT c.f, c.database_name, bool_or(h.iid IS NOT NULL) AS conflict
-FROM (SELECT filename AS f, {SlotColumns} FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
-      WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed AND server_id = $1) AS c
+        cmd.CommandText = $@"SELECT c.f, c.database_name, bool_or(c.claimed) AS claimed, bool_or(c.claimed AND h.iid IS NOT NULL) AS conflict
+FROM (SELECT filename AS f, {SlotColumns}, claimed FROM read_parquet({List(partials)}, filename=true, union_by_name=true)
+      WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND server_id = $1) AS c
 LEFT JOIN ({string.Join("\nUNION ALL\n", held)}) AS h
-  ON  h.database_name = c.database_name
+  ON  c.claimed
+  AND h.database_name = c.database_name
   AND h.iid = c.iid
   AND h.f <> c.f
 GROUP BY c.f, c.database_name";
@@ -607,8 +648,10 @@ GROUP BY c.f, c.database_name";
             var file = Normalized(reader.GetString(0));
             if (!verdicts.TryGetValue(file, out var verdict)) verdicts[file] = verdict = new ClaimVerdict();
             var database = reader.GetString(1);
+            verdict.Listed.Add(database);
+            if (!reader.GetBoolean(2)) continue;
             verdict.Claimed.Add(database);
-            if (reader.GetBoolean(2)) verdict.Conflicting.Add(database);
+            if (reader.GetBoolean(3)) verdict.Conflicting.Add(database);
         }
 
         return verdicts;
