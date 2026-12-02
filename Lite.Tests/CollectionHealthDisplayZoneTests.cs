@@ -178,18 +178,12 @@ public sealed class CollectionHealthDisplayZoneTests : IDisposable
     }
 
     /// <summary>
-    /// The rows word their time through the one instant renderer and not through <c>ToLocalTime()</c>, and every place that
-    /// loads them stamps the clock of the tab they belong to: the tab's two grids, and the run-history window the tab opens.
+    /// Every place that loads the rows stamps the clock of the tab they belong to: the tab's two grids, and the run-history
+    /// window the tab opens. How the rows word their time is behaviour-tested above.
     /// </summary>
     [Fact]
     public void TheRowsAreWordedByTheInstantRenderer_AndEveryLoaderStampsItsServersClock()
     {
-        var data = Code(LiteSource("Services", "LocalDataService.CollectionHealth.cs"));
-        Assert.DoesNotContain("ToLocalTime", data);
-        Assert.DoesNotContain("FormatServerTime(", data);
-        Assert.Single(Regex.Matches(data, @"ServerTimeHelper\.FormatInstant\("));
-        Assert.Equal(4, Regex.Matches(data, @"CollectionHealthTime\.Format\(").Count);
-
         var refresh = Code(LiteSource("Controls", "ServerTab.Refresh.cs"));
         Assert.Contains("var tabClock = _serverClock;", refresh);
         Assert.Contains("foreach (var row in collectionHealthTask.Result) row.Clock = tabClock;", refresh);

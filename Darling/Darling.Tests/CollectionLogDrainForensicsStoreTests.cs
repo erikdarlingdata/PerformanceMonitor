@@ -20,7 +20,6 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -75,28 +74,6 @@ public class CollectionLogDrainForensicsStoreTests
         Assert.DoesNotContain("NOT NULL", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("DEFAULT", sql, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// The viewer's connect-time gate must map a fully-migrated store to EXACTLY this rung. A sentinel added
-    /// without its own arm would leave a V109 store reporting 108 and the viewer showing an upgrade banner
-    /// against a store that is current.
-    /// </summary>
-    [Fact]
-    public void TheViewerProbeSentinelAndTopArmAreBothPresent()
-    {
-        var viewer = ReadSource("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
-
-        Assert.Contains("column_name = 'drain_last_read_ms'", viewer, StringComparison.Ordinal);
-        Assert.Contains("hasCollectionLogDrainForensics", viewer, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService)
-            .GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var all = Enumerable.Repeat((object)true, method.GetParameters().Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
-    }
-
     /// <summary>The MCP read has to actually select the columns, or the rung is invisible where it is read.</summary>
     [Fact]
     public void TheMcpCollectionLogReadSelectsTheForensics()

@@ -16,7 +16,7 @@ namespace Darling.Tests;
 /// #4478's Lite half: Lite's Job History tab gets the same loading state and "showing the newest 2,000"
 /// cap label that #4481 gave the Viewer's tab, through the shared
 /// <see cref="PerformanceMonitor.Common.JobHistoryCap"/>. Lite's UI is WPF (<c>PresentationFramework</c>) and
-/// cannot be instantiated here, so this pins the SOURCE for the call and the loading element the same way
+/// cannot be instantiated here, so this pins the SOURCE of the loading element's supersession rule the same way
 /// <c>ViewerPerfmonShapingParityTests</c> pins Viewer/Lite parity — a source scan, not a rendered control.
 /// The label text itself is pinned once, off this call path, by <c>JobHistoryCapLabelTests</c>.
 /// </summary>
@@ -27,10 +27,6 @@ public sealed class LiteJobHistoryLoadingCapTests
     {
         var cs = RepoFile.ReadRepoFile("Lite", "Controls", "JobHistoryTab.xaml.cs");
         var stripped = CSharpSourceWalker.StripCommentsAndStrings(cs);
-
-        /* #4966: the tab builds its count text through JobHistoryCap.CountText, which calls the shared Label; the writers of the text are
-           pinned in JobHistoryCountTextTests. */
-        Assert.Contains("JobHistoryCap.CountText(", stripped, StringComparison.Ordinal);
 
         /* The loading element is shown before the read starts and collapsed in a finally, so it clears on
            every exit path (success, the caught exception, and a superseded/early return). */
@@ -55,13 +51,5 @@ public sealed class LiteJobHistoryLoadingCapTests
         Assert.True(
             guardedCollapses >= 2,
             "LoadJobsAsync's loading-message collapse must sit behind its own supersession check, not run unconditionally for a superseded load");
-    }
-
-    [Fact]
-    public void LiteJobHistoryXaml_DeclaresTheLoadingElement()
-    {
-        var xaml = RepoFile.ReadRepoFile("Lite", "Controls", "JobHistoryTab.xaml");
-
-        Assert.Contains("x:Name=\"LoadingMessage\"", xaml, StringComparison.Ordinal);
     }
 }

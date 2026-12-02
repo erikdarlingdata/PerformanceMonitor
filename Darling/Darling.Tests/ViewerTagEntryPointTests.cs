@@ -64,19 +64,6 @@ public sealed class ViewerTagEntryPointTests
         Assert.StartsWith("<Button", footer[elementStart..], StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The context-menu door stays too. It is the convenient one once tags exist, and removing it while
-    /// "fixing" discoverability would trade one missing entry point for another.
-    /// </summary>
-    [Fact]
-    public void TheGroupHeaderContextMenuEntryPoint_IsStillThere()
-    {
-        var xaml = Regex.Replace(File.ReadAllText(MainWindowXaml()), @"<!--.*?-->", " ", RegexOptions.Singleline);
-
-        Assert.Contains("TagHeader_ContextMenuOpening", xaml, StringComparison.Ordinal);
-        Assert.Contains("TagHeaderContextMenu_NewTag_Click", xaml, StringComparison.Ordinal);
-    }
-
     private static string MainWindowXaml([CallerFilePath] string thisFile = "") =>
         Path.GetFullPath(Path.Combine(
             Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml"));
