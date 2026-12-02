@@ -250,7 +250,7 @@ WHERE after.hit IS NULL";
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _commandTimeoutSeconds = commandTimeoutSeconds;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
-        _evaluator = new ChangeWatchEvaluator(readSource, commandTimeoutSeconds);
+        _evaluator = new ChangeWatchEvaluator(readSource, commandTimeoutSeconds, logger);
     }
 
     /// <summary>The forced-plans collector, whose captures the plan-change diff reads (the frequency it runs at on a server is settable).</summary>
@@ -416,6 +416,9 @@ WHERE after.hit IS NULL";
                 var changes = postgres
                     ? await ReadPostgresChangesAsync(id, bounds, end, cancellationToken)
                     : await ReadChangesAsync(id, bounds, end, cancellationToken);
+                /* #10253: a setting captured in the last MarkSlack may be the first capture after a restart whose server_properties row has not landed yet. It waits
+                   for the next tick, which reads it again (the marks stay) and dates it at the restart once the row is there; a capture older than that is recorded. */
+                var held = !postgres && await HoldForRestartRowAsync(id, changes, end, cancellationToken) > 0;
                 var deferred = false;
                 if (changes.Count > 0)
                 {
@@ -427,10 +430,12 @@ WHERE after.hit IS NULL";
                     }
                 }
 
-                if (deferred)
+                if (deferred || held)
                 {
                     /* A change after the open watch's window waits for that watch to be evaluated: the marks stay, and a later pass reads it again. */
-                    _logger.LogDebug("A change on {Server} is after its open watch's window; it is recorded once that watch has been evaluated", name);
+                    _logger.LogDebug(
+                        "A change on {Server} is after its open watch's window or was captured in the last {Minutes} minutes; it is read again on the next tick",
+                        name, (int)MarkSlack.TotalMinutes);
                     /* #6234: a deferred change is after a window end and at or before now, so the watch holding it back is already due and is evaluated
                        on this run or the next. The target is not counted as detected, so the next detect reads the change again at once and opens its watch. */
                     _lastDetected.TryRemove(id, out _);
@@ -479,8 +484,7 @@ WHERE after.hit IS NULL";
            resize with no restart is its own change, dated at the capture that first shows it. The read starts at the oldest mark of the sources that date a change
            across a restart, so a setting found across a restart that an earlier detect already recorded still finds its restart. */
         var propertiesMark = Mark("server_properties");
-        var (restarts, resizes) = await ChangeWatchRestarts.ReadBothAsync(
-            _readSource, serverId, new[] { propertiesMark, serverMark, databaseMark, scopedMark, flagMark }.Min(), naiveEnd, _commandTimeoutSeconds, cancellationToken);
+        var (restarts, resizes) = await ReadRestartsAsync(serverId, new[] { propertiesMark, serverMark, databaseMark, scopedMark, flagMark }.Min(), naiveEnd, cancellationToken);
         foreach (var restart in restarts.Where(r => r.SeenUtc > propertiesMark))
         {
             changes.Add(new ChangeWatchChange(restart.Key, ChangeWatchRestarts.Kind, Utc(restart.DatedUtc), restart.Description));
@@ -628,18 +632,80 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: the restart a change straddles, or null: one dated after the capture before the change's capture and no later than it, so the capture that first
-    /// shows the change is the first one after the restart. A change with no previous capture has none.
+    /// #10253: the restart a change straddles, or null: one whose instance start time lies after the capture before the change's capture and no later than it, so
+    /// the capture that first shows the change is the first one after the restart. It is judged on the start time, not on when the restart's snapshot was taken, so a
+    /// snapshot taken seconds after the setting's capture (the same collector pass) still counts. A change with no previous capture has none.
     /// </summary>
     private static ChangeWatchRestart? RestartAcross(IReadOnlyList<ChangeWatchRestart> restarts, DateTime? previousCapture, DateTime capture) =>
-        previousCapture is { } previous ? restarts.FirstOrDefault(r => r.DatedUtc > previous && r.DatedUtc <= capture) : null;
+        previousCapture is { } previous ? restarts.FirstOrDefault(r => r.StartUtc > previous && r.StartUtc <= capture) : null;
 
-    /// <summary>#10253: when Change Watch dates a change found across <paramref name="across"/>: at the restart, else at its capture.</summary>
-    private static DateTime DatedAcross(ChangeWatchRestart? across, DateTime capture) => Utc(across?.DatedUtc ?? capture);
+    /// <summary>#10253: when Change Watch dates a change found across <paramref name="across"/>: at the instance start time, else at its capture.</summary>
+    private static DateTime DatedAcross(ChangeWatchRestart? across, DateTime capture) => Utc(across?.StartUtc ?? capture);
 
     /// <summary>#10253: the words a change found across a restart carries after its own text, empty for a change with no restart between its two captures.</summary>
     private static string FoundAcross(ChangeWatchRestart? across, DateTime capture) =>
-        across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.DatedUtc)} UTC (first captured at {ChangeWatchRestart.Minute(capture)} UTC)";
+        across is null ? "" : $", found across a restart at {ChangeWatchRestart.Minute(across.StartUtc)} UTC (first captured at {ChangeWatchRestart.Minute(capture)} UTC)";
+
+    /// <summary>#10253: the kinds whose change is a snapshot diff the restart of the same pass may explain.</summary>
+    private static bool IsSnapshotConfigKind(string kind) => kind is "server_config" or "database_config" or "database_scoped_config" or "trace_flag";
+
+    /// <summary>
+    /// #10253: takes out of <paramref name="changes"/> the snapshot settings captured within <see cref="MarkSlack"/> of <paramref name="end"/> on a server that has
+    /// <c>server_properties</c> snapshots, and returns how many. The collectors a restart re-arms (<c>server_properties</c>, <c>server_config</c>, <c>trace_flags</c>)
+    /// run in one pass, so a setting can be read before the restart's snapshot lands, and a setting recorded undated is never dated again. It is read again on the
+    /// next tick and recorded once its capture is older than the slack, with the restart found or not. A server with no snapshots has no restart to wait for.
+    /// </summary>
+    private async Task<int> HoldForRestartRowAsync(int serverId, List<ChangeWatchChange> changes, DateTime end, CancellationToken cancellationToken)
+    {
+        var recent = changes.Where(c => IsSnapshotConfigKind(c.Kind) && c.ChangeTimeUtc > end - MarkSlack).ToList();
+        if (recent.Count == 0 || !await ChangeWatchRestarts.HasSnapshotsAsync(_readSource, serverId, _commandTimeoutSeconds, cancellationToken))
+        {
+            return 0;
+        }
+
+        changes.RemoveAll(recent.Contains);
+        return recent.Count;
+    }
+
+    /// <summary>
+    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A read that fails is logged with the server and read as none, so the other
+    /// change kinds of the pass are still read and recorded and the watch goes on; the restarts this pass would have recorded are not.
+    /// </summary>
+    private async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
+        int serverId, DateTime after, DateTime upTo, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return RestartReader is { } reader
+                ? await reader(serverId, after, upTo, cancellationToken)
+                : await ChangeWatchRestarts.ReadBothAsync(_readSource, serverId, after, upTo, _commandTimeoutSeconds, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Change detection for server {ServerId}: the instance's restarts could not be read, so none are recorded or dated across on this pass: {Message}", serverId, ex.Message);
+            return ([], []);
+        }
+    }
+
+    /// <summary>
+    /// A test seam: the read of the restarts and resizes (server id, after, up to), for this pass and for its evaluator. Null reads the <c>server_properties</c>
+    /// snapshots.
+    /// </summary>
+    internal Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? RestartReader
+    {
+        get => _restartReader;
+        set
+        {
+            _restartReader = value;
+            _evaluator.RestartReader = value;
+        }
+    }
+
+    private Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)>>? _restartReader;
 
     /// <summary>Adds PlanSnapshotChangesSql's fourth parameter: the longest gap, in whole minutes, between two captures of a database that is still diffed.</summary>
     internal static NpgsqlCommand WithGapLimit(NpgsqlCommand command, TimeSpan gapLimit)

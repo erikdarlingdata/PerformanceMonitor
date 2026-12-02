@@ -142,7 +142,7 @@ public sealed class DarlingMcpChangeWatchTools
                 var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
                 var kinds = MonitoredEngineKind.IsPostgres(engineKind)
                     ? "a server setting, a per-database or per-role setting, or an extension install, drop or version change"
-                    : "a server, database or database-scoped configuration change, a trace flag change, a Query Store plan force or unforce, a Query Store hint change or an instance restart";
+                    : "a server, database or database-scoped configuration change, a trace flag change, a Query Store plan force or unforce, a Query Store hint change, an instance restart or an instance resize";
                 return McpHelpers.Status(
                     "empty",
                     $"No change watch{(state is null ? "" : $" matching {state}")} is recorded for {resolved.DisplayName}. A watch opens when {kinds} " +

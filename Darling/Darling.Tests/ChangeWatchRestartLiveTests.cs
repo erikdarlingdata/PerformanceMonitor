@@ -495,31 +495,44 @@ public sealed class ChangeWatchRestartLiveTests
 
     /// <summary>
     /// The week-earlier window. A duration that went from 1 ms to 4 ms is also 4 ms in the same hour a week earlier, so with that comparison measured the measure
-    /// does not move and the watch is flat. A restart after the week-earlier window began (three days before the change, or inside that window) and not in the
-    /// hour before or after leaves that comparison not measured with the restart as the reason: the measure is compared with the hour before alone, as it is
-    /// when the week-earlier window holds no rows, and it moves. A restart at or before that window's start, even one first captured after the window began, or
-    /// none, leaves the comparison as it is.
+    /// does not move and the watch is flat. A plain restart between that window and the hour before (three days before the change) leaves the comparison as it
+    /// is, so the watch is still flat. A restart inside the week-earlier window, a restart that moved memory or cores after it, and a hot add after it began
+    /// leave that comparison not measured with the event as the reason, and the measure then keeps its numbers against the hour before and is NOT counted as
+    /// moved on them alone, so the watch is flat and opens no request. A restart at or before that window's start, even one first captured after the window
+    /// began, or none, leaves the comparison as it is.
     /// </summary>
     [Theory]
-    [InlineData(null, 2, "flat", 0, false)]
-    [InlineData(-8 * 24 * 60, 2, "flat", 0, false)]
-    [InlineData((-7 * 24 * 60) - 10, 15, "flat", 0, false)]
-    [InlineData(-3 * 24 * 60, 2, "request_opened", 1, true)]
-    [InlineData((-7 * 24 * 60) + 30, 2, "request_opened", 1, true)]
-    public async Task ARestartInTheWeekEarlierSpan_LeavesThatComparisonNotMeasured_AndTheHourBeforeStillCompares(
-        int? restartMinutesFromChange, int capturedMinutesAfterRestart, string expectedResult, int expectedRequests, bool weekNotMeasured)
+    [InlineData(null, false, false, false)]
+    [InlineData(-8 * 24 * 60, false, false, false)]
+    [InlineData((-7 * 24 * 60) - 10, false, false, false)]
+    [InlineData(-3 * 24 * 60, false, false, false)]
+    [InlineData(-3 * 24 * 60, true, false, true)]
+    [InlineData((-7 * 24 * 60) + 30, false, false, true)]
+    [InlineData(-3 * 24 * 60, false, true, true)]
+    [InlineData((-7 * 24 * 60) + 30, false, true, true)]
+    public async Task AnInstanceEventUnderTheWeekEarlierWindow_LeavesThatComparisonNotMeasured_AndNeverLoosensTheVerdict(
+        int? eventMinutesFromChange, bool restartMovesMemory, bool hotAdd, bool weekNotMeasured)
     {
         await RunAsync(true, async (h, ct) =>
         {
             var change = h.Now.AddMinutes(-150);
             await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
             await SeedPlanCacheAsync(h.Connection, change.AddDays(-7), "0xA1", 4_000, 4_000, ct);
-            DateTime? restart = null;
-            if (restartMinutesFromChange is { } offset)
+            DateTime? at = null;
+            if (eventMinutesFromChange is { } offset)
             {
-                restart = change.AddMinutes(offset);
-                await PropertiesAsync(h.Connection, restart.Value.AddHours(-6), restart.Value.AddDays(-3), 65_536, 8, 0, ct);
-                await PropertiesAsync(h.Connection, restart.Value.AddMinutes(capturedMinutesAfterRestart), restart.Value, 65_536, 8, 0, ct);
+                at = change.AddMinutes(offset);
+                if (hotAdd)
+                {
+                    var oldStart = at.Value.AddDays(-30);
+                    await PropertiesAsync(h.Connection, at.Value.AddHours(-6), oldStart, 65_536, 8, 0, ct);
+                    await PropertiesAsync(h.Connection, at.Value, oldStart, 131_072, 16, 0, ct);
+                }
+                else
+                {
+                    await PropertiesAsync(h.Connection, at.Value.AddHours(-6), at.Value.AddDays(-3), 65_536, 8, 0, ct);
+                    await PropertiesAsync(h.Connection, at.Value.AddMinutes(offset == (-7 * 24 * 60) - 10 ? 15 : 2), at.Value, restartMovesMemory ? 131_072 : 65_536, 8, 0, ct);
+                }
             }
 
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
@@ -527,23 +540,45 @@ public sealed class ChangeWatchRestartLiveTests
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
-            Assert.Equal(expectedResult, result);
-            Assert.Equal(expectedRequests, requests);
+            Assert.Equal("flat", result);
+            Assert.Equal(0, requests);
             var weekEntries = json.GetProperty("not_measured").EnumerateArray()
                 .Where(n => n.GetProperty("measure").GetString() == "query_avg_duration_ms (week earlier)").ToList();
             if (weekNotMeasured)
             {
                 var entry = Assert.Single(weekEntries);
-                Assert.Contains("restarted at " + ChangeWatchRestart.Minute(restart!.Value) + " UTC", entry.GetProperty("reason").GetString(), StringComparison.Ordinal);
+                Assert.Contains(hotAdd ? "resized without a restart" : "restarted at " + ChangeWatchRestart.Minute(at!.Value) + " UTC", entry.GetProperty("reason").GetString(), StringComparison.Ordinal);
+                Assert.Contains("not counted as moved on the hour before alone", entry.GetProperty("reason").GetString(), StringComparison.Ordinal);
                 var measure = Assert.Single(json.GetProperty("measures").EnumerateArray(), m => m.GetProperty("measure").GetString() == "query_avg_duration_ms:Sales:0xA1");
                 Assert.Equal(JsonValueKind.Null, measure.GetProperty("week_earlier").ValueKind);
-                Assert.True(measure.GetProperty("moved").GetBoolean());
+                Assert.False(measure.GetProperty("moved").GetBoolean());
             }
             else
             {
                 Assert.Empty(weekEntries);
                 Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
             }
+        });
+    }
+
+    /// <summary>
+    /// Missing week-earlier data for any other reason keeps the rule it had: the measure is compared with the hour before alone and opens a request when it moved.
+    /// </summary>
+    [Fact]
+    public async Task AWeekEarlierWindowWithNoRows_StillComparesWithTheHourBeforeAlone()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("request_opened", result);
+            Assert.Equal(1, requests);
+            Assert.DoesNotContain(json.GetProperty("not_measured").EnumerateArray(), n => n.GetProperty("measure").GetString()!.Contains("(week earlier)", StringComparison.Ordinal));
         });
     }
 
@@ -587,6 +622,295 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal(start, (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single().FirstChangeUtc);
             Assert.All(json.GetProperty("not_measured").EnumerateArray(),
                 n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(start) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
+        });
+    }
+
+    private static readonly DateTime T0 = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private static ChangeWatchRestarts.Snapshot Snap(DateTime at, DateTime startLocal, long memoryMb = 65_536, int cores = 8) =>
+        new(at, startLocal, memoryMb, cores, 0, null);
+
+    /// <summary>
+    /// The server computes its start time from a tick counter, so two reads of one instance differ by a fraction of a second, in either direction. A move within
+    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/> is the same instance (no restart, and no resize either), and a move past it is a restart.
+    /// </summary>
+    [Theory]
+    [InlineData(0.4, 0)]
+    [InlineData(-0.4, 0)]
+    [InlineData(61, 1)]
+    [InlineData(-61, 1)]
+    public void AStartTimeThatMovesByLessThanTheTolerance_IsTheSameInstance(double seconds, int expectedRestarts)
+    {
+        var start = T0.AddDays(-3);
+        var snapshots = new[] { Snap(T0, start), Snap(T0.AddHours(1), start.AddSeconds(seconds)) };
+
+        Assert.Equal(expectedRestarts, ChangeWatchRestarts.Diff(snapshots).Count);
+        Assert.Empty(ChangeWatchRestarts.DiffResizes(snapshots));
+    }
+
+    /// <summary>A hot add whose start time also wobbles is one resize and no restart: the wobble cannot turn it into a restart that names the resize.</summary>
+    [Fact]
+    public void AHotAddWhoseStartTimeWobbles_IsOneResize_AndNoRestart()
+    {
+        var start = T0.AddDays(-3);
+        var snapshots = new[] { Snap(T0, start), Snap(T0.AddHours(1), start.AddSeconds(0.4), 131_072, 16) };
+
+        Assert.Empty(ChangeWatchRestarts.Diff(snapshots));
+        var resize = Assert.Single(ChangeWatchRestarts.DiffResizes(snapshots));
+        Assert.Equal(T0.AddHours(1), resize.SeenUtc);
+    }
+
+    /// <summary>One snapshot has nothing to differ from, and two restarts between three snapshots are two changes dated at their own start times with their own keys.</summary>
+    [Fact]
+    public void ASingleSnapshotIsNoRestart_AndTwoRestartsInOneWindowAreTwoChanges()
+    {
+        var start = T0.AddDays(-3);
+        Assert.Empty(ChangeWatchRestarts.Diff([Snap(T0, start)]));
+        Assert.Empty(ChangeWatchRestarts.DiffResizes([Snap(T0, start)]));
+
+        var restarts = ChangeWatchRestarts.Diff([Snap(T0, start), Snap(T0.AddMinutes(15), T0.AddMinutes(10)), Snap(T0.AddMinutes(30), T0.AddMinutes(20))]);
+
+        Assert.Equal(new[] { T0.AddMinutes(10), T0.AddMinutes(20) }, restarts.Select(r => r.DatedUtc).ToArray());
+        Assert.Equal(2, restarts.Select(r => r.Key).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>A snapshot with no start time is left out of the read, so one between two equal start times is not a restart, nor a resize.</summary>
+    [Fact]
+    public async Task ASnapshotWithNoStartTimeBetweenTwoEqualOnes_IsNoRestart()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var start = h.Now.AddDays(-3);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-6), start, 65_536, 8, 0, ct);
+            await SeedAsync(h.Connection, "server_properties", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(h.Now.AddHours(-4)), ["physical_memory_mb"] = 131_072L, ["cpu_count"] = 16,
+            }, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-2), start, 65_536, 8, 0, ct);
+
+            Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, h.Now.AddHours(-7), h.Now, ct));
+        });
+    }
+
+    /// <summary>
+    /// A read of the restarts that fails does not take the pass down with it: the setting is still read and recorded, dated at its capture, and the fault is
+    /// read as no restarts. The evaluator's own read fails the same way and the watch is still evaluated: a duration that moved opens its request.
+    /// </summary>
+    [Fact]
+    public async Task ARestartReadThatFails_IsReadAsNoRestarts_ForThePassAndForTheEvaluator()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var secondCapture = h.Now.AddHours(-3);
+            await ServerConfigAsync(h.Connection, firstCapture, MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, secondCapture, MemorySetting, 8192, ct);
+            Func<int, DateTime, DateTime, CancellationToken, Task<(List<ChangeWatchRestart>, List<ChangeWatchResize>)>> faulted =
+                (_, _, _, _) => throw new InvalidOperationException("the server_properties read failed");
+
+            var pass = h.NewPass();
+            pass.RestartReader = faulted;
+            var found = await pass.ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+
+            var setting = Assert.Single(found);
+            Assert.Equal("server_config", setting.Kind);
+            Assert.Equal(secondCapture, setting.ChangeTimeUtc);
+
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            await pass.EvaluateDueAsync(ct);
+
+            var (result, requests, _) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("request_opened", result);
+            Assert.Equal(1, requests);
+        });
+    }
+
+    /// <summary>
+    /// A setting captured seconds before its restart's snapshot lands. The detect that runs in between does not record it (it was captured in the last
+    /// <see cref="ChangeWatchPass.MarkSlack"/>, the marks stay), and the detect after the slack records it dated at the restart, saying it was found across one.
+    /// </summary>
+    [Fact]
+    public async Task ASettingCapturedBeforeTheRestartsSnapshotLands_IsHeld_AndThenDatedAtTheRestart()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var oldStart = h.Now.AddDays(-3);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-2), MemorySetting, 4096, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-2), oldStart, 65_536, 8, 0, ct);
+            await pass.DetectAsync(ct);
+
+            var restart = h.Now.AddMinutes(55);
+            var capture = h.Now.AddMinutes(58);
+            await ServerConfigAsync(h.Connection, capture, MemorySetting, 8192, ct);
+            clock = h.Now.AddMinutes(61);
+            await pass.DetectAsync(ct);
+
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
+            Assert.Equal(h.Now, (await h.Store.GetMarksAsync(ServerId, ct))["server_config"]);
+
+            await PropertiesAsync(h.Connection, capture.AddSeconds(5), restart, 65_536, 8, 0, ct);
+            clock = h.Now.AddMinutes(64);
+            await pass.DetectAsync(ct);
+
+            Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
+            var watch = (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single();
+            Assert.Equal(restart, watch.FirstChangeUtc);
+            Assert.Contains(watch.Changes, c => c.Kind == "server_config" && c.ChangeTimeUtc == restart
+                && c.Description.Contains("found across a restart", StringComparison.Ordinal));
+            Assert.Contains(watch.Changes, c => c.Kind == ChangeWatchRestarts.Kind && c.ChangeTimeUtc == restart);
+        });
+    }
+
+    /// <summary>
+    /// A setting is found across a restart when the new start time lies between its previous capture and its capture, whenever the restart's snapshot was taken.
+    /// Here the snapshot is taken seconds AFTER the setting's capture and shows a start time older than the snapshot before it, so the restart is dated at that
+    /// later capture and the setting is still dated at the start time.
+    /// </summary>
+    [Fact]
+    public async Task ASettingIsFoundAcrossAStartTime_WhenTheRestartsSnapshotIsTakenAfterTheSettingsCapture()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstCapture = h.Now.AddHours(-6);
+            var capture = h.Now.AddHours(-3);
+            var start = capture.AddMinutes(-90);
+            await ServerConfigAsync(h.Connection, firstCapture, MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, capture, MemorySetting, 8192, ct);
+            await PropertiesAsync(h.Connection, capture.AddHours(-1), capture.AddDays(-3), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, capture.AddSeconds(5), start, 65_536, 8, 0, ct);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+
+            var setting = Assert.Single(found, c => c.Kind == "server_config");
+            Assert.Equal(start, setting.ChangeTimeUtc);
+            Assert.Contains("found across a restart", setting.Description, StringComparison.Ordinal);
+            Assert.Equal(capture.AddSeconds(5), Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind).ChangeTimeUtc);
+        });
+    }
+
+    /// <summary>
+    /// A store from before restarts were read: every source has a mark and the properties source does not. The first detect sets that mark to now and records no
+    /// restart from before it. A restart after it, and a setting first captured after that restart, are recorded by a later detect dated at the start time, and
+    /// the watch they open, whose windows hold the restart, is evaluated with nothing compared and no request.
+    /// </summary>
+    [Fact]
+    public async Task AnUpgradedStore_MarksTheRestartSourceAtNow_AndAWatchOpenAcrossALaterRestartCompareNothing()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var earlyRestart = h.Now.AddHours(-3);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-6), MemorySetting, 4096, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-6), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, earlyRestart.AddMinutes(2), earlyRestart, 65_536, 8, 0, ct);
+            await h.Store.SetMarksAsync(ServerId, ChangeWatchStore.MarkSources.Where(s => s != "server_properties").ToDictionary(s => s, _ => h.Now.AddMinutes(-30), StringComparer.Ordinal), ct);
+
+            await pass.DetectAsync(ct);
+
+            Assert.Equal(h.Now, (await h.Store.GetMarksAsync(ServerId, ct))["server_properties"]);
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
+
+            var restart = h.Now.AddMinutes(20);
+            await PropertiesAsync(h.Connection, restart.AddMinutes(2), restart, 131_072, 16, 0, ct);
+            await ServerConfigAsync(h.Connection, h.Now.AddMinutes(25), MemorySetting, 8192, ct);
+            clock = h.Now.AddMinutes(61);
+            await pass.DetectAsync(ct);
+
+            var watch = (await h.Store.ListAsync(ServerId, null, 10, null, ct)).Single();
+            Assert.Equal(restart, watch.FirstChangeUtc);
+            Assert.Equal(new[] { ChangeWatchRestarts.Kind, "server_config" }, watch.Changes.Select(c => c.Kind).OrderBy(k => k, StringComparer.Ordinal).ToArray());
+
+            clock = h.Now.AddMinutes(95);
+            await pass.EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
+            Assert.Equal(0, json.GetProperty("measures").GetArrayLength());
+        });
+    }
+
+    /// <summary>
+    /// A plan force or unforce and a Query Store hint are changes to one query that Query Store keeps across a restart. Found beside a restart they stay dated at
+    /// their own time (the ledger's action time, the capture that shows them) and say nothing about a restart.
+    /// </summary>
+    [Fact]
+    public async Task APlanForceAndAHintFoundBesideARestart_StayDatedAtTheirOwnTime()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var restart = h.Now.AddHours(-3);
+            var first = restart.AddMinutes(-10);
+            var second = restart.AddMinutes(5);
+            await ChangeWatchDetectionLiveTests.ForcedPlanCaptureAsync(h.Connection, first, "Sales", ct);
+            await ChangeWatchDetectionLiveTests.ForcedPlanCaptureAsync(h.Connection, second, "Sales", ct, (1, 10));
+            await ChangeWatchDetectionLiveTests.LedgerAsync(h.Connection, restart.AddMinutes(2), "Sales", 3, 30, "force", ct);
+            await SeedAsync(h.Connection, "query_store_hints", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(first), ["database_name"] = "Sales",
+            }, ct);
+            await SeedAsync(h.Connection, "query_store_hints", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(second), ["database_name"] = "Sales",
+            }, ct);
+            await SeedAsync(h.Connection, "query_store_hints", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(second), ["database_name"] = "Sales",
+                ["query_hint_id"] = 1L, ["query_id"] = 42L, ["query_hint_text"] = "OPTION (MAXDOP 4)", ["source_desc"] = "USER",
+            }, ct);
+            await PropertiesAsync(h.Connection, first, first.AddDays(-3), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, second, restart, 65_536, 8, 0, ct);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, first.AddMinutes(-1), h.Now, ct);
+
+            Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind);
+            var plans = found.Where(c => c.Kind == "plan_force").ToList();
+            Assert.Equal(2, plans.Count);
+            Assert.Contains(plans, c => c.ChangeTimeUtc == second);
+            Assert.Contains(plans, c => c.ChangeTimeUtc == restart.AddMinutes(2));
+            Assert.Equal(second, Assert.Single(found, c => c.Kind == "query_store_hint").ChangeTimeUtc);
+            Assert.All(found.Where(c => c.Kind != ChangeWatchRestarts.Kind),
+                c => Assert.DoesNotContain("found across a restart", c.Description, StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>
+    /// The texts a reader gets. A server with no watch is told a restart or a resize opens one. A watch of only a resize that moved a measure closes as
+    /// moved_no_request and carries the line that says nothing in it could open a request, in the result detail the tool serves, so it is not read as a measure
+    /// that moved with no route.
+    /// </summary>
+    [Fact]
+    public async Task TheToolTexts_NameARestartAndAResize_AndTellAResizeOnlyWatchApart()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await AddServerAsync(h.Connection, ct);
+            var empty = await DarlingMcpChangeWatchTools.GetChangeWatches(h.Source, ServerName, null, 20, cancellationToken: ct);
+            Assert.Contains("an instance restart or an instance resize", empty, StringComparison.Ordinal);
+
+            var resizeCapture = h.Now.AddMinutes(-150);
+            var start = h.Now.AddDays(-3);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-6), start, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, resizeCapture, start, 131_072, 16, 0, ct);
+            await SeedPlanCacheAsync(h.Connection, resizeCapture, "0xA1", 1_000, 4_000, ct);
+            var found = await h.NewPass().ReadChangesAsync(ServerId, h.Now.AddHours(-7), h.Now, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var (result, requests, json) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("moved_no_request", result);
+            Assert.Equal(0, requests);
+            Assert.Contains(json.GetProperty("notes").EnumerateArray(), n => n.GetString() == ChangeWatchEvaluator.ResizeOnlyNote);
+            var served = await DarlingMcpChangeWatchTools.GetChangeWatches(h.Source, ServerName, "closed", 20, cancellationToken: ct);
+            Assert.Contains("an instance resize with no restart", served, StringComparison.Ordinal);
         });
     }
 }

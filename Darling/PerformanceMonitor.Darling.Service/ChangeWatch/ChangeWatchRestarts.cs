@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
@@ -32,6 +33,9 @@ internal sealed record ChangeWatchRestart(
 {
     /// <summary>Stable per restart, so a later pass that reads the same snapshots records it once.</summary>
     public string Key => ChangeWatchRestarts.Kind + ":" + ChangeWatchPass.Stamp(DatedUtc);
+
+    /// <summary>What moved with the restart in words, or null when neither memory nor cores did (a plain restart).</summary>
+    public string? Resized => ResizeText(MemoryBeforeMb, MemoryAfterMb, CoresBefore, CoresAfter);
 
     /// <summary>One line in words, naming the resize when memory or cores moved with the restart.</summary>
     public string Description
@@ -124,7 +128,16 @@ ORDER BY collection_time";
         DateTime CollectionTime, DateTime StartLocal, long? PhysicalMemoryMb, int? CpuCount, int? UtcOffsetMinutes, string? TimeZoneId);
 
     /// <summary>
-    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time differs from the one before it. The start time
+    /// Whether two snapshots show the same instance: their start times are within <see cref="ObjectUsageWindow.StartTimeTolerance"/> of each other. The server
+    /// computes <c>sqlserver_start_time</c> from its tick counter, so it wobbles by a fraction of a second between reads of the same instance, and a start time
+    /// that only wobbles is the same start (the object usage stepper reads it the same way).
+    /// </summary>
+    internal static bool SameInstance(Snapshot previous, Snapshot current) =>
+        (current.StartLocal - previous.StartLocal).Duration() <= ObjectUsageWindow.StartTimeTolerance;
+
+    /// <summary>
+    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time differs from the one before it (by more than
+    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/>, see <see cref="SameInstance"/>). The start time
     /// is turned into UTC through the clock of the snapshot that showed it. It dates the restart when it falls after the previous snapshot (the old instance was
     /// alive then) and no later than this one; any other start time is dated at this snapshot's capture.
     /// </summary>
@@ -135,7 +148,7 @@ ORDER BY collection_time";
         Snapshot? previous = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
-            if (previous is not null && current.StartLocal != previous.StartLocal)
+            if (previous is not null && !SameInstance(previous, current))
             {
                 var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
                 var dated = start > previous.CollectionTime && start <= current.CollectionTime ? start : current.CollectionTime;
@@ -160,7 +173,7 @@ ORDER BY collection_time";
         Snapshot? previous = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
-            if (previous is not null && current.StartLocal == previous.StartLocal
+            if (previous is not null && SameInstance(previous, current)
                 && ChangeWatchRestart.ResizeText(previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount) is not null)
             {
                 resizes.Add(new ChangeWatchResize(current.CollectionTime, previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount));
@@ -202,6 +215,26 @@ ORDER BY collection_time";
         await using var command = source.CreateCommand(SnapshotsSql);
         var snapshots = await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
         return (Diff(snapshots), DiffResizes(snapshots));
+    }
+
+    /// <summary>The same read as <see cref="ReadBothAsync(NpgsqlDataSource, int, DateTime, DateTime, int, CancellationToken)"/> on an open connection, for a caller that holds one under its own session name.</summary>
+    internal static async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadBothAsync(
+        NpgsqlConnection connection, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        await using var command = new NpgsqlCommand(SnapshotsSql, connection);
+        var snapshots = await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
+        return (Diff(snapshots), DiffResizes(snapshots));
+    }
+
+    /// <summary>Whether the server has any <c>server_properties</c> snapshot that holds a start time.</summary>
+    internal static async Task<bool> HasSnapshotsAsync(NpgsqlDataSource source, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        await using var command = source.CreateCommand("SELECT EXISTS (SELECT 1 FROM server_properties WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = serverId });
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     private static async Task<List<Snapshot>> ReadSnapshotsAsync(

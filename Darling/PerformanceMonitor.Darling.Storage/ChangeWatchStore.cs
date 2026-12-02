@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One recorded change a watch names: what it was, when it happened and a key that never repeats for the same change.</summary>
 /// <param name="Key">Stable per change (kind, subject, capture time), so detecting the same change on a later pass records it once.</param>
-/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581) or <c>restart</c> (#10253: the instance's start time moved, a resize riding in the description).</param>
-/// <param name="ChangeTimeUtc">The capture time the change was seen at.</param>
+/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581), <c>restart</c> (#10253: the instance's start time moved, a resize riding in the description) or <c>resize</c> (#10253: memory or cores moved under the same start time).</param>
+/// <param name="ChangeTimeUtc">When the change is dated: the capture that first shows it, except a restart and a setting found across one, which are dated at the instance's start time (#10253).</param>
 /// <param name="Description">One line in words, for the investigation brief.</param>
 /// <param name="DatabaseName">The database a plan change belongs to, or null.</param>
 /// <param name="QueryId">The Query Store query a plan change belongs to, or null; a watch of plan or Query Store hint changes alone measures these queries.</param>
