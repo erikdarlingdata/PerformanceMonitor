@@ -740,6 +740,10 @@ public static partial class SensitiveStatements
             }
         }
 
+        /// <summary>The length of <paramref name="text"/>, 0 for a null value. A separate method so the null check does not
+        /// change what the caller's flow analysis knows about the value.</summary>
+        private static int CharsIn(string? text) => text?.Length ?? 0;
+
         public Verdict Judge(string text)
         {
             if (Spent)
@@ -763,7 +767,7 @@ public static partial class SensitiveStatements
             }
 
             // A null value is clean and adds nothing, as it is when the shared judge gets it.
-            CharsHandedToJudge += text?.Length ?? 0;
+            CharsHandedToJudge += CharsIn(text);
             var started = _now();
             Verdict verdict;
             try
