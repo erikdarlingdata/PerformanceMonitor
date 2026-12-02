@@ -19289,9 +19289,28 @@ public sealed record CompressionActivity(
     /// finish-to-start scheduling and drifts through the hour by its own runtime — and on that store the
     /// intended clearance is a fiction while the observed one is the fact. Reading the intent would report the
     /// grid working on a store where it had not been applied.</para>
+    ///
+    /// <para><b>The one exception is a ONE-OFF late run (#10264).</b> When the last run started off the assigned
+    /// minute but the job's NEXT start is back ON it (<see cref="NextStartOnAssignedMinute"/>), the observed
+    /// minute is a catch-up the scheduler ran right after the store started again, not a placement the grid
+    /// failed to make, so the clearance is judged on the assigned minute. A catch-up at :00 would otherwise read
+    /// as zero clearance and raise the "grid never applied" warning for a policy whose next run is back on its
+    /// own minute. The #3112 store keeps observed-first: its finish-to-start scheduling puts the next start a
+    /// runtime after the last finish, not on the assigned minute, so this exception never applies there. A null
+    /// next start (a paused job, a sentinel, an unreadable value) keeps observed-first too. The run still counts
+    /// in the drift line, which uses <see cref="OffAssignedPhase"/> and is Information.</para>
     /// </summary>
     public int? ClearanceMinute =>
-        AssignedPhaseMinute is null ? null : ObservedStartMinute ?? AssignedPhaseMinute;
+        AssignedPhaseMinute is null
+            ? null
+            : OffAssignedPhase && NextStartOnAssignedMinute
+                ? AssignedPhaseMinute
+                : ObservedStartMinute ?? AssignedPhaseMinute;
+
+    /// <summary>True when the job's next scheduled start is on the minute of the hour the grid assigns it
+    /// (#10264). False for a foreign hypertable and for a job with no known next start.</summary>
+    public bool NextStartOnAssignedMinute =>
+        AssignedPhaseMinute is int assigned && NextStartUtc is DateTime next && next.Minute == assigned;
 
     /// <summary>True when the last run started on a minute other than the one the grid assigns — the drift
     /// condition above, worth reporting because it makes every other figure here a statement about a policy

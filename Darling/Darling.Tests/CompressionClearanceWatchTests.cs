@@ -668,19 +668,113 @@ public sealed class CompressionClearanceWatchTests
         return logger.Joined;
     }
 
+    /// <summary>
+    /// A ONE-OFF late run (#10264): the last run started on a refresh's own minute because the scheduler caught
+    /// up right after the store started again, and the job's NEXT start is back on its assigned minute. The
+    /// clearance is judged on the assigned minute, so neither the overrun nor the sink-case warning fires, and
+    /// the run is still named by the drift line at Information.
+    /// </summary>
+    [Fact]
+    public void ALateCatchUpRun_WithTheNextStartBackOnTheAssignedMinute_RaisesNoClearanceWarning_ButIsNamedInTheDriftLine()
+    {
+        var refreshStart = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HourlyRefreshPhaseOrder[0]);
+        Assert.Equal(0, TimescaleSupport.CompressionMinuteClearanceSeconds(refreshStart));
+
+        var hypertable = ChunkCloseReadings[0].Hypertable;
+        Assert.True(TimescaleSupport.TryCompressionPhaseMinutesFor(hypertable, out var assigned));
+        Assert.NotEqual(refreshStart, assigned);
+
+        var catchUp = Reading(hypertable, refreshStart, seconds: 5d, nextStartMinute: assigned);
+
+        Assert.True(catchUp.OffAssignedPhase);
+        Assert.True(catchUp.NextStartOnAssignedMinute);
+        Assert.Equal(assigned, catchUp.ClearanceMinute);
+        Assert.Equal(TimescaleSupport.CompressionClearanceBand.InsideClearance, catchUp.ClearanceBand);
+
+        var logger = new CapturingTestLogger();
+        TimescaleSupport.LogCompressionActivity(new[] { catchUp }, DateTime.UtcNow, logger);
+
+        Assert.DoesNotContain("Warning:", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALSO starts on", logger.Joined, StringComparison.Ordinal);
+        Assert.DoesNotContain("AccessExclusiveLock", logger.Joined, StringComparison.Ordinal);
+
+        var driftLines = logger.Joined
+            .Split(" | ", StringSplitOptions.None)
+            .Where(line => line.Contains("other than the one the phase grid assigns", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Single(driftLines);
+        Assert.StartsWith("Information:", driftLines[0], StringComparison.Ordinal);
+        Assert.Contains(hypertable, driftLines[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The same last run with the next start ALSO on the refresh's minute (the grid was never applied, or the
+    /// #3112 store drifts) is the real sink case and still warns exactly as before. An overrun on a drifted
+    /// minute that has some clearance still takes the observed minute too.
+    /// </summary>
+    [Fact]
+    public void ALateRun_WithTheNextStartOffTheAssignedMinute_StillRaisesTheSinkCaseWarning()
+    {
+        var refreshStart = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HourlyRefreshPhaseOrder[0]);
+        var hypertable = ChunkCloseReadings[0].Hypertable;
+        Assert.True(TimescaleSupport.TryCompressionPhaseMinutesFor(hypertable, out var assigned));
+
+        var notApplied = Reading(hypertable, refreshStart, seconds: 5d, nextStartMinute: refreshStart);
+
+        Assert.True(notApplied.OffAssignedPhase);
+        Assert.False(notApplied.NextStartOnAssignedMinute);
+        Assert.Equal(refreshStart, notApplied.ClearanceMinute);
+
+        var logger = new CapturingTestLogger();
+        TimescaleSupport.LogCompressionActivity(new[] { notApplied }, DateTime.UtcNow, logger);
+        Assert.Contains("Warning:", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("ALSO starts on", logger.Joined, StringComparison.Ordinal);
+
+        /* A next start that is on some OTHER minute than the assigned one is the drifting store as well. */
+        var otherMinute = (assigned + 7) % 60;
+        var drifting = Reading(hypertable, refreshStart, seconds: 5d, nextStartMinute: otherMinute);
+        Assert.Equal(refreshStart, drifting.ClearanceMinute);
+    }
+
+    /// <summary>
+    /// No known next start (a paused job, an infinity sentinel, an unreadable value) keeps today's
+    /// observed-first behaviour, so the sink case warns.
+    /// </summary>
+    [Fact]
+    public void ALateRun_WithNoKnownNextStart_KeepsTheObservedFirstBehaviour()
+    {
+        var refreshStart = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HourlyRefreshPhaseOrder[0]);
+        var hypertable = ChunkCloseReadings[0].Hypertable;
+
+        var unknown = Reading(hypertable, refreshStart, seconds: 5d);
+
+        Assert.Null(unknown.NextStartUtc);
+        Assert.False(unknown.NextStartOnAssignedMinute);
+        Assert.Equal(refreshStart, unknown.ClearanceMinute);
+
+        var logger = new CapturingTestLogger();
+        TimescaleSupport.LogCompressionActivity(new[] { unknown }, DateTime.UtcNow, logger);
+        Assert.Contains("Warning:", logger.Joined, StringComparison.Ordinal);
+        Assert.Contains("ALSO starts on", logger.Joined, StringComparison.Ordinal);
+    }
+
     /// <summary>Every percentage the rendering states, as numbers — the figure a reader actually scans.</summary>
     private static double[] Percentages(string rendered) =>
         Regex.Matches(rendered, @"([0-9]+(?:\.[0-9]+)?)%")
             .Select(match => double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
             .ToArray();
 
-    private static CompressionActivity Reading(string hypertable, int startMinute, double seconds) =>
+    private static CompressionActivity Reading(string hypertable, int startMinute, double seconds, int? nextStartMinute = null) =>
         new(
             hypertable,
             "Scheduled",
             new DateTime(2026, 9, 8, 0, startMinute, 0, DateTimeKind.Utc),
             TimeSpan.FromSeconds(seconds),
-            0L);
+            0L,
+            NextStartUtc: nextStartMinute is int next
+                ? new DateTime(2026, 9, 8, 0, next, 0, DateTimeKind.Utc)
+                : null);
 
     private static int CountOccurrences(string haystack, string needle)
     {
