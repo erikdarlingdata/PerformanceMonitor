@@ -36,6 +36,75 @@ public sealed class PgAlertStateStore : IAlertStateStore
     /* Lite's reserved failed-job row key — DuckDbAlertHistoryStore.FailedJobWatermarkMetric. */
     private const string FailedJobWatermarkMetric = "Failed Agent Job";
 
+    /// <summary>
+    /// How far behind a stored <c>config_edge_trigger_watermarks.updated_at</c> may lag an unchanged row before the row is written again, in
+    /// seconds. A write of values the row already holds still adds a row version, WAL and a page image, so each statement below filters in the
+    /// SELECT that feeds its INSERT (a <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs the row it skips) and writes only a row that is
+    /// absent, whose values differ, or whose stamp is older than this. Nothing reads the stamp: the loads read <c>watermark</c> and
+    /// <c>watermark_time</c> only. One hour is above the store's checkpoint interval.
+    /// </summary>
+    internal const int StampRefreshSeconds = 3600;
+
+    /// <summary>The edge-trigger count watermark upsert: <c>$1</c> server_id, <c>$2</c> metric, <c>$3</c> watermark, <c>$4</c> the naive-UTC stamp.
+    /// A count row carries <c>watermark_time</c> NULL, so a row whose time is set is a different row and is written.</summary>
+    internal const string SaveEdgeTriggerWatermarkSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, $2, $3, NULL::timestamp, $4
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = $2
+          AND   w.watermark = $3
+          AND   w.watermark_time IS NULL
+          AND   w.updated_at >= $4 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET
+    watermark = EXCLUDED.watermark,
+    watermark_time = NULL,
+    updated_at = EXCLUDED.updated_at";
+
+    /// <summary>The unannounced-pair upsert, one statement for every pair: <c>$1</c> server_id, <c>$2</c> the metric names as <c>text[]</c>,
+    /// <c>$3</c> the naive-UTC stamp. A pair row is <c>watermark</c> 1 with <c>watermark_time</c> NULL and its conflict arm only moves the
+    /// stamp, so a pair whose row holds a stamp within <see cref="StampRefreshSeconds"/> is not written.</summary>
+    internal const string UpsertUnannouncedPairsSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, n.metric_name, 1, NULL::timestamp, $3
+FROM unnest($2::text[]) AS n(metric_name)
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = n.metric_name
+          AND   w.updated_at >= $3 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated_at";
+
+    /// <summary>The failed-job watermark upsert: <c>$1</c> server_id, <c>$2</c> the reserved metric, <c>$3</c> the server-local run time,
+    /// <c>$4</c> the naive-UTC stamp. The <c>watermark</c> column is the constant 0 of this row shape.</summary>
+    internal const string SaveFailedJobWatermarkSql = @"
+INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
+SELECT $1, $2, 0, $3, $4
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM config_edge_trigger_watermarks AS w
+          WHERE w.server_id = $1
+          AND   w.metric_name = $2
+          AND   w.watermark = 0
+          AND   w.watermark_time = $3
+          AND   w.updated_at >= $4 - interval '" + StampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, metric_name) DO UPDATE SET
+    watermark = 0,
+    watermark_time = EXCLUDED.watermark_time,
+    updated_at = EXCLUDED.updated_at";
+
     private readonly NpgsqlDataSource _postgres;
     private readonly ILogger? _logger;
 
@@ -79,13 +148,7 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertDelivery, CancellationToken.None);
             /* Full-row replace semantics, matching Lite's INSERT OR REPLACE: a count row always
                carries watermark_time NULL. */
-            using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, $3, NULL, $4)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET
-    watermark = EXCLUDED.watermark,
-    watermark_time = NULL,
-    updated_at = EXCLUDED.updated_at", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+            using var command = new NpgsqlCommand(SaveEdgeTriggerWatermarkSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(ParseServerKey(serverKey));
             command.Parameters.AddWithValue(metricName);
             command.Parameters.AddWithValue(watermark);
@@ -158,15 +221,16 @@ AND   watermark_time IS NULL", connection) { CommandTimeout = DarlingAlertReadAd
             var names = new List<string>(pairs.Count);
             foreach (var pair in pairs)
             {
-                var name = UnannouncedPairMetricPrefix + pair;
-                names.Add(name);
-                using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, 1, NULL, $3)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET updated_at = EXCLUDED.updated_at",
-                    connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+                names.Add(UnannouncedPairMetricPrefix + pair);
+            }
+
+            /* One statement for every pair, not one per pair: the pairs are already the set the caller wants, and a pair whose row
+               is current is filtered out before the INSERT (see UpsertUnannouncedPairsSql). */
+            if (names.Count > 0)
+            {
+                using var command = new NpgsqlCommand(UpsertUnannouncedPairsSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
                 command.Parameters.AddWithValue(ParseServerKey(serverKey));
-                command.Parameters.AddWithValue(name);
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Value = names.ToArray() });
                 command.Parameters.AddWithValue(NaiveUtcNow());
                 await command.ExecuteNonQueryAsync();
             }
@@ -248,13 +312,7 @@ AND   watermark_time IS NOT NULL", connection) { CommandTimeout = DarlingAlertRe
                exactly the server's UTC offset during #1969's review). The false 'it throws'
                claim here misled two reviewers in one night; the real failure mode is quiet
                zone-shift, which only a read-back value assertion catches. */
-            using var command = new NpgsqlCommand(@"
-INSERT INTO config_edge_trigger_watermarks (server_id, metric_name, watermark, watermark_time, updated_at)
-VALUES ($1, $2, 0, $3, $4)
-ON CONFLICT (server_id, metric_name) DO UPDATE SET
-    watermark = 0,
-    watermark_time = EXCLUDED.watermark_time,
-    updated_at = EXCLUDED.updated_at", connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
+            using var command = new NpgsqlCommand(SaveFailedJobWatermarkSql, connection) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
             command.Parameters.AddWithValue(ParseServerKey(serverKey));
             command.Parameters.AddWithValue(FailedJobWatermarkMetric);
             command.Parameters.AddWithValue(DateTime.SpecifyKind(watermark, DateTimeKind.Unspecified));

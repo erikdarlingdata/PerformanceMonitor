@@ -32,6 +32,63 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
+    /// How far behind a stored <c>collector_state.updated_at</c> may lag an unchanged value before the value is written again, in seconds.
+    /// A row whose value is unchanged is not rewritten: a rewrite of identical bytes still adds a row version, WAL and a page image, and
+    /// clears the page's all-visible bit. The stamp therefore means "the value last changed, or was last refreshed at most this long ago".
+    /// Its readers tolerate that: <see cref="PruneOrphanedDatabaseStateKeysSql"/> only prunes a row whose stamp is older than the newest
+    /// <c>database_states</c> snapshot AND whose database the snapshot does not list, and a stamp never moves backwards, so a row first
+    /// written after a snapshot keeps a stamp newer than it. <c>get_pg_wait_sampling</c> reports the instrument row's stamp as
+    /// <c>instrument_recorded_at</c>, which now trails a repeated token by up to this width. One hour is above the store's checkpoint interval, so
+    /// an unchanged row costs at most one page image an hour and not one per checkpoint.
+    /// </summary>
+    internal const int CollectorStateStampRefreshSeconds = 3600;
+
+    /// <summary>
+    /// The statement behind <see cref="SaveCollectorStateRowsAsync"/>: <c>$1</c> server_id, <c>$2</c> to <c>$4</c> the parallel arrays of
+    /// collector name, key and value, <c>$5</c> the naive-UTC stamp. The filter sits in the SELECT that feeds the INSERT, because a
+    /// <c>WHERE</c> on <c>DO UPDATE</c> still locks and WAL-logs every conflicting row it skips: a key whose stored value is equal and whose
+    /// stored stamp is within <see cref="CollectorStateStampRefreshSeconds"/> never reaches the conflict arm. The probe is one primary-key
+    /// lookup per key (<c>OFFSET 0</c> keeps it a probe, not a join), and the conflict arm stays as the safety net for a concurrent writer.
+    /// </summary>
+    internal const string SaveCollectorStateRowsSql = @"
+INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+SELECT $1, u.collector_name, u.state_key, u.state_value, $5
+FROM unnest($2::text[], $3::text[], $4::text[]) AS u(collector_name, state_key, state_value)
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collector_state AS s
+          WHERE s.server_id = $1
+          AND   s.collector_name = u.collector_name
+          AND   s.state_key = u.state_key
+          AND   s.state_value IS NOT DISTINCT FROM u.state_value
+          AND   s.updated_at >= $5 - interval '" + CollectorStateStampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, collector_name, state_key)
+DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>The statement behind <see cref="PersistQueryStoreLandedAsync"/>'s upserts: the same filter as <see cref="SaveCollectorStateRowsSql"/>
+    /// for one owner. <c>$1</c> server_id, <c>$2</c> collector name, <c>$3</c> and <c>$4</c> the key and value arrays, <c>$5</c> the stamp.</summary>
+    internal const string SaveOwnedCollectorStateRowsSql = @"
+INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+SELECT $1, $2, u.state_key, u.state_value, $5
+FROM unnest($3::text[], $4::text[]) AS u(state_key, state_value)
+WHERE NOT EXISTS
+      (
+          SELECT 1
+          FROM collector_state AS s
+          WHERE s.server_id = $1
+          AND   s.collector_name = $2
+          AND   s.state_key = u.state_key
+          AND   s.state_value IS NOT DISTINCT FROM u.state_value
+          AND   s.updated_at >= $5 - interval '" + CollectorStateStampRefreshSeconds + @" seconds'
+          OFFSET 0
+      )
+ON CONFLICT (server_id, collector_name, state_key)
+DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
+
+    /// <summary>
     /// Upserts what the definition observed this cycle (<see cref="CollectorContext.PendingState"/>),
     /// after the cycle completed — so a cycle that collected zero rows still records what it saw, which is
     /// the whole point of keeping this state off the payload. Best-effort: a failed write leaves the older
@@ -75,12 +132,7 @@ public sealed partial class DarlingCollectorRunner
 
             /* One statement over three parallel arrays. Npgsql's positional parameters cannot span a multi-statement
                batch (they bind to the FIRST statement and the rest fail silently), and a set-based insert needs none. */
-            using var command = new NpgsqlCommand(@"
-INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
-SELECT $1, u.collector_name, u.state_key, u.state_value, $5
-FROM unnest($2::text[], $3::text[], $4::text[]) AS u(collector_name, state_key, state_value)
-ON CONFLICT (server_id, collector_name, state_key)
-DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at", connection);
+            using var command = new NpgsqlCommand(SaveCollectorStateRowsSql, connection);
             command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
             command.Parameters.AddWithValue(serverId);
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = rows.Select(row => row.CollectorName).ToArray() });
@@ -140,11 +192,15 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             }
 
             var added = QueryStoreBackfillState.AddHole(encoded, fromUtc, toUtc);
-            using (var save = new NpgsqlCommand(
-                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5) "
-                + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at",
-                connection, transaction))
+
+            /* A hole the stored record already holds merges to the same text: the row is locked by the read above and nothing changed, so
+               nothing is written. Nothing reads this row's stamp, so no refresh is needed. */
+            if (!string.Equals(added, encoded, StringComparison.Ordinal))
             {
+                using var save = new NpgsqlCommand(
+                    "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5) "
+                    + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at",
+                    connection, transaction);
                 save.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
                 save.Parameters.AddWithValue(serverId);
                 save.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
@@ -196,12 +252,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
             if (upserts.Count > 0)
             {
-                using var upsert = new NpgsqlCommand(@"
-INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
-SELECT $1, $2, u.state_key, u.state_value, $5
-FROM unnest($3::text[], $4::text[]) AS u(state_key, state_value)
-ON CONFLICT (server_id, collector_name, state_key)
-DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at", connection, transaction);
+                using var upsert = new NpgsqlCommand(SaveOwnedCollectorStateRowsSql, connection, transaction);
                 upsert.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
                 upsert.Parameters.AddWithValue(serverId);
                 upsert.Parameters.AddWithValue(QueryStoreBackfillState.StateCollectorName);
