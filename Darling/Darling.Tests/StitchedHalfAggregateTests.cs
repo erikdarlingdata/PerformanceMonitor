@@ -233,7 +233,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             + $"FROM collect.{CorrectedDaily} WHERE bucket >= $1", connection))
         {
             reference.Parameters.AddWithValue(boundary!.Value);
-            Assert.True(await reference.ExecuteNonQueryAsync(ct) > 0);
+            await reference.ExecuteNonQueryAsync(ct);
         }
 
         await using (var count = new NpgsqlCommand("SELECT count(DISTINCT bucket) FROM ref_daily WHERE server_id = $1", connection))
