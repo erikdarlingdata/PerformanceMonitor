@@ -124,9 +124,6 @@ public sealed class DarlingMcpObjectUsageTools
                 if (Array.TrueForAll(sides, s => s.Tables.SnapshotCount == 0 && s.Executions is not { Modules.Count: > 0 } && s.Inventory is null))
                 {
                     return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken)
-                        /* #10202: a newest run that recorded a named skip (the Azure grant a database lacks) is the answer, not a name check. */
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "object_inventory", cancellationToken)
                         ?? McpHelpers.Status(
                             "empty",
                             $"No index/object stats, module executions or object list for database '{database}' on {resolved.DisplayName} since "

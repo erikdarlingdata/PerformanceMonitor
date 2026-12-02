@@ -127,11 +127,7 @@ ORDER BY
 OPTION(RECOMPILE);";
     }
 
-    /// <summary>
-    /// The Azure per-database branch: the connection is already in the database. The grant probe rides behind the body (#10202): without
-    /// VIEW DEFINITION <c>sys.objects</c> shows the user no module or view and the body comes back empty with no error, which the probe
-    /// tells apart from a database with none.
-    /// </summary>
+    /// <summary>The Azure per-database branch: the connection is already in the database.</summary>
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -142,7 +138,7 @@ OPTION(RECOMPILE);";
                 "object_inventory enumerates databases off Azure SQL DB; BuildEnumerationQuery drives the cycle.");
         }
 
-        return new CollectorQuery(BuildPayloadBody(IndexObjectStatsCollector.SupportsInMemoryOltpColumns(context.Target)) + AzureDatabaseGrantProbe.ProbeSql);
+        return new CollectorQuery(BuildPayloadBody(IndexObjectStatsCollector.SupportsInMemoryOltpColumns(context.Target)));
     }
 
     public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context)
@@ -177,12 +173,6 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(ReadRow(reader, databaseName));
-        }
-
-        /* #10202: an Azure database that returned nothing because the user cannot see its catalog is a failed database, not an empty one. */
-        if (context.Target.IsAzureSqlDb)
-        {
-            await AzureDatabaseGrantProbe.ThrowIfCatalogHiddenAsync(reader, rows.Count, cancellationToken);
         }
 
         return rows;
