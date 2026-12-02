@@ -151,7 +151,7 @@ public static class CurrentDatabaseScope
                 {
                     var name = reader.GetString(0);
                     names.Add(name);
-                    if (!reader.IsDBNull(2))
+                    if (!reader.IsDBNull(2) && string.Equals(reader.GetString(2), OfflineState, StringComparison.Ordinal))
                     {
                         offline.Add(name);
                     }
