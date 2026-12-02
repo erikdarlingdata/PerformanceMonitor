@@ -5,6 +5,7 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -129,7 +130,8 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// The retention pass's entry: warms each table whose interval purge may have left dead index entries.
     /// <paramref name="wide"/> and <paramref name="latest"/> are <see cref="DarlingRetention.PurgeIntervalTableAsync"/>'s
     /// results for the two day-partitioned tables (#5573). See <see cref="LeftDeadEntries"/> for which results warm.
-    /// Never throws.
+    /// When either table may have dead entries it first makes every commit durable once (<see cref="FlushWalAsync"/>, #10258),
+    /// so the warm-up's reads can mark the drained entries dead. Never throws.
     /// </summary>
     internal static async Task RunAfterDrainAsync(
         NpgsqlDataSource postgres,
@@ -191,9 +193,11 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// request before it breaks the connection. A failure or cancel then adds one <c>ROLLBACK</c> with the same two bounds. The
     /// elapsed time the success line logs starts after the connection is open, so it is the flush and nothing else.</para>
     ///
-    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. The first failure in a
-    /// process is a warning and later ones are debug lines, because a failure that never goes away (the role may not run
-    /// <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the process. Npgsql sends the
+    /// <para>Never throws, and a failure only costs the fix: it is logged and the warm-up still runs. The first failure of
+    /// each kind in a process is a warning and later ones of that kind are debug lines, because a failure that never goes away
+    /// (the role may not run <c>pg_logical_emit_message</c>) would otherwise warn on every retention pass for the life of the
+    /// process, while a transient first failure (a pool blip, the timeout) must not use up the warning a later permanent one
+    /// needs. A kind is the <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name. Npgsql sends the
     /// statements of <see cref="FlushWalSql"/> as one batch with one Sync, not as a simple query: after a failed statement it
     /// skips the rest, including the <c>COMMIT</c>, and the connection is left in an aborted transaction block. The failure and
     /// cancellation arms therefore send an explicit <c>ROLLBACK</c> before the connection goes back to the pool, as
@@ -226,7 +230,7 @@ internal static class QueryStoreIntervalFloorWarmUp
         }
         catch (Exception ex)
         {
-            LogFlushFailure(logger, ex.InnerException?.Message ?? ex.Message);
+            LogFlushFailure(logger, ex, ex.InnerException?.Message ?? ex.Message);
             if (connection is not null)
             {
                 await RollbackBestEffortAsync(connection, logger);
@@ -254,19 +258,24 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// Whether a flush failure has already been logged as a warning in this process (#10258). Set once and never reset in
-    /// production: a failure that is permanent for the role or the server would warn on every retention pass.
+    /// The kinds of flush failure already logged as a warning in this process (#10258), by <see cref="FlushFailureKind"/>. Never
+    /// cleared in production: a failure that is permanent for the role or the server would warn on every retention pass, and a
+    /// different kind that comes later (a transient one first, then a revoked grant) still gets its own warning.
     /// </summary>
-    private static int _flushFailureWarned;
+    private static readonly ConcurrentDictionary<string, byte> _flushFailureKindsWarned = new();
 
-    /// <summary>The first flush failure in a process is a warning, later ones a debug line.</summary>
-    private static void LogFlushFailure(ILogger? logger, string failure)
+    /// <summary>The <c>SqlState</c> of a <see cref="PostgresException"/>, otherwise the exception's type name.</summary>
+    private static string FlushFailureKind(Exception ex) =>
+        ex is PostgresException postgresException ? postgresException.SqlState : ex.GetType().Name;
+
+    /// <summary>The first flush failure of each kind in a process is a warning, later ones of that kind a debug line.</summary>
+    private static void LogFlushFailure(ILogger? logger, Exception ex, string failure)
     {
-        if (Interlocked.Exchange(ref _flushFailureWarned, 1) == 0)
+        if (_flushFailureKindsWarned.TryAdd(FlushFailureKind(ex), 0))
         {
             logger?.LogWarning(
                 "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked "
-                + "(later failures in this process are logged at debug): {Failure}",
+                + "(later failures of this kind in this process are logged at debug): {Failure}",
                 failure);
         }
         else
@@ -277,8 +286,8 @@ internal static class QueryStoreIntervalFloorWarmUp
         }
     }
 
-    /// <summary>For the tests: makes the next flush failure the process's first again. Production never calls it.</summary>
-    internal static void ResetFlushFailureWarningForTests() => Volatile.Write(ref _flushFailureWarned, 0);
+    /// <summary>For the tests: makes the next flush failure of every kind the process's first again. Production never calls it.</summary>
+    internal static void ResetFlushFailureWarningForTests() => _flushFailureKindsWarned.Clear();
 
     /// <summary>
     /// Best-effort <c>ROLLBACK</c> that leaves a connection usable after <see cref="FlushWalAsync"/>'s statement failed or was

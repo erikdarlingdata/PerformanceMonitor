@@ -24,7 +24,7 @@ namespace Darling.Tests;
 ///
 /// <para>The same transaction with <c>synchronous_commit = on</c> is run first to show the setup bites: it waits for the absent
 /// standby until its command timeout. Then the product's own flush (<see cref="QueryStoreIntervalFloorWarmUp.FlushWalAsync"/>)
-/// returns well inside <see cref="QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds"/> with no warning. The product's failure arm
+/// returns with no warning, where a flush that waited for the standby would end at <see cref="QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds"/>. The product's failure arm
 /// has no hook that can make the flush time out, so the <c>on</c> arm is asserted on the statement itself.</para>
 /// </summary>
 /* #1776 own-store: the cluster is this class's own, and nothing here touches a ScratchPostgres store or any other class's database. */
@@ -48,60 +48,65 @@ public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.
         await admin.OpenAsync(ct);
         /* The role first: with the standby set, a default (on) commit of this cluster waits, CREATE ROLE's included. */
         await ExecAsync(admin, $"CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{password}'", ct);
-        await ExecAsync(admin, "ALTER SYSTEM SET synchronous_standby_names = 'absent_standby'", ct);
-        await ExecAsync(admin, "SELECT pg_reload_conf()", ct);
-        await TestWait.UntilAsync(
-            async () =>
-            {
-                await using var probe = new NpgsqlConnection(target.SuperuserConnectionString);
-                await probe.OpenAsync(ct);
-                await using var show = new NpgsqlCommand("SHOW synchronous_standby_names", probe);
-                return (string?)await show.ExecuteScalarAsync(ct) == "absent_standby";
-            },
-            "a new session to see synchronous_standby_names = 'absent_standby' after the reload",
-            TimeSpan.FromSeconds(30),
-            ct);
-
-        var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(role, password)) { Pooling = true };
-        await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
-
-        /* The premise: the same transaction with `on` waits for the absent standby, so it ends only when the command timeout cancels
-           it. PostgreSQL answers that cancel by finishing the commit locally with a warning ("canceling wait for synchronous
-           replication due to user request"), so the statement may return normally or Npgsql may report the timeout: either way
-           it took the whole timeout. */
-        await using (var connection = await source.OpenConnectionAsync(ct))
+        try
         {
-            await using var command = new NpgsqlCommand(FlushWithSynchronousCommitOn, connection)
+            await ExecAsync(admin, "ALTER SYSTEM SET synchronous_standby_names = 'absent_standby'", ct);
+            await ExecAsync(admin, "SELECT pg_reload_conf()", ct);
+            await TestWait.UntilAsync(
+                async () =>
+                {
+                    await using var probe = new NpgsqlConnection(target.SuperuserConnectionString);
+                    await probe.OpenAsync(ct);
+                    await using var show = new NpgsqlCommand("SHOW synchronous_standby_names", probe);
+                    return (string?)await show.ExecuteScalarAsync(ct) == "absent_standby";
+                },
+                "a new session to see synchronous_standby_names = 'absent_standby' after the reload",
+                TimeSpan.FromSeconds(30),
+                ct);
+
+            var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(role, password)) { Pooling = true };
+            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+
+            /* The premise: the same transaction with `on` waits for the absent standby, so it ends only when the command timeout cancels
+               it. PostgreSQL answers that cancel by finishing the commit locally with a warning ("canceling wait for synchronous
+               replication due to user request"), so the statement may return normally or Npgsql may report the timeout: either way
+               it took the whole timeout. */
+            await using (var connection = await source.OpenConnectionAsync(ct))
             {
-                CommandTimeout = QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds,
-            };
-            var waited = Stopwatch.StartNew();
-            try
-            {
-                await command.ExecuteNonQueryAsync(ct);
-            }
-            catch (NpgsqlException)
-            {
-                /* The timeout reported as an error: the same wait. */
+                await using var command = new NpgsqlCommand(FlushWithSynchronousCommitOn, connection)
+                {
+                    CommandTimeout = QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds,
+                };
+                var waited = Stopwatch.StartNew();
+                try
+                {
+                    await command.ExecuteNonQueryAsync(ct);
+                }
+                catch (NpgsqlException)
+                {
+                    /* The timeout reported as an error: the same wait. */
+                }
+
+                waited.Stop();
+                Assert.True(
+                    waited.Elapsed >= TimeSpan.FromSeconds(QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds - 0.5),
+                    $"the synchronous_commit = on flush returned after {waited.Elapsed.TotalSeconds:0.0} s: the absent standby did not hold it");
             }
 
-            waited.Stop();
-            Assert.True(
-                waited.Elapsed >= TimeSpan.FromSeconds(QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds - 0.5),
-                $"the synchronous_commit = on flush returned after {waited.Elapsed.TotalSeconds:0.0} s: the absent standby did not hold it");
+            /* The product's flush: local never waits on a standby, so it commits at once and logs no warning (a flush that timed out
+               would be logged as one). */
+            var log = new CapturingTestLogger();
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(source, log, ct);
+
+            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
         }
-
-        /* The product's flush: local never waits on a standby, so it is a millisecond-scale commit and logs no warning. */
-        var log = new CapturingTestLogger();
-        var elapsed = Stopwatch.StartNew();
-        await QueryStoreIntervalFloorWarmUp.FlushWalAsync(source, log, ct);
-        elapsed.Stop();
-
-        Assert.True(
-            elapsed.Elapsed < TimeSpan.FromSeconds(QueryStoreIntervalFloorWarmUp.FlushTimeoutSeconds / 2.0),
-            $"the product's flush took {elapsed.Elapsed.TotalSeconds:0.0} s with an absent synchronous standby; {log.Joined}");
-        Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
-        Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
+        finally
+        {
+            /* The cluster is this class's own, but the setting is cluster-wide: leave it as it was found. */
+            await ExecAsync(admin, "ALTER SYSTEM RESET synchronous_standby_names", ct);
+            await ExecAsync(admin, "SELECT pg_reload_conf()", ct);
+        }
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

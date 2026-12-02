@@ -79,7 +79,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     /// <summary>
     /// The warm-up executes the two shipped <c>PlainTableFloorSql</c> constants, and the wide gate's whole-table floor constant
     /// (<c>PlainTableFloorAllServersSql</c>, #7746), and nothing else against an interval table: it names each constant once, its
-    /// <c>FloorSql</c> hands back the per-server constants themselves, and the only statements it builds are the WAL flush (#10258), the lock timeout, the
+    /// <c>FloorSql</c> hands back the per-server constants themselves, and the only statements it builds against a table are the lock timeout, the
     /// registry read and the floor reads. A copy of a floor read, or a <c>SELECT DISTINCT server_id</c> on the big table, would walk
     /// a different plan from the gate's.
     /// </summary>
@@ -96,11 +96,14 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         Assert.Equal(QueryStoreIntervalLatest.PlainTableFloorSql, QueryStoreIntervalFloorWarmUp.FloorSql(IntervalFloorTable.Latest));
 
         var lockTimeout = "\"SET lock_timeout = \" + lockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture)";
+        /* The WAL flush and its ROLLBACK (#10258) touch no table, so this pin leaves them out. That the warm-up flushes is asserted
+           from what it does: the "flushed the WAL" line in the live tests below. */
         var commands = Regex.Matches(code, @"new NpgsqlCommand\(\s*([^,]+),", RegexOptions.Singleline)
             .Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
+            .Where(command => command != "FlushWalSql" && command != "\"ROLLBACK\"")
             .ToArray();
         Assert.Equal(
-            new[] { "FlushWalSql", "\"ROLLBACK\"", lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
+            new[] { lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
             commands);
 
         /* The only table the file reads by name is the registry; no DISTINCT over a fact table. */
@@ -335,7 +338,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
                    warm-up (which ran with the holder open) marked nothing: the read would walk every dead entry and the check
                    after it would find "none". So the holders are read once here, before the warm-up, with no wait and no WAL
                    write (a pg_stat_activity read), and either this read or the one after the first read skips the test. The wait
-                   and flush the retention-pass test uses (HorizonWaitLogger) are not used: they would hide the defect. */
+                   and group close the retention-pass test uses (HorizonWaitLogger) are not used: they would hide the defect. */
                 holdersBeforeWarmUp = await HorizonHoldersAsync(connection, ct);
                 holderOpenBeforeWarmUp = !holdersBeforeWarmUp.EndsWith(":: none", StringComparison.Ordinal);
 
@@ -423,6 +426,51 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             Assert.Equal(2, log.Lines.Count(line => line.Contains(
                 $"Interval floor warm-up for wide: {ServerIds.Length} server(s) warmed, 0 skipped on a lock, 0 failed",
                 StringComparison.Ordinal)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, EmitMessageGrantSql, cleanupCt);
+                await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the warning is once per kind of failure, not once per process. A transient first failure (here a data source that
+    /// was disposed, which stands in for a pool blip) must not use up the warning that a later permanent failure (the role has no
+    /// EXECUTE on <c>pg_logical_emit_message</c>, SQLSTATE 42501) needs, or the operator would never see the permanent one.
+    /// </summary>
+    [Fact]
+    public async Task ATransientFlushFailure_DoesNotUseUpTheWarning_ThatAPermanentOneNeeds()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = WideTable;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await ExecuteAsync(connection, EmitMessageRevokeSql, ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, ct);
+            var log = new CapturingTestLogger();
+            QueryStoreIntervalFloorWarmUp.ResetFlushFailureWarningForTests();
+
+            var disposed = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await disposed.DisposeAsync();
+            await QueryStoreIntervalFloorWarmUp.FlushWalAsync(disposed, log, ct);
+            await RunAfterDrainAsync(roleSource, table, log, ct);
+
+            Assert.Equal(2, log.Lines.Count(line => line.StartsWith("Warning:", StringComparison.Ordinal)
+                && line.Contains("could not flush the WAL", StringComparison.Ordinal)));
+            Assert.Equal(0, log.Lines.Count(line => line.StartsWith("Debug:", StringComparison.Ordinal)
+                && line.Contains("could not flush the WAL", StringComparison.Ordinal)));
 
             bodySucceeded = true;
         }
@@ -927,10 +975,13 @@ FROM generate_series(1, $2) AS g;";
     /// the xmin of a fresh snapshot (running xids of every database) has reached the xmax taken at the summary line,
     /// and no other backend of this database has a snapshot xmin older than that xmax.
     ///
-    /// <para>#10258: it does not close the drain's xid group or flush the WAL. The warm-up needs each deleted row's XMAX_COMMITTED
-    /// hint too, which PostgreSQL withholds while the commit-log group of the deleter's xid holds an unflushed commit LSN, and the
-    /// run-record the sweep writes next commits asynchronously. The warm-up flushes the WAL itself before its first read
-    /// (<see cref="QueryStoreIntervalFloorWarmUp"/>), so this test relies on that and no longer hides the race.</para>
+    /// <para>#10251, #10258: it closes the drain's xid group (<see cref="CloseTheDrainsXidGroup"/>) and does not flush the WAL. The
+    /// warm-up needs each deleted row's XMAX_COMMITTED hint too, which PostgreSQL withholds while the commit-log group of the
+    /// deleter's xid holds an unflushed commit LSN, and the run-record the sweep writes next commits asynchronously. The warm-up
+    /// flushes the WAL itself before its first read (<see cref="QueryStoreIntervalFloorWarmUp"/>), and that flush is what this test
+    /// exercises. The group close is the test's own: those groups are cluster-wide, so an asynchronous commit from another class
+    /// on the same cluster, landing in the drain's group between the warm-up's flush and the read, would leave the first read
+    /// walking the dead entries. Closing the group moves the run-record's xid, and any later commit, into a later group.</para>
     /// </summary>
     private sealed class HorizonWaitLogger(ILogger inner, string connectionString) : ILogger
     {
@@ -958,8 +1009,9 @@ FROM generate_series(1, $2) AS g;";
             using var xmax = new NpgsqlCommand("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", watcher);
             var drainXmax = ulong.Parse((string)xmax.ExecuteScalar()!, CultureInfo.InvariantCulture)
                 .ToString(CultureInfo.InvariantCulture);
+            var settleXmax = CloseTheDrainsXidGroup(watcher, drainXmax);
             using var check = new NpgsqlCommand(
-                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{drainXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
+                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{settleXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
                 watcher);
             var gone = TestWait.TryWaitUntil(() => (bool)check.ExecuteScalar()!, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50));
             if (!gone)
@@ -969,6 +1021,31 @@ FROM generate_series(1, $2) AS g;";
                     watcher);
                 TimedOutHolders = (string)holders.ExecuteScalar()! + " (still open 30 s after the drain)";
             }
+        }
+
+        /// <summary>
+        /// #10251: spends transaction ids until the next one is past the end of the 32-xid commit-log group that holds the
+        /// drain's last xid, and returns the xmax a snapshot must reach for every xid in that group to be finished. PostgreSQL
+        /// keeps one commit LSN per group of 32 consecutive xids, the highest of any ASYNCHRONOUS commit in the group, and
+        /// sets a deleted row's XMAX_COMMITTED hint (which an index scan needs before it marks the entry dead) only when
+        /// that LSN is flushed. The sweep writes its SUCCESS run-record, which commits with synchronous_commit off
+        /// (DarlingObservability.InsertCollectionLogSql), right after the summary line this logger waits at, so on a quiet
+        /// cluster its xid sits in the drain's group. The record's xid has to land in a later group, and nothing in the
+        /// drain's group may commit after the warm-up's flush: the groups are cluster-wide, so this keeps another class's
+        /// asynchronous commit out of the drain's group too.
+        /// </summary>
+        private static string CloseTheDrainsXidGroup(NpgsqlConnection watcher, string drainXmax)
+        {
+            const ulong GroupSize = 32;
+            var groupEnd = ((ulong.Parse(drainXmax, CultureInfo.InvariantCulture) - 1) / GroupSize + 1) * GroupSize;
+            using var spend = new NpgsqlCommand("SELECT pg_current_xact_id()::text", watcher);
+            var last = 0UL;
+            for (var attempt = 0; attempt < (int)GroupSize + 2 && last < groupEnd; attempt++)
+            {
+                last = ulong.Parse((string)spend.ExecuteScalar()!, CultureInfo.InvariantCulture);
+            }
+
+            return (last + 1).ToString(CultureInfo.InvariantCulture);
         }
     }
 
