@@ -205,6 +205,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     {
         tool.Args.TryGetValue("database_name", out var database);
         tool.Args.TryGetValue("counter_name", out var counter);
+        tool.Args.TryGetValue("wait_type", out var waitType);
 
         return tool.Name switch
         {
@@ -262,6 +263,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             "get_database_scoped_config" => DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, server),
             "get_database_sizes" => DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, server),
             "get_deadlock_detail" => DarlingMcpBlockingTools.GetDeadlockDetail(postgres, server),
+            "get_health_parser_cpu_tasks" => DarlingMcpHealthParserTools.GetCPUTasks(postgres, server),
+            "get_health_parser_io_issues" => DarlingMcpHealthParserTools.GetIOIssues(postgres, server),
+            "get_health_parser_memory_broker" => DarlingMcpHealthParserTools.GetMemoryBroker(postgres, server),
+            "get_health_parser_memory_conditions" => DarlingMcpHealthParserTools.GetMemoryConditions(postgres, server),
+            "get_health_parser_memory_node_oom" => DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, server),
+            "get_health_parser_scheduler_issues" => DarlingMcpHealthParserTools.GetSchedulerIssues(postgres, server),
+            "get_health_parser_severe_errors" => DarlingMcpHealthParserTools.GetSevereErrors(postgres, server),
+            "get_health_parser_system_health" => DarlingMcpHealthParserTools.GetSystemHealth(postgres, server),
+            "get_deadlock_trend" => DarlingMcpBlockingTools.GetDeadlockTrend(postgres, server),
+            "get_wait_trend" => DarlingMcpDataTools.GetWaitTrend(postgres, waitType!, server),
             _ => throw new InvalidOperationException($"the oracle names {tool.Name}, which this suite does not call"),
         };
     }

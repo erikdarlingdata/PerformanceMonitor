@@ -60,6 +60,7 @@ internal static class StatusWordParity
     private static readonly IReadOnlyDictionary<string, string> NoArgs = new Dictionary<string, string>();
     private static readonly IReadOnlyDictionary<string, string> DatabaseArgs = new Dictionary<string, string> { ["database_name"] = "ParityDb" };
     private static readonly IReadOnlyDictionary<string, string> CounterArgs = new Dictionary<string, string> { ["counter_name"] = "Batch Requests/sec" };
+    private static readonly IReadOnlyDictionary<string, string> WaitTypeArgs = new Dictionary<string, string> { ["wait_type"] = "CXPACKET" };
 
     /// <summary>
     /// The tools this suite covers: every read both products wire to the runtime precondition question, plus the three index and object
@@ -128,6 +129,18 @@ internal static class StatusWordParity
         new("get_database_scoped_config", "database_scoped_config", NoArgs),
         new("get_database_sizes", "database_size_stats", NoArgs),
         new("get_deadlock_detail", "deadlocks", NoArgs),
+
+        /* #10204 fourth batch, part A: the system_health parser reads, and the deadlock and wait trends. */
+        new("get_health_parser_cpu_tasks", "system_health_events", NoArgs),
+        new("get_health_parser_io_issues", "system_health_events", NoArgs),
+        new("get_health_parser_memory_broker", "system_health_events", NoArgs),
+        new("get_health_parser_memory_conditions", "system_health_events", NoArgs),
+        new("get_health_parser_memory_node_oom", "system_health_events", NoArgs),
+        new("get_health_parser_scheduler_issues", "system_health_events", NoArgs),
+        new("get_health_parser_severe_errors", "system_health_events", NoArgs),
+        new("get_health_parser_system_health", "system_health_events", NoArgs),
+        new("get_deadlock_trend", "deadlocks", NoArgs),
+        new("get_wait_trend", "wait_stats", WaitTypeArgs),
     ];
 
     /// <summary>The server name each state is seeded under, so one store holds every state side by side.</summary>
@@ -240,6 +253,16 @@ internal static class StatusWordParity
         ["get_database_scoped_config"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_database_sizes"] = ["unavailable", "unavailable", "precondition", "unavailable"],
         ["get_deadlock_detail"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_health_parser_cpu_tasks"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_io_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_broker"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_conditions"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_memory_node_oom"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_scheduler_issues"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_severe_errors"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_health_parser_system_health"] = ["unavailable", "empty", "precondition", "not_collected"],
+        ["get_deadlock_trend"] = ["unavailable", "empty", "precondition", "unavailable"],
+        ["get_wait_trend"] = ["unavailable", "unavailable", "precondition", "unavailable"],
     };
 
     /// <summary>The status word a product must answer for a tool on a state.</summary>
