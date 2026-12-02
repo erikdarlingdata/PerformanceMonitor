@@ -100,7 +100,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             .Select(m => Regex.Replace(m.Groups[1].Value, @"\s+", " ").Trim())
             .ToArray();
         Assert.Equal(
-            new[] { "FlushWalSql", lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
+            new[] { "FlushWalSql", "\"ROLLBACK\"", lockTimeout, "sql", lockTimeout, "QueryStoreIntervalWide.PlainTableFloorAllServersSql", "ServerIdsSql" },
             commands);
 
         /* The only table the file reads by name is the registry; no DISTINCT over a fact table. */
@@ -280,8 +280,13 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     /// store shares its commit-log group), and the warm-up runs a millisecond later with nothing in between that flushes
     /// the WAL. PostgreSQL then withholds the deleted rows' commit hint, an index scan marks no entry dead, and the warm-up
     /// logs "warmed" while the first real read pays the whole walk. The warm-up flushes the WAL itself before its first read,
-    /// so the first read after it touches a handful of pages. Nothing here closes an xid group or flushes (the helpers the
-    /// retention-pass test above needs to hide this race), and the cluster's WAL writer is left alone.
+    /// so the first read after it touches a handful of pages. Nothing here closes an xid group or flushes, and the cluster's WAL
+    /// writer is left alone.
+    ///
+    /// <para>The race is only open while the drain's commit is unflushed. On a shared cluster another backend's synchronous
+    /// commit, or the WAL writer, can flush it before the warm-up runs, and the run then proves nothing, so the test reads the
+    /// WAL position the drain's commit reached, skips when the flush position is already past it just before the warm-up, and
+    /// asserts after the warm-up that the flush position has reached it.</para>
     /// </summary>
     [Theory]
     [MemberData(nameof(Tables))]
@@ -305,6 +310,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
                 connection,
                 $"DELETE FROM {table.Qualified} WHERE first_execution_time < now() AT TIME ZONE 'UTC' - INTERVAL '{table.HorizonDays} days'",
                 ct);
+            var drainCommitLsn = await WalInsertLsnAsync(connection, ct);
 
             /* A snapshot that is open now and closes before the read below leaves the read with no holder to see, while the
                warm-up (which ran with the holder open) marked nothing: the read would walk every dead entry and the check
@@ -314,15 +320,18 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
             var holdersBeforeWarmUp = await HorizonHoldersAsync(connection, ct);
             var holderOpenBeforeWarmUp = !holdersBeforeWarmUp.EndsWith(":: none", StringComparison.Ordinal);
 
-            var drained = new DarlingRetention.IntervalPartitionPurge(0, ExpiredPerServer * ServerIds.Length, 0);
-            var untouched = new DarlingRetention.IntervalPartitionPurge(0, 0, 0);
-            await QueryStoreIntervalFloorWarmUp.RunAfterDrainAsync(
-                postgres,
-                table.Kind == IntervalFloorTable.Wide ? drained : untouched,
-                table.Kind == IntervalFloorTable.Latest ? drained : untouched,
-                log,
-                ct);
+            /* A run whose drain commit is already flushed proves nothing: the unfixed warm-up passes it too. */
+            if (await WalFlushedPastAsync(connection, drainCommitLsn, ct))
+            {
+                bodySucceeded = true;
+                Assert.Skip($"The drain's commit (WAL position {drainCommitLsn}) was flushed before the warm-up ran, by another backend's synchronous commit or the WAL writer, so this run cannot show whether the warm-up flushes it.");
+            }
 
+            await RunAfterDrainAsync(postgres, table, log, ct);
+
+            Assert.True(
+                await WalFlushedPastAsync(connection, drainCommitLsn, ct),
+                $"the warm-up left the drain's commit (WAL position {drainCommitLsn}) unflushed; {log.Joined}");
             Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
             foreach (var serverId in ServerIds)
             {
@@ -349,6 +358,91 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
         finally
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the flush is only an optimisation, so when it fails the warm-up logs one warning and goes on. The flush's
+    /// <c>BEGIN; ...; COMMIT</c> is one simple-query command, so a failing SELECT leaves the connection in an aborted transaction
+    /// block, and the warm-up rolls it back explicitly. The scratch database has the transactional <c>pg_logical_emit_message</c>
+    /// revoked from PUBLIC (the catalog is per database, so no other class sees it) and the warm-up runs as an ordinary role, so
+    /// the flush fails with a permission error. The role's pool holds one connection and does not reset it on close, so a
+    /// connection returned in an aborted block would fail the next floor read: the warm-up must still warm every server.
+    /// </summary>
+    [Fact]
+    public async Task AFailedWalFlush_IsLoggedOnce_AndTheWarmUpStillWarmsEveryServer()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = WideTable;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await ExecuteAsync(connection, EmitMessageRevokeSql, ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, noResetOnClose: true, ct);
+            var log = new CapturingTestLogger();
+
+            await RunAfterDrainAsync(roleSource, table, log, ct);
+
+            Assert.Equal(1, log.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("could not flush the WAL", log.Joined, StringComparison.Ordinal);
+            Assert.Contains(
+                $"Interval floor warm-up for wide: {ServerIds.Length} server(s) warmed, 0 skipped on a lock, 0 failed",
+                log.Joined, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, EmitMessageGrantSql, cleanupCt);
+                await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10258: the suite connects as a superuser, so nothing else shows the flush runs as the store's own role. The managed store
+    /// gives the service a login that is not a superuser and cannot create databases or roles; the warm-up runs as such a role
+    /// here, and the flush must succeed (it logs how long it took) with no warning.
+    /// </summary>
+    [Fact]
+    public async Task TheWalFlush_RunsAsAnOrdinaryStoreRole_WithNoWarning()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var table = WideTable;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var role = "warmup_flush_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = await OpenSeededAsync(scratch, table, ct);
+            await using var roleSource = await OrdinaryRoleSourceAsync(connection, scratch, role, noResetOnClose: false, ct);
+            var log = new CapturingTestLogger();
+
+            await RunAfterDrainAsync(roleSource, table, log, ct);
+
+            Assert.Equal(0, log.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("flushed the WAL in", log.Joined, StringComparison.Ordinal);
+            Assert.Contains(
+                $"Interval floor warm-up for wide: {ServerIds.Length} server(s) warmed, 0 skipped on a lock, 0 failed",
+                log.Joined, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecuteAsync(cleanup, DropRoleSql(role), cleanupCt);
+            });
         }
     }
 
@@ -699,6 +793,67 @@ FROM generate_series(1, $2) AS g;";
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private const string EmitMessageSignature = "pg_catalog.pg_logical_emit_message(boolean, text, text)";
+
+    private const string EmitMessageRevokeSql = "REVOKE EXECUTE ON FUNCTION " + EmitMessageSignature + " FROM PUBLIC";
+
+    private const string EmitMessageGrantSql = "GRANT EXECUTE ON FUNCTION " + EmitMessageSignature + " TO PUBLIC";
+
+    private const string RolePassword = "warmup-flush-role-pw";
+
+    /// <summary>Runs the warm-up's entry for a drain that deleted rows from <paramref name="table"/> only.</summary>
+    private static Task RunAfterDrainAsync(NpgsqlDataSource postgres, IntervalTable table, ILogger log, CancellationToken ct)
+    {
+        var drained = new DarlingRetention.IntervalPartitionPurge(0, ExpiredPerServer * ServerIds.Length, 0);
+        var untouched = new DarlingRetention.IntervalPartitionPurge(0, 0, 0);
+        return QueryStoreIntervalFloorWarmUp.RunAfterDrainAsync(
+            postgres,
+            table.Kind == IntervalFloorTable.Wide ? drained : untouched,
+            table.Kind == IntervalFloorTable.Latest ? drained : untouched,
+            log,
+            ct);
+    }
+
+    /// <summary>
+    /// A data source logged in as a new role of the shape the managed store gives the service (a login that is not a superuser and
+    /// cannot create databases or roles), granted what the warm-up reads: the <c>collect</c> schema and its tables. The pool holds
+    /// one connection; with <paramref name="noResetOnClose"/> it hands that connection back as the last user left it.
+    /// </summary>
+    private static async Task<NpgsqlDataSource> OrdinaryRoleSourceAsync(
+        NpgsqlConnection owner, ScratchPostgres scratch, string role, bool noResetOnClose, CancellationToken ct)
+    {
+        await ExecuteAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{RolePassword}'", ct);
+        await ExecuteAsync(owner, $"GRANT USAGE ON SCHEMA collect TO {role}", ct);
+        await ExecuteAsync(owner, $"GRANT SELECT ON ALL TABLES IN SCHEMA collect TO {role}", ct);
+        var roleConnection = new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+        {
+            Username = role,
+            Password = RolePassword,
+            Pooling = true,
+            MaxPoolSize = 1,
+            NoResetOnClose = noResetOnClose,
+        };
+        return NpgsqlDataSource.Create(roleConnection.ConnectionString);
+    }
+
+    /// <summary>Drops <paramref name="role"/>'s grants in this database and the role itself, when it was created.</summary>
+    private static string DropRoleSql(string role) =>
+        $"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN DROP OWNED BY {role}; DROP ROLE {role}; END IF; END $$";
+
+    private static async Task<string> WalInsertLsnAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT pg_catalog.pg_current_wal_insert_lsn()::text", connection);
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>Whether the WAL flush position has reached <paramref name="lsn"/>. A read: it writes no WAL.</summary>
+    private static async Task<bool> WalFlushedPastAsync(NpgsqlConnection connection, string lsn, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT pg_catalog.pg_current_wal_flush_lsn() >= $1::pg_catalog.pg_lsn", connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = lsn });
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     private static async Task<long> CountAsync(NpgsqlConnection connection, string table, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand($"SELECT COUNT(*) FROM {table}", connection);
@@ -733,12 +888,10 @@ FROM generate_series(1, $2) AS g;";
     /// the xmin of a fresh snapshot (running xids of every database) has reached the xmax taken at the summary line,
     /// and no other backend of this database has a snapshot xmin older than that xmax.
     ///
-    /// <para>#10251: the horizon is not the only thing the warm-up needs. It also needs each deleted row's XMAX_COMMITTED hint,
-    /// which PostgreSQL withholds while the commit-log group of the deleter's xid holds an unflushed commit LSN. The run-record
-    /// the sweep writes next commits asynchronously, so the wait also closes the drain's xid group and flushes the WAL
-    /// (<see cref="CloseTheDrainsXidGroup"/>). Measured with the WAL writer slowed to 10 s on a throwaway cluster, without
-    /// that step the first read after the warm-up walked 40,112 buffers on both tables; closing the group alone, or
-    /// flushing alone, left it at 40,112, and both together passed.</para>
+    /// <para>#10258: it does not close the drain's xid group or flush the WAL. The warm-up needs each deleted row's XMAX_COMMITTED
+    /// hint too, which PostgreSQL withholds while the commit-log group of the deleter's xid holds an unflushed commit LSN, and the
+    /// run-record the sweep writes next commits asynchronously. The warm-up flushes the WAL itself before its first read
+    /// (<see cref="QueryStoreIntervalFloorWarmUp"/>), so this test relies on that and no longer hides the race.</para>
     /// </summary>
     private sealed class HorizonWaitLogger(ILogger inner, string connectionString) : ILogger
     {
@@ -766,12 +919,10 @@ FROM generate_series(1, $2) AS g;";
             using var xmax = new NpgsqlCommand("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", watcher);
             var drainXmax = ulong.Parse((string)xmax.ExecuteScalar()!, CultureInfo.InvariantCulture)
                 .ToString(CultureInfo.InvariantCulture);
-            var settleXmax = CloseTheDrainsXidGroup(watcher, drainXmax);
             using var check = new NpgsqlCommand(
-                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{settleXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
+                $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{drainXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
                 watcher);
             var gone = TestWait.TryWaitUntil(() => (bool)check.ExecuteScalar()!, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50));
-            FlushWal(watcher);
             if (!gone)
             {
                 using var holders = new NpgsqlCommand(
@@ -779,38 +930,6 @@ FROM generate_series(1, $2) AS g;";
                     watcher);
                 TimedOutHolders = (string)holders.ExecuteScalar()! + " (still open 30 s after the drain)";
             }
-        }
-
-        /// <summary>
-        /// #10251: spends transaction ids until the next one is past the end of the 32-xid commit-log group that holds the
-        /// drain's last xid, and returns the xmax a snapshot must reach for every xid in that group to be finished. PostgreSQL
-        /// keeps one commit LSN per group of 32 consecutive xids, the highest of any ASYNCHRONOUS commit in the group, and
-        /// sets a deleted row's XMAX_COMMITTED hint (which an index scan needs before it marks the entry dead) only when
-        /// that LSN is flushed. The sweep writes its SUCCESS run-record, which commits with synchronous_commit off
-        /// (DarlingObservability.InsertCollectionLogSql), right after the summary line this logger waits at, so on a quiet
-        /// cluster its xid sits in the drain's group and the warm-up, a millisecond later, finds the whole drain unhinted
-        /// until the WAL writer flushes: no holder, a "warmed" log line, and the first real read pays the whole walk. The
-        /// record's xid has to land in a later group, and nothing in the drain's group may commit after the flush below.
-        /// </summary>
-        private static string CloseTheDrainsXidGroup(NpgsqlConnection watcher, string drainXmax)
-        {
-            const ulong GroupSize = 32;
-            var groupEnd = ((ulong.Parse(drainXmax, CultureInfo.InvariantCulture) - 1) / GroupSize + 1) * GroupSize;
-            using var spend = new NpgsqlCommand("SELECT pg_current_xact_id()::text", watcher);
-            var last = 0UL;
-            for (var attempt = 0; attempt < (int)GroupSize + 2 && last < groupEnd; attempt++)
-            {
-                last = ulong.Parse((string)spend.ExecuteScalar()!, CultureInfo.InvariantCulture);
-            }
-
-            return (last + 1).ToString(CultureInfo.InvariantCulture);
-        }
-
-        /// <summary>Makes every commit record written so far durable, so no group's commit LSN is ahead of the flush position (#10251).</summary>
-        private static void FlushWal(NpgsqlConnection watcher)
-        {
-            using var flush = new NpgsqlCommand("SELECT pg_logical_emit_message(false, 'darling-test', 'flush', true)::text", watcher);
-            flush.ExecuteScalar();
         }
     }
 

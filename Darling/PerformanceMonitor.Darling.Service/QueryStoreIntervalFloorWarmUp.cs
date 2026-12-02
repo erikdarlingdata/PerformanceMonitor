@@ -168,33 +168,43 @@ internal static class QueryStoreIntervalFloorWarmUp
     /// dead only when the deleter's row has its XMAX_COMMITTED hint bit, and PostgreSQL withholds that hint while the commit-log
     /// group of the deleter's transaction id (32 consecutive ids) holds an asynchronous commit whose WAL is not flushed. The
     /// retention pass writes its SUCCESS run-record with synchronous_commit off (<c>DarlingObservability.InsertCollectionLogSql</c>)
-    /// right after the drain's last batch, so on a quiet store the two share a group, and the warm-up a millisecond later logged
-    /// "warmed" but left the drain unmarked until the WAL writer flushed (200 ms by default). This is a performance fix: it
-    /// changes no row and no result.
+    /// right after the drain's last batch, so on a quiet store the two share a group and the warm-up's first read, a millisecond
+    /// later, marks nothing until the WAL writer flushes (200 ms by default). This is a performance fix: it changes no row and
+    /// no result.
     ///
     /// <para>One round trip, no version check: a short transaction with <c>synchronous_commit = local</c> that writes one WAL record
     /// (a transactional <c>pg_logical_emit_message</c>) and commits, which waits for the flush of everything before its commit
     /// record. The record is what makes the commit synchronous: PostgreSQL treats a transaction that wrote no WAL before its commit
     /// record as an asynchronous commit whatever <c>synchronous_commit</c> says, so one that only takes a transaction id
-    /// (<c>pg_current_xact_id()</c>) flushes nothing and even adds a commit LSN to the drain's group (measured: the first read
-    /// after it still walked all 40,112 buffers). The non-transactional form's <c>flush</c> argument exists only on PostgreSQL 17
-    /// and later, so it is not used.</para>
+    /// (<c>pg_current_xact_id()</c>) flushes nothing and even adds a commit LSN to the drain's group. The non-transactional form's
+    /// <c>flush</c> argument exists only on PostgreSQL 17 and later, so it is not used.</para>
     ///
     /// <para><b>Why <c>local</c>, and why a short timeout.</b> The hint bit needs only the local flush (its check is against the
     /// local flushed LSN). <c>on</c> would also wait for the synchronous standbys when the store sets
     /// <c>synchronous_standby_names</c>, and with that standby down the COMMIT would block until the command timeout, holding the
     /// sweep's purge slot on every pass. <c>local</c> never waits on a standby. The command also has its own
     /// <see cref="FlushTimeoutSeconds"/>-second timeout, so a stuck flush costs a few seconds and a logged warning, not the
-    /// default 30 s. Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures and the
-    /// warm-up still runs.</para>
+    /// default 30 s.</para>
+    ///
+    /// <para>Never throws, and a failure only costs the fix: it is logged like the warm-up's other failures and the warm-up still
+    /// runs. A failed statement inside the <c>BEGIN ... COMMIT</c> leaves the connection in an aborted transaction block (the
+    /// simple-query protocol stops at the first error and never reaches the <c>COMMIT</c>), so the failure arm rolls back
+    /// explicitly before the connection goes back to the pool, as <c>PgTableTuning</c> does after a failed guarded statement.
+    /// A success logs its elapsed time at the level of the warm-up's "warmed" line, so a field re-time can see that it ran and what
+    /// it cost.</para>
     /// </summary>
     private static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
+        var elapsed = Stopwatch.StartNew();
+        NpgsqlConnection? connection = null;
         try
         {
-            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
+            connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreIntervalWarmUp, cancellationToken);
             await using var flush = new NpgsqlCommand(FlushWalSql, connection) { CommandTimeout = FlushTimeoutSeconds };
             await flush.ExecuteNonQueryAsync(cancellationToken);
+            logger?.LogInformation(
+                "Interval floor warm-up flushed the WAL in {ElapsedMs} ms before its first read",
+                (long)elapsed.Elapsed.TotalMilliseconds);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -205,6 +215,35 @@ internal static class QueryStoreIntervalFloorWarmUp
             logger?.LogWarning(
                 "Interval floor warm-up could not flush the WAL before its first read, so a drain commit may stay unmarked: {Failure}",
                 ex.InnerException?.Message ?? ex.Message);
+            if (connection is not null)
+            {
+                await RollbackBestEffortAsync(connection, logger);
+            }
+        }
+        finally
+        {
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Best-effort <c>ROLLBACK</c> that leaves a connection usable after <see cref="FlushWalAsync"/>'s statement failed inside its
+    /// transaction block. Never throws: a connection a timeout already broke refuses it, and that costs nothing because the pool
+    /// discards a broken connection.
+    /// </summary>
+    private static async Task RollbackBestEffortAsync(NpgsqlConnection connection, ILogger? logger)
+    {
+        try
+        {
+            await using var rollback = new NpgsqlCommand("ROLLBACK", connection) { CommandTimeout = FlushTimeoutSeconds };
+            await rollback.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug("Interval floor warm-up's ROLLBACK after a failed WAL flush also failed: {Failure}", ex.Message);
         }
     }
 
