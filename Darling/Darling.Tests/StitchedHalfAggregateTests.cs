@@ -145,7 +145,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1", true),
         new("series of the weighted average duration",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"timeBucket\":\"day\",\"viz\":\"line\"}",
-            "SELECT date_trunc('day', bucket), sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) FROM ref_daily WHERE {0} GROUP BY 1", true),
+            "SELECT date_trunc('day', bucket), sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1", true),
         new("series of the average executions per sample",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"avg\",\"timeBucket\":\"day\",\"viz\":\"line\"}",
             "SELECT date_trunc('day', bucket), (sum(execution_count_sum)::numeric / nullif(sum(sample_count), 0))::double precision FROM ref_daily WHERE {0} GROUP BY 1", true),
@@ -154,10 +154,10 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             "SELECT query_hash, sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3", false),
         new("ranked peak duration by module",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_max_duration_us\",\"aggregate\":\"max\",\"topN\":5,\"groupBy\":[\"module_name\"],\"viz\":\"bar\"}",
-            "SELECT module_name, max(max_duration_us_max)::double precision FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
+            "SELECT module_name, max(max_duration_us_max)::double precision / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
         new("ranked series of total cpu by query hash",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\",\"topN\":4,\"groupBy\":[\"query_hash\"],\"timeBucket\":\"day\",\"viz\":\"line\"}",
-            "SELECT date_trunc('day', bucket), query_hash, sum(cpu_us_weighted_sum)::double precision FROM ref_daily WHERE {0} AND query_hash IN "
+            "SELECT date_trunc('day', bucket), query_hash, sum(cpu_us_weighted_sum)::double precision / 1000000.0 FROM ref_daily WHERE {0} AND query_hash IN "
             + "(SELECT query_hash FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY sum(cpu_us_weighted_sum) DESC, 1 LIMIT 4) GROUP BY 1, 2", false),
         new("filtered series of executions",
             "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"timeBucket\":\"day\",\"viz\":\"line\","
@@ -165,7 +165,7 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
             "SELECT date_trunc('day', bucket), sum(execution_count_sum)::double precision FROM ref_daily WHERE {0} AND database_name LIKE 'DbA%' GROUP BY 1", true),
         new("ranked weighted average duration by database",
             "{\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_duration_us\",\"topN\":5,\"groupBy\":[\"database_name\"],\"viz\":\"bar\"}",
-            "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
+            "SELECT database_name, sum(duration_us_weighted_sum)::double precision / nullif(sum(execution_count_sum), 0) / 1000.0 FROM ref_daily WHERE {0} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5", true),
     };
 
     /// <summary>
@@ -263,16 +263,6 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                 var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
                 Assert.True(compileError is null, panel.Name + ": " + compileError);
                 var sql = compiled!.Sql;
-                if (panel.Halved)
-                {
-                    Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
-                    Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
-                    Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
-                }
-                else
-                {
-                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
-                }
 
                 var actual = await ReadAsync(connection, sql, compiled.Parameters, ct);
                 var predicate = scopeToServerA ? $"server_id = {ServerA}" : "TRUE";
@@ -285,6 +275,19 @@ CROSS JOIN LATERAL (SELECT $1::timestamp + make_interval(days => d.d, hours => 6
                     var tolerance = Math.Max(1e-9, Math.Abs(value) * 1e-12);
                     Assert.True(Math.Abs(value - actual[key]) <= tolerance,
                         $"{panel.Name} ({(scopeToServerA ? "one server" : "fleet")}) at {key}: reference {value.ToString("R", CultureInfo.InvariantCulture)}, read {actual[key].ToString("R", CultureInfo.InvariantCulture)}");
+                }
+
+                /* The shape is checked after the answer, so a half that loses a day or a combine that averages averages fails on the
+                   figures first. */
+                if (panel.Halved)
+                {
+                    Assert.Contains($"FROM collect.{LegacyDaily} AS f WHERE f.bucket < ", sql, StringComparison.Ordinal);
+                    Assert.Contains($"FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= ", sql, StringComparison.Ordinal);
+                    Assert.Contains("GROUP BY f.server_id", sql, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.DoesNotContain("GROUP BY f.server_id", sql, StringComparison.Ordinal);
                 }
             }
         }
