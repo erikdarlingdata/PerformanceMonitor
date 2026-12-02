@@ -81,6 +81,10 @@ public sealed class McpDatabaseNameFilterToolTests : IClassFixture<SharedDuckDbF
             await SeedDatabaseConfigAsync(newer, db, "SIMPLE");
         }
 
+        /* #10250: a server whose database_config collector has no run logged answers unavailable; the filter's own empty answer is for one
+           that has run. */
+        await SeedCollectionLogRunAsync("database_config", newer);
+
         var one = await McpConfigHistoryTools.GetDatabaseConfigChanges(
             _dataService, _serverManager, ServerName, database_name: "DbB");
         using (var doc = JsonDocument.Parse(one))
@@ -249,6 +253,22 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = databaseName });
         cmd.Parameters.Add(new DuckDBParameter { Value = recoveryModel });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private async Task SeedCollectionLogRunAsync(string collector, DateTime collectionTimeUtc)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collectionTimeUtc });
         await cmd.ExecuteNonQueryAsync();
     }
 
