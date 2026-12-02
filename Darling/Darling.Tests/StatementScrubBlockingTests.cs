@@ -528,9 +528,10 @@ public sealed partial class StatementCollectionCensusTests
     /// of the budget (one per node it reads). Each is a function of the input alone (the budget cannot run out and the
     /// timed-out memo is private to the session), so a linear judge keeps the per-megabyte work of 4 MB equal to that of
     /// 1 MB, and one that re-judges per value, or walks a document more than a fixed number of times, makes the 4 MB
-    /// figure grow with the size. No load can move a count, so this is the guard's deterministic gate. It does not see
-    /// work outside the filter: that is the clock's, in <see cref="StatementScrubBlockingTimingTests"/>, which runs in
-    /// the <c>timing</c> collection so no parallel class shares its CPU.
+    /// figure grow with the size. No load can move a count, so this half never flakes. It does not see work outside the
+    /// filter, which the clock half does: <see cref="StatementScrubBlockingTimingTests"/> is a pass/fail gate of its own,
+    /// unconditional and in the <c>timing</c> collection so no parallel class shares its CPU, and a regression outside the
+    /// filter fails there. Both halves gate the guard.
     /// </summary>
     [Fact]
     public async Task ABlockingRingBufferOfAboutFourMegabytes_IsJudgedWithWorkLinearInItsSize()
@@ -635,5 +636,157 @@ public sealed partial class StatementCollectionCensusTests
         var failures = WorkGrowthFailures("reports", baseline, big);
 
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
+    }
+
+    /// <summary>A session whose judge, for every value it is handed, also has the session walk a one-node document once
+    /// for each value it was handed before. The walk is revisited, so the polls it makes of the budget grow with the
+    /// square of the values read, while the characters handed to the judge stay linear (the document holds no value).</summary>
+    internal static SensitiveStatements.Session RevisitingSession()
+    {
+        var valuesSeen = 0;
+        SensitiveStatements.Session? session = null;
+
+        SensitiveStatements.Verdict Judge(string text)
+        {
+            for (var earlier = 0; earlier < valuesSeen; earlier++)
+            {
+                session!.Xml("<v/>");
+            }
+
+            valuesSeen++;
+            return SensitiveStatements.Verdict.Clean;
+        }
+
+        session = new SensitiveStatements.Session(Judge, null, TimeSpan.FromHours(1), new SensitiveStatements.TimedOutMemo());
+        return session;
+    }
+
+    /// <summary>
+    /// The polls arm is red for a walk that revisits nodes. The same check, collectors and counters that gate the real
+    /// filter run against <see cref="RevisitingSession"/> at a quarter and a full megabyte, and the check names the budget
+    /// polls and only the polls: the characters handed to the judge stay linear. It is a count, so the result does not
+    /// depend on the host.
+    /// </summary>
+    [Fact]
+    public async Task AWalkThatRevisitsNodes_FailsTheWorkGrowthCheckOnPollsAlone()
+    {
+        const int Quarter = SmallBytes / 4;
+
+        var reportsBaseline = await JudgeBprAsync(Quarter, RevisitingSession);
+        var reportsBig = await JudgeBprAsync(SmallBytes, RevisitingSession);
+        var graphsBaseline = await JudgeDeadlocksAsync(Quarter, RevisitingSession);
+        var graphsBig = await JudgeDeadlocksAsync(SmallBytes, RevisitingSession);
+
+        foreach (var failures in new[]
+        {
+            WorkGrowthFailures("reports", reportsBaseline, reportsBig),
+            WorkGrowthFailures("graphs", graphsBaseline, graphsBig),
+        })
+        {
+            var failure = Assert.Single(failures);
+            Assert.Contains("budget polls", failure, StringComparison.Ordinal);
+        }
+
+        Assert.True(
+            reportsBig.PollsPerMegabyte > 2 * reportsBaseline.PollsPerMegabyte,
+            $"{reportsBig.PollsPerMegabyte:F0} polls per MB against {reportsBaseline.PollsPerMegabyte:F0}: the revisiting session did not grow the walk");
+    }
+
+    // ---- the check itself, on synthetic runs: no collector, no clock ----
+
+    private static JudgingRun SyntheticRun(double megabytes, long chars, long polls) =>
+        new(megabytes, 1, chars, polls, new StatementScrubRecordingWriter());
+
+    /// <summary>A 1 MB run of 85,000 characters and 60,000 polls, and a 4 MB run with the same work per megabyte.</summary>
+    private static readonly JudgingRun LinearBaseline = SyntheticRun(1.0, 85_000, 60_000);
+
+    private static readonly JudgingRun LinearBig = SyntheticRun(4.0, 340_000, 240_000);
+
+    [Fact]
+    public void WorkThatGrowsInStepWithTheSize_PassesTheWorkGrowthCheck()
+    {
+        Assert.Empty(WorkGrowthFailures("reports", LinearBaseline, LinearBig));
+    }
+
+    [Fact]
+    public void PollsPerMegabyteThatGrowFourTimes_FailTheWorkGrowthCheckOnPollsAlone()
+    {
+        var failure = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000, 960_000)));
+
+        Assert.Contains("budget polls", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CharsPerMegabyteThatGrowFourTimes_FailTheWorkGrowthCheckOnCharsAlone()
+    {
+        var failure = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 1_360_000, 240_000)));
+
+        Assert.Contains("chars handed to the judge", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BothCountsGrowingFourTimes_FailTheWorkGrowthCheckOnBoth()
+    {
+        var failures = WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 1_360_000, 960_000));
+
+        Assert.Equal(2, failures.Count);
+        Assert.Contains(failures, f => f.Contains("chars handed to the judge", StringComparison.Ordinal));
+        Assert.Contains(failures, f => f.Contains("budget polls", StringComparison.Ordinal));
+    }
+
+    /// <summary>The limit is 1.25 per megabyte: a growth of 1.24 passes and one of 1.26 fails, on either count.</summary>
+    [Fact]
+    public void AGrowthJustUnderTheLimitPasses_AndJustOverItFails()
+    {
+        Assert.Empty(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000 * 124 / 100, 240_000 * 124 / 100)));
+
+        var chars = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000 * 126 / 100, 240_000)));
+        Assert.Contains("chars handed to the judge", chars, StringComparison.Ordinal);
+
+        var polls = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000, 240_000 * 126 / 100)));
+        Assert.Contains("budget polls", polls, StringComparison.Ordinal);
+    }
+
+    /// <summary>A counter that stayed at zero is a failure of its own, whichever run it stayed at zero in, and it names
+    /// the characters and not the polls: a ratio of zero would otherwise read as no growth.</summary>
+    [Fact]
+    public void ACharsCounterThatStayedAtZero_FailsAsNotCounted_ForEitherRun()
+    {
+        foreach (var (baseline, big) in new[]
+        {
+            (SyntheticRun(1.0, 0, 60_000), LinearBig),
+            (LinearBaseline, SyntheticRun(4.0, 0, 240_000)),
+            (SyntheticRun(1.0, 0, 60_000), SyntheticRun(4.0, 0, 240_000)),
+        })
+        {
+            var failure = Assert.Single(WorkGrowthFailures("reports", baseline, big));
+            Assert.Contains("handed no characters", failure, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The twin for the polls: a walk that never polled its budget is not being counted.</summary>
+    [Fact]
+    public void APollsCounterThatStayedAtZero_FailsAsNotCounted_ForEitherRun()
+    {
+        foreach (var (baseline, big) in new[]
+        {
+            (SyntheticRun(1.0, 85_000, 0), LinearBig),
+            (LinearBaseline, SyntheticRun(4.0, 340_000, 0)),
+            (SyntheticRun(1.0, 85_000, 0), SyntheticRun(4.0, 340_000, 0)),
+        })
+        {
+            var failure = Assert.Single(WorkGrowthFailures("reports", baseline, big));
+            Assert.Contains("polled its budget never", failure, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void BothCountersAtZero_FailOnBothAsNotCounted()
+    {
+        var failures = WorkGrowthFailures("reports", SyntheticRun(1.0, 0, 0), SyntheticRun(4.0, 0, 0));
+
+        Assert.Equal(2, failures.Count);
+        Assert.Contains(failures, f => f.Contains("handed no characters", StringComparison.Ordinal));
+        Assert.Contains(failures, f => f.Contains("polled its budget never", StringComparison.Ordinal));
     }
 }

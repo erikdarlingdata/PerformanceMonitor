@@ -762,7 +762,8 @@ public static partial class SensitiveStatements
                 }
             }
 
-            CharsHandedToJudge += text.Length;
+            // A null value is clean and adds nothing, as it is when the shared judge gets it.
+            CharsHandedToJudge += text?.Length ?? 0;
             var started = _now();
             Verdict verdict;
             try

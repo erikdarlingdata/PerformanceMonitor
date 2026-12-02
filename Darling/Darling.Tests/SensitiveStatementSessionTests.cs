@@ -574,6 +574,92 @@ public sealed class SensitiveStatementSessionTests
         Assert.Equal("a &amp; b".Length + "a & b".Length, session.CharsHandedToJudge);
     }
 
+    [Fact]
+    public void ABudgetCrossedMidDocumentStopsAtTheFirstPollAfterIt_AndCountsWhatItJudgedAndPolled()
+    {
+        // Each value costs 8 s of the 15 s budget, so judging "two" spends it. The next node's poll sees that and the walk
+        // stops: seven polls, and only "one" and "two" handed to the judge ("three" never is).
+        const string Doc = "<r><a>one</a><b>two</b><c>three</c></r>";
+        var fake = new FakeJudge(TimeSpan.FromSeconds(8));
+        var session = NewSession(fake);
+
+        Assert.False(session.TryXml(Doc, out var result));
+
+        Assert.Equal(Marker, result);
+        Assert.True(session.Spent);
+        Assert.Equal(1, session.Unjudged);
+        Assert.Equal(7, session.BudgetPolls);
+        Assert.Equal(new[] { "one", "two" }, fake.Seen);
+        Assert.Equal("one".Length + "two".Length, session.CharsHandedToJudge);
+    }
+
+    [Fact]
+    public void EmptyAndNullInputLeaveBothCountersAtZero()
+    {
+        var fake = new FakeJudge(TimeSpan.Zero);
+        var session = NewSession(fake);
+
+        Assert.True(session.TryXml(null, out var nullDocument));
+        Assert.Null(nullDocument);
+        Assert.True(session.TryXml(string.Empty, out var emptyDocument));
+        Assert.Equal(string.Empty, emptyDocument);
+        Assert.True(session.TryText(null, out var nullText));
+        Assert.Null(nullText);
+        Assert.True(session.TryText(string.Empty, out var emptyText));
+        Assert.Equal(string.Empty, emptyText);
+
+        Assert.Equal(0, session.BudgetPolls);
+        Assert.Equal(0, session.CharsHandedToJudge);
+        Assert.Empty(fake.Seen);
+    }
+
+    [Fact]
+    public void AJudgeThatThrowsStillCountsTheCharactersItWasHanded()
+    {
+        var session = new SensitiveStatements.Session(
+            _ => throw new InvalidOperationException("the judge failed"), null, Fifteen, new SensitiveStatements.TimedOutMemo());
+
+        Assert.Equal(Marker, session.Text("select 1"));
+
+        Assert.Equal(1, session.Named);
+        Assert.Equal("select 1".Length, session.CharsHandedToJudge);
+    }
+
+    [Fact]
+    public void ANullValueHandedToTheBudgetIsCleanAsThroughTheSharedJudge_AndAddsNoCharacters()
+    {
+        var budget = new SensitiveStatements.JudgeBudget(Fifteen);
+
+        Assert.Equal(SensitiveStatements.Verdict.Clean, budget.Judge(null!));
+        Assert.Equal(SensitiveStatements.Verdict.Clean, budget.Judge(string.Empty));
+
+        Assert.Equal(0, budget.CharsHandedToJudge);
+        Assert.Equal(0, budget.Named);
+    }
+
+    [Fact]
+    public void ADocumentThatMayNeedAProbePollsEveryNodeOfBothPasses()
+    {
+        // An auto-parameter token (an at sign and a digit) keeps pass 1 reading past the first named value to finish the
+        // probe set, so pass 1 reads all eight nodes and pass 2 reads them again: twice the nodes, where a document
+        // without a token stops pass 1 at its hit. After the hit pass 1 judges nothing more, so "@1" is first judged in
+        // pass 2, and "NAMED" is answered from the session memo there.
+        const string Doc = "<r><a>NAMED</a><b>@1</b></r>";
+        var fake = new FakeJudge(
+            TimeSpan.Zero,
+            text => text == "NAMED" ? SensitiveStatements.Verdict.Named : SensitiveStatements.Verdict.Clean);
+        var session = NewSession(fake);
+
+        Assert.True(session.TryXml(Doc, out var result));
+
+        Assert.NotSame(Doc, result);
+        Assert.Equal(1, session.Named);
+        Assert.Equal(8, NodesIn(Doc));
+        Assert.Equal(2 * NodesIn(Doc), session.BudgetPolls);
+        Assert.Equal(new[] { "NAMED", "@1" }, fake.Seen);
+        Assert.Equal("NAMED".Length + "@1".Length, session.CharsHandedToJudge);
+    }
+
     // ---- measured (recorded, not compared)-----------------------------------------------------------------
 
     private static string Plan(int targetBytes)
