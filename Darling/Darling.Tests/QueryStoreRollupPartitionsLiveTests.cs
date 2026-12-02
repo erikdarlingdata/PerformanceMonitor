@@ -76,10 +76,13 @@ public sealed class QueryStoreRollupPartitionsLiveTests
         return connection;
     }
 
-    /* The store as it was one rung behind: the four tables plain again, and the version rows stopping at the rung below. */
+    /* The store with the partition rung undone: the partitioned tables plain again, and the version rows stopping at the rung below. Only that rung's own
+       artifacts go. The rungs above it (the fleet row count columns of the compose ledger) hold what a build on this store writes, so they stay, and the
+       next migration runs them again as a no-op. */
     private static async Task RewindAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreRollupPartitions.Version - 1, ct);
+        var partitionRung = RungRewindArtifacts.Ladder.Single(r => r.Version == QueryStoreRollupPartitions.Version);
+        await ExecAsync(connection, partitionRung.DropSql!, ct);
         await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + QueryStoreRollupPartitions.Version, ct);
     }
 
