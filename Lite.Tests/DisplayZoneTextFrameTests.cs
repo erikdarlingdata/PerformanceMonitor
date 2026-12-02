@@ -153,6 +153,36 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
     // ── Source pins ──
 
     /// <summary>
+    /// The version store chart plots each sample's UTC instant and draws its ticks with
+    /// <c>DateTimeTicksBottomUtc</c>: it neither converts X through the server's clock nor draws the old axis. The
+    /// zone comes from the selected server's own clock, read once per load, and the mode is read on every render.
+    /// </summary>
+    [Fact]
+    public void FinOpsVersionStoreChart_PlotsTheInstantAndDrawsTheDisplayZoneAxis()
+    {
+        var code = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "FinOpsTab.xaml.cs")));
+
+        var render = MethodBody(code, "private void RenderPvsTrendChart(");
+        Assert.DoesNotContain("ToServerTime(", render, StringComparison.Ordinal);
+        Assert.DoesNotContain("DateTimeTicksBottomDateChange(", render, StringComparison.Ordinal);
+        Assert.Contains("DateTimeTicksBottomUtc(", render, StringComparison.Ordinal);
+        Assert.Contains("t.CollectionTime.ToOADate()", render, StringComparison.Ordinal);
+
+        var load = MethodBody(code, "private async System.Threading.Tasks.Task LoadPvsStatsAsync(");
+        Assert.Single(Regex.Matches(load, @"\bGetServerClockAsync\s*\(\s*serverId\s*\)"));
+        Assert.Contains("_openTabClock.Invoke(serverId)", load, StringComparison.Ordinal);
+        Assert.Contains("ServerTimeHelper.ClockForServer(collected, openTab)", load, StringComparison.Ordinal);
+        Assert.Contains(
+            "() => ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock)", load, StringComparison.Ordinal);
+
+        Assert.Contains("Func<int, ServerClock?> openTabClock)", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("openTabClock = null", code, StringComparison.Ordinal);
+
+        var main = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "..", "MainWindow.xaml.cs")));
+        Assert.Contains("FinOpsContent.Initialize(_dataService, _serverManager, OpenTabClockFor);", main, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// No server tab file words a time on the active server's clock or on the machine's: every
     /// <c>ServerTimeHelper.FormatServerTime(</c> call is gone from <c>ServerTab*.cs</c>, and so is a
     /// <c>DateTime.Now:HH</c> printed into text (the machine's clock is neither the server's nor the display mode's).
@@ -318,6 +348,28 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
 
     private static string Line(string code, int index) =>
         (code.Take(index).Count(c => c == '\n') + 1).ToString();
+
+    /* The text of the method whose signature starts with <signature>, from its opening brace to the matching close. */
+    private static string MethodBody(string code, string signature)
+    {
+        var start = code.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{signature} is no longer in the file; update this pin.");
+        var open = code.IndexOf('{', start);
+        var depth = 0;
+        for (var i = open; i < code.Length; i++)
+        {
+            if (code[i] == '{')
+            {
+                depth++;
+            }
+            else if (code[i] == '}' && --depth == 0)
+            {
+                return code[open..(i + 1)];
+            }
+        }
+
+        throw new InvalidOperationException($"no closing brace for {signature}");
+    }
 
     /* The text between the parenthesis at <open> and its matching close, so a nested call such as GetPickerZone() stays whole. */
     private static string CallArguments(string code, int open)
