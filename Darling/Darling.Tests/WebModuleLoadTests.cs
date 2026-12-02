@@ -78,8 +78,8 @@ public sealed class WebModuleLoadTests
                     catch (TimeoutException)
                     {
                     }
-                    var partialOutput = outputTask.IsCompletedSuccessfully ? outputTask.Result : "";
-                    var partialError = errorTask.IsCompletedSuccessfully ? errorTask.Result : "";
+                    var partialOutput = outputTask.IsCompletedSuccessfully ? await outputTask : "";
+                    var partialError = errorTask.IsCompletedSuccessfully ? await errorTask : "";
                     var loadedLines = Regex.Matches(partialOutput, @"(?m)^loaded (?!\d+ modules)(.+?)\r?$")
                         .Select(m => m.Groups[1].Value).ToList();
                     var stderrTail = partialError.Trim();
