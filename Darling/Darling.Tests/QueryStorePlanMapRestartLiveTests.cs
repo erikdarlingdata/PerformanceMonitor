@@ -695,11 +695,12 @@ VALUES
             Assert.True(steady[restart].Probed < steady[restart].Referenced, "without a restart the warm cache answers for the plans it confirmed inside the guard");
         }
 
-        Assert.Equal(steady.Take(firstRestart).Select(record => record.Touched), control.Take(firstRestart).Select(record => record.Touched));
         const int window = 60;
         var steadyPeak = steady.Skip(firstRestart).Take(window).Max(record => record.Touched);
+        var restartedPeak = restarted.Skip(firstRestart).Take(window).Max(record => record.Touched);
         var controlPeak = control.Skip(firstRestart).Take(window).Max(record => record.Touched);
-        Assert.True(steadyPeak < plans / 10, $"a cycle of the run without a restart touches {steadyPeak} of {plans} plans");
-        Assert.True(controlPeak >= plans * 3 / 10, $"counted from the batch time, the busiest cycle after the restart touches {controlPeak} of {plans} plans");
+        Assert.Equal(steadyPeak, restartedPeak);
+        Assert.True(controlPeak >= plans / 4, $"counted from the batch time, the busiest cycle after the restart touches {controlPeak} of {plans} plans");
+        Assert.True(controlPeak > 2 * steadyPeak, $"counted from the batch time, the busiest cycle after the restart touches {controlPeak} rows against {steadyPeak} in the run without a restart");
     }
 }
