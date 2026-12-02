@@ -138,8 +138,14 @@ internal sealed class QueryStoreReducedSource
         /// </summary>
         internal int ExclusivityChecks;
 
-        /// <summary>The checks of the candidate partials' own slots (#10263): one per call whose first hold has a candidate, and the only check when no (file, database) can stand.</summary>
+        /// <summary>The checks of the candidate partials' own slots (#10263): one per call over partials no call has read before, and the only check when no (file, database) can stand.</summary>
         internal int PartialsOnlyChecks;
+
+        /// <summary>
+        /// The partials-only checks that ran inside a hold, under the read lock (#10263). A call over partials it has not seen makes its check
+        /// before its first hold (<see cref="PrepareVerdictsAsync"/>), so a hold that ends up reading as it does without partials carries none.
+        /// </summary>
+        internal int HeldPartialsOnlyChecks;
 
         /// <summary>The holds that took the proof an earlier hold of their call made, because its stamp still held, and ran neither check (#10263).</summary>
         internal int StampReuses;
@@ -399,21 +405,16 @@ internal sealed class QueryStoreReducedSource
     }
 
     /// <summary>
-    /// Decides which derived files the cost statement reads from their partials (#9994). Per derived file and window the file is wholly
-    /// inside (every row passes the window's filter), wholly outside (none does) or cut. A file with a straddling key or cut by any window is
-    /// read whole. A file outside every window is not read: none of its rows passes any window, so no step of the statement can see them.
-    /// A file inside at least one window and outside the rest, with a partial of its current name, is a candidate. A candidate is read from
-    /// its partial database by database (#10263): a database stands when none of the slots its partial claims is held by anything else the
-    /// statement reads (<see cref="ClaimVerdictsAsync"/>), and a database that does not is read whole from the derived file while the file's
-    /// other databases stand. A candidate no database of which stands is read whole.
-    /// Null when no partial survives: the statement is then the one with no partials, over the whole source.
+    /// Sorts the derived files into the candidates the cost statement may read from their partials, the files it reads whole (<c>Raw</c>) and
+    /// the count wholly outside every window. Per derived file and window the file is wholly inside (every row passes the window's filter),
+    /// wholly outside (none does) or cut. A file with a straddling key (<paramref name="straddles"/>) or cut by any window is read whole. A file
+    /// inside at least one window and outside the rest, with a partial of its current name, is a candidate. The order of the candidates is the
+    /// order of <paramref name="derived"/>.
     /// </summary>
-    private static async Task<PartialPlan?> PlanPartialsAsync(
-        DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, IReadOnlyList<Window> windows, bool ready,
-        IReadOnlyList<string> derived, IReadOnlyList<string> unmatched, IReadOnlyList<string> derivedStraddling,
-        Dictionary<string, DerivedBounds> boundsByPath, ClaimStamp stamp, CancellationToken cancellationToken)
+    private static (List<PartialFile> Candidates, List<string> Raw, int Outside) ClassifyDerived(
+        string archivePath, IReadOnlyList<Window> windows, IReadOnlyList<string> derived,
+        Dictionary<string, DerivedBounds> boundsByPath, HashSet<string> straddles)
     {
-        var straddles = new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase);
         var candidates = new List<PartialFile>();
         var raw = new List<string>();
         var outside = 0;
@@ -430,9 +431,80 @@ internal sealed class QueryStoreReducedSource
 
             if (cuts) raw.Add(path);
             else if (inside == 0) outside++;
-            else if (PartialOf(duckDb.ArchivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
+            else if (PartialOf(archivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
             else raw.Add(path);
         }
+
+        return (candidates, raw, outside);
+    }
+
+    /// <summary>
+    /// Makes the partials-only verdicts of the call's candidate partials before the call's first hold takes the read lock (#10263), and hands
+    /// them to <paramref name="stamp"/> for that hold to take. The verdicts read nothing but the partials' own slot rows, so the check needs no
+    /// store table and no lock: a call over partials no call has read before pays for it here, once, and a hold that then reads as it does
+    /// without partials (below the share floor) holds the read lock for exactly what the read without partials holds it for. A call over
+    /// partials an earlier call kept the verdicts of takes them from there.
+    /// <para>The candidates are the derived files the windows leave wholly inside some window and outside the rest, as the hold finds them
+    /// when no file has a straddling key. When the hold finds another set (a file has a straddling key) the verdicts made here do not match its
+    /// key and the hold makes its own check, so the answer is never different, only the check's place. Any failure to read a file here leaves
+    /// the check to the hold.</para>
+    /// </summary>
+    internal static async Task PrepareVerdictsAsync(
+        ClaimStamp stamp, DuckDbInitializer duckDb, ArchiveReadPlan plan, int serverId, IReadOnlyList<Window> windows, CancellationToken cancellationToken)
+    {
+        if (windows.Count != PartialWindows || plan.IsHot("query_store_stats")) return;
+        try
+        {
+            var folder = QueryStoreDerivedFiles.FolderFor(duckDb.ArchivePath);
+            var derived = new List<string>();
+            foreach (var source in QueryStoreDerivedFiles.SourceFiles(duckDb.ArchivePath))
+            {
+                var name = QueryStoreDerivedFiles.DerivedNameFor(source);
+                var derivedPath = name is null ? null : Path.Combine(folder, name);
+                if (derivedPath is not null && File.Exists(derivedPath)) derived.Add(Slashed(derivedPath));
+            }
+
+            if (derived.Count == 0) return;
+
+            using var connection = duckDb.CreateConnection();
+            await connection.OpenAsync(cancellationToken);
+            var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in derived)
+            {
+                boundsByPath[path] = await BoundsAsync(connection, path, cancellationToken);
+            }
+
+            derived.RemoveAll(path => windows.All(w => boundsByPath[path].AllOut(w)));
+            var (candidates, _, _) = ClassifyDerived(duckDb.ArchivePath, windows, derived, boundsByPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            if (candidates.Count == 0) return;
+
+            var partialPaths = candidates.Select(c => c.Partial).ToList();
+            var verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready: false, partialPaths, [], heldBy: null, cancellationToken);
+            stamp.Prepare(VerdictKey(serverId, partialPaths), verdicts);
+        }
+        catch (Exception ex) when (ex is DuckDBException or IOException or UnauthorizedAccessException)
+        {
+            /* A file went while it was read, or could not be read: the call's first hold makes the check itself. */
+        }
+    }
+
+    /// <summary>
+    /// Decides which derived files the cost statement reads from their partials (#9994). Per derived file and window the file is wholly
+    /// inside (every row passes the window's filter), wholly outside (none does) or cut. A file with a straddling key or cut by any window is
+    /// read whole. A file outside every window is not read: none of its rows passes any window, so no step of the statement can see them.
+    /// A file inside at least one window and outside the rest, with a partial of its current name, is a candidate. A candidate is read from
+    /// its partial database by database (#10263): a database stands when none of the slots its partial claims is held by anything else the
+    /// statement reads (<see cref="ClaimVerdictsAsync"/>), and a database that does not is read whole from the derived file while the file's
+    /// other databases stand. A candidate no database of which stands is read whole.
+    /// Null when no partial survives: the statement is then the one with no partials, over the whole source.
+    /// </summary>
+    private static async Task<PartialPlan?> PlanPartialsAsync(
+        DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, IReadOnlyList<Window> windows, bool ready,
+        IReadOnlyList<string> derived, IReadOnlyList<string> unmatched, IReadOnlyList<string> derivedStraddling,
+        Dictionary<string, DerivedBounds> boundsByPath, ClaimStamp stamp, CancellationToken cancellationToken)
+    {
+        var (candidates, raw, outside) = ClassifyDerived(
+            duckDb.ArchivePath, windows, derived, boundsByPath, new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase));
 
         if (candidates.Count == 0) return null;
 
@@ -455,7 +527,7 @@ internal sealed class QueryStoreReducedSource
                partials' own slot rows are a small read. When no (file, database) is left standing the hot table, the pending rows and the raw
                files are not read at all: the check could only confirm what is known. */
             var checkFrom = Stopwatch.GetTimestamp();
-            verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready, partialPaths, unmatched, cancellationToken);
+            verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready, partialPaths, unmatched, heldBy: stamp, cancellationToken);
             string? stamped = null;
             if (verdicts.Values.Any(v => v.Stands) && !BelowShareFloor(candidates, verdicts))
             {
@@ -509,20 +581,35 @@ internal sealed class QueryStoreReducedSource
     /// <summary>Forgets the partials-only verdicts kept for <paramref name="store"/>, so a test reads them again.</summary>
     internal static void ForgetKeptVerdictsForTests(DuckDbInitializer store) => s_partialsOnlyVerdicts.Remove(store);
 
+    private static string VerdictKey(int serverId, IEnumerable<string> partialPaths) =>
+        string.Create(CultureInfo.InvariantCulture, $"{serverId}\n{string.Join("\n", partialPaths.Select(p => FileIdentity("p", p)))}");
+
+    /// <summary>
+    /// The partials-only verdicts of <paramref name="partialPaths"/>: the ones this call prepared before its first hold when
+    /// <paramref name="heldBy"/> (the call's stamp, from inside one of its holds) has them, else the ones an earlier call kept, else the
+    /// check, which is then kept. <paramref name="heldBy"/> is null for the check a call makes before its first hold.
+    /// </summary>
     private static async Task<Dictionary<string, ClaimVerdict>> PartialsOnlyVerdictsAsync(
         DuckDBConnection connection, DuckDbInitializer duckDb, int serverId, bool ready, IReadOnlyList<string> partialPaths,
-        IReadOnlyList<string> unmatched, CancellationToken cancellationToken)
+        IReadOnlyList<string> unmatched, ClaimStamp? heldBy, CancellationToken cancellationToken)
     {
         var tally = s_tally.Value;
+        var key = VerdictKey(serverId, partialPaths);
+        if (heldBy?.TakePrepared(key) is { } prepared) return prepared;
+
         var sets = s_partialsOnlyVerdicts.GetOrCreateValue(duckDb);
-        var key = string.Create(CultureInfo.InvariantCulture, $"{serverId}\n{string.Join("\n", partialPaths.Select(p => FileIdentity("p", p)))}");
         if (sets.TryGetValue(key, out var kept))
         {
             if (tally is not null) Interlocked.Increment(ref tally.KeptVerdictReuses);
             return kept;
         }
 
-        if (tally is not null) Interlocked.Increment(ref tally.PartialsOnlyChecks);
+        if (tally is not null)
+        {
+            Interlocked.Increment(ref tally.PartialsOnlyChecks);
+            if (heldBy is not null) Interlocked.Increment(ref tally.HeldPartialsOnlyChecks);
+        }
+
         var verdicts = await ClaimVerdictsAsync(connection, serverId, ready, partialPaths, [], unmatched, partialsOnly: true, cancellationToken);
         if (sets.Count >= MaxKeptVerdictSets) sets.Clear();
         sets[key] = verdicts;
@@ -591,6 +678,25 @@ internal sealed class QueryStoreReducedSource
         private string? _hot;
         private Dictionary<string, ClaimVerdict>? _verdicts;
         private TimeSpan _checkSpent;
+        private string? _preparedKey;
+        private Dictionary<string, ClaimVerdict>? _prepared;
+
+        /// <summary>Keeps the partials-only verdicts the call made before its first hold (<see cref="PrepareVerdictsAsync"/>), under the key of the partials they were made for.</summary>
+        internal void Prepare(string key, Dictionary<string, ClaimVerdict> verdicts)
+        {
+            _preparedKey = key;
+            _prepared = verdicts;
+        }
+
+        /// <summary>The verdicts prepared for exactly the partials of <paramref name="key"/>, once: the first hold takes them, a later one reads the kept set.</summary>
+        internal Dictionary<string, ClaimVerdict>? TakePrepared(string key)
+        {
+            if (_prepared is null || !string.Equals(_preparedKey, key, StringComparison.Ordinal)) return null;
+            var verdicts = _prepared;
+            _prepared = null;
+            _preparedKey = null;
+            return verdicts;
+        }
 
         /// <summary>Adds the time a check took to the time the hold's source build spent on checks.</summary>
         internal void AddCheck(TimeSpan spent) => _checkSpent += spent;

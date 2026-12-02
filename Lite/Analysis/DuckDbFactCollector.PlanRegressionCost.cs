@@ -939,6 +939,13 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             s_holdLines.Value?.Add(line);
         }
 
+        /* #10263: the partials-only check of partials this call has not seen runs here, before the read lock, so a first hold that reads as it
+           does without partials (below the share floor) holds the lock for what that read holds it for. */
+        if (stamp is not null)
+        {
+            await QueryStoreReducedSource.PrepareVerdictsAsync(stamp, duckDb, plan, context.ServerId, reducedWindows!, context.CancellationToken);
+        }
+
         {
             var waitStarted = Stopwatch.GetTimestamp();
             using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
