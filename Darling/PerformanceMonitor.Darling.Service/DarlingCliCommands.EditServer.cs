@@ -737,7 +737,7 @@ public static partial class DarlingCliCommands
         int exitCode;
         try
         {
-            await using var dataSource = NpgsqlDataSource.Create(
+            await using var dataSource = PostgresTlsChainPolicy.CreateDataSource(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(connectionString, DarlingManagedPostgres.CliApplicationName)));
             var editStore = new DarlingMcpServerAdminTools.PostgresServerEditStore(dataSource);

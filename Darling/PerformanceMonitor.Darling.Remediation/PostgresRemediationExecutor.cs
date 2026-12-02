@@ -191,7 +191,7 @@ WHERE a.pid OPERATOR(pg_catalog.=) @pid;";
             var connectionString = RemediationConnection.BuildPostgresConnectionString(_server, login);
             if (ConnectionStringSeam.Value is { } seamString)
                 connectionString = seamString(connectionString);
-            await using var connection = new NpgsqlConnection(connectionString);
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);
             var notOpened = await OpenAsync(connection, name, dryRun, login, ct);
             if (notOpened is not null)
                 return Log(notOpened);
