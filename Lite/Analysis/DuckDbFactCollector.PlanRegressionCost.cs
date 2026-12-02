@@ -1007,22 +1007,6 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal Action? InPlanRegressionFailuresPairHoldForTests { get; set; }
 
-    /// <summary>
-    /// Ends <paramref name="failures"/> without letting its abandonment (the call's token) replace the exception of the read that ran
-    /// beside it: every other fault of that read is reported inside it.
-    /// </summary>
-    private static async Task SettleFailuresReadAsync(Task<TimeSpan>? failures, CancellationToken cancellationToken)
-    {
-        if (failures is null) return;
-        try
-        {
-            await failures;
-        }
-        catch (Exception ex) when (AnalysisAbandon.IsExpected(ex, cancellationToken))
-        {
-        }
-    }
-
     private async Task<bool> ReadPlanRegressionCostForBothCoreAsync(AnalysisContext first, AnalysisContext second, CompareOverlap? overlap)
     {
         Task<TimeSpan>? failuresRead = null;
@@ -1084,8 +1068,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         }
         finally
         {
-            /* No read of this call outlives it, a failed cost read included: the failures read has let go of its hold when this returns. */
-            await SettleFailuresReadAsync(failuresRead, first.CancellationToken);
+            /* No read of this call outlives it, a failed cost read included: the failures read has let go of its hold when this returns.
+               That read reports every fault but the abandonment of the call's token, so awaiting it throws that abandonment and nothing else,
+               and the call lets it through whatever the cost read ended with. */
+            if (failuresRead is not null) await failuresRead;
         }
     }
 

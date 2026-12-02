@@ -227,6 +227,137 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.All(otherSideMet, met => Assert.True(met, "a hold ended its wait without the other read's hold open"));
     }
 
+    /// <summary>The compare's two windows, both under one pass token as a pass's contexts are.</summary>
+    private static (AnalysisContext First, AnalysisContext Second) WindowsUnder(System.Threading.CancellationToken pass)
+    {
+        var first = Window(FirstEnd);
+        first.CancellationToken = pass;
+        var second = Window(SecondEnd);
+        second.CancellationToken = pass;
+        return (first, second);
+    }
+
+    /// <summary>
+    /// What the two-window cost read of a compare ends with: the value it returns or the exception it throws, and a sentence for a
+    /// failed assertion.
+    /// </summary>
+    private static async Task<(Exception? Thrown, string Ended)> EndOfTheCompareAsync(DuckDbFactCollector collector, AnalysisContext first, AnalysisContext second)
+    {
+        var call = collector.ReadPlanRegressionCostForBothAsync(first, second, new DuckDbFactCollector.CompareOverlap(first));
+        var thrown = await Record.ExceptionAsync(() => call);
+        return (thrown, thrown is null ? $"returned {await call}" : $"threw {thrown.GetType().Name}: {thrown.Message}");
+    }
+
+    /// <summary>
+    /// A cost read that fails with a fault of its own after the pass token has fired, while the failures read beside it is abandoned
+    /// by that token. The call does not return false under a fired token: it lets the failures read's abandonment through, as every
+    /// other catch of the fact collector does. The cost read fails before it takes its lock, so what it ends with is its own fault.
+    /// </summary>
+    [Fact]
+    public async Task ACostReadThatFaultsAfterThePassTokenFired_LetsTheFailuresReadsAbandonmentThrough_NeverReturnsFalse()
+    {
+        await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
+        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+
+        using var pass = new System.Threading.CancellationTokenSource();
+        var (first, second) = WindowsUnder(pass.Token);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new System.Threading.ManualResetEventSlim();
+        using var passFired = new System.Threading.ManualResetEventSlim();
+        var met = new List<bool>();
+        collector.InPlanRegressionFailuresPairHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            var fired = passFired.Wait(TimeSpan.FromSeconds(30));
+            lock (met) met.Add(fired);
+            pass.Token.ThrowIfCancellationRequested();
+        };
+        collector.ComparePairReadInFlightForTests = () =>
+        {
+            var open = failuresHoldOpen.Wait(TimeSpan.FromSeconds(30));
+            lock (met) met.Add(open);
+            pass.Cancel();
+            passFired.Set();
+            throw new InvalidOperationException("the cost read failed");
+        };
+
+        var (thrown, ended) = await EndOfTheCompareAsync(collector, first, second);
+
+        Assert.All(met, ok => Assert.True(ok, "a read waited for the other without it arriving"));
+        Assert.Equal(2, met.Count);
+        Assert.True(thrown is OperationCanceledException, $"the call {ended} under a fired pass token");
+    }
+
+    /// <summary>
+    /// A cost read that is abandoned while the failures read beside it holds the store. The call ends with what the failures read ends
+    /// with, which it can only know once that read has ended, and a read ends after it lets go of its hold: no read of the call outlives
+    /// it. The two reads end with an abandonment each, told apart by their messages.
+    /// </summary>
+    [Fact]
+    public async Task ACostReadThatIsAbandoned_EndsOnlyWhenTheFailuresReadHasLetGoOfItsHold()
+    {
+        await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
+        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+
+        using var pass = new System.Threading.CancellationTokenSource();
+        var (first, second) = WindowsUnder(pass.Token);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        using var failuresHoldOpen = new System.Threading.ManualResetEventSlim();
+        using var costAbandoned = new System.Threading.ManualResetEventSlim();
+        var met = new List<bool>();
+        collector.InPlanRegressionFailuresPairHoldForTests = () =>
+        {
+            failuresHoldOpen.Set();
+            var abandoned = costAbandoned.Wait(TimeSpan.FromSeconds(30));
+            lock (met) met.Add(abandoned);
+            throw new OperationCanceledException("the failures read was abandoned", pass.Token);
+        };
+        collector.ComparePairReadInFlightForTests = () =>
+        {
+            var open = failuresHoldOpen.Wait(TimeSpan.FromSeconds(30));
+            lock (met) met.Add(open);
+            pass.Cancel();
+            costAbandoned.Set();
+            throw new OperationCanceledException("the cost read was abandoned", pass.Token);
+        };
+
+        var (thrown, ended) = await EndOfTheCompareAsync(collector, first, second);
+
+        Assert.All(met, ok => Assert.True(ok, "a read waited for the other without it arriving"));
+        Assert.Equal(2, met.Count);
+        Assert.True(thrown is OperationCanceledException && thrown.Message == "the failures read was abandoned",
+            $"the call {ended}, not the end of the failures read it has to wait for");
+    }
+
+    /// <summary>
+    /// A cost read that ends normally, its rows kept, while the pass token fires inside the failures read's hold. The failures read is
+    /// abandoned, and the call lets that abandonment through instead of returning true under a fired token.
+    /// </summary>
+    [Fact]
+    public async Task ACostReadThatEndsNormally_LetsTheFailuresReadsAbandonmentThrough_NeverReturnsTrue()
+    {
+        await SeedAsync("Aborted", "FailDb1", 1, 10, lastExecution: FirstEnd.AddHours(-3), collected: FirstEnd.AddHours(-2));
+        await SeedAsync("Regular", "FailDb1", 9, 500, lastExecution: FirstEnd.AddHours(-2), collected: FirstEnd.AddHours(-2));
+
+        using var pass = new System.Threading.CancellationTokenSource();
+        var (first, second) = WindowsUnder(pass.Token);
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        var costKept = false;
+        collector.InPlanRegressionFailuresPairHoldForTests = () =>
+        {
+            /* The cost read keeps both windows' rows when its statement has ended: the token fires after that, so the cost read has
+               ended normally and the failures read is the one abandoned. A hang guard bounds the wait. */
+            costKept = System.Threading.SpinWait.SpinUntil(() => collector.CostKeep.Count >= 2, TimeSpan.FromSeconds(30));
+            pass.Cancel();
+            pass.Token.ThrowIfCancellationRequested();
+        };
+
+        var (thrown, ended) = await EndOfTheCompareAsync(collector, first, second);
+
+        Assert.True(costKept, "the cost read never kept its rows");
+        Assert.True(thrown is OperationCanceledException, $"the call {ended} under a fired pass token");
+    }
+
     /// <summary>One interval of one query and outcome, one snapshot. Its first execution is 30 minutes before its last.</summary>
     private async Task SeedAsync(string type, string database, long queryId, long executions, DateTime lastExecution, DateTime collected, long? interval = null)
     {
