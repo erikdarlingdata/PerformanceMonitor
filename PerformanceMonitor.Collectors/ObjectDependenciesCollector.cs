@@ -191,7 +191,8 @@ OPTION(RECOMPILE);";
                 "object_dependencies enumerates databases off Azure SQL DB; BuildEnumerationQuery drives the cycle.");
         }
 
-        return new CollectorQuery(BuildPayloadBody());
+        /* #10202: the grant probe goes FIRST: the body's SELECT gate ends the batch with RETURN, so a trailing probe would never run. */
+        return new CollectorQuery(AzureDatabaseGrantProbe.DependenciesProbeSql + BuildPayloadBody());
     }
 
     public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context)
@@ -221,11 +222,22 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(context);
 
+        /* #10202: an Azure database that returned nothing because the user lacks VIEW DEFINITION (the catalog is hidden, with no error) or SELECT
+           on the view (the gate ships nothing) is a failed database naming the grants, not a database with no dependencies. */
+        var grantFailure = context.Target.IsAzureSqlDb
+            ? await AzureDatabaseGrantProbe.ReadDependenciesProbeAsync(reader, cancellationToken)
+            : null;
+
         var rows = new List<Row>();
         var databaseName = context.CurrentDatabaseName ?? "";
         while (await reader.ReadAsync(cancellationToken))
         {
             rows.Add(ReadRow(reader, databaseName));
+        }
+
+        if (rows.Count == 0 && grantFailure is not null)
+        {
+            throw grantFailure;
         }
 
         return rows;
