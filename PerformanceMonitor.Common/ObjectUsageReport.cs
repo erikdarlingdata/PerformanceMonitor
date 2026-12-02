@@ -227,8 +227,11 @@ public static class ObjectUsageReport
 
     internal const string NoDependencyListCaveat =
         "No dependency list has been captured for this database (the object_dependencies collector has not run or is off, or the monitoring "
-        + "login has no SELECT on sys.sql_expression_dependencies there, which only db_owner has by default), so a view used only through "
-        + "another view or an inline function cannot be seen. No statement naming it is not evidence that it is unused.";
+        + "login lacks VIEW DEFINITION in the database or SELECT on sys.sql_expression_dependencies there, which only db_owner has by default; "
+        + "SQL Server needs both for that view, and without VIEW DEFINITION it shows no rows instead of failing), so a view used only through "
+        + "another view or an inline function cannot be seen. To fix it, run in that database: GRANT VIEW DEFINITION TO [monitoring user]; "
+        + "GRANT SELECT ON sys.sql_expression_dependencies TO [monitoring user]; (on-premises GRANT VIEW ANY DEFINITION TO [monitoring login]; "
+        + "at the server covers the first). No statement naming it is not evidence that it is unused.";
 
     internal const string ViewCaveat =
         "Only a view named in a Query Store statement, or reached through the dependency list from something in use, counts as used. Use "

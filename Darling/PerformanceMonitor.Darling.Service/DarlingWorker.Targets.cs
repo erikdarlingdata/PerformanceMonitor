@@ -3776,6 +3776,19 @@ LIMIT 1";
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
+        catch (AzureDatabaseGrantMissingException ex)
+        {
+            /* #10202: every Azure database this per-database collector read answered empty because the monitoring user lacks VIEW DEFINITION
+               there (a database that did return rows is left alone, and a partial loss is a note on a SUCCESS run, as for any failed database).
+               The grant is the monitored server's to give and the next run uses it, so PERMISSIONS, with the sentence that names the GRANT. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: {Message}",
+                server.Config.DisplayName, collectorName, ex.Message);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
         catch (PgNoCsvlogFileException ex)
         {
             /* #4053 part a1b's own narrow state: pg_log_events is on the csvlog route (log_destination

@@ -417,6 +417,15 @@ public sealed class DarlingMcpObjectStatsTools
     private static async Task<string?> HealthyEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string what, string? databaseName, CancellationToken cancellationToken)
     {
+        /* #10202: a newest run that recorded a named skip (the Azure grant the collector's databases lack) is a stronger answer than a
+           clean run, and it is asked first: that run is not clean, so HealthyEmptyMessageAsync would say null and the read would fall to
+           `unavailable` with no grant named. */
+        var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "index_object_stats", cancellationToken);
+        if (precondition is not null)
+        {
+            return McpHelpers.WithDatabase(precondition, databaseName);
+        }
+
         var message = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
             postgres, serverId, serverName, "index_object_stats", what, cancellationToken);
         return message is null ? null : McpHelpers.StatusForDatabase("empty", message, databaseName);
@@ -576,6 +585,11 @@ public sealed class DarlingMcpObjectStatsTools
                             ? null
                             : new { optimized_locking_note = optimizedLockingNote, separately_monitored_note = separatelyMonitoredNote });
                 }
+
+                /* #10202: the newest run recorded a named skip (a grant the collector's databases lack): that is the answer, not a clean run. */
+                var contentionPrecondition = await DarlingRuntimePrecondition.StatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", cancellationToken);
+                if (contentionPrecondition is not null) return contentionPrecondition;
 
                 /* #6453: no snapshot stored, but the index_object_stats collector's newest run completed clean: it looked and
                    the server had nothing to report, which collection health calls HEALTHY. */
