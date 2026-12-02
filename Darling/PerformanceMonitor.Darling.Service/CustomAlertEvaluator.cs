@@ -577,8 +577,10 @@ public sealed class CustomAlertEvaluator
         var servers = new[] { storageName };
         /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name. */
         var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
+        /* #10279: the storage name resolves to its registry ids in the read's own transaction (ReadScalarInTransactionAsync), so the
+           fact scan is planned with the ids in hand. */
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered);
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
 
         var (compiled, compileError) = ComposeCompiler.Compile(definition.Plan, context);
         if (compileError is not null || compiled is null)
@@ -587,13 +589,11 @@ public sealed class CustomAlertEvaluator
             return null;
         }
 
-        var scalar = compiled.FoldsAdHocHandles
-            ? await ReadFoldedScalarAsync(pool, compiled, composedQuerySeconds, cancellationToken)
-            : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
+        var scalar = await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken);
         return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Runs <paramref name="command"/> (the compiled statement, in autocommit or in the transaction it was built on) with the
+    /// <summary>Runs <paramref name="command"/> (the compiled statement, in the transaction it was built on) with the
     /// compose deadline and the compiled parameters, and disposes it.</summary>
     private static async Task<object?> ReadScalarAsync(
         NpgsqlCommand command, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
@@ -611,17 +611,20 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// #9960: a compiled statement that folds the ad hoc handles of its module pre-aggregate (<see cref="ComposeCompiled.FoldsAdHocHandles"/>)
-    /// runs as the panel runner runs it: on one connection of <paramref name="pool"/>, in a read only transaction, after the runner's own
-    /// <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/> has raised <c>hash_mem_multiplier</c> for the transaction. Without the
-    /// raise, a store at a small <c>work_mem</c> scans the module keys once per fact row, the command times out, and the rule reads no
-    /// value, which is never a breach. The transaction is read only and ends with a rollback, which also drops the raised setting.
+    /// The compiled statement runs as the panel runner runs its own: on one connection of <paramref name="pool"/>, in a read only
+    /// transaction that ends with a rollback. The transaction carries two things the statement needs ahead of it. The scoped storage name
+    /// resolves to its registry ids on this connection (<see cref="ComposePanelRunner.BindServerIdsAsync"/>, #10279), so the planner knows
+    /// the ids when it plans the fact scan. And a statement that folds the ad hoc handles of its module pre-aggregate
+    /// (<see cref="ComposeCompiled.FoldsAdHocHandles"/>, #9960) has the runner's own <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/>
+    /// raise <c>hash_mem_multiplier</c> for the transaction: without the raise, a store at a small <c>work_mem</c> scans the module keys
+    /// once per fact row, the command times out, and the rule reads no value, which is never a breach. The rollback also drops the raised setting.
     /// </summary>
-    private static async Task<object?> ReadFoldedScalarAsync(
+    private static async Task<object?> ReadScalarInTransactionAsync(
         NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
     {
         await using var connection = await pool.OpenConnectionAsync(cancellationToken);
         await using var transaction = await ComposePanelRunner.BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
+        await ComposePanelRunner.BindServerIdsAsync(connection, compiled, cancellationToken);
         await ComposePanelRunner.RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
         return await ReadScalarAsync(new NpgsqlCommand(compiled.Sql, connection, transaction), compiled, composedQuerySeconds, cancellationToken);
     }

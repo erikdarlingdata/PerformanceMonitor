@@ -581,11 +581,19 @@ internal static class ComposePanelRunner
 
         await using var snapshot = hourlyEdgesSnapshot;
 
-        var runContext = new ComposeRunContext(serverScope, start, end, values, rollups, now, coverage, queryStoreWideEligible, wideResolution.WideStart, HourlyEdges: snapshot?.Verdict, ModuleMapThrough: snapshot?.ModuleMapThrough ?? moduleMap.Through, UnregisteredServers: unregisteredServers, QueryStoreGroupMembers: wideResolution.GroupMembers, QueryStoreStampThrough: stampThrough, ModuleMapMissing: moduleMap.Missing, QueryStoreRawServerIds: rawServerIds, QueryStoreFleetReady: wideResolution.FleetReady, AuthorizedServerIds: authorizedServerIds);
+        var runContext = new ComposeRunContext(serverScope, start, end, values, rollups, now, coverage, queryStoreWideEligible, wideResolution.WideStart, HourlyEdges: snapshot?.Verdict, ModuleMapThrough: snapshot?.ModuleMapThrough ?? moduleMap.Through, UnregisteredServers: unregisteredServers, QueryStoreGroupMembers: wideResolution.GroupMembers, QueryStoreStampThrough: stampThrough, ModuleMapMissing: moduleMap.Missing, QueryStoreRawServerIds: rawServerIds, QueryStoreFleetReady: wideResolution.FleetReady, AuthorizedServerIds: authorizedServerIds, ScopeByResolvedIds: true);
         var (compiled, compileError) = ComposeCompiler.Compile(plan!, runContext);
         if (compileError is not null)
         {
             return ComposeRunOutcome.BadRequest(compileError);
+        }
+
+        /* #10279: a run on the hourly-edges snapshot resolved its scoped names in the snapshot's transaction and the count guard has already
+           read them, so the panel statement takes that same array. Every other run resolves on its own connection, in its own transaction,
+           inside RunComposedQueryAsync, ahead of the fact statement. */
+        if (snapshot?.ResolvedServerIds is { } snapshotServerIds)
+        {
+            BindServerIds(compiled!, snapshotServerIds);
         }
 
         /* #5811: a query_stats or procedure_stats panel read raw for its whole window, whose collection log says the read cannot finish
@@ -1134,15 +1142,21 @@ internal static class ComposePanelRunner
         private readonly NpgsqlTransaction _transaction;
         private bool _disposed;
 
-        public HourlyEdgesSnapshot(NpgsqlConnection connection, NpgsqlTransaction transaction, ComposeHourlyEdgesVerdict? verdict, DateTime? moduleMapThrough = null)
+        public HourlyEdgesSnapshot(NpgsqlConnection connection, NpgsqlTransaction transaction, ComposeHourlyEdgesVerdict? verdict, DateTime? moduleMapThrough = null,
+            IReadOnlyList<int>? resolvedServerIds = null)
         {
             Connection = connection;
             _transaction = transaction;
             Verdict = verdict;
             ModuleMapThrough = moduleMapThrough;
+            ResolvedServerIds = resolvedServerIds;
         }
 
         public NpgsqlConnection Connection { get; }
+
+        /// <summary>#10279: the registry ids of the run's scoped names, resolved once in this transaction before the guard. The guard and the
+        /// panel statement bind this one array, so the guard counts exactly the rows the read takes. Null for a fleet scope.</summary>
+        public IReadOnlyList<int>? ResolvedServerIds { get; }
 
         public ComposeHourlyEdgesVerdict? Verdict { get; }
 
@@ -1198,11 +1212,14 @@ internal static class ComposePanelRunner
         {
             transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
             await ExecuteSnapshotStatementAsync(connection, HourlyEdgesReadOnlySql, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
-            var verdict = await ResolveHourlyEdgesVerdictAsync(connection, candidate, serverScope, composedSeconds, cancellationToken, unregisteredServers);
+            /* #10279: the scoped names resolve to registry ids once, in this transaction, before the guard. The guard binds the array and so
+               does the panel statement that follows on this connection (the snapshot hands it on), so both take the same ids. */
+            var resolvedServerIds = serverScope is { Count: > 0 } ? await ResolveServerIdsAsync(connection, serverScope, cancellationToken) : null;
+            var verdict = await ResolveHourlyEdgesVerdictAsync(connection, candidate, serverScope, composedSeconds, cancellationToken, unregisteredServers, resolvedServerIds);
             var moduleMapThrough = verdict is not null && readModuleMapWatermark
                 ? await ReadModuleMapWatermarkInSnapshotAsync(connection, cancellationToken)
                 : null;
-            return new HourlyEdgesSnapshot(connection, transaction, verdict, moduleMapThrough);
+            return new HourlyEdgesSnapshot(connection, transaction, verdict, moduleMapThrough, resolvedServerIds);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1286,10 +1303,14 @@ internal static class ComposePanelRunner
     /// </summary>
     internal static async Task<ComposeHourlyEdgesVerdict?> ResolveHourlyEdgesVerdictAsync(
         NpgsqlConnection connection, ComposeHourlyEdgesCandidate candidate, IReadOnlyList<string>? serverScope, int composedSeconds,
-        System.Threading.CancellationToken cancellationToken, IReadOnlyList<string>? unregisteredServers = null)
+        System.Threading.CancellationToken cancellationToken, IReadOnlyList<string>? unregisteredServers = null,
+        IReadOnlyList<int>? resolvedServerIds = null)
     {
         var guardSeconds = HourlyEdgesGuardSeconds(composedSeconds);
         var scope = ComposeSourceRouter.NormalizeServerScope(serverScope);
+        /* #10279: a scoped run that resolved its names in this transaction hands the ids over, and the guard scopes both sides by them (its
+           $3 is then an int[]); a fleet run, or one that did not resolve, keeps the names form. */
+        var byResolvedIds = scope is not null && resolvedServerIds is not null;
         try
         {
             await ExecuteSnapshotStatementAsync(connection, HourlyEdgesSavepointSql, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
@@ -1327,16 +1348,28 @@ internal static class ComposePanelRunner
             long mismatches;
             /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape McpReadCommandTimeoutTests'
                store-receiver census recognises; a method call as the first argument is an unclassifiable receiver there (#5525). */
-            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts);
+            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts, byResolvedIds);
             await using (var guard = new NpgsqlCommand(guardSql, connection) { CommandTimeout = guardSeconds + HourlyEdgesGuardClientHeadroomSeconds })
             {
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(candidate.HourStartUtc, DateTimeKind.Unspecified) });
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(candidate.HourEndUtc, DateTimeKind.Unspecified) });
-                guard.Parameters.Add(new NpgsqlParameter
+                if (byResolvedIds)
                 {
-                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
-                    Value = scope is null ? DBNull.Value : scope.ToArray(),
-                });
+                    guard.Parameters.Add(new NpgsqlParameter
+                    {
+                        NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer,
+                        Value = resolvedServerIds!.ToArray(),
+                    });
+                }
+                else
+                {
+                    guard.Parameters.Add(new NpgsqlParameter
+                    {
+                        NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
+                        Value = scope is null ? DBNull.Value : scope.ToArray(),
+                    });
+                }
+
                 if (unregisteredServers is { Count: > 0 })
                 {
                     /* #5525: the names the registry does not hold, matched on the row's stored name, exactly as the panel read matches them. */
@@ -1453,6 +1486,7 @@ internal static class ComposePanelRunner
         await using var ownedScope = ownedConnection;
         await using var ownedTransactionScope = ownedTransaction;
         var connection = sharedConnection ?? ownedConnection!;
+        await BindServerIdsAsync(connection, compiled, cancellationToken);
         var priorHashMemMultiplier = await RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, ownedTransaction);
         command.CommandTimeout = clientDeadlineSeconds;
@@ -1545,6 +1579,57 @@ FROM prior");
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// #10279: the registry ids of <paramref name="names"/> (<see cref="ServerScopeSql.ResolveIdsSql"/>, one small read of
+    /// <c>collect.servers</c>), on the caller's connection and in its open transaction. A name two registry rows carry resolves to both
+    /// ids, and a name no row carries to none, so the answer can be empty: a scope with no registered row, which the compiled statement
+    /// reads as no registered rows (never as the fleet).
+    /// </summary>
+    internal static async Task<int[]> ResolveServerIdsAsync(
+        NpgsqlConnection connection, IReadOnlyList<string> names, System.Threading.CancellationToken cancellationToken)
+    {
+        /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape the store-receiver census
+           recognises. */
+        var resolveSql = ServerScopeSql.ResolveIdsSql;
+        await using var command = new NpgsqlCommand(resolveSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
+            Value = names.Distinct(StringComparer.Ordinal).ToArray(),
+        });
+        var ids = new List<int>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetInt32(0));
+        }
+
+        return ids.ToArray();
+    }
+
+    /// <summary>#10279: sets the compiled statement's ids parameter (<see cref="ComposeCompiled.ServerIdsParameter"/>) to
+    /// <paramref name="serverIds"/>, the array a run already resolved in the transaction the statement runs in. A statement that does not
+    /// scope by resolved ids has no such parameter and is left alone.</summary>
+    internal static void BindServerIds(ComposeCompiled compiled, IReadOnlyList<int> serverIds)
+    {
+        if (compiled.ServerIdsParameter is { } parameter)
+        {
+            parameter.Value = serverIds.ToArray();
+        }
+    }
+
+    /// <summary>#10279: resolves the scoped names of <paramref name="compiled"/> (<see cref="ResolveServerIdsAsync"/>) on
+    /// <paramref name="connection"/>, in the transaction the caller has open on it, and binds the answer to the statement's ids parameter.
+    /// A statement with no ids parameter, or whose parameter a run already bound (the hourly-edges snapshot's array), is left alone.</summary>
+    internal static async Task BindServerIdsAsync(
+        NpgsqlConnection connection, ComposeCompiled compiled, System.Threading.CancellationToken cancellationToken)
+    {
+        if (compiled.ServerIdsParameter is { Value: null } parameter)
+        {
+            parameter.Value = await ResolveServerIdsAsync(connection, compiled.ServerScopeNames!, cancellationToken);
+        }
+    }
+
     /// <summary>Compiles + runs the panel's event-annotation overlays (design D5) on the viewer pool, returning
     /// the added top-level <c>annotations</c> array: one <c>{source, events:[{ts, label}]}</c> object per requested
     /// source (an EMPTY events list when a source has no events in the window). Each query is catalog-only,
@@ -1577,6 +1662,7 @@ FROM prior");
         var compiled = ComposeCompiler.CompileServerClockRead(runContext);
         await using var connection = await OpenComposeConnectionAsync(postgres, cancellationToken);
         await using var transaction = await BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
+        await BindServerIdsAsync(connection, compiled, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, transaction);
         command.CommandTimeout = clientDeadlineSeconds;
         foreach (var parameter in compiled.Parameters)
