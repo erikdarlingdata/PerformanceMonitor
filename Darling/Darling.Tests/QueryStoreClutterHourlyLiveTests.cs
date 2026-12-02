@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -486,6 +487,338 @@ CREATE TRIGGER fail_second_slice BEFORE DELETE ON collect.query_store_clutter_pl
         Assert.Equal(1L, result.Removed);
         Assert.Equal(1L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_plan_hourly WHERE hour_utc IN (@first, @second)", ct, ("first", first), ("second", second)));
         Assert.Equal(1L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_hour_built WHERE hour_utc = @second", ct, ("second", second)));
+    }
+
+    /// <summary>The two statements that read the raw hour once each (#10229's starting point), kept as the reference the one-read build is measured and
+    /// compared against. $1 server_id, $2 hour.</summary>
+    private static readonly string[] TwoStatementReference =
+    [
+        @"
+INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen)
+SELECT s.server_id, $2, s.database_name, s.query_id, s.plan_id, MIN(s.collection_time), MAX(s.collection_time)
+FROM collect.query_store_stats AS s
+WHERE s.server_id = $1
+  AND s.collection_time >= $2::timestamp
+  AND s.collection_time < $2::timestamp + interval '1 hour'
+GROUP BY s.server_id, s.database_name, s.query_id, s.plan_id;",
+        @"
+INSERT INTO collect.query_store_clutter_collections_hourly (server_id, hour_utc, database_name, collections)
+SELECT c.server_id, $2, c.database_name, COUNT(*)
+FROM
+(
+    SELECT DISTINCT s.server_id, s.database_name, s.collection_time
+    FROM collect.query_store_stats AS s
+    WHERE s.server_id = $1
+      AND s.collection_time >= $2::timestamp
+      AND s.collection_time < $2::timestamp + interval '1 hour'
+) AS c
+GROUP BY c.server_id, c.database_name;",
+    ];
+
+    /// <summary>Both hourly tables against the two-statement reference computed from raw for every built, unmarked hour: the rows each side has that
+    /// the other lacks (a row of the plan table is its first and last collection_time, a row of the collections table its count), and how many rows the
+    /// reference has, so an empty comparison is not read as equal.</summary>
+    private const string ReferenceDiffSql = @"
+WITH built AS
+(
+    SELECT b.server_id, b.hour_utc FROM collect.query_store_clutter_hour_built AS b WHERE NOT b.rebuild_needed
+),
+ref_plan AS
+(
+    SELECT s.server_id, b.hour_utc, s.database_name, s.query_id, s.plan_id, MIN(s.collection_time) AS first_seen, MAX(s.collection_time) AS last_seen
+    FROM built AS b
+    JOIN collect.query_store_stats AS s ON s.server_id = b.server_id AND s.collection_time >= b.hour_utc AND s.collection_time < b.hour_utc + interval '1 hour'
+    GROUP BY s.server_id, b.hour_utc, s.database_name, s.query_id, s.plan_id
+),
+ref_collections AS
+(
+    SELECT c.server_id, c.hour_utc, c.database_name, COUNT(*) AS collections
+    FROM
+    (
+        SELECT DISTINCT s.server_id, b.hour_utc, s.database_name, s.collection_time
+        FROM built AS b
+        JOIN collect.query_store_stats AS s ON s.server_id = b.server_id AND s.collection_time >= b.hour_utc AND s.collection_time < b.hour_utc + interval '1 hour'
+    ) AS c
+    GROUP BY c.server_id, c.hour_utc, c.database_name
+),
+have_plan AS
+(
+    SELECT p.server_id, p.hour_utc, p.database_name, p.query_id, p.plan_id, p.first_seen, p.last_seen FROM collect.query_store_clutter_plan_hourly AS p
+),
+have_collections AS
+(
+    SELECT c.server_id, c.hour_utc, c.database_name, c.collections FROM collect.query_store_clutter_collections_hourly AS c
+)
+SELECT
+    (SELECT count(*) FROM ((SELECT * FROM ref_plan EXCEPT ALL SELECT * FROM have_plan) UNION ALL (SELECT * FROM have_plan EXCEPT ALL SELECT * FROM ref_plan)) AS d),
+    (SELECT count(*) FROM ((SELECT * FROM ref_collections EXCEPT ALL SELECT * FROM have_collections) UNION ALL (SELECT * FROM have_collections EXCEPT ALL SELECT * FROM ref_collections)) AS d),
+    (SELECT count(*) FROM ref_plan),
+    (SELECT count(*) FROM ref_collections);";
+
+    private static async Task<(long PlanDifferences, long CollectionDifferences, long PlanRows, long CollectionRows)> ReferenceDiffAsync(
+        QueryStoreClosedDayRollupLiveTests.Store store, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(ReferenceDiffSql, store.Connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+    }
+
+    /// <summary>The raw rows of the hour a build's statements read: each scan of raw (or of a raw chunk) in the statements' plans counts the rows it
+    /// returned, so a statement that scans the hour once reads the hour's row count and two that scan it once each read it twice. Run in a transaction
+    /// that is rolled back, so nothing is built.</summary>
+    private static async Task<long> RawRowsReadAsync(
+        QueryStoreClosedDayRollupLiveTests.Store store, int serverId, DateTime hour, IEnumerable<string> statements, CancellationToken ct)
+    {
+        var raw = new HashSet<string>(StringComparer.Ordinal) { "query_store_stats" };
+        await using (var chunks = new NpgsqlCommand(
+            "SELECT c.relname FROM pg_inherits AS i JOIN pg_class AS c ON c.oid = i.inhrelid WHERE i.inhparent = 'collect.query_store_stats'::regclass", store.Connection))
+        await using (var reader = await chunks.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                raw.Add(reader.GetString(0));
+            }
+        }
+
+        long read = 0;
+        await using var transaction = await store.Connection.BeginTransactionAsync(ct);
+        foreach (var sql in statements)
+        {
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, store.Connection, transaction);
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hour });
+            using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(ct))!);
+            read += RawRowsInPlan(plan.RootElement[0].GetProperty("Plan"), raw);
+        }
+
+        await transaction.RollbackAsync(ct);
+        return read;
+    }
+
+    private static long RawRowsInPlan(JsonElement node, HashSet<string> raw)
+    {
+        long rows = 0;
+        if (node.TryGetProperty("Relation Name", out var relation) && raw.Contains(relation.GetString()!)
+            && node.GetProperty("Node Type").GetString()!.EndsWith("Scan", StringComparison.Ordinal))
+        {
+            rows += (long)(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble());
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                rows += RawRowsInPlan(child, raw);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>The hour the build tests use: one of the seeded closed day's hours, so the hour holds raw rows for server A.</summary>
+    private static DateTime BuildHour => E.AddDays(-1).AddHours(5);
+
+    private static Task<long> HourRowsAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateTime hour, CancellationToken ct) =>
+        CountAsync(store, "SELECT count(*) FROM collect.query_store_stats WHERE server_id = @server_id AND collection_time >= @hour AND collection_time < @hour + interval '1 hour'", ct,
+            ("server_id", A), ("hour", hour));
+
+    /// <summary>The hour's rows of both hourly tables and its built row as one text, so two states compare with one assertion.</summary>
+    private static Task<string> HourStateAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateTime hour, CancellationToken ct) =>
+        QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(store.Connection, @"
+SELECT
+    coalesce((SELECT string_agg(concat_ws('|', p.database_name, p.query_id, p.plan_id, p.first_seen, p.last_seen), ';' ORDER BY p.database_name, p.query_id, p.plan_id)
+              FROM collect.query_store_clutter_plan_hourly AS p WHERE p.server_id = @server_id AND p.hour_utc = @hour), '')
+    || '#' ||
+    coalesce((SELECT string_agg(concat_ws('|', c.database_name, c.collections), ';' ORDER BY c.database_name)
+              FROM collect.query_store_clutter_collections_hourly AS c WHERE c.server_id = @server_id AND c.hour_utc = @hour), '')
+    || '#' ||
+    coalesce((SELECT b.built_at::text || '/' || b.rebuild_needed::text FROM collect.query_store_clutter_hour_built AS b WHERE b.server_id = @server_id AND b.hour_utc = @hour), 'unbuilt');",
+            ct, ("server_id", A), ("hour", hour));
+
+    /// <summary>A raw row in a closed hour that adds a plan and a collection of its own, marked late the way the collector's batch marks it.</summary>
+    private static async Task AddLateRowAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateTime lateAt, long id, CancellationToken ct)
+    {
+        await using var tx = await store.Connection.BeginTransactionAsync(ct);
+        await using (var insert = new NpgsqlCommand(@"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+VALUES (@id, @at, @server_id, 'late', 'dbA', @id, @id, '0xQ', '0xP', 'SELECT 1', 1, 1, 1, @at)", store.Connection, tx))
+        {
+            insert.Parameters.AddWithValue("id", id);
+            insert.Parameters.AddWithValue("at", lateAt);
+            insert.Parameters.AddWithValue("server_id", A);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        Assert.True(await QueryStoreClutterHourly.TryMarkLateHourAsync(store.Connection, tx, A, lateAt, FoldNow, 30, ct));
+        await tx.CommitAsync(ct);
+    }
+
+    /// <summary>
+    /// #10229: after the same builds, both hourly tables equal what the two-statement build wrote, row for row: every hour of two servers is built by
+    /// the tick and each table is compared with the reference computed from raw. The reference has rows (so the comparison is not empty) and the
+    /// hours built are many.
+    /// </summary>
+    [Fact]
+    public async Task TheHourlyTables_AfterTheSameBuilds_EqualTheTwoStatementReference_RowForRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, true, ct);
+
+        var tick = await TickAsync(store, TickNow, ct);
+        Assert.True(tick.HoursBuilt > 24, $"the tick built only {tick.HoursBuilt} hours");
+
+        var diff = await ReferenceDiffAsync(store, ct);
+        Assert.True(diff.PlanRows > 0 && diff.CollectionRows > 0, $"the reference is empty: {diff}");
+        Assert.Equal(0L, diff.PlanDifferences);
+        Assert.Equal(0L, diff.CollectionDifferences);
+    }
+
+    /// <summary>
+    /// #10229: the shared hour is held in a CTE that spills to disk past work_mem, so both sides of the setting are covered: 64 kB, under which the
+    /// 20,000 extra rows of the hour (rows with a NULL database among them, and a thousand collection times) cannot stay in memory, and 64 MB,
+    /// under which they do. Both builds equal the reference.
+    /// </summary>
+    [Theory]
+    [InlineData("64kB")]
+    [InlineData("64MB")]
+    public async Task TheHourBuild_EqualsTheTwoStatementReference_WhetherTheSharedHourSpillsPastWorkMemOrNot(string workMem)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, false, ct);
+        var hour = BuildHour;
+
+        await ExecuteAsync(store, @"
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash,
+                                       query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+SELECT 990229000000 + n, @hour + make_interval(secs => (n % 1000) + 0.25), @server_id, 'heavy-hour',
+       CASE n % 4 WHEN 0 THEN 'dbA' WHEN 1 THEN 'dbB' WHEN 2 THEN 'dbC' END, 30000 + n % 9000, 60000 + n, '0xQ', '0xP', 'SELECT 1', 1, 1, 1, @hour
+FROM generate_series(1, 20000) AS n", ct, ("server_id", A), ("hour", hour));
+
+        await ExecuteAsync(store, $"SET work_mem = '{workMem}'", ct);
+        await QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour, FoldNow, ct);
+        await QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour.AddHours(1), FoldNow, ct);
+
+        var diff = await ReferenceDiffAsync(store, ct);
+        Assert.True(diff.PlanRows > 20000, $"the heavy hour is not in the reference: {diff}");
+        Assert.True(diff.CollectionRows >= 3, $"the heavy hour's databases are not in the reference: {diff}");
+        Assert.Equal(0L, diff.PlanDifferences);
+        Assert.Equal(0L, diff.CollectionDifferences);
+    }
+
+    /// <summary>
+    /// #10229: a build reads the raw hour once. The statements' plans are run with EXPLAIN ANALYZE in a rolled-back transaction and the rows their scans of
+    /// raw returned are counted: the two-statement reference reads the hour twice, the build reads it once, and the hour is not empty.
+    /// </summary>
+    [Fact]
+    public async Task TheHourBuild_ReadsTheRawHourOnce_WhereTheTwoStatementReferenceReadsItTwice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, false, ct);
+        var hour = BuildHour;
+
+        var hourRows = await HourRowsAsync(store, hour, ct);
+        Assert.True(hourRows > 0, "the hour holds no raw rows");
+        Assert.Equal(2 * hourRows, await RawRowsReadAsync(store, A, hour, TwoStatementReference, ct));
+        Assert.Equal(hourRows, await RawRowsReadAsync(store, A, hour, [QueryStoreClutterHourly.BuildHourSql], ct));
+    }
+
+    /// <summary>
+    /// #10229: a late row marks its built hour, and the next tick rebuilds both hourly tables of the hour: the plan table gains the late row's plan, the
+    /// collections table counts its collection, and both equal the reference again.
+    /// </summary>
+    [Fact]
+    public async Task ALateMarkedHour_RebuildsBothHourlyTables_ToIncludeTheLateRow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, false, ct);
+        var hour = BuildHour;
+        const long latePlan = 990229777;
+        var lateAt = hour.AddMinutes(33).AddSeconds(17).AddTicks(1234);
+        var hourArgs = new (string Name, object Value)[] { ("server_id", A), ("hour", hour) };
+
+        await TickAsync(store, FoldNow, ct);
+        Assert.Equal(0L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_plan_hourly WHERE server_id = @server_id AND hour_utc = @hour AND plan_id = " + latePlan, ct, hourArgs));
+        var collectionsBefore = await CountAsync(store, "SELECT collections FROM collect.query_store_clutter_collections_hourly WHERE server_id = @server_id AND hour_utc = @hour AND database_name = 'dbA'", ct, hourArgs);
+
+        await AddLateRowAsync(store, lateAt, latePlan, ct);
+        Assert.Equal(1L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_hour_built WHERE server_id = @server_id AND hour_utc = @hour AND rebuild_needed", ct, hourArgs));
+        Assert.Equal(0L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_plan_hourly WHERE server_id = @server_id AND hour_utc = @hour AND plan_id = " + latePlan, ct, hourArgs));
+
+        var tick = await TickAsync(store, FoldNow.AddHours(1), ct);
+        Assert.True(tick.HoursBuilt >= 1, "the marked hour was not rebuilt");
+        Assert.Equal(0L, await CountAsync(store, "SELECT count(*) FROM collect.query_store_clutter_hour_built WHERE server_id = @server_id AND hour_utc = @hour AND rebuild_needed", ct, hourArgs));
+        Assert.Equal(1L, await CountAsync(store,
+            "SELECT count(*) FROM collect.query_store_clutter_plan_hourly WHERE server_id = @server_id AND hour_utc = @hour AND plan_id = " + latePlan + " AND first_seen = last_seen AND last_seen = @late",
+            ct, ("server_id", A), ("hour", hour), ("late", lateAt)));
+        Assert.Equal(collectionsBefore + 1, await CountAsync(store, "SELECT collections FROM collect.query_store_clutter_collections_hourly WHERE server_id = @server_id AND hour_utc = @hour AND database_name = 'dbA'", ct, hourArgs));
+
+        var diff = await ReferenceDiffAsync(store, ct);
+        Assert.True(diff.PlanRows > 0 && diff.CollectionRows > 0, $"the reference is empty: {diff}");
+        Assert.Equal(0L, diff.PlanDifferences);
+        Assert.Equal(0L, diff.CollectionDifferences);
+    }
+
+    /// <summary>
+    /// #10229: a failure in either insert of the build leaves neither hourly table half built. A trigger fails the insert into the table the case
+    /// names. On an hour that was never built the failure leaves no row in either table and no built row. On a built hour a late row is marked, the
+    /// rebuild fails, and both tables and the built row are exactly as they were (the marked hour stays marked, with its old built time). With the
+    /// trigger gone the same build succeeds and both tables hold the late row.
+    /// </summary>
+    [Theory]
+    [InlineData("collect.query_store_clutter_plan_hourly")]
+    [InlineData("collect.query_store_clutter_collections_hourly")]
+    public async Task AFailureInEitherInsert_LeavesNeitherHourlyTableHalfBuilt_AndTheRebuildThatFollowsSucceeds(string failingTable)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
+        await SeedAsync(store, false, ct);
+        var hour = BuildHour;
+        var failOn = $@"
+CREATE FUNCTION collect.fail_hour_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the hourly insert is made to fail'; END $$;
+CREATE TRIGGER fail_hour_insert BEFORE INSERT ON {failingTable} FOR EACH ROW EXECUTE FUNCTION collect.fail_hour_insert();";
+        var failOff = $"DROP TRIGGER fail_hour_insert ON {failingTable}; DROP FUNCTION collect.fail_hour_insert();";
+        Assert.True(await HourRowsAsync(store, hour, ct) > 0, "the hour holds no raw rows");
+
+        /* An hour never built: the insert fails, and the claim, the clears and the other table's rows go with it. */
+        Assert.Equal("##unbuilt", await HourStateAsync(store, hour, ct));
+        await ExecuteAsync(store, failOn, ct);
+        await Assert.ThrowsAsync<PostgresException>(() => QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour, FoldNow, ct));
+        Assert.Equal("##unbuilt", await HourStateAsync(store, hour, ct));
+        await ExecuteAsync(store, failOff, ct);
+
+        await QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour, FoldNow, ct);
+        var built = await HourStateAsync(store, hour, ct);
+        Assert.DoesNotContain("##", built);
+        Assert.EndsWith("/false", built);
+
+        /* A built hour marked late: the rebuild fails and the hour is as it was. */
+        await AddLateRowAsync(store, hour.AddMinutes(41).AddSeconds(3).AddTicks(77), 990229888, ct);
+        var marked = await HourStateAsync(store, hour, ct);
+        Assert.EndsWith("/true", marked);
+        await ExecuteAsync(store, failOn, ct);
+        await Assert.ThrowsAsync<PostgresException>(() => QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour, FoldNow.AddMinutes(5), ct));
+        Assert.Equal(marked, await HourStateAsync(store, hour, ct));
+        await ExecuteAsync(store, failOff, ct);
+
+        await QueryStoreClutterHourly.BuildHourAsync(store.Connection, A, hour, FoldNow.AddMinutes(5), ct);
+        var rebuilt = await HourStateAsync(store, hour, ct);
+        Assert.NotEqual(marked, rebuilt);
+        Assert.Contains("|990229888|990229888|", rebuilt);
+        Assert.EndsWith("/false", rebuilt);
+        var diff = await ReferenceDiffAsync(store, ct);
+        Assert.True(diff.PlanRows > 0 && diff.CollectionRows > 0, $"the reference is empty: {diff}");
+        Assert.Equal(0L, diff.PlanDifferences);
+        Assert.Equal(0L, diff.CollectionDifferences);
     }
 
     private static async Task ExecuteAsync(QueryStoreClosedDayRollupLiveTests.Store store, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
