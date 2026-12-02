@@ -32,10 +32,12 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// A hold that ran past its target at more than twice its price makes the next call's first hold take fewer rows, and holds that
-    /// fit move the factor back. The first call is priced at 1 and takes every database in one statement. After an overrun recorded at
-    /// 3.5 times the price, the same read's first hold takes the largest database alone, with the same rows in the end. A read whose
-    /// holds all fit takes the factor one step back toward 1 for its one hold, and never below it.
+    /// Two holds in a row that overran (each ended past its target times the tolerance, with its statement slower than its price) make
+    /// the next call's first hold take fewer rows, and holds that fit move the factor back. The first call is priced at 1 and takes
+    /// every database in one statement. After two overruns recorded at 3.5 times the price, the same read's first hold takes the
+    /// largest database alone, with the same rows in the end. A read whose holds all fit takes the factor one step back toward 1 for
+    /// its one hold, and never below it. The clock halves the factor's excess over 1 for every ten minutes, so the factor is read
+    /// within a range here and never to the digit.
     /// </summary>
     [Fact]
     public async Task AnOverrunAboveTwo_MakesTheNextCallsFirstHoldTakeFewerRows_AndAFittingHoldMovesItBack()
@@ -56,12 +58,13 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Null(Assert.Single(plainBatches));
             Assert.Equal(["Db1", "Db2", "Db3"], plain.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
 
-            /* A hold that ran past its target at 3.5 times its price. */
-            Assert.True(price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), pastTarget: true) >= 3.5);
+            /* Two holds in a row that ran past their target and its tolerance at 3.5 times their price: the first only starts the run. */
+            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true));
+            Assert.Equal(3.5, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true));
             var scaledBatches = new List<IReadOnlyList<string>?>();
             var scaled = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, scaledBatches);
             var scaledPricing = Assert.NotNull(scaled.Time.FirstBatch);
-            Assert.True(scaledPricing.PriceFactor >= 3.5);
+            Assert.InRange(scaledPricing.PriceFactor, 3.0, 3.5);
             Assert.Equal(plainPricing.ListedRows, scaledPricing.ListedRows);
             Assert.False(DuckDbFactCollector.FitsOneHold(scaledPricing.ListedRows, TimeSpan.Zero, SmallHoldTarget, scaledPricing.PriceFactor));
             Assert.True(scaled.Statements > 1);
@@ -70,11 +73,12 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Single(firstBatch);
             Assert.Equal(plain.Rows, scaled.Rows);
 
-            /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1. */
+            /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1 (and the clock a little more). */
             var before = price.Factor;
             var fits = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
             Assert.Equal(1, fits.Statements);
-            Assert.Equal(1.0 + (before - 1.0) * PlanRegressionHoldPrice.FitDecay, price.Factor, 9);
+            var oneStepBack = 1.0 + (before - 1.0) * PlanRegressionHoldPrice.FitDecay;
+            Assert.InRange(price.Factor, oneStepBack - 0.25, oneStepBack + 1e-9);
             Assert.True(price.Factor < before);
             Assert.True(price.Factor >= 1.0);
         }
@@ -96,7 +100,9 @@ public sealed partial class PlanRegressionReducedSourceTests
         DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
         try
         {
-            PlanRegressionHoldPrice.For(store).Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), pastTarget: true);
+            var price = PlanRegressionHoldPrice.For(store);
+            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
+            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
             var underReadLock = new List<bool>();
             var lines = DuckDbFactCollector.CaptureHoldLinesForTests(underReadLock);
 
@@ -106,7 +112,8 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(read.Statements, lines.Count);
             Assert.Equal(lines.Count, underReadLock.Count);
             Assert.All(underReadLock, held => Assert.False(held, "a hold's line was written while the writing thread held the store's read lock"));
-            Assert.EndsWith(", price factor 3.00", lines[0], StringComparison.Ordinal);
+            /* The factor is 3 when the two overruns are noted, and the clock has taken a hundredth or so of its excess by the first hold. */
+            Assert.Matches(@", price factor (3\.00|2\.9\d)$", lines[0]);
             Assert.All(lines.Skip(1), line => Assert.DoesNotContain("price factor", line, StringComparison.Ordinal));
         }
         finally
