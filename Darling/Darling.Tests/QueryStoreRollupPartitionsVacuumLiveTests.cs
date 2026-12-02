@@ -19,10 +19,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The hourly step of the day-partitioned Query Store rollups (#10222) runs <c>VACUUM (ANALYZE)</c> on the day partition that holds the clock. An
+/// The hourly step of the day-partitioned Query Store rollups (#10222) runs <c>VACUUM</c> on the day partition that holds the clock, and adds
+/// <c>ANALYZE</c> when the partition was never analyzed or the rows changed since its last ANALYZE reach its own analyze threshold. An
 /// ANALYZE writes statistics and sets no all-visible bit, so the index-only scans of the closed-hours reads fetch the heap page of every row of an
-/// insert-only partition until a vacuum has been through it. Every fact reads the catalogs after the step, with no timing: the all-visible page count
-/// (<c>relallvisible</c> against <c>relpages</c>), the session's <c>lock_timeout</c> at the statement and after it, and the leaf's last vacuum.
+/// insert-only partition until a vacuum has been through it. The day that closed is analyzed once. Every fact reads the catalogs after the step, with
+/// no timing: the all-visible page count (<c>relallvisible</c> against <c>relpages</c>), the analyze count, the session's <c>lock_timeout</c> at the
+/// statement and after it, and the leaf's last vacuum.
 /// </summary>
 /* #1776 own-store: every test mints its own scratch database through ScratchPostgres and touches nothing on the shared one. */
 public sealed class QueryStoreRollupPartitionsVacuumLiveTests
@@ -83,7 +85,12 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
             await ExecAsync(connection, RowsSql(later.Date.AddHours(hour)), ct);
         }
 
+        /* Autovacuum is off on the leaf, so every analyze the facts count is the step's. The session's own change counts reach the statistics
+           system before the ANALYZE, which resets them: a count that arrives after it would read as a change since. */
+        await ExecAsync(connection, $"ALTER TABLE {leaf} SET (autovacuum_enabled = false)", ct);
+        await FlushStatsAsync(connection, ct);
         await ExecAsync(connection, $"ANALYZE {leaf}", ct);
+        await FlushStatsAsync(connection, ct);
         var analyzed = await PagesAsync(connection, leaf, ct);
         Assert.True(analyzed.Pages > 1, $"the partition spans {analyzed.Pages} pages");
         Assert.Equal(0, analyzed.AllVisible);
@@ -91,8 +98,37 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
         return (leaf, later, analyzed);
     }
 
+    /* Pending counters are flushed by this session at the end of the next statement. */
+    private static async Task FlushStatsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await ExecAsync(connection, "SELECT pg_stat_force_next_flush()", ct);
+        await ExecAsync(connection, "SELECT 1", ct);
+    }
+
+    /* The ANALYZEs of the relation so far, by hand and by autovacuum. */
+    private static async Task<long> AnalyzesAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+    {
+        await FlushStatsAsync(connection, ct);
+        return await CountAsync(
+            connection, $"SELECT COALESCE(analyze_count + autoanalyze_count, 0) FROM pg_stat_user_tables WHERE relid = '{relation}'::regclass", ct);
+    }
+
+    /* The rows changed since the relation's last ANALYZE, as the statistics system counts them. */
+    private static async Task<long> ChangesAsync(NpgsqlConnection connection, string relation, CancellationToken ct)
+    {
+        await FlushStatsAsync(connection, ct);
+        return await CountAsync(connection, $"SELECT n_mod_since_analyze FROM pg_stat_user_tables WHERE relid = '{relation}'::regclass", ct);
+    }
+
+    /* Rows that change a partition by far less than its analyze threshold: one server, a hundred statements, in an hour the seed did not fill. */
+    private static string FewRowsSql(DateTime hour) =>
+        $"INSERT INTO collect.query_store_clutter_plan_hourly (server_id, hour_utc, database_name, query_id, plan_id, first_seen, last_seen) "
+        + $"SELECT 1, TIMESTAMP '{Literal(hour)}', 'db', q, 1, TIMESTAMP '{Literal(hour)}', TIMESTAMP '{Literal(hour)}' FROM generate_series(1, 100) AS q";
+
+    /* The seeded partition holds three hours of rows (6000) and was analyzed, so its analyze threshold is 50 + 0.1 * 6000 = 650 changed rows. A
+       hundred new rows are under it: the step vacuums the partition and leaves its statistics alone. */
     [Fact]
-    public async Task TheCurrentDaysPartition_IsVacuumedByTheHourlyStep_SoItsPagesAreAllVisible()
+    public async Task ACurrentDaysPartitionUnderItsAnalyzeThreshold_IsVacuumedAndNotAnalyzed_SoItsPagesAreAllVisible()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -103,17 +139,209 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
         {
             var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
             var (leaf, later, analyzed) = await SeedAsync(connection, log, ct);
+            await ExecAsync(connection, FewRowsSql(later.Date.AddHours(5)), ct);
+            Assert.Equal(100, await ChangesAsync(connection, leaf, ct));
+            var analyzesBefore = await AnalyzesAsync(connection, leaf, ct);
             var results = await PassAsync(connection, later, log, ct);
 
             /* Every page of the partition is all-visible, which an ANALYZE does not do. This is the first assertion after the pass: the step that
                only analyzed fails here. */
             var vacuumed = await PagesAsync(connection, leaf, ct);
-            Assert.Equal(analyzed.Pages, vacuumed.Pages);
+            Assert.True(vacuumed.Pages >= analyzed.Pages);
             Assert.Equal(vacuumed.Pages, vacuumed.AllVisible);
             Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND last_vacuum IS NOT NULL", ct));
             Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, results[^2].Outcome);
+            Assert.Contains("vacuumed ", results[^2].Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("analyzed", results[^2].Detail, StringComparison.Ordinal);
+            Assert.Contains(leaf, results[^2].Detail, StringComparison.Ordinal);
+
+            /* The statistics are the ones the seed's ANALYZE wrote: no ANALYZE ran, and the changes it did not read are still counted. */
+            Assert.Equal(analyzesBefore, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(100, await ChangesAsync(connection, leaf, ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* A fourth hour of rows (2000) is over the 650 changes the seeded partition's threshold allows. */
+    [Fact]
+    public async Task ACurrentDaysPartitionOverItsAnalyzeThreshold_IsVacuumedAndAnalyzed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var (leaf, later, analyzed) = await SeedAsync(connection, log, ct);
+            await ExecAsync(connection, RowsSql(later.Date.AddHours(3)), ct);
+            Assert.Equal(2000, await ChangesAsync(connection, leaf, ct));
+            var analyzesBefore = await AnalyzesAsync(connection, leaf, ct);
+            var results = await PassAsync(connection, later, log, ct);
+
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, results[^2].Outcome);
             Assert.Contains("vacuumed and analyzed", results[^2].Detail, StringComparison.Ordinal);
             Assert.Contains(leaf, results[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal(analyzesBefore + 1, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(0, await ChangesAsync(connection, leaf, ct));
+            var vacuumed = await PagesAsync(connection, leaf, ct);
+            Assert.True(vacuumed.Pages > analyzed.Pages);
+            Assert.Equal(vacuumed.Pages, vacuumed.AllVisible);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* The statistics counters of the partition are cleared after its rows are in, so the catalog holds no ANALYZE for it, by hand or by autovacuum. */
+    [Fact]
+    public async Task ACurrentDaysPartitionThatWasNeverAnalyzed_IsVacuumedAndAnalyzed()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            await PassAsync(connection, T0, log, ct);
+            var later = T0.AddDays(QueryStoreRollupPartitions.ArmDays);
+            var leaf = Table.DayPartition(QueryStoreRollupPartitions.ArmBound(T0));
+            await ExecAsync(connection, $"ALTER TABLE {leaf} SET (autovacuum_enabled = false)", ct);
+            await ExecAsync(connection, RowsSql(later.Date.AddHours(1)), ct);
+            await FlushStatsAsync(connection, ct);
+            await ExecAsync(connection, $"SELECT pg_stat_reset_single_table_counters('{leaf}'::regclass)", ct);
+            Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND (last_analyze IS NOT NULL OR last_autoanalyze IS NOT NULL)", ct));
+            Assert.Equal(0, await AnalyzesAsync(connection, leaf, ct));
+
+            var results = await PassAsync(connection, later, log, ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, results[^2].Outcome);
+            Assert.Contains("vacuumed and analyzed", results[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal(1, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND last_analyze IS NOT NULL", ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* The threshold is the partition's own: its autovacuum_analyze_threshold and autovacuum_analyze_scale_factor when it sets them, the server's
+       otherwise (the facts above). A threshold of 100000 leaves 2000 changed rows alone, and one of 10 analyzes the same 2000, which the server's
+       650 would also analyze, then 100 changed rows, which the server's 650 would leave alone. */
+    [Fact]
+    public async Task TheAnalyzeThreshold_IsReadFromThePartitionsOwnReloptions()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var (leaf, later, _) = await SeedAsync(connection, log, ct);
+            await ExecAsync(connection, RowsSql(later.Date.AddHours(3)), ct);
+            await ExecAsync(connection, $"ALTER TABLE {leaf} SET (autovacuum_analyze_threshold = 100000, autovacuum_analyze_scale_factor = 0)", ct);
+            Assert.Equal(2000, await ChangesAsync(connection, leaf, ct));
+            var analyzesBefore = await AnalyzesAsync(connection, leaf, ct);
+
+            var high = await PassAsync(connection, later, log, ct);
+            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, high[^2].Outcome);
+            Assert.DoesNotContain("analyzed", high[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal(analyzesBefore, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(2000, await ChangesAsync(connection, leaf, ct));
+
+            await ExecAsync(connection, $"ALTER TABLE {leaf} SET (autovacuum_analyze_threshold = 10, autovacuum_analyze_scale_factor = 0)", ct);
+            var low = await PassAsync(connection, later, log, ct);
+            Assert.Contains("vacuumed and analyzed", low[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal(analyzesBefore + 1, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(0, await ChangesAsync(connection, leaf, ct));
+
+            await ExecAsync(connection, FewRowsSql(later.Date.AddHours(6)), ct);
+            Assert.Equal(100, await ChangesAsync(connection, leaf, ct));
+            var few = await PassAsync(connection, later, log, ct);
+            Assert.Contains("vacuumed and analyzed", few[^2].Detail, StringComparison.Ordinal);
+            Assert.Equal(analyzesBefore + 2, await AnalyzesAsync(connection, leaf, ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /* The day that closed is analyzed once. The clock runs ten years ahead of the database's, so a vacuum by the database's own clock is always
+       earlier than one hour past the day's end: the closed day's vacuum stays due, which is the state of the pass after midnight and the one after
+       it (a vacuum at the first pass is before the hour is out). The passes are the step calls of the background pass in its order, with no
+       parent ANALYZE: before PostgreSQL 18 that one recurses into every partition and is a daily step of its own. Autovacuum is off on the leaf. */
+    [Fact]
+    public async Task TheDayThatClosed_IsAnalyzedOnce_ByTheClosedDaysVacuum_AndTheChangedPartitionStepLeavesItAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var ahead = new DateTime(2036, 3, 10, 10, 30, 0, DateTimeKind.Unspecified);
+            await PassAsync(connection, ahead, log, ct);
+            var day = QueryStoreRollupPartitions.ArmBound(ahead);
+            var leaf = Table.DayPartition(day);
+            var interval = Table.AsIntervalTable(RetentionDays);
+            await ExecAsync(connection, $"ALTER TABLE {leaf} SET (autovacuum_enabled = false)", ct);
+            for (var hour = 0; hour < 22; hour++)
+            {
+                await ExecAsync(connection, RowsSql(day.AddHours(hour)), ct);
+            }
+
+            /* The last pass of the day vacuums and analyzes the partition that holds the clock (the changes since its last ANALYZE are over its
+               threshold). Its last hours land after it. */
+            var started = await AnalyzesAsync(connection, leaf, ct);
+            var hourly = await QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync(connection, interval, day.AddHours(22).AddMinutes(30), log, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, hourly.Outcome);
+            var baseline = await AnalyzesAsync(connection, leaf, ct);
+            Assert.Equal(started + 1, baseline);
+            await ExecAsync(connection, RowsSql(day.AddHours(22)), ct);
+            Assert.Equal(2000, await ChangesAsync(connection, leaf, ct));
+
+            /* The pass a minute after midnight: the hour is not out, so the closed day's step vacuums the partition and leaves its statistics for
+               the pass that ends the wait, and the changed-partition step leaves it to that step. */
+            var firstPass = day.AddDays(1).AddMinutes(1);
+            Assert.Equal(0, await QueryStoreIntervalPartitions.AnalyzeChangedLeavesAsync(connection, interval, firstPass, log, ct));
+            var first = await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, firstPass, log, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, first.Outcome);
+            Assert.DoesNotContain("analyzed", first.Detail, StringComparison.Ordinal);
+            Assert.Equal(baseline, await AnalyzesAsync(connection, leaf, ct));
+
+            /* The last hour's rows land, and the pass after the hour is out analyzes the partition once, with them. */
+            await ExecAsync(connection, RowsSql(day.AddHours(23)), ct);
+            Assert.Equal(4000, await ChangesAsync(connection, leaf, ct));
+            var secondPass = day.AddDays(1).AddHours(1).AddMinutes(1);
+            Assert.Equal(0, await QueryStoreIntervalPartitions.AnalyzeChangedLeavesAsync(connection, interval, secondPass, log, ct));
+            var second = await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, secondPass, log, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.Done, second.Outcome);
+            Assert.Contains("vacuumed and analyzed", second.Detail, StringComparison.Ordinal);
+            Assert.Equal(baseline + 1, await AnalyzesAsync(connection, leaf, ct));
+            Assert.Equal(0, await ChangesAsync(connection, leaf, ct));
+
+            /* Nothing changed since: the next pass analyzes nothing, by either step. */
+            var thirdPass = day.AddDays(1).AddHours(2).AddMinutes(1);
+            Assert.Equal(0, await QueryStoreIntervalPartitions.AnalyzeChangedLeavesAsync(connection, interval, thirdPass, log, ct));
+            var third = await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, thirdPass, log, ct);
+            Assert.DoesNotContain("analyzed", third.Detail, StringComparison.Ordinal);
+            Assert.Equal(baseline + 1, await AnalyzesAsync(connection, leaf, ct));
             bodySucceeded = true;
         }
         finally

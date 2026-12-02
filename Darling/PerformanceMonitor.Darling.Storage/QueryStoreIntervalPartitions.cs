@@ -1230,8 +1230,10 @@ SELECT COALESCE
     }
 
     /* The day partitions of the parent $1 that hold changes since their last ANALYZE, by hand or by autovacuum, as quoted names, except the
-       partition $2 that holds the clock, which the hourly step analyzes. The statistics system counts every insert, update and delete since
-       then, so a partition that nothing has written to since its last ANALYZE reads 0 and is left alone. */
+       partition $2 that holds the clock, which the hourly step analyzes, and the partition $3 of the day that closed while its closing vacuum
+       is still due (its latest vacuum, by hand or by autovacuum, is before $4, one hour past its end): the closed partition step analyzes it on
+       the pass that ends that wait, once, with the rows of its last hour in it. The statistics system counts every insert, update and delete
+       since the last ANALYZE, so a partition that nothing has written to since reads 0 and is left alone. */
     internal const string ChangedLeavesSql = @"
 SELECT format('%I.%I', n.nspname, c.relname)
 FROM pg_inherits AS i
@@ -1241,14 +1243,19 @@ JOIN pg_stat_user_tables AS s ON s.relid = c.oid
 WHERE i.inhparent = to_regclass($1)
 AND   c.relkind = 'r'
 AND   c.oid IS DISTINCT FROM to_regclass($2)
+AND   (
+          c.oid IS DISTINCT FROM to_regclass($3)
+          OR COALESCE(GREATEST(s.last_vacuum, s.last_autovacuum) >= $4::timestamptz, false)
+      )
 AND   s.n_mod_since_analyze > 0
 ORDER BY c.relname;";
 
     /// <summary>
     /// The statistics step of a rollup table's background pass (#10222): the parent's ANALYZE once a day, as <see cref="AnalyzeIfDueAsync"/> has it,
     /// and the ANALYZE of each day partition that changed since its own last ANALYZE (<see cref="ChangedLeavesSql"/>). The rows of a closed day
-    /// never change, so a partition nothing was written to is not read again. The hourly steps cover the partition that holds the clock, and this
-    /// one covers a late write into an older partition on the pass after it, without waiting for the daily rule. From PostgreSQL 18 the parent's
+    /// never change, so a partition nothing was written to is not read again. The hourly steps cover the partition that holds the clock and the
+    /// closed day's vacuum covers the day that just closed (it is left out here while that vacuum is due), and this one covers a late write into
+    /// an older partition on the pass after it, without waiting for the daily rule. From PostgreSQL 18 the parent's
     /// statement is <c>ANALYZE ONLY</c> and leaves the partitions alone, so the changed ones are analyzed after it. Before 18 the parent's ANALYZE
     /// recurses into every partition, so the changed ones are analyzed only on a pass where it did not run. Each partition keeps the guards of
     /// the hourly step: a lock wait below half of <c>deadlock_timeout</c>, no lock request while a vacuum or an analyze works on it, and no
@@ -1298,6 +1305,12 @@ ORDER BY c.relname;";
         {
             AddText(read, table.Parent);
             AddText(read, table.DayPartition(DayStart(utcNow)));
+            AddText(read, table.DayPartition(DayStart(utcNow).AddDays(-1)));
+            read.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz,
+                Value = DateTime.SpecifyKind(DayStart(utcNow).AddHours(1), DateTimeKind.Utc),
+            });
             await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -1512,10 +1525,12 @@ WHERE s.relid = to_regclass($1);";
         StepOnPartitionAsync(connection, table, utcNow, logger, LeafStep.Analyze, cancellationToken);
 
     /// <summary>
-    /// <see cref="AnalyzeCurrentPartitionAsync"/> with <c>VACUUM (ANALYZE)</c> in place of <c>ANALYZE</c>, for the rollup tables' day partitions
+    /// <see cref="AnalyzeCurrentPartitionAsync"/> with <c>VACUUM</c> in place of <c>ANALYZE</c>, for the rollup tables' day partitions
     /// (the interval tables' step stays an ANALYZE). ANALYZE writes statistics and sets no all-visible bit, and the rollup partitions are
     /// insert-only, so an index-only scan of the current day's partition fetches the heap page of every row until a VACUUM has been through it,
-    /// which autovacuum's insert trigger leaves to a fifth of the partition's rows. The statement cannot run in a transaction block, so its
+    /// which autovacuum's insert trigger leaves to a fifth of the partition's rows. Every pass vacuums the partition; the statement is
+    /// <c>VACUUM (ANALYZE)</c> only when its statistics are due (<see cref="HourlyAnalyzeDueSql"/>): it was never analyzed, or the rows changed since
+    /// its last ANALYZE reach its own analyze threshold, the one autovacuum applies. The statement cannot run in a transaction block, so its
     /// <c>lock_timeout</c> is a session setting put back to the value it had, and every guard, the lock wait, the busy check, the permission
     /// check, the <see cref="AnalyzeTimeoutSeconds"/> deadline and the outcomes are those of the ANALYZE step.
     /// </summary>
@@ -1524,10 +1539,14 @@ WHERE s.relid = to_regclass($1);";
         StepOnPartitionAsync(connection, table, utcNow, logger, LeafStep.Vacuum, cancellationToken);
 
     /// <summary>
-    /// One last <c>VACUUM (ANALYZE)</c> of the day partition that closed before <paramref name="utcNow"/>'s day, for the rows of its last hour:
+    /// One last <c>VACUUM</c> of the day partition that closed before <paramref name="utcNow"/>'s day, for the rows of its last hour:
     /// the hourly rollups write an hour after it ends, so the partition's final hour lands after the day changed and after the last vacuum of
     /// the current-partition step. It runs while the partition's latest vacuum, by hand or by autovacuum, is older than one hour past its end
-    /// (<see cref="StepOutcome.NothingToDo"/> after that), with the guards of <see cref="VacuumCurrentPartitionAsync"/>.
+    /// (<see cref="StepOutcome.NothingToDo"/> after that), with the guards of <see cref="VacuumCurrentPartitionAsync"/>. That is one pass before
+    /// the hour is out and one after it, and the statement is <c>VACUUM (ANALYZE)</c> only for a partition that was never analyzed and on the pass
+    /// that ends the wait (the clock is one hour past the day's end) when rows changed since its last ANALYZE (<see cref="ClosedAnalyzeDueSql"/>).
+    /// The changed-partition step of <see cref="AnalyzeRollupIfDueAsync"/> leaves the partition to this step while the wait lasts, so the day
+    /// that closed is analyzed once, with its last hour in it.
     /// </summary>
     public static Task<StepResult> VacuumClosedPartitionAsync(
         NpgsqlConnection connection, IntervalTable table, DateTime utcNow, ILogger logger, CancellationToken cancellationToken) =>
@@ -1559,9 +1578,46 @@ SELECT COALESCE
     true
 );";
 
+    /* Whether the hourly step also analyzes the day partition $1: when it was never analyzed (no ANALYZE and no autoanalyze on record, or no
+       statistics row at all), or when the rows changed since its last ANALYZE reach the partition's own analyze threshold, the one autovacuum
+       applies: autovacuum_analyze_threshold + autovacuum_analyze_scale_factor * reltuples, each read from the partition's reloptions and else
+       from the server setting. Read from the catalogs in the statement, so no process remembers it and a restart repeats nothing. */
+    internal const string HourlyAnalyzeDueSql = @"
+SELECT COALESCE
+(
+    (
+        SELECT (s.last_analyze IS NULL AND s.last_autoanalyze IS NULL)
+            OR s.n_mod_since_analyze >=
+               COALESCE((SELECT o.option_value::float8 FROM pg_options_to_table(c.reloptions) AS o WHERE o.option_name = 'autovacuum_analyze_threshold'),
+                        current_setting('autovacuum_analyze_threshold')::float8)
+             + COALESCE((SELECT o.option_value::float8 FROM pg_options_to_table(c.reloptions) AS o WHERE o.option_name = 'autovacuum_analyze_scale_factor'),
+                        current_setting('autovacuum_analyze_scale_factor')::float8)
+             * GREATEST(c.reltuples, 0)
+        FROM pg_class AS c
+        JOIN pg_stat_user_tables AS s ON s.relid = c.oid
+        WHERE c.oid = to_regclass($1)
+    ),
+    true
+);";
+
+    /* Whether the closed day's step also analyzes the day partition $1: when it was never analyzed, or when the vacuum about to run is the one
+       that ends the wait ($2 is true: the clock is one hour past the day's end, so the rows of its last hour are in) and rows changed since its
+       last ANALYZE. The changed-partition step leaves the partition to this step while the wait lasts, so one ANALYZE covers the closed day. */
+    internal const string ClosedAnalyzeDueSql = @"
+SELECT COALESCE
+(
+    (
+        SELECT (s.last_analyze IS NULL AND s.last_autoanalyze IS NULL) OR ($2::boolean AND s.n_mod_since_analyze > 0)
+        FROM pg_stat_user_tables AS s
+        WHERE s.relid = to_regclass($1)
+    ),
+    true
+);";
+
     /* VACUUM cannot run in a transaction block, so SET LOCAL is not available: the lock timeout is a session setting around the statement,
-       put back to the value the session had also when the statement fails, hits the timeout or is cancelled. */
-    private static async Task VacuumAsync(NpgsqlConnection connection, string partition, int lockMs, CancellationToken cancellationToken)
+       put back to the value the session had also when the statement fails, hits the timeout or is cancelled. The ANALYZE option is added
+       only when the caller's rule says the partition's statistics are due. */
+    private static async Task VacuumAsync(NpgsqlConnection connection, string partition, int lockMs, bool analyze, CancellationToken cancellationToken)
     {
         string previous;
         await using (var read = Command(connection, "SELECT current_setting('lock_timeout');", ShortTimeoutSeconds))
@@ -1577,7 +1633,7 @@ SELECT COALESCE
                 await seam(cancellationToken).ConfigureAwait(false);
             }
 
-            await ExecuteAsync(connection, $"VACUUM (ANALYZE) {partition};", AnalyzeTimeoutSeconds, null, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, analyze ? $"VACUUM (ANALYZE) {partition};" : $"VACUUM {partition};", AnalyzeTimeoutSeconds, null, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -1692,6 +1748,7 @@ SELECT COALESCE
         }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
+        var analyzed = true;
         try
         {
             if (step == LeafStep.Analyze)
@@ -1703,7 +1760,8 @@ SELECT COALESCE
             }
             else
             {
-                await VacuumAsync(connection, current.Name, lockMs, cancellationToken).ConfigureAwait(false);
+                analyzed = await VacuumAnalyzesAsync(connection, current, step, utcNow, cancellationToken).ConfigureAwait(false);
+                await VacuumAsync(connection, current.Name, lockMs, analyzed, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (PostgresException ex) when (IsLockContention(ex))
@@ -1715,7 +1773,27 @@ SELECT COALESCE
         }
 
         return new StepResult(
-            StepOutcome.Done, $"{(step == LeafStep.Analyze ? "analyzed" : "vacuumed and analyzed")} {current.Name} in {started.Elapsed.TotalSeconds:F1} s", 1);
+            StepOutcome.Done, $"{(step == LeafStep.Analyze ? "analyzed" : analyzed ? "vacuumed and analyzed" : "vacuumed")} {current.Name} in {started.Elapsed.TotalSeconds:F1} s", 1);
+    }
+
+    /* Whether the VACUUM of a day partition also analyzes it. The hourly step's rule is HourlyAnalyzeDueSql; the closed day's is
+       ClosedAnalyzeDueSql, with the flag that the clock is one hour past the day's end. */
+    private static async Task<bool> VacuumAnalyzesAsync(
+        NpgsqlConnection connection, PartitionInfo partition, LeafStep step, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        var closed = step == LeafStep.VacuumClosed;
+        await using var command = Command(connection, closed ? ClosedAnalyzeDueSql : HourlyAnalyzeDueSql, ShortTimeoutSeconds);
+        AddText(command, partition.Name);
+        if (closed)
+        {
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean,
+                Value = utcNow >= partition.Upper!.Value.AddHours(1),
+            });
+        }
+
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 
     /// <summary>

@@ -1116,10 +1116,11 @@ SELECT
     /// the ledger rows of the expired hours are removed), and, on
     /// the background pass (<paramref name="validate"/> true), the interval tables' upkeep steps (#5571, #5594, #7353): the parent's daily
     /// ANALYZE, the ANALYZE of each day partition that changed since its own last ANALYZE
-    /// (<see cref="QueryStoreIntervalPartitions.AnalyzeRollupIfDueAsync"/>), and the hourly <c>VACUUM (ANALYZE)</c> of the day partition that holds <paramref name="utcNow"/> (an ANALYZE sets no all-visible
+    /// (<see cref="QueryStoreIntervalPartitions.AnalyzeRollupIfDueAsync"/>), and the hourly <c>VACUUM</c> of the day partition that holds <paramref name="utcNow"/>, with
+    /// <c>ANALYZE</c> when it was never analyzed or its changes since reach its own analyze threshold (an ANALYZE sets no all-visible
     /// bit, so an index-only scan of an insert-only partition would fetch every row's heap page until a VACUUM ran, and the vacuum runs outside a
-    /// transaction block, <see cref="QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync"/>), followed by one more vacuum of the day that
-    /// closed for the rows of its last hour (<see cref="QueryStoreIntervalPartitions.VacuumClosedPartitionAsync"/>). Autovacuum never analyzes a
+    /// transaction block, <see cref="QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync"/>), followed by the vacuum of the day that
+    /// closed for the rows of its last hour, which also analyzes it once (<see cref="QueryStoreIntervalPartitions.VacuumClosedPartitionAsync"/>). Autovacuum never analyzes a
     /// partitioned parent, and a new day's partition can wait a day for its first analyze, so without them the planner reads the parent and
     /// today's partition on stale or missing statistics. Before any table's convert the pass also analyzes every parent that holds no inherited statistics, promoted or not
     /// (<see cref="QueryStoreIntervalPartitions.AnalyzeIfUnanalyzedAsync"/>), so a VALIDATE that runs for hours never delays a parent's first
