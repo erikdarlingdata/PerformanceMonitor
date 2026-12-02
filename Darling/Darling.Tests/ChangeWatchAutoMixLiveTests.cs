@@ -135,6 +135,36 @@ public sealed class ChangeWatchAutoMixLiveTests
         });
     }
 
+    /// <summary>
+    /// A person's change on a query the engine also touched is still measured. Automatic plan correction had forced plan 5 of query 42 and a person forces plan 6:
+    /// the capture records plan 5's unforce typed AUTO (an unforce carries the previous capture's forcing type) and plan 6's force typed MANUAL. Query 42 regresses
+    /// past the 60 second floor. The watch opens a request, the query is measured and no query is left out. Before the fix the query was left out.
+    /// </summary>
+    [Fact]
+    public async Task APersonsForce_OnAQueryAutomaticPlanCorrectionUnforced_IsMeasured()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-90);
+            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), 42, "0xA1", 5, 1_000, ct);
+            await SeedQueryStoreAsync(h.Connection, change, 42, "0xA1", 5, 4_000, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[]
+            {
+                new ChangeWatchChange("plan_force:snapshot:Sales:42:5:x", "plan_force", change, "plan 5 of query 42 in Sales: unforced" + ChangeWatchPlanForcing.Suffix("AUTO"), "Sales", 42, 5),
+                new ChangeWatchChange("plan_force:snapshot:Sales:42:6:x", "plan_force", change.AddMinutes(1),
+                    "plan 6 of query 42 in Sales: forced" + ChangeWatchPlanForcing.Suffix("MANUAL"), "Sales", 42, 6),
+            }, ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+            Assert.Equal("request_opened", await TextAsync(h.Connection, "SELECT result FROM config.change_watches", ct));
+            var json = (await TextAsync(h.Connection, "SELECT result_json FROM config.change_watches", ct))!;
+            Assert.Contains("query_avg_duration_ms:Sales:42", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("left out", json, StringComparison.Ordinal);
+        });
+    }
+
     private static async Task<long> AddWindowAsync(NpgsqlConnection connection, int[]? serverIds, DateTime startsAt, DateTime endsAt, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(@"
@@ -222,6 +252,35 @@ RETURNING window_id", connection);
 
             Assert.Equal(expectedRequests, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
             Assert.Equal(expectedResult, await TextAsync(h.Connection, "SELECT result FROM config.change_watches", ct));
+        });
+    }
+
+    /// <summary>
+    /// The hint twin of the plan case: the engine's CE feedback hint on query 42 was dropped (a cleared row, source CE feedback) and a person set another hint on it
+    /// (a set row, source USER). Query 42 regresses past the floor, and the person's hint is measured: a request opens and no query is left out.
+    /// </summary>
+    [Fact]
+    public async Task APersonsHint_OnAQueryCeFeedbackDroppedAHintFrom_IsMeasured()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-90);
+            await SeedQueryStoreAsync(h.Connection, change.AddMinutes(-60), 42, "0xA1", 5, 1_000, ct);
+            await SeedQueryStoreAsync(h.Connection, change, 42, "0xA1", 5, 4_000, ct);
+            await HintCaptureAsync(h.Connection, change.AddMinutes(-5), "Sales", ct, (7, 42, "OPTION (LOOP JOIN)", "CE feedback"));
+            await HintCaptureAsync(h.Connection, change, "Sales", ct, (8, 42, "OPTION (MAXDOP 1)", "USER"));
+            var hints = (await h.NewPass().ReadChangesAsync(ServerId, change.AddMinutes(-6), h.Now, ct)).Where(c => c.Kind == "query_store_hint").ToList();
+            Assert.Equal(2, hints.Count);
+            Assert.Equal(1, hints.Count(c => c.IsAutomatic));
+            await h.Store.RecordChangesAsync(ServerId, ServerName, hints.ToArray(), ct);
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+            Assert.Equal("request_opened", await TextAsync(h.Connection, "SELECT result FROM config.change_watches", ct));
+            var json = (await TextAsync(h.Connection, "SELECT result_json FROM config.change_watches", ct))!;
+            Assert.Contains("query_avg_duration_ms:Sales:42", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("left out", json, StringComparison.Ordinal);
         });
     }
 
