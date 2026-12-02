@@ -700,8 +700,9 @@ public sealed class PgSettingRedactorTests
     /// catches, independent of timing (a planted catastrophic pattern proves this -- see PR #4663's body for
     /// the RED run);</item>
     /// <item>elapsed time at 32,000 characters stays well under quadratic relative to a 2,000-character
-    /// baseline, taking the MINIMUM of several repeats at each size (a min, not a mean, so one GC pause or
-    /// scheduler hiccup can't drag the number up). Linear scaling gives about a 16x ratio (32000 / 2000);
+    /// baseline, measured as the best ratio of several back-to-back pairs (a min, not a mean, so one GC pause or
+    /// scheduler hiccup can't drag the number up, and a load that starts partway through the test lands on both
+    /// sides of every later pair, #10271). Linear scaling gives about a 16x ratio (32000 / 2000);
     /// catastrophic backtracking that stays just under the 100ms timeout at both sizes — where the output
     /// assertion above would not catch it — pushes the ratio toward 256x (16x squared). The bar sits at 64x:
     /// comfortably above the ~16x a linear pass measures, comfortably below the ~256x a quadratic one
@@ -718,7 +719,7 @@ public sealed class PgSettingRedactorTests
     {
         const int BaselineLength = 2000;
         const int LargeLength = 32000; // 16x the baseline.
-        const int Repeats = 5;
+        const int Repeats = 7;
 
         var baselineBody = string.Concat(Enumerable.Repeat("pass", BaselineLength / 4));
         var largeBody = string.Concat(Enumerable.Repeat("pass", LargeLength / 4));
@@ -739,16 +740,33 @@ public sealed class PgSettingRedactorTests
         // Timing repeats stay on the PRODUCTION path (no override): forcing the override here would make
         // every Redact call build a throwaway, uncompiled Regex per pattern, which would distort the
         // near-linear-scaling ratio this part measures.
-        var baselineMs = MinElapsedMilliseconds(() => PgSettingRedactor.Redact("archive_command", baselineValue), Repeats);
-        var largeMs = MinElapsedMilliseconds(() => PgSettingRedactor.Redact("archive_command", largeValue), Repeats);
+        //
+        // The two sizes alternate in pairs, baseline then large, and the best pair's ratio is judged (#10271). Phases
+        // run one after the other would let a load that starts between them slow only the large side; in a pair the
+        // two runs are back to back, so a load change lands on both sides of every later pair, and the earliest pair
+        // the load has not reached still judges the code.
+        var bestRatio = double.MaxValue;
+        var bestLargeMs = 0.0;
+        var bestBaselineMs = 0.0;
+        for (var pair = 0; pair < Repeats; pair++)
+        {
+            var baselineMs = MinElapsedMilliseconds(() => PgSettingRedactor.Redact("archive_command", baselineValue), 1);
+            var largeMs = MinElapsedMilliseconds(() => PgSettingRedactor.Redact("archive_command", largeValue), 1);
 
-        // Floored at 1ms: a sub-millisecond baseline is mostly timer noise (see the summary above).
-        var ratio = largeMs / Math.Max(baselineMs, 1.0);
+            // Floored at 1ms: a sub-millisecond baseline is mostly timer noise (see the summary above).
+            var ratio = largeMs / Math.Max(baselineMs, 1.0);
+            if (ratio < bestRatio)
+            {
+                bestRatio = ratio;
+                bestLargeMs = largeMs;
+                bestBaselineMs = baselineMs;
+            }
+        }
 
         Assert.True(
-            ratio < 64,
+            bestRatio < 64,
             $"Expected near-linear scaling (~16x, {LargeLength} chars / {BaselineLength} chars) well under " +
-            $"quadratic (256x); got {ratio:F1}x ({largeMs:F3}ms / {baselineMs:F3}ms).");
+            $"quadratic (256x); the best of {Repeats} pairs was {bestRatio:F1}x ({bestLargeMs:F3}ms / {bestBaselineMs:F3}ms).");
     }
 
     /// <summary>Runs <paramref name="action"/> <paramref name="repeats"/> times and returns the MINIMUM elapsed
