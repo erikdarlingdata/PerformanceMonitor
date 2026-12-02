@@ -534,9 +534,13 @@ OPTION(RECOMPILE);";
     /// <summary>Azure SQL DB cannot cross databases — one connection per database.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
-    /// <summary>Azure per-database connections run the staged body directly.</summary>
+    /// <summary>
+    /// Azure per-database connections run the staged body directly, followed by the grant probe (#10202): without VIEW DEFINITION in
+    /// the database the body's catalog joins come back empty with no error, so the probe tells that apart from a database with no tables.
+    /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context) =>
-        new(BuildPerDatabaseStatsBody(SupportsOptimizeForSequentialKey(context.Target), SupportsInMemoryOltpColumns(context.Target)));
+        new(BuildPerDatabaseStatsBody(SupportsOptimizeForSequentialKey(context.Target), SupportsInMemoryOltpColumns(context.Target))
+            + AzureDatabaseGrantProbe.ProbeSql);
 
     /// <summary>On-prem: enumerate accessible online databases (with the #3477 scope and the
     /// exclusions — the composed predicate, so the scope narrows the fan-out and the exclusion
@@ -577,6 +581,13 @@ ORDER BY
     {
         var rows = new List<Row>();
         await ParseRowsAsync(reader, rows, cancellationToken);
+
+        /* #10202: an Azure database that returned nothing because the user cannot see its catalog is a failed database, not an empty one. */
+        if (context.Target.IsAzureSqlDb)
+        {
+            await AzureDatabaseGrantProbe.ThrowIfCatalogHiddenAsync(reader, rows.Count, cancellationToken);
+        }
+
         return rows;
     }
 
