@@ -801,7 +801,7 @@ public sealed class DarlingMcpHealthParserTools
                 return await EmptyAsync(
                     postgres, new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now),
                     hours_back, SystemHealthParser.WaitInfoEvent,
-                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", logger, cancellationToken, healthyWhenNoNote: true);
+                    $"none was significant (needs a real session, a non-BACKUP statement, at least {SystemHealthSignificance.SignificantWaitMinDurationMs} ms, and a wait type off the idle list)", healthyWhenNoNote: true, logger, cancellationToken);
             }
 
             var collected = new Collected<SignificantWaitRecord>(null, resolved.ServerId, resolved.ServerName, resolved.DisplayName, rows, xmls.Count, lastCapturedAt, now);
@@ -929,9 +929,18 @@ public sealed class DarlingMcpHealthParserTools
     /// first checking which branch answered. The type-scoped probe runs only on the empty path, so
     /// the healthy data path costs one witness query, not two.</para>
     /// </summary>
+    private static Task<string> EmptyAsync<T>(
+        NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
+        ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        EmptyAsync(postgres, c, hoursBack, eventType, noneQualifiedBecause, healthyWhenNoNote: false, logger, cancellationToken);
+
+    /// <summary>
+    /// The ladder above. <paramref name="healthyWhenNoNote"/> is get_health_parser_significant_waits' alone (#10212): a newest run that
+    /// SUCCEEDED and left no note at all answers <c>empty</c> on the last rung.
+    /// </summary>
     private static async Task<string> EmptyAsync<T>(
         NpgsqlDataSource postgres, Collected<T> c, int hoursBack, string eventType, string noneQualifiedBecause,
-        ILogger? logger = null, CancellationToken cancellationToken = default, bool healthyWhenNoNote = false)
+        bool healthyWhenNoNote, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         /* CollectAsync resolved as_of inside its own async frame, so the anchor InTheLast reads did not come back to this one: an
            as_of read said "in the last 168 hours" about a window that ended earlier. Set it again here, from what the read used. */
