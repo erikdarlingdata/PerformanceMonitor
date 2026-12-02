@@ -331,7 +331,7 @@ public sealed class ViewerScreenReaderRowNamesTests
             Settle(window);
             var found = new List<(string Row, string Column, string? Realized, string Bound)>();
 
-            foreach (var item in grid.Items.Cast<WideRow>())
+            foreach (var item in grid.Items.OfType<WideRow>())
             {
                 var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(item);
 
