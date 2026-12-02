@@ -859,7 +859,8 @@ public static class PgTableTuning
            already mostly empty space needs one rewrite before the settings show (the store health page flags it, #8787).
 
            Each table was classified by its write path:
-           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at and observed_bytes, a
+           - oversized_plan_backlog: UPDATE-heavy and DELETE-heavy. A re-sighting updates last_seen_at once per
+             OversizedPlanBacklog.SightingRefreshWidthMinutes and observed_bytes when it changes, a
              fetch updates plan_xml, captured_at and the attempt stamps, and the trim and the retention horizon delete. Its
              indexes lead on observed_bytes and on expired_at, so a deleted row leaves half-empty pages in the middle of the
              index that VACUUM never merges (#8570). Fillfactor 80 lets an update that leaves those columns alone stay on its
