@@ -156,7 +156,7 @@ public static class QueryStoreIntervalPartitions
     /// <summary>One partitioned interval table.</summary>
     /// <param name="Name">The table's name inside <c>collect</c>.</param>
     /// <param name="HorizonDays">How many days of <c>first_execution_time</c> the table keeps (the retention horizon).</param>
-    public sealed record IntervalTable(string Name, int HorizonDays)
+    public sealed record IntervalTable(string Name, int HorizonDays, string? AnalyzeColumns = null)
     {
         /// <summary>The schema every interval table is in.</summary>
         public const string Schema = "collect";
@@ -507,8 +507,13 @@ SELECT COALESCE
     false
 );";
 
-    /* ANALYZE of the parent; ONLY (PostgreSQL 18+) leaves the partitions to autovacuum. */
-    internal static string AnalyzeSql(IntervalTable table, bool only) => only ? $"ANALYZE ONLY {table.Parent};" : $"ANALYZE {table.Parent};";
+    /* ANALYZE of the parent; ONLY (PostgreSQL 18+) leaves the partitions to autovacuum and keeps every column. Before 18 the statement recurses
+       into every partition and samples them all again for the parent's inherited statistics, so a table that names its columns
+       (IntervalTable.AnalyzeColumns) analyzes only those: the inherited statistics of the columns that a read groups, joins or filters the parent on. */
+    internal static string AnalyzeSql(IntervalTable table, bool only) =>
+        only ? $"ANALYZE ONLY {table.Parent};"
+        : string.IsNullOrWhiteSpace(table.AnalyzeColumns) ? $"ANALYZE {table.Parent};"
+        : $"ANALYZE {table.Parent} ({table.AnalyzeColumns});";
 
     private static string LockTimeoutSql => $"SET LOCAL lock_timeout = '{LockTimeoutSeconds}s';";
 
@@ -1156,7 +1161,7 @@ SELECT COALESCE
     /// an index build gives <see cref="StepOutcome.RetryLater"/>, not a wait, and a <c>deadlock_timeout</c> too short to wait
     /// below is <see cref="StepOutcome.NotReady"/>. The locks differ by version. On PostgreSQL 18 and later it is
     /// <c>ANALYZE ONLY parent</c>: the leaves are analyzed by autovacuum already, and the statement takes only the parent's
-    /// SHARE UPDATE EXCLUSIVE lock and an AccessShareLock on each leaf to sample it. Before 18 the statement is a plain <c>ANALYZE parent</c>,
+    /// SHARE UPDATE EXCLUSIVE lock and an AccessShareLock on each leaf to sample it. Before 18 the statement is <c>ANALYZE parent</c> over the table's named columns when it has them (<see cref="IntervalTable.AnalyzeColumns"/>),
     /// which recurses into the partitions, and each is analyzed as a table of its own, under
     /// SHARE UPDATE EXCLUSIVE, which a regular autovacuum on the current partition holds (#5571 review M1: it samples every
     /// leaf again, the 91 GB legacy table included). A waiter that sits past <c>deadlock_timeout</c> there makes PostgreSQL

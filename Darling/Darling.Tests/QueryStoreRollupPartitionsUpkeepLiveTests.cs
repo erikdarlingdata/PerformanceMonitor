@@ -422,6 +422,64 @@ public sealed class QueryStoreRollupPartitionsUpkeepLiveTests
             await TextAsync(connection, $"SELECT count(*) FROM pg_stats WHERE schemaname = 'collect' AND tablename = '{table.Name}' AND inherited", ct),
             System.Globalization.CultureInfo.InvariantCulture);
 
+    /* The names of the columns that the parent holds inherited statistics for, in byte order. */
+    private static async Task<string> InheritedStatisticsColumnsAsync(NpgsqlConnection connection, QueryStoreRollupPartitions.RollupTable table, CancellationToken ct) =>
+        await TextAsync(
+            connection,
+            $"SELECT COALESCE(string_agg(attname, ', ' ORDER BY attname COLLATE \"C\"), '') FROM pg_stats WHERE schemaname = 'collect' AND tablename = '{table.Name}' AND inherited",
+            ct);
+
+    [Fact]
+    public async Task TheParentAnalyze_BeforePostgres18_WritesInheritedStatisticsForExactlyTheNamedColumns_AndPostgres18ForEveryColumn()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                Assert.False(string.IsNullOrWhiteSpace(table.AnalyzeColumns), table.Parent);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-3)), ct);
+                await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, T0.AddHours(-2)), ct);
+                Assert.Equal(string.Empty, await InheritedStatisticsColumnsAsync(connection, table, ct));
+            }
+
+            var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
+            var pass = await QueryStoreRollupPartitions.MaintainAsync(connection, QueryStoreRollupPartitions.All, T0, dropFloor: null, RetentionDays, log, validate: true, ct);
+            for (var i = 0; i < QueryStoreRollupPartitions.All.Count; i++)
+            {
+                Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, pass[i].Outcome);
+            }
+
+            var before18 = connection.PostgreSqlVersion.Major < QueryStoreIntervalPartitions.AnalyzeOnlyMajorVersion;
+            foreach (var table in QueryStoreRollupPartitions.All)
+            {
+                var named = table.AnalyzeColumns!.Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal).ToArray();
+                var inherited = (await InheritedStatisticsColumnsAsync(connection, table, ct)).Split(", ", StringSplitOptions.RemoveEmptyEntries);
+                if (before18)
+                {
+                    /* Before 18 the parent's ANALYZE names its columns, so no other column gets a row. */
+                    Assert.Equal(string.Join(", ", named), string.Join(", ", inherited));
+                }
+                else
+                {
+                    /* From 18 the statement is ANALYZE ONLY over every column, so each named column has a row among the others. */
+                    Assert.All(named, column => Assert.Contains(column, inherited));
+                    Assert.True(inherited.Length > named.Length, table.Parent);
+                }
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     /* Cancels the pass at the first line the first convert step logs, and keeps how many parents had been analyzed by then. */
     private sealed class FirstConvertLogger(CancellationTokenSource stop) : ILogger
     {

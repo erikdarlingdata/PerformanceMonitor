@@ -176,8 +176,9 @@ public static class QueryStoreRollupPartitions
     /// <param name="Indexes">The table's indexes, each of which the legacy table keeps under its own name plus <c>_legacy</c>.</param>
     /// <param name="Group">The group that writes the table and sets its retention floor.</param>
     /// <param name="DayStorageOptions">The storage parameters each day partition, a day made by the DEFAULT drain, and the DEFAULT partition are created with, or null for none: the table's own tuning, set on each partition because a partitioned parent refuses storage parameters.</param>
+    /// <param name="AnalyzeColumns">The column list of the parent's ANALYZE before PostgreSQL 18, or null for every column: the columns that a read of the parent groups, joins or filters on, so the ANALYZE that recurses into every day partition samples only those for the parent's inherited statistics. PostgreSQL 18 keeps <c>ANALYZE ONLY</c> over every column.</param>
     public sealed record RollupTable(
-        string Name, string TimeColumn, IReadOnlyList<RollupIndex> Indexes, RollupGroup Group = RollupGroup.Compose, string? DayStorageOptions = null)
+        string Name, string TimeColumn, IReadOnlyList<RollupIndex> Indexes, RollupGroup Group = RollupGroup.Compose, string? DayStorageOptions = null, string? AnalyzeColumns = null)
     {
         /// <summary>The schema every rollup table is in.</summary>
         public const string Schema = "collect";
@@ -209,7 +210,7 @@ public static class QueryStoreRollupPartitions
         /// (<c>X_legacy</c>, <c>X_default</c>, the CHECK's name, the day partitions' bounds) is the same for a rollup, so the ANALYZE steps
         /// run on a rollup unchanged. <paramref name="retentionDays"/> is the horizon the interval record carries.
         /// </summary>
-        public QueryStoreIntervalPartitions.IntervalTable AsIntervalTable(int retentionDays) => new(Name, retentionDays);
+        public QueryStoreIntervalPartitions.IntervalTable AsIntervalTable(int retentionDays) => new(Name, retentionDays, AnalyzeColumns);
     }
 
     /// <summary>The early autovacuum trigger the compose tables carried before they were partitioned.</summary>
@@ -218,32 +219,32 @@ public static class QueryStoreRollupPartitions
     /// <summary>The stamp-grain rollup, partitioned on its exact stamp time.</summary>
     public static readonly RollupTable Stamp = new(
         "query_store_compose_stamp", "collection_time", [new("ix_query_store_compose_stamp_time_server", "collection_time, server_id")],
-        RollupGroup.Compose, AutovacuumOptions);
+        RollupGroup.Compose, AutovacuumOptions, "collection_time, server_id");
 
     /// <summary>The fleet rollup, partitioned on its exact stamp time.</summary>
     public static readonly RollupTable Fleet = new(
         "query_store_compose_fleet", "collection_time", [new("ix_query_store_compose_fleet_time", "collection_time")],
-        RollupGroup.Compose, AutovacuumOptions);
+        RollupGroup.Compose, AutovacuumOptions, "collection_time, query_hash");
 
     /// <summary>The hourly summary of the statement list, partitioned on its hour.</summary>
     public static readonly RollupTable TopHourly = new(
-        "query_store_top_hourly", "hour", [new("ix_query_store_top_hourly_hour_server", "hour, server_id")], RollupGroup.Compose);
+        "query_store_top_hourly", "hour", [new("ix_query_store_top_hourly_hour_server", "hour, server_id")], RollupGroup.Compose, AnalyzeColumns: "hour, server_id");
 
     /// <summary>The narrow hourly source of the fleet tag roll-up, partitioned on its hour.</summary>
     public static readonly RollupTable HashHourly = new(
-        "query_store_hash_hourly", "hour", [new("ix_query_store_hash_hourly_hour_server", "hour, server_id")], RollupGroup.Compose, AutovacuumOptions);
+        "query_store_hash_hourly", "hour", [new("ix_query_store_hash_hourly_hour_server", "hour, server_id")], RollupGroup.Compose, AutovacuumOptions, "hour, server_id, query_hash");
 
     /// <summary>The hourly clutter plans, partitioned on their hour. The day partitions carry the insert tuning the table carried before.</summary>
     public static readonly RollupTable ClutterPlan = new(
         "query_store_clutter_plan_hourly", "hour_utc",
         [new("ux_query_store_clutter_plan_hourly", "server_id, hour_utc, database_name, query_id, plan_id", Unique: true, NullsNotDistinct: true)],
-        RollupGroup.Clutter, PgTableTuning.InsertTuningOptions);
+        RollupGroup.Clutter, PgTableTuning.InsertTuningOptions, "server_id, hour_utc, database_name");
 
     /// <summary>The hourly clutter collection counts, partitioned on their hour.</summary>
     public static readonly RollupTable ClutterCollections = new(
         "query_store_clutter_collections_hourly", "hour_utc",
         [new("ux_query_store_clutter_collections_hourly", "server_id, hour_utc, database_name", Unique: true, NullsNotDistinct: true)],
-        RollupGroup.Clutter);
+        RollupGroup.Clutter, AnalyzeColumns: "server_id, hour_utc, database_name");
 
     /// <summary>The Query Heatmap's hourly cells, partitioned on their hour.</summary>
     public static readonly RollupTable Heatmap = new(
@@ -252,13 +253,13 @@ public static class QueryStoreRollupPartitions
             new("ux_query_heatmap_hourly", "server_id, metric, database_name, bucket, time_bin, bucket_index", Unique: true, NullsNotDistinct: true),
             new("idx_query_heatmap_hourly_hour", "server_id, bucket"),
         ],
-        RollupGroup.Heatmap);
+        RollupGroup.Heatmap, AnalyzeColumns: "server_id, bucket, metric, database_name");
 
     /// <summary>The hourly host rollup of <c>query_stats</c>, partitioned on its hour.</summary>
     public static readonly RollupTable HostHourly = new(
         "query_stats_host_hourly", "bucket",
         [new("ux_query_stats_host_hourly", "server_id, bucket, database_name, query_hash, host_object_name", Unique: true, NullsNotDistinct: true)],
-        RollupGroup.Host);
+        RollupGroup.Host, AnalyzeColumns: "server_id, bucket, database_name");
 
     /// <summary>The eight tables, in the order the steps run them.</summary>
     public static readonly IReadOnlyList<RollupTable> All = new[] { Stamp, Fleet, TopHourly, HashHourly, ClutterPlan, ClutterCollections, Heatmap, HostHourly };
