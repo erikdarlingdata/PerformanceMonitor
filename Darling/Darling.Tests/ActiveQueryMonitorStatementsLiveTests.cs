@@ -35,7 +35,7 @@ public sealed class ActiveQueryMonitorStatementsLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>One capture a minute for each program name, newest first, so the snapshot list holds one row per name.</summary>
-    private static async Task<DateTime> SeedAsync(string cs, string?[] apps, CancellationToken ct)
+    private static async Task<DateTime> SeedAsync(string cs, string?[] apps, CancellationToken ct, bool logRun = false)
     {
         using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
@@ -53,13 +53,23 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
                 "SELECT " + i, "running", 0, null, 0L, 1000L, 1000L, 100L, 0L, 2000L, 0.5m, "Read Committed", 1, 0, "sa", "APP01", (object?)apps[i] ?? DBNull.Value, 1, 0);
         }
 
+        if (logRun)
+        {
+            /* #10204: a collector that wrote rows logged its run (a read that finds nothing from a collector with no logged run answers
+               unavailable), so a fixture standing for a server whose collector ran seeds the run too. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'query_snapshots', $4, 12, 'SUCCESS', $5)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-1)), apps.Length);
+        }
+
         return end;
     }
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
+            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.collection_log WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
@@ -240,7 +250,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         var bodySucceeded = false;
         try
         {
-            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct);
+            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct, logRun: true);
 
             using var def = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 24, cancellationToken: ct));
             Assert.Equal("empty", def.RootElement.GetProperty("status").GetString());

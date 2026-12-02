@@ -77,7 +77,20 @@ public sealed class QueryStoreClutterLivePostgresTests
         var asOf = Stamp(anchor);
 
         /* ── the primary, whole ── */
-        var json = await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, PrimaryName, hours_back: 24, include_fleet_median: true, as_of: asOf);
+        /* #10280: this call asserts the fleet reference's raw numbers, so it must get the reference. The fleet wait is what is left of
+           the read bar after the per-server reads, so a loaded runner can leave it at the floor and the call answers a null
+           fleet_median with the overrun note (the fail-soft path, which has its own tests below). The fleet is given the whole bar here. */
+        string json;
+        try
+        {
+            GiveTheFleetReferenceItsWholeBar();
+            json =await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, PrimaryName, hours_back: 24, include_fleet_median: true, as_of: asOf);
+        }
+        finally
+        {
+            ClearFleetSeams();
+        }
+
         Assert.False(McpHelpers.IsErrorEnvelope(json), json);
         using (var doc = JsonDocument.Parse(json))
         {
@@ -575,6 +588,21 @@ public sealed class QueryStoreClutterLivePostgresTests
         /* the per-server answer is whole whatever the fleet arm did */
         Assert.True(doc.RootElement.GetProperty("database_count").GetInt32() > 0, json);
         return (doc.RootElement.GetProperty("fleet_median").GetRawText(), doc.RootElement.GetProperty("fleet_median_note").GetString());
+    }
+
+    /// <summary>
+    /// #10280: makes the call's fleet wait independent of how long the per-server reads took on this machine. The clock is frozen, so
+    /// the call has used no time and the computation has no age when the wait is judged, and the fleet budget's real timer is re-armed
+    /// to a minute the seam can ride out. The product's wait and bar are untouched: only this test's call is given the room.
+    /// </summary>
+    private static void GiveTheFleetReferenceItsWholeBar()
+    {
+        QueryStoreClutterFleetReference.Clock.Value = new ManualClock(new DateTime(2026, 3, 10, 14, 10, 0, DateTimeKind.Utc));
+        DarlingMcpQueryStoreClutterTools.FleetReadSeam.Value = fleetBudget =>
+        {
+            fleetBudget.CancelAfter(TimeSpan.FromMinutes(1));
+            return Task.CompletedTask;
+        };
     }
 
     private static void ClearFleetSeams()
