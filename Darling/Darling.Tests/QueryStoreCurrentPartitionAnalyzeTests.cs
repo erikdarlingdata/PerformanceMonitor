@@ -329,7 +329,8 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
 
     /* A partition held under ACCESS EXCLUSIVE (a DROP, a TRUNCATE or a rewrite in flight) blocks the catalog read of the partitions that the step
        starts with, before its own lock wait. The read waits under the step's bound too, so the step ends as RetryLater with the wait it set. The
-       session's lock timeout is 6 s here, so a read that is not bounded fails within the fact (as a lock timeout of its own) and not after a minute. */
+       session has no lock timeout here (0), so the step's bound is the only thing that ends the wait: a read that is not bounded waits out the
+       command's own 60 s deadline and the step throws. */
     [Fact]
     public async Task APartitionHeldUnderAccessExclusive_MakesTheCurrentPartitionAnalyzeRetryLater_WithinHalfOfDeadlockTimeout()
     {
@@ -347,7 +348,7 @@ public sealed class QueryStoreCurrentPartitionAnalyzeLiveTests
         var clock = DayOf(now).AddDays(2).AddHours(5);
 
         await ExecAsync(connection, "SET deadlock_timeout = '4s'", ct);
-        await ExecAsync(connection, "SET lock_timeout = '6s'", ct);
+        await ExecAsync(connection, "SET lock_timeout = 0", ct);
         var allowedMs = QueryStoreIntervalBrin.SummarizeLockTimeoutMs(4000);
         Assert.InRange(allowedMs, 1, 3999);
         await using (var hold = await blocker.BeginTransactionAsync(ct))

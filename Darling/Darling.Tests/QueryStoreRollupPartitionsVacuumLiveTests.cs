@@ -204,7 +204,9 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
 
     /* A partition held under ACCESS EXCLUSIVE (a DROP, a TRUNCATE or a rewrite in flight) blocks the catalog read of the partitions that every
        hourly step starts with. The step's own bound covers that read, so the step ends as RetryLater with a lock timeout, not as a refused step
-       that waited out the session's lock timeout. The session's lock timeout is 3 s here so that a step that is not bounded ends within the fact. */
+       that waited out the session's lock timeout. The session has no lock timeout here (0), so the step's bound is the only thing that ends the
+       wait: a read that is not bounded waits out the command's own 60 s deadline and the step fails. The step is called directly, so no other
+       step of the pass waits on the held partition. */
     [Fact]
     public async Task APartitionHeldUnderAccessExclusive_MakesTheCurrentDaysVacuumStepARetryLater_NotRefused()
     {
@@ -219,19 +221,19 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
         {
             var log = new QueryStoreIntervalPartitionsLiveTests.ListLogger();
             var (leaf, later, _) = await SeedAsync(connection, log, ct);
-            await ExecAsync(connection, "SET lock_timeout = '3s'", ct);
+            await ExecAsync(connection, "SET lock_timeout = 0", ct);
+            var interval = Table.AsIntervalTable(RetentionDays);
             await using var hold = await holder.BeginTransactionAsync(ct);
             await ExecAsync(holder, $"LOCK TABLE {leaf} IN ACCESS EXCLUSIVE MODE", ct);
-            var results = await PassAsync(connection, later, log, ct);
-            Assert.True(
-                results[^2].Outcome == QueryStoreRollupPartitions.StepOutcome.RetryLater,
-                $"{results[^2].Outcome}: {results[^2].Detail} | {string.Join(" | ", log.Lines.Where(l => l.Level >= Microsoft.Extensions.Logging.LogLevel.Warning).Select(l => l.Message))}");
-            Assert.Contains("lock timeout", results[^2].Detail, StringComparison.Ordinal);
-            Assert.Equal("3s", await TextAsync(connection, "SHOW lock_timeout", ct));
+            var blocked = await QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync(connection, interval, later, log, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, blocked.Outcome);
+            Assert.Contains("lock timeout", blocked.Detail, StringComparison.Ordinal);
+            Assert.Equal(0, await CountAsync(connection, $"SELECT count(*) FROM pg_stat_user_tables WHERE relid = '{leaf}'::regclass AND last_vacuum IS NOT NULL", ct));
 
             await hold.RollbackAsync(ct);
-            await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
-            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await PassAsync(connection, later, log, ct))[^2].Outcome);
+            Assert.Equal(
+                QueryStoreIntervalPartitions.StepOutcome.Done,
+                (await QueryStoreIntervalPartitions.VacuumCurrentPartitionAsync(connection, interval, later, log, ct)).Outcome);
             bodySucceeded = true;
         }
         finally
@@ -257,21 +259,21 @@ public sealed class QueryStoreRollupPartitionsVacuumLiveTests
             var day = QueryStoreRollupPartitions.ArmBound(T0);
             var leaf = Table.DayPartition(day);
             await ExecAsync(connection, RowsSql(day.AddHours(5)), ct);
-            await ExecAsync(connection, "SET lock_timeout = '3s'", ct);
+            await ExecAsync(connection, "SET lock_timeout = 0", ct);
+            var interval = Table.AsIntervalTable(RetentionDays);
 
             /* The first pass of the next day asks for the day that closed; the day is held, so the step ends as a lock timeout. */
             var morning = day.AddDays(1).AddMinutes(20);
             await using var hold = await holder.BeginTransactionAsync(ct);
             await ExecAsync(holder, $"LOCK TABLE {leaf} IN ACCESS EXCLUSIVE MODE", ct);
-            var blocked = await PassAsync(connection, morning, log, ct);
-            Assert.True(
-                blocked[^1].Outcome == QueryStoreRollupPartitions.StepOutcome.RetryLater,
-                $"{blocked[^1].Outcome}: {blocked[^1].Detail} | {string.Join(" | ", log.Lines.Where(l => l.Level >= Microsoft.Extensions.Logging.LogLevel.Warning).Select(l => l.Message))}");
-            Assert.Contains("lock timeout", blocked[^1].Detail, StringComparison.Ordinal);
+            var blocked = await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, morning, log, ct);
+            Assert.Equal(QueryStoreIntervalPartitions.StepOutcome.RetryLater, blocked.Outcome);
+            Assert.Contains("lock timeout", blocked.Detail, StringComparison.Ordinal);
 
             await hold.RollbackAsync(ct);
-            await ExecAsync(connection, "SET lock_timeout = '7s'", ct);
-            Assert.Equal(QueryStoreRollupPartitions.StepOutcome.Done, (await PassAsync(connection, morning, log, ct))[^1].Outcome);
+            Assert.Equal(
+                QueryStoreIntervalPartitions.StepOutcome.Done,
+                (await QueryStoreIntervalPartitions.VacuumClosedPartitionAsync(connection, interval, morning, log, ct)).Outcome);
             bodySucceeded = true;
         }
         finally
