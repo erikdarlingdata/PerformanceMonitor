@@ -160,40 +160,50 @@ WITH deduped AS (
 ), ranked AS (
     SELECT h.*,
            ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC, query_plan_hash DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest,
-           MAX(last_execution_time) OVER (PARTITION BY database_name, query_id) AS query_last_execution,
-           SUM(window_executions) OVER (PARTITION BY database_name, query_id) AS query_window_executions
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
     FROM hash_groups AS h
+), pairs AS (
+    -- One row per query that holds its newest and its cheapest eligible hash group side by side: each side is the one row of its rank, taken with a conditional aggregate, so the
+    -- statement has no join of the ranked rows to themselves, whose row estimate (a rank of one in a partition) the planner cannot tell from a handful of rows and so plans as a nested
+    -- loop that rescans the CTE per row. The query's last run and its window executions are over every hash group of the query, an ineligible group included.
+    SELECT database_name, query_id,
+           MAX(last_execution_time) AS query_last_execution,
+           SUM(window_executions) AS query_window_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND cheapest = 1) AS good_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND cheapest = 1) AS good_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND newest = 1) AS bad_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND newest = 1) AS bad_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND newest = 1) AS bad_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND newest = 1) AS bad_executions
+    FROM ranked
+    GROUP BY database_name, query_id
 )
-SELECT b.database_name, b.query_id,
-       b.cpu_per_exec_us / g.cpu_per_exec_us AS regression_factor,
-       b.query_last_execution AS last_execution_time,
-       CAST(b.query_window_executions AS bigint) AS window_executions,
-       g.plan_id AS good_plan_id, g.query_plan_hash AS good_plan_hash, g.cpu_per_exec_us AS good_cpu_per_exec_us,
-       CAST(g.executions AS bigint) AS good_executions,
-       b.plan_id AS bad_plan_id, b.query_plan_hash AS bad_plan_hash, b.cpu_per_exec_us AS bad_cpu_per_exec_us,
-       CAST(b.executions AS bigint) AS bad_executions
-FROM ranked AS b
-JOIN ranked AS g
-  ON g.database_name = b.database_name
- AND g.query_id = b.query_id
- AND g.eligible
- AND g.cheapest = 1
-WHERE b.eligible
-  AND b.newest = 1
-  AND g.query_plan_hash <> b.query_plan_hash
-  AND g.cpu_per_exec_us > 0
-  AND b.cpu_per_exec_us >= $5 * g.cpu_per_exec_us
+SELECT p.database_name, p.query_id,
+       p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us AS regression_factor,
+       p.query_last_execution AS last_execution_time,
+       CAST(p.query_window_executions AS bigint) AS window_executions,
+       p.good_plan_id, p.good_plan_hash, p.good_cpu_per_exec_us,
+       CAST(p.good_executions AS bigint) AS good_executions,
+       p.bad_plan_id, p.bad_plan_hash, p.bad_cpu_per_exec_us,
+       CAST(p.bad_executions AS bigint) AS bad_executions
+FROM pairs AS p
+WHERE p.good_plan_hash IS NOT NULL
+  AND p.bad_plan_hash IS NOT NULL
+  AND p.good_plan_hash <> p.bad_plan_hash
+  AND p.good_cpu_per_exec_us > 0
+  AND p.bad_cpu_per_exec_us >= $5 * p.good_cpu_per_exec_us
   -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code. Left
   -- out BEFORE the row cap, so they cannot use up its rows.
   AND NOT EXISTS (SELECT 1 FROM query_store_text AS x
                   WHERE x.server_id = $1
-                    AND x.database_name = b.database_name
-                    AND x.query_id = b.query_id
+                    AND x.database_name = p.database_name
+                    AND x.query_id = p.query_id
                     AND (lower(x.query_sql_text) ~ '" + InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
-ORDER BY b.cpu_per_exec_us / g.cpu_per_exec_us DESC, b.database_name, b.query_id
+ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id
 LIMIT $6";
 
     /// <summary>
