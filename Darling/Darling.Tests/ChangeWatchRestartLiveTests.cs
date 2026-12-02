@@ -308,7 +308,7 @@ public sealed class ChangeWatchRestartLiveTests
         });
     }
 
-    /// <summary>The restart is read once: the mark moves past its snapshot, so a later detect with the same snapshots finds nothing, and the same read recorded twice makes one change.</summary>
+    /// <summary>The restart is read once: two reads of the same snapshots give the same change key, so the second records nothing, and a mark past the snapshot finds nothing.</summary>
     [Fact]
     public async Task ARestartIsRecordedOnce_AndAMarkPastItsSnapshotFindsNothing()
     {
@@ -321,8 +321,9 @@ public sealed class ChangeWatchRestartLiveTests
             await PropertiesAsync(h.Connection, secondCapture, restart, 65_536, 8, 0, ct);
 
             var found = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
+            var readAgain = await h.NewPass().ReadChangesAsync(ServerId, firstCapture.AddMinutes(1), h.Now, ct);
             await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct);
-            Assert.Null(await h.Store.RecordChangesAsync(ServerId, ServerName, found, ct));
+            Assert.Null(await h.Store.RecordChangesAsync(ServerId, ServerName, readAgain, ct));
 
             Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_kind = 'restart'", ct));
             Assert.Empty(await h.NewPass().ReadChangesAsync(ServerId, secondCapture, h.Now, ct));
