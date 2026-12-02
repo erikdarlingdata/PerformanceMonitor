@@ -588,7 +588,8 @@ ORDER BY b.hour_utc;";
     /// <paramref name="pacerFactory"/> builds (null runs unpaced), which is the retention purge's. A slice that fails (it rolled back, so its hours
     /// are untouched) is logged with its hours and ends this prune, and the rows the earlier slices removed are still returned: the next tick starts at
     /// the same slice, and a failure there must not stop the hourly builds that follow the prune. <paramref name="onSliceFailed"/> receives the failed
-    /// slice's hours and error as one line, so the caller can report it in the step's outcome.
+    /// slice's hours and error as one line, so the caller can report it in the step's outcome. A slice that starts below the end of the slice before it
+    /// (a stamp delete that removed nothing) is reported the same way and ends the prune (<see cref="QueryStatsHostHourly.ThrowIfNoProgress"/>).
     /// </summary>
     public static async Task<long> PruneAsync(
         NpgsqlConnection connection, DateTime nowUtc, int horizonDays, int sliceHours, Func<TimeSpan> elapsed,
@@ -604,6 +605,7 @@ ORDER BY b.hour_utc;";
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
         var drained = false;
+        DateTime? previousTo = null;
         while (elapsed() < MaxPruneDuration)
         {
             if (await NextPruneSliceAsync(connection, nowUtc, horizonDays, sliceHours, cancellationToken) is not { } slice)
@@ -621,7 +623,9 @@ ORDER BY b.hour_utc;";
             var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, cancellationToken);
             try
             {
+                QueryStatsHostHourly.ThrowIfNoProgress(previousTo, slice.From, slice.To);
                 removed += await PruneSliceAsync(connection, slice, cancellationToken);
+                previousTo = slice.To;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

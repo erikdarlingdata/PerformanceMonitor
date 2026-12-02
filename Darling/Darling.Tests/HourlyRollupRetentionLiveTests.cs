@@ -52,28 +52,113 @@ public sealed class HourlyRollupRetentionLiveTests
         string Ledger,
         string LedgerTime,
         Func<DateTime, string> LedgerInsertSql,
-        Func<NpgsqlConnection, DateTime, int, CancellationToken, Task<long>> Prune);
+        Func<NpgsqlConnection, DateTime, int, CancellationToken, Task<long>> Prune,
+        Func<NpgsqlConnection, DateTime, int, CancellationToken, Task<string>> PruneReport);
 
     private static readonly Writer Clutter = new(
         QueryStoreRollupPartitions.RollupGroup.Clutter,
         "collect.query_store_clutter_hour_built",
         "hour_utc",
         hour => $"INSERT INTO collect.query_store_clutter_hour_built (server_id, hour_utc, built_at) VALUES (1, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}')",
-        (connection, now, days, ct) => QueryStoreClutterHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, NullLogger.Instance, ct));
+        (connection, now, days, ct) => QueryStoreClutterHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, NullLogger.Instance, ct),
+        async (connection, now, days, ct) =>
+        {
+            var report = string.Empty;
+            await QueryStoreClutterHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, NullLogger.Instance, ct, failure => report = failure);
+            return report;
+        });
 
     private static readonly Writer Heatmap = new(
         QueryStoreRollupPartitions.RollupGroup.Heatmap,
         "collect.query_heatmap_hourly_built",
         "bucket",
         hour => $"INSERT INTO collect.query_heatmap_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows) VALUES (1, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}', 1, 1)",
-        (connection, now, days, ct) => QueryHeatmapHourly.PruneBeforeAsync(connection, QueryStoreRollupPartitions.HorizonFloor(now, days), () => TimeSpan.Zero, ct));
+        (connection, now, days, ct) => QueryHeatmapHourly.PruneBeforeAsync(connection, QueryStoreRollupPartitions.HorizonFloor(now, days), () => TimeSpan.Zero, ct),
+        async (connection, now, days, ct) =>
+        {
+            try
+            {
+                await QueryHeatmapHourly.PruneBeforeAsync(connection, QueryStoreRollupPartitions.HorizonFloor(now, days), () => TimeSpan.Zero, ct);
+                return string.Empty;
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ex.Message;
+            }
+        });
 
     private static readonly Writer Host = new(
         QueryStoreRollupPartitions.RollupGroup.Host,
         "collect.query_stats_host_hourly_built",
         "bucket",
         hour => $"INSERT INTO collect.query_stats_host_hourly_built (server_id, bucket, built_at, raw_rows, ledger_rows) VALUES (1, TIMESTAMP '{At(hour)}', TIMESTAMP '{At(hour)}', 1, 1)",
-        (connection, now, days, ct) => QueryStatsHostHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, ct));
+        (connection, now, days, ct) => QueryStatsHostHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, ct),
+        async (connection, now, days, ct) =>
+        {
+            var report = string.Empty;
+            await QueryStatsHostHourly.PruneAsync(connection, now, days, SliceHours, () => TimeSpan.Zero, null, ct, (_, ex) => report = ex.Message);
+            return report;
+        });
+
+    [Fact]
+    public Task TheClutterPrune_EndsOnItsOwn_WhenTheStampDeleteRemovesNothing() => HeldDeleteAsync(Clutter);
+
+    [Fact]
+    public Task TheHeatmapPrune_EndsOnItsOwn_WhenTheBuiltDeleteRemovesNothing() => HeldDeleteAsync(Heatmap);
+
+    [Fact]
+    public Task TheHostPrune_EndsOnItsOwn_WhenTheBuiltDeleteRemovesNothing() => HeldDeleteAsync(Host);
+
+    /// <summary>
+    /// The ledger delete of every slice removes nothing (a row trigger that skips each delete holds it), so the next pass finds the same oldest hour.
+    /// The clock the prune is given never reaches its cap, so only the no-progress check can end the loop, and a thirty second token ends the test if the
+    /// loop does not end: without the check the prune runs until that token cancels it. With it the prune ends after the second pass, reports the slice that
+    /// made no progress, drops no day, and leaves the ledger as it was.
+    /// </summary>
+    private static async Task HeldDeleteAsync(Writer writer)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var tables = QueryStoreRollupPartitions.InGroup(writer.Group);
+            foreach (var hour in new[] { new DateTime(2026, 11, 1, 10, 0, 0), new DateTime(2026, 12, 5, 10, 0, 0) })
+            {
+                var unspecified = DateTime.SpecifyKind(hour, DateTimeKind.Unspecified);
+                await ExecAsync(connection, writer.LedgerInsertSql(unspecified), ct);
+                foreach (var table in tables)
+                {
+                    await ExecAsync(connection, QueryStoreRollupPartitionsLiveTests.InsertSql(table, unspecified), ct);
+                }
+            }
+
+            await ExecAsync(connection, "CREATE FUNCTION collect.hold_ledger_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$", ct);
+            await ExecAsync(connection, $"CREATE TRIGGER hold_ledger_delete BEFORE DELETE ON {writer.Ledger} FOR EACH ROW EXECUTE FUNCTION collect.hold_ledger_delete()", ct);
+
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            bounded.CancelAfter(TimeSpan.FromSeconds(30));
+            var report = await writer.PruneReport(connection, T0, RetentionDays, bounded.Token);
+
+            Assert.False(bounded.IsCancellationRequested, "the prune kept going until the test timeout cancelled it");
+            Assert.Contains("made no progress", report, StringComparison.Ordinal);
+            Assert.Equal(2L, await CountAsync(connection, $"SELECT count(*) FROM {writer.Ledger}", ct));
+            foreach (var table in tables)
+            {
+                Assert.Equal(1, await CountAsync(connection, $"SELECT count(*) FROM pg_class WHERE oid = to_regclass('{table.Legacy}')", ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
 
     [Fact]
     public Task TheClutterPrune_RemovesLedgerRowsAndLegacyRowsByRow_AndDropsWholeDays() => RetentionAsync(Clutter);

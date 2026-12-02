@@ -175,14 +175,14 @@ public static class QueryStoreRollupPartitions
     /// <param name="TimeColumn">The partition key: the column every write, read and cleanup of the table is bounded by.</param>
     /// <param name="Indexes">The table's indexes, each of which the legacy table keeps under its own name plus <c>_legacy</c>.</param>
     /// <param name="Group">The group that writes the table and sets its retention floor.</param>
-    /// <param name="DayStorageOptions">The storage parameters each day partition is created with, or null for none: the tuning the table carried before it was partitioned (a partitioned parent refuses storage parameters).</param>
+    /// <param name="DayStorageOptions">The storage parameters each day partition, a day made by the DEFAULT drain, and the DEFAULT partition are created with, or null for none: the tuning the table carried before it was partitioned (a partitioned parent refuses storage parameters).</param>
     public sealed record RollupTable(
         string Name, string TimeColumn, IReadOnlyList<RollupIndex> Indexes, RollupGroup Group = RollupGroup.Compose, string? DayStorageOptions = null)
     {
         /// <summary>The schema every rollup table is in.</summary>
         public const string Schema = "collect";
 
-        /// <summary>The storage clause of a day partition, empty for a table that carries no tuning.</summary>
+        /// <summary>The storage clause of a day partition and of the DEFAULT partition, empty for a table that carries no tuning.</summary>
         public string DayStorageClause => string.IsNullOrEmpty(DayStorageOptions) ? string.Empty : $" WITH ({DayStorageOptions})";
 
         /// <summary>The parent, schema-qualified.</summary>
@@ -301,7 +301,7 @@ __RENAMES__
         PARTITION BY RANGE (__COLUMN__);
     ALTER TABLE collect.__TABLE__ ATTACH PARTITION collect.__TABLE___legacy FOR VALUES FROM (MINVALUE) TO (MAXVALUE);
 __ATTACHES__
-    CREATE TABLE collect.__TABLE___default PARTITION OF collect.__TABLE__ DEFAULT;
+    CREATE TABLE collect.__TABLE___default PARTITION OF collect.__TABLE__ DEFAULT__STORAGE__;
 END
 $rung$;";
 
@@ -325,6 +325,7 @@ $rung$;";
                     .Replace("__CREATE__", index.CreateOnOnlySql(table.Name), StringComparison.Ordinal)
                     .Replace("__INDEX__", index.Name, StringComparison.Ordinal))),
                 StringComparison.Ordinal)
+            .Replace("__STORAGE__", table.DayStorageClause, StringComparison.Ordinal)
             .Replace("__COLUMN__", table.TimeColumn, StringComparison.Ordinal)
             .Replace("__TABLE__", table.Name, StringComparison.Ordinal)));
     }
@@ -408,6 +409,10 @@ SELECT
 
     private static bool IsLockContention(Exception ex) =>
         ex is PostgresException pg && (pg.SqlState == PostgresErrorCodes.LockNotAvailable || pg.SqlState == PostgresErrorCodes.DeadlockDetected);
+
+    /* The object a statement creates already exists: a competing pass did the step first. */
+    private static bool IsAlreadyDone(PostgresException ex) =>
+        ex.SqlState == PostgresErrorCodes.DuplicateTable || ex.SqlState == PostgresErrorCodes.DuplicateObject;
 
     private static async Task ExecuteAsync(
         NpgsqlConnection connection, string sql, int timeoutSeconds, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
@@ -800,7 +805,7 @@ SELECT
                 if (drain)
                 {
                     var name = table.DayPartition(day);
-                    await ExecuteAsync(connection, $"CREATE TABLE {name} (LIKE {table.Parent} INCLUDING DEFAULTS INCLUDING STORAGE);", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                    await ExecuteAsync(connection, $"CREATE TABLE {name} (LIKE {table.Parent} INCLUDING DEFAULTS INCLUDING STORAGE){table.DayStorageClause};", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                     await ExecuteAsync(
                         connection,
                         $"WITH moved AS (DELETE FROM {table.Default} WHERE {DayRangeWhereSql(table, day)} RETURNING *) INSERT INTO {name} SELECT * FROM moved;",
@@ -822,6 +827,11 @@ SELECT
             {
                 logger.LogInformation("Query Store rollup table {Table}: creating the day {Day:yyyy-MM-dd} hit a lock wait; the next pass retries.", table.Parent, day);
                 return new StepResult(StepOutcome.RetryLater, "lock wait", created);
+            }
+            catch (PostgresException ex) when (IsAlreadyDone(ex))
+            {
+                /* A pass that does not take the upkeep lock (an older build) made the day between the read of the partitions and this statement. */
+                logger.LogInformation("Query Store rollup table {Table}: the day {Day:yyyy-MM-dd} already exists; a competing pass created it.", table.Parent, day);
             }
         }
 
@@ -847,7 +857,14 @@ SELECT
             {
                 await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
                 await ExecuteAsync(connection, LockTimeoutSql, ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
-                await ExecuteAsync(connection, $"DROP TABLE {partition.Name};", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
+                await using (var relationLock = new NpgsqlCommand(DropLockSql, connection, transaction) { CommandTimeout = ShortTimeoutSeconds })
+                {
+                    relationLock.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = RelationLockClass });
+                    relationLock.Parameters.Add(Text(table.Parent));
+                    await relationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await ExecuteAsync(connection, $"DROP TABLE IF EXISTS {partition.Name};", ShortTimeoutSeconds, transaction, cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 dropped++;
             }
@@ -957,6 +974,17 @@ SELECT
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(table);
+
+        /* The probes below and the deletes that follow them are not one atomic step, so the transaction holds the table's relation lock shared
+           until it ends. The DROP of the legacy table takes it exclusive, so a drop in flight is waited out and a drop that comes later waits for
+           this transaction, and no delete here names a relation that a drop removed between its probe and its DELETE. */
+        await using (var relationLock = new NpgsqlCommand(RowDeleteLockSql, connection, transaction) { CommandTimeout = ShortTimeoutSeconds })
+        {
+            relationLock.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = RelationLockClass });
+            relationLock.Parameters.Add(Text(table.Parent));
+            await relationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         string? kind;
         await using (var probe = new NpgsqlCommand("SELECT c.relkind::text FROM pg_class AS c WHERE c.oid = to_regclass($1);", connection, transaction) { CommandTimeout = ShortTimeoutSeconds })
         {
@@ -1018,24 +1046,83 @@ SELECT
         var results = new List<StepResult>();
         foreach (var table in tables)
         {
-            results.Add(await TryStepAsync(table, "convert", () => ConvertAsync(connection, table, utcNow, validate, logger, cancellationToken), logger).ConfigureAwait(false));
-            results.Add(await TryStepAsync(table, "create ahead", () => CreateAheadAsync(connection, table, utcNow, retentionDays, logger, cancellationToken), logger).ConfigureAwait(false));
-            if (dropFloor is { } floor)
+            /* The hourly tick and the background loop (and a second service on the same store) both run this pass, so a table's steps run under a
+               session advisory lock. A pass that finds it held skips the table and leaves it to the pass that holds it: every step is idempotent
+               and the next pass retries. */
+            if (!await TryTakeUpkeepLockAsync(connection, table, cancellationToken).ConfigureAwait(false))
             {
-                results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+                logger.LogInformation("Query Store rollup table {Table}: another pass holds its upkeep; the next pass retries it.", table.Parent);
+                results.Add(new StepResult(StepOutcome.RetryLater, "another pass holds the upkeep of the table"));
+                continue;
             }
 
-            if (validate)
+            try
             {
-                var interval = table.AsIntervalTable(retentionDays);
-                results.Add(await TryStepAsync(
-                    table, "analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
-                results.Add(await TryStepAsync(
-                    table, "current partition analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                results.Add(await TryStepAsync(table, "convert", () => ConvertAsync(connection, table, utcNow, validate, logger, cancellationToken), logger).ConfigureAwait(false));
+                results.Add(await TryStepAsync(table, "create ahead", () => CreateAheadAsync(connection, table, utcNow, retentionDays, logger, cancellationToken), logger).ConfigureAwait(false));
+                if (dropFloor is { } floor)
+                {
+                    results.Add(await TryStepAsync(table, "drop expired", () => DropExpiredAsync(connection, table, floor, logger, cancellationToken), logger).ConfigureAwait(false));
+                }
+
+                if (validate)
+                {
+                    var interval = table.AsIntervalTable(retentionDays);
+                    results.Add(await TryStepAsync(
+                        table, "analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeIfDueAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                    results.Add(await TryStepAsync(
+                        table, "current partition analyze", async () => FromInterval(await QueryStoreIntervalPartitions.AnalyzeCurrentPartitionAsync(connection, interval, utcNow, logger, cancellationToken).ConfigureAwait(false)), logger).ConfigureAwait(false));
+                }
+            }
+            finally
+            {
+                await ReleaseUpkeepLockAsync(connection, table).ConfigureAwait(false);
             }
         }
 
         return results;
+    }
+
+    /// <summary>The first key of the session advisory lock one table's upkeep pass holds. The second key is <c>hashtext</c> of the table's schema-qualified name.</summary>
+    internal const int UpkeepLockClass = 5582174;
+
+    /// <summary>The first key of the transaction advisory lock that orders the row deletes of a table's retention against the DROP of its partitions. The second key is <c>hashtext</c> of the table's schema-qualified name.</summary>
+    internal const int RelationLockClass = 5582175;
+
+    /// <summary>What a partition DROP takes inside its transaction (exclusive): <c>$1</c> is <see cref="RelationLockClass"/>, <c>$2</c> the table's schema-qualified name.</summary>
+    internal const string DropLockSql = "SELECT pg_advisory_xact_lock($1::integer, hashtext($2));";
+
+    /// <summary>What a row delete of the retention takes inside its transaction (shared), with the same parameters as <see cref="DropLockSql"/>.</summary>
+    internal const string RowDeleteLockSql = "SELECT pg_advisory_xact_lock_shared($1::integer, hashtext($2));";
+
+    /// <summary>Takes the upkeep lock of one table without waiting: <c>$1</c> is <see cref="UpkeepLockClass"/>, <c>$2</c> the table's schema-qualified name.</summary>
+    internal const string TryUpkeepLockSql = "SELECT pg_try_advisory_lock($1::integer, hashtext($2));";
+
+    /// <summary>Releases the upkeep lock of one table, with the same parameters as <see cref="TryUpkeepLockSql"/>.</summary>
+    internal const string ReleaseUpkeepLockSql = "SELECT pg_advisory_unlock($1::integer, hashtext($2));";
+
+    private static async Task<bool> TryTakeUpkeepLockAsync(NpgsqlConnection connection, RollupTable table, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(TryUpkeepLockSql, connection) { CommandTimeout = ShortTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = UpkeepLockClass });
+        command.Parameters.Add(Text(table.Parent));
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    }
+
+    /* Runs after cancellation too, so it takes no token. A connection that broke ends its session, and the session's locks end with it. */
+    private static async Task ReleaseUpkeepLockAsync(NpgsqlConnection connection, RollupTable table)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(ReleaseUpkeepLockSql, connection) { CommandTimeout = ShortTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = UpkeepLockClass });
+            command.Parameters.Add(Text(table.Parent));
+            await command.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            /* The connection is gone. */
+        }
     }
 
     /* The interval upkeep's result in this class's own terms. The switch names every member of the interval enum and has no catch-all arm, so a

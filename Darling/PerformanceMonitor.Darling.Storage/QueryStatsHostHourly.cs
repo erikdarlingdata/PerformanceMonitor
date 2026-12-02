@@ -523,6 +523,20 @@ ORDER BY h.bucket;";
         return HorizonDays(hypertables.Contains("query_stats", StringComparer.Ordinal), retentionDays);
     }
 
+    /// <summary>
+    /// Ends a prune that stopped advancing. A slice that committed removed every ledger hour below its end, so the next slice starts at or after that
+    /// end. A slice that starts below it means the ledger delete removed nothing (or the hours were written back), and the next pass would find the same
+    /// slice again, so the prune stops and reports it instead of running until the clock cap. The three hourly rollup prunes share this check.
+    /// </summary>
+    public static void ThrowIfNoProgress(DateTime? previousTo, DateTime from, DateTime to)
+    {
+        if (previousTo is { } stop && from < stop)
+        {
+            throw new InvalidOperationException(FormattableString.Invariant(
+                $"the prune made no progress: the slice before it stopped at {stop:yyyy-MM-dd HH}:00 and the ledger still holds the hour {from:yyyy-MM-dd HH}:00 (this slice runs to {to:yyyy-MM-dd HH}:00)"));
+        }
+    }
+
     /// <summary>The next slice of hours before the first whole hour inside <paramref name="retentionDays"/>, or null when no hour is older than that.</summary>
     public static async Task<PruneSlice?> NextPruneSliceAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, int sliceHours, CancellationToken cancellationToken)
@@ -546,7 +560,8 @@ ORDER BY h.bucket;";
     /// next tick. After each commit the WAL the slice wrote goes to the pacer <paramref name="pacerFactory"/> builds (null runs unpaced), which is the
     /// retention purge's, so the prune holds the same share of the checkpoint budget the purge does. A slice that throws (not a cancellation) rolls
     /// back with its transaction and goes to <paramref name="onSliceFailed"/>, and the prune stops there and returns what the earlier slices removed
-    /// (#9711). With no handler the exception propagates. The slices delete by row only in the rollup's legacy table and DEFAULT partition
+    /// (#9711). With no handler the exception propagates. A slice that starts below the end of the slice before it (a ledger delete that removed
+    /// nothing) is reported the same way and ends the prune (<see cref="ThrowIfNoProgress"/>). The slices delete by row only in the rollup's legacy table and DEFAULT partition
     /// (<see cref="QueryStoreRollupPartitions.RowDeleteTargetsAsync"/>); once no built row is left before the floor, the day partitions wholly
     /// before it are dropped (<see cref="QueryStoreRollupPartitions.DropExpiredAsync(NpgsqlConnection, IReadOnlyList{QueryStoreRollupPartitions.RollupTable}, DateTime, ILogger, CancellationToken)"/>,
     /// logged to <paramref name="logger"/> when it is given), and the day that holds the floor stays whole.
@@ -564,6 +579,7 @@ ORDER BY h.bucket;";
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
         var drained = false;
+        DateTime? previousTo = null;
         while (elapsed() < MaxPruneDuration)
         {
             if (await NextPruneSliceAsync(connection, nowUtc, retentionDays, sliceHours, cancellationToken) is not { } slice)
@@ -581,7 +597,9 @@ ORDER BY h.bucket;";
             var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, cancellationToken);
             try
             {
+                ThrowIfNoProgress(previousTo, slice.From, slice.To);
                 removed += await PruneSliceAsync(connection, slice, cancellationToken);
+                previousTo = slice.To;
             }
             catch (Exception ex) when (onSliceFailed is not null && ex is not OperationCanceledException)
             {

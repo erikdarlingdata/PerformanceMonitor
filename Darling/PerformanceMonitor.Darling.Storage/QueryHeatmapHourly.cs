@@ -549,7 +549,9 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
     /// thousand cell rows an hour, so one delete of a first backlog would not fit the statement timeout. With <paramref name="pacerFactory"/> the WAL
     /// each slice wrote goes to the pacer it builds after the slice commits, the way <see cref="QueryStatsHostHourly.PruneAsync"/> paces its slices:
     /// the pacer is built when the first slice is found, so a prune with no slice to remove builds none, and the one pacer serves every slice. Null
-    /// removes the slices unpaced. The slices delete by row only in the cell table's legacy table and DEFAULT partition
+    /// removes the slices unpaced. A slice that starts below the end of the slice before it (a built delete that removed nothing) throws
+    /// <see cref="InvalidOperationException"/> and ends the prune (<see cref="QueryStatsHostHourly.ThrowIfNoProgress"/>), which the tick logs and retries.
+    /// The slices delete by row only in the cell table's legacy table and DEFAULT partition
     /// (<see cref="QueryStoreRollupPartitions.RowDeleteTargetsAsync"/>); once no built row is left before the cutoff, the day partitions wholly
     /// before it are dropped (<see cref="QueryStoreRollupPartitions.DropExpiredAsync(NpgsqlConnection, IReadOnlyList{QueryStoreRollupPartitions.RollupTable}, DateTime, ILogger, CancellationToken)"/>,
     /// logged to <paramref name="logger"/> when it is given), and the day that holds the cutoff stays whole.
@@ -565,6 +567,7 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
         IBatchWalPacer? pacer = null;
         var pacerBuilt = false;
         var drained = false;
+        DateTime? previousTo = null;
         while (elapsed() < QueryStatsHostHourly.MaxPruneDuration)
         {
             if (await NextPruneSliceAsync(connection, cutoff, PruneSliceHours, cancellationToken) is not { } slice)
@@ -573,6 +576,8 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
                 break;
             }
 
+            /* A slice that starts below the end of the one before it means the built delete removed nothing: the prune ends here and says so (QueryStatsHostHourly.ThrowIfNoProgress). */
+            QueryStatsHostHourly.ThrowIfNoProgress(previousTo, slice.From, slice.To);
             if (!pacerBuilt && pacerFactory is not null)
             {
                 pacer = await pacerFactory(cancellationToken);
@@ -581,6 +586,7 @@ WHERE server_id = $1 AND metric = $2 AND bucket >= $3 AND bucket < $4 AND NOT (b
 
             var walBefore = pacer is null ? null : await pacer.ReadWalPositionAsync(connection, cancellationToken);
             removed += await PruneSliceAsync(connection, slice, cancellationToken);
+            previousTo = slice.To;
             if (pacer is not null)
             {
                 await pacer.AfterBatchAsync(connection, walBefore, cancellationToken);
