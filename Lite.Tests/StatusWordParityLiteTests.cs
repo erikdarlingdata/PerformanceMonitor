@@ -178,6 +178,11 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', $5, '', 100, 10, 60)";
 
         return tool.Name switch
         {
+            "get_pvs_stats" => McpPvsTools.GetPvsStats(d, m, server),
+            "get_query_pileups" => McpWhoDroveItTools.GetQueryPileups(d, m, server),
+            "get_load_by_caller" => McpWhoDroveItTools.GetLoadByCaller(d, m, server),
+            "get_trace_flags" => McpConfigTools.GetTraceFlags(d, m, server),
+            "get_active_queries" => McpSessionTools.GetActiveQueries(d, m, server),
             "get_file_io_stats" => McpIoTools.GetFileIoStats(d, m, server),
             "get_memory_clerks" => McpMemoryTools.GetMemoryClerks(d, m, server),
             "get_memory_grants" => McpMemoryTools.GetMemoryGrants(d, m, server),

@@ -208,6 +208,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 
         return tool.Name switch
         {
+            "get_pvs_stats" => DarlingMcpPvsTools.GetPvsStats(postgres, server),
+            "get_query_pileups" => DarlingMcpWhoDroveItTools.GetQueryPileups(postgres, server),
+            "get_load_by_caller" => DarlingMcpWhoDroveItTools.GetLoadByCaller(postgres, server),
+            "get_trace_flags" => DarlingMcpConfigTools.GetTraceFlags(postgres, server),
+            "get_active_queries" => DarlingMcpSessionTools.GetActiveQueries(postgres, server),
             "get_file_io_stats" => DarlingMcpDataTools.GetFileIoStats(postgres, server),
             "get_memory_clerks" => DarlingMcpDataTools.GetMemoryClerks(postgres, server),
             "get_memory_grants" => DarlingMcpMemoryGrantTools.GetMemoryGrants(postgres, server),
