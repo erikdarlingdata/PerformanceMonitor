@@ -55,7 +55,7 @@ public sealed class PlanRegressionHoldPriceTests
     [InlineData(3.75)]
     public void AHoldPastItsTargetThatRanSlowerThanItsPrice_RaisesTheFactorToTheMeasuredRatio(double ratio)
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = new PlanRegressionHoldPrice(new ManualTime());
 
         Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true));
         var after = price.Note(Priced, Took(ratio), overran: true);
@@ -111,7 +111,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void AFittingHold_MovesTheFactorBackTowardOne_ByAFixedShareOfWhatIsLeft()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = new PlanRegressionHoldPrice(new ManualTime());
         Raise(price, 3.0);
 
         Assert.Equal(1.0 + 2.0 * PlanRegressionHoldPrice.FitDecay, price.Note(Priced, Priced, overran: false), 9);
@@ -143,7 +143,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void ASmallerOverrunThanTheFactor_LeavesItAsItWas()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = new PlanRegressionHoldPrice(new ManualTime());
         Raise(price, 3.0);
 
         Assert.Equal(3.0, price.Note(Priced, Took(2.0), overran: true));
@@ -165,7 +165,8 @@ public sealed class PlanRegressionHoldPriceTests
             Raise(PlanRegressionHoldPrice.For(one), 3);
 
             Assert.Same(PlanRegressionHoldPrice.For(one), PlanRegressionHoldPrice.For(one));
-            Assert.Equal(3.0, PlanRegressionHoldPrice.For(one).Factor);
+            /* The store's price reads the system clock, which takes a little of the factor's excess between the two lines. */
+            Assert.InRange(PlanRegressionHoldPrice.For(one).Factor, 2.99, 3.0);
             Assert.Equal(1.0, PlanRegressionHoldPrice.For(other).Factor);
         }
         finally
@@ -280,7 +281,7 @@ public sealed class PlanRegressionHoldPriceTests
     [Fact]
     public void ASlowHost_OverrunningHoldAfterHold_RaisesTheFactor_ToTheSmallerOfTwoRatiosInARow()
     {
-        var price = new PlanRegressionHoldPrice();
+        var price = new PlanRegressionHoldPrice(new ManualTime());
 
         Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true));
         Assert.Equal(2.5, price.Note(Priced, Took(2.5), overran: true), 9);
