@@ -753,9 +753,10 @@ internal static class DarlingQueryHeatmapReader
         }
 
         var cells = new List<RawCell>();
+        var rawSql = BuildQueryHeatmapSql(metric);
         foreach (var (after, through) in built?.RawRanges ?? new[] { (readFromUtc, endUtc) })
         {
-            await using var command = new NpgsqlCommand(BuildQueryHeatmapSql(metric), connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            await using var command = new NpgsqlCommand(rawSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
             DarlingMcpReadParameters.AddWindow(command, serverId, after, through);
             command.Parameters.Add(databases.Parameter());
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
@@ -804,7 +805,8 @@ internal static class DarlingQueryHeatmapReader
         var cut = Enumerable.Range(0, kept.Count).Where(i => kept[i].Preview is { Length: >= QueryHeatmapHourly.PreviewWidth }).ToList();
         if (cut.Count > 0)
         {
-            await using var command = new NpgsqlCommand(BuildWholeTextSql(metric), connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
+            var wholeTextSql = BuildWholeTextSql(metric);
+            await using var command = new NpgsqlCommand(wholeTextSql, connection, transaction) { CommandTimeout = McpCommandDeadlines.ReadSeconds };
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
             command.Parameters.Add(databases.Parameter());
