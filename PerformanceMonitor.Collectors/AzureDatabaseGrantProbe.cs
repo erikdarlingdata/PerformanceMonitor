@@ -48,7 +48,7 @@ public static class AzureDatabaseGrantProbe
     /// </summary>
     public const string ProbeSql = @"
 SELECT
-    has_view_definition = 1,
+    has_view_definition = CAST(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'VIEW DEFINITION') AS int),
     database_user = USER_NAME(),
     database_name = DB_NAME(),
     login_name = SUSER_SNAME();";
