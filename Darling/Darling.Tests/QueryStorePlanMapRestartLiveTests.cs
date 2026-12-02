@@ -35,6 +35,11 @@ namespace Darling.Tests;
 /// guard, so the rows a restart can touch are exactly the rows past the guard and no row is touched twice inside
 /// one guard window.</para>
 ///
+/// <para>What the empty cache does change is when each row is probed next. An entry counts from the stamp the store
+/// holds for the row, so it expires when the guard lets the row be written again and a restart leaves the touches
+/// where the stamps put them. Counted from the cycle that confirmed it, every entry the first cycle writes expires in
+/// one cycle, and one guard window after a restart the whole referenced set is touched at once and keeps that phase.</para>
+///
 /// <para><b>#1776 own-store</b>: every test mints its own scratch database. Times are whole seconds, so the store's
 /// microsecond timestamps compare equal to the values written.</para>
 /// </summary>
@@ -443,6 +448,10 @@ VALUES
     private static readonly TimeSpan CycleSpan = TimeSpan.FromMinutes(15);
     private static readonly DateTime SimStart = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
+    /// <summary>A cycle's batch time: the cadence plus a few seconds that differ from cycle to cycle, as a service's cycles do, so no
+    /// cycle lands exactly one guard window after another. Whole seconds, so the store's timestamps compare equal.</summary>
+    private static DateTime CycleTime(int cycle) => SimStart + (CycleSpan * cycle) + TimeSpan.FromSeconds((cycle * 37L) % 45);
+
     /// <summary>Which plans a cycle's batch references: six in ten every cycle, three in ten about every eighth, one in ten about
     /// every sixty-fourth. A fixed function of the plan and the cycle, so a run repeats exactly.</summary>
     private static bool IsReferenced(long planId, int cycle)
@@ -456,6 +465,15 @@ VALUES
         return (planId * 31 + (long)cycle * 17) % (shape < 9 ? 8 : 64) == 0;
     }
 
+    /// <summary>What a probe cache entry counts from. <c>FromTheRowStamp</c> is the live path. <c>FromTheBatchTime</c> counts every
+    /// confirmation from the cycle that made it, so it is the control: it shows that the harness sees the wave that counting
+    /// produces, which is what makes a pass of the live path mean something.</summary>
+    private enum Confirmation
+    {
+        FromTheRowStamp,
+        FromTheBatchTime,
+    }
+
     private static bool WalLab => Environment.GetEnvironmentVariable("DARLING_LAB_WAL") == "1";
 
     private static async Task<(long WalBytes, long Fpi)> WalAsync(NpgsqlConnection connection, CancellationToken ct)
@@ -466,11 +484,13 @@ VALUES
         return (bytes, fpi);
     }
 
-    /// <summary>Runs the live path's probe over simulated 15 minute cycles against the real statement and the real probe cache. A
-    /// restart cycle replaces the cache with an empty one and changes nothing in the store. Every cycle checks the
-    /// store against a model of the guard: the rows the statement touched are exactly the probed rows whose stamp was older than
-    /// the guard, and no other row moved.</summary>
-    private static async Task<List<Cycle>> SimulateAsync(int plans, int cycles, IReadOnlySet<int> restartCycles, CancellationToken ct)
+    /// <summary>Runs the live path's probe over simulated 15 minute cycles against the real statement and the real probe cache, from
+    /// a store that has been running: every stamp inside its guard window and a cache entry at each stamp. A restart cycle replaces
+    /// the cache with an empty one and changes nothing in the store. Every cycle checks the store against a model of the guard: the
+    /// rows the statement touched are exactly the probed rows whose stamp was older than the guard, no other row moved, and the
+    /// stamp each verdict reports is the one its row holds afterwards.</summary>
+    private static async Task<List<Cycle>> SimulateAsync(
+        int plans, int cycles, IReadOnlySet<int> restartCycles, Confirmation confirmation, CancellationToken ct)
     {
         var (scratch, connection) = await CreateStoreAsync(ct);
         await using var scratchOwner = scratch;
@@ -491,10 +511,15 @@ VALUES
 
         var stamps = (await MapStatesAsync(connection, ct)).ToDictionary(pair => long.Parse(pair.Key, CultureInfo.InvariantCulture), pair => pair.Value.LastSeen);
         var cache = new QueryStoreProbeCache();
+        foreach (var (id, seeded) in stamps)
+        {
+            cache.Confirm(Server, Database, id, PlanHash, seeded);
+        }
+
         var records = new List<Cycle>(cycles);
         for (var cycle = 0; cycle < cycles; cycle++)
         {
-            var now = SimStart + (CycleSpan * cycle);
+            var now = CycleTime(cycle);
             if (restartCycles.Contains(cycle))
             {
                 cache = new QueryStoreProbeCache();
@@ -517,12 +542,14 @@ VALUES
             var toProbe = cache.SelectNeedingProbe(Server, Database, references, now, guard);
             var walBefore = WalLab ? await WalAsync(connection, ct) : default;
             var touchedIds = new HashSet<long>();
+            var reportedStamps = new Dictionary<long, DateTime?>();
             if (toProbe.Count > 0)
             {
                 var verdicts = await QueryStoreFetchProbe.TouchAndProbePlansAsync(connection, Server, Database, toProbe, now, 300, ct);
                 foreach (var verdict in verdicts.Where(v => v.Resolved && !v.HashStale))
                 {
-                    cache.Confirm(Server, Database, verdict.Id, PlanHash, now);
+                    cache.Confirm(Server, Database, verdict.Id, PlanHash, confirmation == Confirmation.FromTheRowStamp ? verdict.ConfirmedAtUtc(now) : now);
+                    reportedStamps[verdict.Id] = verdict.StampedAtUtc;
                 }
 
                 await using var touched = new NpgsqlCommand(
@@ -542,6 +569,11 @@ VALUES
             Assert.True(
                 due.SetEquals(touchedIds),
                 $"cycle {cycle}: the statement touched {touchedIds.Count} rows and the guard makes {due.Count} of the {toProbe.Count} probed rows due");
+            foreach (var (id, reported) in reportedStamps)
+            {
+                Assert.Equal((DateTime?)(touchedIds.Contains(id) ? now : stamps[id]), reported);
+            }
+
             foreach (var id in touchedIds)
             {
                 stamps[id] = now;
@@ -579,13 +611,66 @@ VALUES
         File.AppendAllLines(path, lines);
     }
 
-    /// <summary>Five simulated days of cycles twice over the same seed, once with no restart and once with two restarts (the
-    /// second at 05:30 of day four, the first twelve and three quarter hours before it). The model check in every cycle
-    /// holds in both runs, so a restart touches exactly the probed rows past the guard and never a row inside it. The cold
-    /// cache probes every referenced plan in the restart cycle and the warm one probes only the plans whose entry expired,
-    /// so the first cycles after a restart carry a larger batch and the same guard decides which rows are written.</summary>
+    /// <summary>The probe reports the stamp each row holds once the statement has run: the batch time for a row the touch wrote and
+    /// the stored stamp for a row inside the guard, which the statement does not write. An id the store does not hold reports none.
+    /// A reference named twice reports the same stamp twice and adds no row to the answer.</summary>
     [Fact]
-    public async Task AfterARestart_TheColdProbeTouchesExactlyTheRowsPastTheGuard_AndNothingInsideIt()
+    public async Task TheProbe_ReportsTheStampEachRowHoldsAfterTheTouch_AndNothingForAnId_TheStoreDoesNotHold()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await CreateStoreAsync(ct);
+        await using var scratchOwner = scratch;
+        await using var connectionOwner = connection;
+
+        var now = WholeSecondNow();
+        var guard = QueryStoreLivenessTouchGuard.GuardHours;
+        var insideStamp = now.AddHours(-(guard - 1));
+        await SeedPlanAsync(connection, 1, insideStamp, ct);
+        await SeedPlanAsync(connection, 2, now.AddHours(-(guard + 1)), ct);
+        var before = await MapStatesAsync(connection, ct);
+
+        var verdicts = await QueryStoreFetchProbe.TouchAndProbePlansAsync(
+            connection, Server, Database, new (long, string?)[] { (1L, PlanHash), (2L, PlanHash), (3L, PlanHash), (2L, PlanHash) }, now, 60, ct);
+
+        Assert.Equal(new long[] { 1, 2, 2, 3 }, verdicts.Select(verdict => verdict.Id).ToArray());
+        var after = await MapStatesAsync(connection, ct);
+        Assert.Equal(before["1"], after["1"]);
+        Assert.Equal(now, after["2"].LastSeen);
+        Assert.Equal(
+            new DateTime?[] { insideStamp, now, now, null },
+            verdicts.Select(verdict => verdict.StampedAtUtc).ToArray());
+        Assert.Equal(new[] { true, true, true, false }, verdicts.Select(verdict => verdict.Resolved).ToArray());
+    }
+
+    /// <summary>A cache entry counts from the stamp the store holds for the row, so it expires when the guard lets the row be written
+    /// again. A stamp in the future (a skewed clock) and no stamp at all count from the batch time, so an entry never outlives
+    /// the batch time's window.</summary>
+    [Fact]
+    public void TheConfirmation_CountsFromTheRowStamp_NeverFromTheFuture_AndFromTheBatchTimeWithoutOne()
+    {
+        var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        var ttl = TimeSpan.FromHours(QueryStoreLivenessTouchGuard.GuardHours);
+
+        Assert.Equal(now, new FetchProbeVerdict(1, true, false).ConfirmedAtUtc(now));
+        Assert.Equal(now, new FetchProbeVerdict(1, true, false, now).ConfirmedAtUtc(now));
+        Assert.Equal(now, new FetchProbeVerdict(1, true, false, now.AddMinutes(5)).ConfirmedAtUtc(now));
+        var stamp = now.AddHours(-5);
+        Assert.Equal(stamp, new FetchProbeVerdict(1, true, false, stamp).ConfirmedAtUtc(now));
+
+        var cache = new QueryStoreProbeCache();
+        cache.Confirm(1, "db", 7, "h", new FetchProbeVerdict(7, true, false, stamp).ConfirmedAtUtc(now));
+        Assert.True(cache.IsFresh(1, "db", 7, "h", stamp + ttl - TimeSpan.FromSeconds(1), ttl));
+        Assert.False(cache.IsFresh(1, "db", 7, "h", stamp + ttl, ttl));
+    }
+
+    /// <summary>Five simulated days of cycles three times over the same seed: with no restart, with two restarts (the second at 05:30
+    /// of day four, the first twelve and three quarter hours before it), and with two restarts under a cache that counts every
+    /// confirmation from the cycle that made it. The model check in every cycle holds in all three runs. A restart changes only the
+    /// probe: its cold cycle probes every referenced plan, and the rows it touches in every cycle are exactly the rows the run
+    /// without a restart touches. Counted from the batch time, a restart puts every continuously referenced row in one guard window
+    /// of its own, and one guard window later the whole set is touched in a single cycle.</summary>
+    [Fact]
+    public async Task AfterARestart_TheTouchesAreTheSteadyStateOnes_AndTheControlShowsTheWaveACachedBatchTimeMakes()
     {
         var ct = TestContext.Current.CancellationToken;
         var plans = int.TryParse(Environment.GetEnvironmentVariable("DARLING_LAB_PLANMAP_ROWS"), NumberStyles.None, CultureInfo.InvariantCulture, out var rows) ? rows : 1000;
@@ -594,18 +679,27 @@ VALUES
         var firstRestart = (3 * cyclesPerDay) + (16 * 4) + 3;
         var secondRestart = (4 * cyclesPerDay) + (5 * 4) + 2;
         var restarts = new HashSet<int> { firstRestart, secondRestart };
+        var none = new HashSet<int>();
 
-        var steady = await SimulateAsync(plans, days * cyclesPerDay, new HashSet<int>(), ct);
-        var restarted = await SimulateAsync(plans, days * cyclesPerDay, restarts, ct);
-        WriteLab($"no restart, {plans} plans", steady, new HashSet<int>());
-        WriteLab($"restarts at cycles {firstRestart} and {secondRestart}, {plans} plans", restarted, restarts);
+        var steady = await SimulateAsync(plans, days * cyclesPerDay, none, Confirmation.FromTheRowStamp, ct);
+        var restarted = await SimulateAsync(plans, days * cyclesPerDay, restarts, Confirmation.FromTheRowStamp, ct);
+        var control = await SimulateAsync(plans, days * cyclesPerDay, restarts, Confirmation.FromTheBatchTime, ct);
+        WriteLab($"no restart, {plans} plans", steady, none);
+        WriteLab($"restarts at cycles {firstRestart} and {secondRestart}, {plans} plans, counting from the row stamp", restarted, restarts);
+        WriteLab($"restarts at cycles {firstRestart} and {secondRestart}, {plans} plans, counting from the batch time", control, restarts);
 
+        Assert.Equal(steady.Select(record => record.Touched), restarted.Select(record => record.Touched));
         foreach (var restart in restarts)
         {
             Assert.Equal(restarted[restart].Referenced, restarted[restart].Probed);
             Assert.True(steady[restart].Probed < steady[restart].Referenced, "without a restart the warm cache answers for the plans it confirmed inside the guard");
         }
 
-        Assert.Equal(steady.Take(firstRestart).Select(record => record.Touched), restarted.Take(firstRestart).Select(record => record.Touched));
+        Assert.Equal(steady.Take(firstRestart).Select(record => record.Touched), control.Take(firstRestart).Select(record => record.Touched));
+        const int window = 60;
+        var steadyPeak = steady.Skip(firstRestart).Take(window).Max(record => record.Touched);
+        var controlPeak = control.Skip(firstRestart).Take(window).Max(record => record.Touched);
+        Assert.True(steadyPeak < plans / 10, $"a cycle of the run without a restart touches {steadyPeak} of {plans} plans");
+        Assert.True(controlPeak >= plans * 3 / 10, $"counted from the batch time, the busiest cycle after the restart touches {controlPeak} of {plans} plans");
     }
 }

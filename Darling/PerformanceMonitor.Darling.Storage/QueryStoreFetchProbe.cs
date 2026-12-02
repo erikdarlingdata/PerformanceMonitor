@@ -20,7 +20,20 @@ namespace PerformanceMonitor.Darling.Storage;
 /// which must read as known or they ride every cycle's fetch list forever.</param>
 /// <param name="HashStale">The stored hash and the batch's live hash both exist and DIFFER — an in-place
 /// rewrite (plans) or a post-reset renumbering (texts). Stale ids refetch even though they resolve.</param>
-public readonly record struct FetchProbeVerdict(long Id, bool Resolved, bool HashStale);
+/// <param name="StampedAtUtc">The plan side's <c>last_seen</c> for the row after the touch: the batch time when the touch fired,
+/// the stored stamp when the guard left the row alone. Null for an id the store does not hold and for the text side, which
+/// does not report one.</param>
+public readonly record struct FetchProbeVerdict(long Id, bool Resolved, bool HashStale, DateTime? StampedAtUtc = null)
+{
+    /// <summary>
+    /// The instant a <see cref="QueryStoreProbeCache"/> entry for this verdict counts from: the row's own stamp, never later than
+    /// <paramref name="nowUtc"/>, and <paramref name="nowUtc"/> when the store reports none. An entry that counts from the stamp
+    /// expires when the touch guard lets the row be written again, so the cache's staleness bound is the guard's and the entries
+    /// of rows confirmed in one cycle (a process start confirms every referenced row in its first cycle) do not all expire
+    /// together.
+    /// </summary>
+    public DateTime ConfirmedAtUtc(DateTime nowUtc) => StampedAtUtc is { } stamp && stamp < nowUtc ? stamp : nowUtc;
+}
 
 /// <summary>
 /// Executes the two touch-and-probes for one database's cycle (#2312): the liveness refresh the
@@ -152,7 +165,8 @@ public static class QueryStoreFetchProbe
             verdicts.Add(new FetchProbeVerdict(
                 reader.GetInt64(2),
                 !reader.IsDBNull(3) && reader.GetBoolean(3),
-                !reader.IsDBNull(4) && reader.GetBoolean(4)));
+                !reader.IsDBNull(4) && reader.GetBoolean(4),
+                reader.FieldCount > 5 && !reader.IsDBNull(5) ? DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc) : null));
         }
 
         return verdicts;
