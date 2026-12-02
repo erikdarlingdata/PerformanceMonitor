@@ -47,8 +47,8 @@ public sealed class McpBlockingTools
                        answer nobody should be given without being told. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
                     /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
-                       offline server's answer still comes first (NeverRanInsteadOfEmptyAsync leaves anything but an empty answer alone). */
-                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlocks",
+                       offline server's answer still comes first (NeverRanAsync leaves anything but an empty answer alone). */
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     /* #4966: an empty answer over a window the store may not reach back to is not a true negative, so
                        the window keys ride on it under hints. not_collected and the precondition stay bare. */
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlocks found in this window.",
@@ -167,7 +167,7 @@ public sealed class McpBlockingTools
                     /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_deadlocks gives it. Darling's twin. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
-                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", "deadlock graphs",
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No deadlock XML available in this window.",
                         (await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
@@ -440,7 +440,7 @@ public sealed class McpBlockingTools
                        collector cannot read is indistinguishable here from a server that never blocked. */
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
-                    ?? await NeverRanInsteadOfEmptyAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", "blocked process reports",
+                    ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", $"No blocked process report XML available in this window{ForChosenDatabase(database)}.",
                         (await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, includeAlsoCovered: false),
@@ -851,25 +851,4 @@ public sealed class McpBlockingTools
     /// </summary>
     internal static string ForChosenDatabase(string? database) =>
         McpDatabaseSelection.ForChosen(database == null ? null : new[] { database });
-
-    /// <summary>
-    /// #10250: an event read's answer when it found no rows. <paramref name="answer"/> is the read's own miss, already through the offline check;
-    /// when it is still the healthy <c>empty</c> and the collector has no run of any status ever logged for the server, nobody looked, so it
-    /// becomes <c>unavailable</c> instead of an all-clear. An offline server's answer and a failed probe (no verdict) leave
-    /// <paramref name="answer"/> as it was. Darling's twin is <c>DarlingMcpBlockingTools.NeverRanInsteadOfEmptyAsync</c>.
-    /// </summary>
-    private static async Task<string> NeverRanInsteadOfEmptyAsync(
-        LocalDataService dataService, int serverId, string serverName, string collectorName, string captured, string answer)
-    {
-        try
-        {
-            return EventCaptureNeverRanAnswer.IsEmptyAnswer(answer) && !await dataService.HasCollectorRunAsync(serverId, collectorName)
-                ? McpHelpers.Status("unavailable", EventCaptureNeverRanAnswer.Message(serverName, collectorName, captured))
-                : answer;
-        }
-        catch (Exception)
-        {
-            return answer;
-        }
-    }
 }

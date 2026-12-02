@@ -352,7 +352,7 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
         if (tool is EventTool.Deadlocks or EventTool.DeadlockDetail or EventTool.BlockedProcessXml)
         {
             Assert.Equal("unavailable", root.GetProperty("status").GetString());
-            Assert.Contains("not an all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("NOT an all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("hints", out _));
             return;
         }
