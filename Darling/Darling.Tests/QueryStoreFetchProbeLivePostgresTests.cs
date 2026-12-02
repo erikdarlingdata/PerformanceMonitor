@@ -105,9 +105,9 @@ public sealed class QueryStoreFetchProbeLivePostgresTests
                 now, TestTimeoutSeconds, ct);
 
             Assert.Equal(3, verdicts.Count);
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts[0]);
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: false), verdicts[0] with { StampedAtUtc = null });
             /* The marker resolves — that is its entire job. */
-            Assert.Equal(new FetchProbeVerdict(2, Resolved: true, HashStale: false), verdicts[1]);
+            Assert.Equal(new FetchProbeVerdict(2, Resolved: true, HashStale: false), verdicts[1] with { StampedAtUtc = null });
             Assert.Equal(new FetchProbeVerdict(3, Resolved: false, HashStale: false), verdicts[2]);
 
             /* Liveness: the touch advanced last_seen past the landing stamp (the rows were older than the
@@ -134,7 +134,7 @@ SELECT
                caller refetches on the OR of the two. */
             var stale = await QueryStoreFetchProbe.TouchAndProbePlansAsync(
                 connection, ServerId, Db, new[] { (1L, (string?)"0xDEAD") }, now.AddHours(2), TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: true), stale.Single());
+            Assert.Equal(new FetchProbeVerdict(1, Resolved: true, HashStale: true), stale.Single() with { StampedAtUtc = null });
 
             /* Text side: land one row WITHOUT a hash (the legacy shape), then probe with a live hash —
                NULL adopts rather than reading stale, and a second probe with a DIFFERENT hash is the
@@ -145,12 +145,12 @@ SELECT
 
             var adopt = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x1111"), (11L, (string?)"0x2222") }, now, TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0]);
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: false), adopt[0] with { StampedAtUtc = null });
             Assert.Equal(new FetchProbeVerdict(11, Resolved: false, HashStale: false), adopt[1]);
 
             var renumbered = await QueryStoreFetchProbe.TouchAndProbeTextsAsync(
                 connection, ServerId, Db, new[] { (10L, (string?)"0x9999") }, now.AddHours(2), TestTimeoutSeconds, ct);
-            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single());
+            Assert.Equal(new FetchProbeVerdict(10, Resolved: true, HashStale: true), renumbered.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }
@@ -245,8 +245,8 @@ SELECT
 
             // The fresh connection's verdicts still resolve correctly — the restart cost nothing but the
             // write it correctly skipped.
-            Assert.Equal(new FetchProbeVerdict(201, Resolved: true, HashStale: false), planVerdicts.Single());
-            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single());
+            Assert.Equal(new FetchProbeVerdict(201, Resolved: true, HashStale: false), planVerdicts.Single() with { StampedAtUtc = null });
+            Assert.Equal(new FetchProbeVerdict(202, Resolved: true, HashStale: false), textVerdicts.Single() with { StampedAtUtc = null });
 
             bodySucceeded = true;
         }
