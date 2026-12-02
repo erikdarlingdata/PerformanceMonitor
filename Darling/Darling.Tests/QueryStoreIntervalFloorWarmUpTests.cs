@@ -198,19 +198,29 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
     [Theory]
     [MemberData(nameof(Tables))]
     public Task TheRetentionPass_WarmsEachServersFloorRead_SoTheFirstReadAfterItIsCheap(IntervalTable table) =>
-        RunRetentionPassAsync(table, settleCommits: true, slowWalWriter: false);
+        RunRetentionPassAsync(table, closeGroup: true, flush: true, slowWalWriter: false);
 
     [Theory]
     [MemberData(nameof(Tables))]
     public Task EXPERIMENT_SlowWalWriter_NoSettle(IntervalTable table) =>
-        RunRetentionPassAsync(table, settleCommits: false, slowWalWriter: true);
+        RunRetentionPassAsync(table, closeGroup: false, flush: false, slowWalWriter: true);
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public Task EXPERIMENT_SlowWalWriter_FlushOnly(IntervalTable table) =>
+        RunRetentionPassAsync(table, closeGroup: false, flush: true, slowWalWriter: true);
+
+    [Theory]
+    [MemberData(nameof(Tables))]
+    public Task EXPERIMENT_SlowWalWriter_CloseOnly(IntervalTable table) =>
+        RunRetentionPassAsync(table, closeGroup: true, flush: false, slowWalWriter: true);
 
     [Theory]
     [MemberData(nameof(Tables))]
     public Task EXPERIMENT_SlowWalWriter_Settle(IntervalTable table) =>
-        RunRetentionPassAsync(table, settleCommits: true, slowWalWriter: true);
+        RunRetentionPassAsync(table, closeGroup: true, flush: true, slowWalWriter: true);
 
-    private static async Task RunRetentionPassAsync(IntervalTable table, bool settleCommits, bool slowWalWriter)
+    private static async Task RunRetentionPassAsync(IntervalTable table, bool closeGroup, bool flush, bool slowWalWriter)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -244,7 +254,7 @@ public sealed class QueryStoreIntervalFloorWarmUpTests
 
             /* #7007: wait, before the warm-up, until no transaction or snapshot older than the drain is open (see the
                logger), so the warm-up can mark the entries. */
-            var horizonWait = new HorizonWaitLogger(log, scratch.ConnectionString, settleCommits);
+            var horizonWait = new HorizonWaitLogger(log, scratch.ConnectionString, closeGroup, flush);
             var summary = await DarlingRetention.PurgeAsync(postgres, timescaleAvailable: false, horizonWait, ct);
 
             Assert.True(summary.RowsDeleted >= ExpiredPerServer * ServerIds.Length, log.Joined);
@@ -710,7 +720,7 @@ FROM generate_series(1, $2) AS g;";
     /// the xmin of a fresh snapshot (running xids of every database) has reached the xmax taken at the summary line,
     /// and no other backend of this database has a snapshot xmin older than that xmax.
     /// </summary>
-    private sealed class HorizonWaitLogger(ILogger inner, string connectionString, bool settleCommits) : ILogger
+    private sealed class HorizonWaitLogger(ILogger inner, string connectionString, bool closeGroup, bool flush) : ILogger
     {
         private bool _waited;
 
@@ -736,12 +746,12 @@ FROM generate_series(1, $2) AS g;";
             using var xmax = new NpgsqlCommand("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", watcher);
             var drainXmax = ulong.Parse((string)xmax.ExecuteScalar()!, CultureInfo.InvariantCulture)
                 .ToString(CultureInfo.InvariantCulture);
-            var settleXmax = settleCommits ? CloseTheDrainsXidGroup(watcher, drainXmax) : drainXmax;
+            var settleXmax = closeGroup ? CloseTheDrainsXidGroup(watcher, drainXmax) : drainXmax;
             using var check = new NpgsqlCommand(
                 $"SELECT pg_snapshot_xmin(pg_current_snapshot()) >= '{settleXmax}'::xid8 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL AND age(backend_xmin) > age('{drainXmax}'::xid8::xid))",
                 watcher);
             var gone = TestWait.TryWaitUntil(() => (bool)check.ExecuteScalar()!, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50));
-            if (settleCommits)
+            if (flush)
             {
                 FlushWal(watcher);
             }
