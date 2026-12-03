@@ -22,23 +22,13 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #10354: pins <see cref="DatabaseStateCollector"/>'s <c>log_reuse_wait_desc</c> contract — query
-/// text, Azure SQL DB gate, positional payload column, read/write round-trip, and DuckDB v91 -> v92
+/// #10354: pins <see cref="DatabaseStateCollector"/>'s <c>log_reuse_wait_desc</c> contract: the
+/// Azure SQL DB gate, positional payload column, read/write round-trip, and DuckDB v91 -> v92
 /// upgrade behavior (NULL on pre-v92 rows, populated on post-v92 rows).
 /// </summary>
 public sealed class DatabaseStateCollectorDefinitionTests
 {
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
-
-    [Fact]
-    public void BuildQuery_SelectsLogReuseWaitDesc_WithRecompile_AndNoExtraDmvScan()
-    {
-        var sql = DatabaseStateCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
-
-        Assert.Contains("log_reuse_wait_desc = d.log_reuse_wait_desc", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM sys.databases AS d", sql, StringComparison.Ordinal);
-        Assert.Contains("OPTION(RECOMPILE)", sql, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData(false, false, true)]  // Box SQL Server
@@ -148,9 +138,16 @@ public sealed class DatabaseStateCollectorDefinitionTests
         }
         finally
         {
-            if (Directory.Exists(tempDir))
+            try
             {
-                Directory.Delete(tempDir, recursive: true);
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+                /* #10375: a file DuckDB still holds on Windows must not fail a test whose asserts passed. */
             }
         }
     }

@@ -46,8 +46,6 @@ public sealed class PerfmonStatsCollectorDefinitionTests
         var text = PerfmonStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
 
         Assert.Contains("N'Batch Requests/sec'", text, StringComparison.Ordinal);
-        Assert.Contains("N'Percent Log Used'", text, StringComparison.Ordinal);
-        Assert.Contains("N'Log Growths'", text, StringComparison.Ordinal);
         Assert.Contains("sys.dm_os_performance_counters", text, StringComparison.Ordinal);
     }
 

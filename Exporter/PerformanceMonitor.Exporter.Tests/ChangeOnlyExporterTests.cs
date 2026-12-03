@@ -284,6 +284,60 @@ public class ChangeOnlyExporterTests
     }
 
     [Fact]
+    public async Task Database_states_wait_flip_gives_zero_rows_but_a_state_change_gives_one()
+    {
+        // #10375: database_states ignores log_reuse_wait_desc. A flip from LOG_BACKUP to NOTHING is not a change, ONLINE to OFFLINE is.
+        var outDir = NewOutDir();
+        var stateDir = NewStateDir();
+        try
+        {
+            var table = OptionalTables.TryGet("database_states")!;
+            var columns = new List<DiscoveredColumn>
+            {
+                new("server_name", "text", "text"),
+                new("collection_time", "timestamp", "timestamp"),
+                new("database_name", "text", "text"),
+                new("state_desc", "text", "text"),
+                new("log_reuse_wait_desc", "text", "text"),
+            };
+
+            var w1From = new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Utc);
+            var w1To = new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc);
+            var w2From = w1To;
+            var w2To = new DateTime(2026, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+            var w3From = w2To;
+            var w3To = new DateTime(2026, 1, 1, 4, 0, 0, DateTimeKind.Utc);
+
+            using var store = ChangeStateStore.Open(stateDir);
+
+            static FakeDbDataReader R(DateTime collected, string state, string wait) => new(
+                ["server_name", "collection_time", "database_name", "state_desc", "log_reuse_wait_desc"],
+                ["text", "timestamp", "text", "text", "text"],
+                [["srv-1", collected, "db1", state, wait]]);
+
+            var first = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w1From.AddMinutes(5), "ONLINE", "LOG_BACKUP")),
+                w1From, w1To, w1To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(1, first.RowCount);
+
+            var waitFlip = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w2From.AddMinutes(5), "ONLINE", "NOTHING")),
+                w2From, w2To, w2To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(0, waitFlip.RowCount);
+
+            var stateChange = await ChangeOnlyExporter.ExportAsync(
+                table, columns, "store_a", outDir, _ => Task.FromResult<DbDataReader>(R(w3From.AddMinutes(5), "OFFLINE", "NOTHING")),
+                w3From, w3To, w3To, store, forceBaseline: false, CancellationToken.None);
+            Assert.Equal(1, stateChange.RowCount);
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task New_server_is_new()
     {
         var outDir = NewOutDir();
