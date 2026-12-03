@@ -691,6 +691,102 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         Assert.True(ahead.ComparePairReadGateIsFreeForTests);
     }
 
+    /// <summary>
+    /// The keep is asked again after the gate about each of the compare's two windows, so a compare that waited for the gate and finds
+    /// either one of them stored (a partial hit) returns as a keep-hit does and runs no statement. The window is stored while the
+    /// compare is parked at the gate, after its first check of the keep found neither.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACompareThatWaitedForTheGate_FindsOneOfItsWindowsKept_AndRunsNoStatement(bool theSecondWindowIsKept)
+    {
+        await SeedTheCompareAsync();
+
+        var ahead = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        var behindKeep = new PlanRegressionCostKeep();
+        var behind = new DuckDbFactCollector(_duckDb) { CostKeep = behindKeep };
+        using var aheadInFlight = new ManualResetEventSlim();
+        using var letTheAheadGo = new ManualResetEventSlim();
+        using var behindParked = new ManualResetEventSlim();
+        var aheadSteps = new StepTrace();
+        ahead.ComparePairReadStepReachedForTests = aheadSteps.Reached;
+        ahead.ComparePairReadInFlightForTests = () =>
+        {
+            aheadInFlight.Set();
+            letTheAheadGo.Wait(HangGuard);
+        };
+
+        var (first, second) = (Window(FirstEnd), Window(SecondEnd));
+        var kept = theSecondWindowIsKept ? second : first;
+        behind.ComparePairReadWaitsForGateForTests = () =>
+        {
+            behindKeep.Store(new PlanRegressionCostKeep.Key(ServerId, kept.TimeRangeStart.AddDays(-14), kept.TimeRangeEnd, ""), []);
+            behindParked.Set();
+        };
+
+        var aheadRead = Task.Run(() => ahead.ReadPlanRegressionCostForBothAsync(first, second));
+        var aheadReached = WaitHandle.WaitAny([aheadInFlight.WaitHandle, ((IAsyncResult)aheadRead).AsyncWaitHandle], HangGuard) == 0;
+        Assert.True(aheadReached, $"the first compare never started its read: {DescribeAStalledRead(ahead, aheadRead, aheadSteps)}");
+        var behindRead = Task.Run(() => behind.ReadPlanRegressionCostForBothAsync(first, second));
+        Assert.True(behindParked.Wait(HangGuard), "the second compare never waited for the gate");
+        letTheAheadGo.Set();
+
+        Assert.True(await aheadRead.WaitAsync(HangGuard), "the first compare did not read both windows");
+        Assert.False(await behindRead.WaitAsync(HangGuard), "the second compare read both windows although one of them was kept");
+        Assert.Equal(1, ahead.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(0, behind.PlanRegressionCostStatementRunsForTests);
+        Assert.True(ahead.ComparePairReadGateIsFreeForTests);
+    }
+
+    /// <summary>
+    /// A compare whose steps overlap (<see cref="DuckDbFactCollector.CollectFactsForBothAsync"/>) that waited for the gate and finds
+    /// the compare ahead of it has stored both windows ends its cost read with no statement, and starts no failures read beside it:
+    /// each window reads its own failures once the cost read has ended, and builds the fact its own pass builds from the kept rows.
+    /// </summary>
+    [Fact]
+    public async Task AnOverlappingCompare_ThatWaitedForTheGate_FindsTheKeepFilled_AndEachWindowReadsItsOwnFailures()
+    {
+        await SeedTheCompareAsync();
+        var (firstOwn, secondOwn) = await OwnFactsAsync();
+
+        var keep = new PlanRegressionCostKeep();
+        var ahead = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        var behind = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        using var aheadInFlight = new ManualResetEventSlim();
+        using var letTheAheadGo = new ManualResetEventSlim();
+        using var behindParked = new ManualResetEventSlim();
+        var aheadSteps = new StepTrace();
+        ahead.ComparePairReadStepReachedForTests = aheadSteps.Reached;
+        ahead.ComparePairReadInFlightForTests = () =>
+        {
+            aheadInFlight.Set();
+            letTheAheadGo.Wait(HangGuard);
+        };
+        behind.ComparePairReadWaitsForGateForTests = behindParked.Set;
+
+        var aheadRead = Task.Run(() => ahead.ReadPlanRegressionCostForBothAsync(Window(FirstEnd), Window(SecondEnd)));
+        var aheadReached = WaitHandle.WaitAny([aheadInFlight.WaitHandle, ((IAsyncResult)aheadRead).AsyncWaitHandle], HangGuard) == 0;
+        Assert.True(aheadReached, $"the first compare never started its read: {DescribeAStalledRead(ahead, aheadRead, aheadSteps)}");
+        var behindRead = Task.Run(() => behind.CollectFactsForBothAsync(Window(FirstEnd), Window(SecondEnd), pairCostReads: true));
+        Assert.True(behindParked.Wait(HangGuard), "the second compare never waited for the gate");
+        letTheAheadGo.Set();
+
+        Assert.True(await aheadRead.WaitAsync(HangGuard), "the first compare did not read both windows");
+        var (firstFacts, secondFacts) = await behindRead.WaitAsync(HangGuard);
+        var firstPaired = Assert.Single(firstFacts, f => f.Key == "PLAN_REGRESSION");
+        var secondPaired = Assert.Single(secondFacts, f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(0, behind.PlanRegressionCostStatementRunsForTests);
+        Assert.Equal(0, behind.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(2, behind.PlanRegressionFailureOwnReadsForTests);
+        Assert.Equal(firstOwn.Value, firstPaired.Value);
+        Assert.Equal(firstOwn.Metadata, firstPaired.Metadata);
+        Assert.Equal(secondOwn.Value, secondPaired.Value);
+        Assert.Equal(secondOwn.Metadata, secondPaired.Metadata);
+        Assert.True(ahead.ComparePairReadGateIsFreeForTests);
+    }
+
     /// <summary>The steps a compare's read of both windows reached, in the order it reached them, for the message of a wait that failed.</summary>
     private sealed class StepTrace
     {
@@ -823,7 +919,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
 
             using var pass = new System.Threading.CancellationTokenSource();
             var cancelled = await Record.ExceptionAsync(() => CompareWhoseFirstHoldRanAsync(
-                TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => { pass.Cancel(); pass.Token.ThrowIfCancellationRequested(); }, pass.Token));
+                TimeSpan.FromMilliseconds(100), fitting, inTheHold: () => FireThePassTokenOutsideTheHold(pass), pass.Token));
             Assert.True(cancelled is OperationCanceledException, $"the read {(cancelled is null ? "returned" : "threw " + cancelled.GetType().Name)} under a fired pass token");
             Assert.Equal(OverrunRatio, price.Factor, 9);
         }

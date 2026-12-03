@@ -805,15 +805,18 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
            WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
            against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
-           target times the tolerance (an overrun) that ran slower than its price raises the factor when the hold before it overran too,
-           and any other hold moves it back toward 1. */
-        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor)
+           target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
+           too, and any other first hold moves it back toward 1. A later hold of the call is sized from the first hold's measured rate and
+           teaches the price nothing: the price counts first holds only. */
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold)
         {
             holds++;
             if (!firstBatchInListHold) return;
             actual = s_holdActual.Value ?? actual;
             var pastTarget = actual > target;
-            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target));
+            /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
+               nor ends the run of overruns. */
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold);
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
                 context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
@@ -885,7 +888,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (firstPriced)
             {
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
-                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor);
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true);
             }
             if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
@@ -927,7 +930,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
-                ReportHold(batchRows, heldBefore, held, 1.0);
+                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false);
                 budget = NextBatchRows(batchRows, held, target);
             }
 

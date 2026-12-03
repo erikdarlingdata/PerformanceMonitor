@@ -296,16 +296,72 @@ public sealed class PlanRegressionHoldPriceTests
         Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Factor);
     }
 
-    /// <summary>A hold that fits between two overruns ends the run: the two are not in a row, and the factor stays at 1.</summary>
+    /// <summary>A first hold that fits between two first holds that overran ends the run: the two are not in a row, and the factor stays at 1.</summary>
     [Fact]
     public void AHoldThatFitsBetweenTwoOverruns_LeavesThemNoRunOfOverruns()
     {
         var price = NewPrice();
 
-        price.Note(Priced, Took(3.0), overran: true);
-        price.Note(Priced, Took(0.5), overran: false);
+        price.Note(Priced, Took(3.0), overran: true, firstHold: true);
+        price.Note(Priced, Took(0.5), overran: false, firstHold: true);
 
-        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+    }
+
+    /// <summary>
+    /// A later hold of a call is sized from the first hold's measured rate, so it fits whatever a row costs and says nothing of the
+    /// price: on a store whose every call's first hold overruns, each call's later hold that fits neither ends the run of overruns nor
+    /// moves the factor, so the second call's first hold raises it and the third keeps it there.
+    /// </summary>
+    [Fact]
+    public void ALaterHoldThatFits_DoesNotEndTheRunOfOverruns_OnAStoreWhoseEveryFirstHoldOverruns()
+    {
+        var price = NewPrice();
+
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(0.5), overran: false, firstHold: false));
+
+        Assert.Equal(3.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true), 9);
+        Assert.Equal(3.0, price.Note(Priced, Took(0.5), overran: false, firstHold: false), 9);
+
+        Assert.Equal(3.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true), 9);
+        Assert.Equal(3.0, price.Note(Priced, Took(0.5), overran: false, firstHold: false), 9);
+        Assert.Equal(3.0, price.Factor, 9);
+    }
+
+    /// <summary>
+    /// A later hold that overran is not the hold before the next call's first, and is not a second overrun in its own call: one call
+    /// that overran twice, in a load spike, leaves the factor at 1, and the next call's first hold raises it to the smaller of its ratio
+    /// and the first hold's, not the later hold's.
+    /// </summary>
+    [Fact]
+    public void ALaterHoldThatOverran_DoesNotExtendTheRunOfOverruns()
+    {
+        var price = NewPrice();
+
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(3.5), overran: true, firstHold: false));
+        Assert.Equal(1.0, price.Factor, 9);
+
+        Assert.Equal(3.0, price.Note(Priced, Took(3.5), overran: true, firstHold: true), 9);
+    }
+
+    /// <summary>A clock that stands still or steps back ages nothing: the factor stays where it was, and never rises.</summary>
+    [Fact]
+    public void AClockThatStandsStillOrStepsBack_AgesNothing()
+    {
+        var time = new ManualTime();
+        var price = new PlanRegressionHoldPrice(time);
+        Raise(price, 3.0);
+
+        Assert.Equal(3.0, price.Factor, 9);
+        Assert.Equal(3.0, price.Factor, 9);
+
+        time.Advance(-PlanRegressionHoldPrice.Memory);
+        Assert.Equal(3.0, price.Factor, 9);
+
+        time.Advance(-TimeSpan.FromHours(3));
+        Assert.Equal(3.0, price.Factor, 9);
     }
 
     /// <summary>An overrun older than the memory is not the hold before the next one, so an overrun long after it is the first of a new run.</summary>

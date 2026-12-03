@@ -48,7 +48,11 @@ public sealed partial class PlanRegressionReducedSourceTests
             var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
 
             var plainBatches = new List<IReadOnlyList<string>?>();
+            /* The plain read's hold counts as having run no time, whatever a loaded host makes it take: a real hold past 1.5 times the
+               target would be a remembered overrun, and the first note below would then raise the factor. */
+            DuckDbFactCollector.SetHoldActualForTests(TimeSpan.Zero);
             var plain = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, plainBatches);
+            DuckDbFactCollector.SetHoldActualForTests(null);
             var plainPricing = Assert.NotNull(plain.Time.FirstBatch);
             Assert.Equal(1.0, plainPricing.PriceFactor);
             Assert.True(DuckDbFactCollector.FitsOneHold(plainPricing.ListedRows, TimeSpan.Zero, SmallHoldTarget));
@@ -83,6 +87,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         }
         finally
         {
+            DuckDbFactCollector.SetHoldActualForTests(null);
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
         }
     }
