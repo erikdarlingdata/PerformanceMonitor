@@ -875,4 +875,27 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(0, total);
         Assert.Empty(buckets);
     }
+
+    [Fact]
+    public void FindHotspots_LogGrowthWithACollectionCadenceJustOverTheBucketWidth_StillCountsInEachBucket()
+    {
+        /* #10373: the Low-Impact schedule collects every 5 minutes, equal to the default 5-minute bucket, and jitter puts about half
+           the gaps over one width. Samples 301 seconds apart land one per bucket, so the growth can only come from the carry. */
+        var start = AnchorEnd.AddMinutes(-60);
+        var samples = new[]
+        {
+            Sample(start.AddSeconds(60), logTotalMb: 1000, logUsedPct: 10, logUsedMb: 100),
+            Sample(start.AddSeconds(60 + 301), logTotalMb: 1100, logUsedPct: 10, logUsedMb: 110),
+            Sample(start.AddSeconds(60 + 602), logTotalMb: 1200, logUsedPct: 10, logUsedMb: 120),
+        };
+
+        var (buckets, total) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "LOG", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        /* The two qualifying buckets are contiguous, so they merge into one span that sums both 100 MB growths. */
+        Assert.Equal(1, total);
+        var b = Assert.Single(buckets);
+        Assert.Equal(200.0, b.LogGrowthMb);
+    }
 }

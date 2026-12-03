@@ -647,11 +647,13 @@ public static class HotspotPayloads
 
         /* Score each individual bucket. The previous log size carries across buckets (#10373), so growth over a bucket edge counts
            and a bucket with one sample can show growth against the sample before it. The carry spans a bucket edge but not a
-           collection hole longer than a bucket: grouped holds only buckets that have samples, so after an outage the first sample
-           would otherwise be credited with all the growth during the gap and pass the NOTHING gate with no growth inside the bucket. */
+           collection hole longer than two bucket widths: grouped holds only buckets that have samples, so after an outage the first
+           sample would otherwise be credited with all the growth during the gap and pass the NOTHING gate with no growth inside
+           the bucket. The cut is two widths, not one, because the Low-Impact schedule collects tempdb_stats every 5 minutes, equal
+           to the default 5-minute bucket, and jitter puts about half the gaps over one width, which would drop that carry (#10373). */
         double? prevLogTotalMb = null;
         DateTime prevLogSampleUtc = default;
-        var maxLogCarryGap = TimeSpan.FromMinutes(bucketMinutes);
+        var maxLogCarryGap = TimeSpan.FromMinutes(2 * bucketMinutes);
         var rawQualifying = new List<(long Index, TempDbHotspotBucket Bucket)>();
         foreach (var (idx, bucketSamples) in grouped)
         {
