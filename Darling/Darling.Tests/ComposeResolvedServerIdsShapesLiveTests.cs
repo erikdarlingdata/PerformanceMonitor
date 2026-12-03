@@ -37,6 +37,7 @@ public sealed class ComposeResolvedServerIdsShapesLiveTests
     private const int IdTwinOne = -10279103;
     private const int IdTwinTwo = -10279104;
     private const int IdGhost = -10279109;
+    private const int IdExtraFirst = -10279120;
     private const string NameA = "s10279-mod-a";
     private const string NameB = "s10279-mod-b";
     private const string NameTwin = "s10279-mod-twin";
@@ -393,7 +394,7 @@ WHERE server_id = 2", ct);
         }
     }
 
-    /// <summary>The stamp arms and the ledger probe return the sub-select scope's rows over one server, the fleet, one server plus an unregistered name, and a name two registry rows hold.</summary>
+    /// <summary>The stamp arms and the ledger probe return the sub-select scope's rows over one server, the fleet, one server plus an unregistered name, a name two registry rows hold, a scope of twelve ids, and a scope of names the registry holds none of (an empty array, no rows).</summary>
     [Fact]
     public async Task TheResolvedScope_ReturnsTheSubSelectRows_OverTheStampArmsAndTheLedgerProbe_OverEveryScope()
     {
@@ -424,6 +425,26 @@ WHERE server_id = 2", ct);
             }
 
             Assert.Equal(4, compared);
+
+            /* A scope of twelve ids: srv1 to srv3 (srv2 is two registry rows) and eight registered names that hold no rows, so the bound
+               array is long enough that the planner's guess for an array of unknown length no longer reads it as short. */
+            var extraNames = Enumerable.Range(1, 8).Select(n => $"s10279-stamp-extra-{n:D2}").ToArray();
+            for (var n = 0; n < extraNames.Length; n++)
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, IdExtraFirst - n, extraNames[n], ct);
+            }
+
+            string[] wide = ["srv1", "srv2", "srv3", .. extraNames];
+            Assert.Equal(12, (await ComposePanelRunner.ResolveServerIdsAsync(connection, wide, ct)).Length);
+            var wideRows = await AssertSameAnswerAsync(connection, source, "a scope of twelve ids", wide, StampCompile(hourNow, through, wide, null), ct);
+            Assert.Contains(wideRows, row => row.Contains("modX", StringComparison.Ordinal));
+
+            /* A scope of names the registry holds none of: the resolved array is empty, and the answer is the sub-select scope's, no rows. */
+            string[] ghostOnly = [GhostName];
+            Assert.Empty(await ComposePanelRunner.ResolveServerIdsAsync(connection, ghostOnly, ct));
+            var (ghostExpected, ghostActual) = await CompareAsync(connection, source, ghostOnly, StampCompile(hourNow, through, ghostOnly, ghostOnly), dropOneId: false, ct);
+            AssertSameRows("an all-unregistered scope", ghostExpected, ghostActual);
+            Assert.True(ghostExpected.Count == 0, $"an all-unregistered scope reads no stamp rows under the sub-select scope; it read {ghostExpected.Count}");
             bodySucceeded = true;
         }
         finally

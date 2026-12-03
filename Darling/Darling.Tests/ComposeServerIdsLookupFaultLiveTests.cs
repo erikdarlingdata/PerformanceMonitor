@@ -191,7 +191,15 @@ public sealed class ComposeServerIdsLookupFaultLiveTests
         Assert.Contains(Marker, faultLog.Joined, StringComparison.Ordinal);
         Assert.True(faultedLookups > 1, $"After a faulted lookup each step resolves its own ids; the faulted backtest ran {faultedLookups} registry id lookups.");
 
+        /* A replay cut by a cap (CustomAlertBacktest.MaxElapsed on a loaded host, say) answers partial with stopped_at and fewer steps;
+           each run is checked for that by name first, so a cut run fails here and not as an inequality of the two answers below. */
         var faulted = (JsonObject)JsonNode.Parse(faultedJson)!;
+        foreach (var (run, answer, json) in new[] { ("clean", clean, cleanJson), ("faulted", faulted, faultedJson) })
+        {
+            Assert.True(answer["stopped_at"] is null, $"The {run} backtest was stopped by a cap, so the two answers cannot be compared: {json[..Math.Min(json.Length, 400)]}");
+            Assert.True((string?)answer["status"] == "ok", $"The {run} backtest answered status {(string?)answer["status"]}, not ok: {json[..Math.Min(json.Length, 400)]}");
+        }
+
         clean.Remove("elapsed_ms");
         faulted.Remove("elapsed_ms");
         Assert.Equal(clean.ToJsonString(), faulted.ToJsonString());

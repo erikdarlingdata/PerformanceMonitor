@@ -1480,10 +1480,8 @@ public static class ComposeCompiler
     /// and the same ids are read as <see cref="ServerScopeSql.ResolvedInitPlanPredicate"/>: <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT
     /// unnest($ids)))</c>. A bound array there is planned by its length, and for one id the planner starts from the registry row and loops
     /// an index scan of the stamp table once per ledger hour; read through an InitPlan the array's length is unknown to the planner, as the
-    /// registry sub-select's is, and it does not choose that loop. The relation's outer fact predicate (<c>f.</c>) keeps the bound array,
-    /// whose length tells the planner how few servers the read takes. At the lab's seed (a week of five-minute stamps, 12 servers, one
-    /// scoped) the series read hits 14,361 buffers with statistics and 257,201 without, where the registry sub-select hits 32,770 and
-    /// 854,676 and the bound array at every site 851,566 and 257,201.</para>
+    /// registry sub-select's is, and it does not choose that loop per id and per ledger hour. The relation's outer fact predicate
+    /// (<c>f.</c>) keeps the bound array, whose length tells the planner how few servers the read takes.</para>
     ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
