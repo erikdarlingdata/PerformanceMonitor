@@ -119,7 +119,9 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
             await refresh.ExecuteNonQueryAsync();
         }
 
-        await RefreshAsync(TimescaleSupport.QueryStatsIntervalHourlyView);
+        /* #10226: the raw purge gates query_stats on the io hourly, whose legacy is the frozen interval hourly. The frozen interval hourly is
+           left empty, so every slot's legacy holds nothing and the gate reads each slot's own floor, the floor-only check these pins need. A
+           legacy holding the interior hole would have it probed by the seam check (LegacySuccessorHoleExistsSql), which reads it Short. */
         await RefreshAsync(TimescaleSupport.QueryStatsDbIntervalHourlyView);
         await RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
         await RefreshAsync(TimescaleSupport.QueryStatsBaselineView);
