@@ -310,7 +310,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };
@@ -1250,7 +1250,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 /* The type read compares oids many times, and each comparison records a row, so it runs far past the 30-second budget. */
                 var control = new NpgsqlConnectionStringBuilder(built.ConnectionString) { CommandTimeout = 600, Timeout = 120 };
                 control.Remove("Server Compatibility Mode");
-                await using (var withTypes = new NpgsqlConnection(control.ConnectionString))
+                await using (var withTypes = PostgresTlsChainPolicy.CreateConnection(control.ConnectionString))
                 {
                     await withTypes.OpenAsync(c.Ct);
                 }
@@ -1258,7 +1258,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 Assert.True(await CallsAsync(c) > 0, "the control connection did not run the planted operator, so this test would not notice type loading");
                 await ExecAsync(c.Admin, "TRUNCATE planted.calls", c.Ct);
 
-                await using (var connection = new NpgsqlConnection(built.ConnectionString))
+                await using (var connection = PostgresTlsChainPolicy.CreateConnection(built.ConnectionString))
                 {
                     await connection.OpenAsync(c.Ct);
                     await using var show = new NpgsqlCommand("SHOW search_path", connection);

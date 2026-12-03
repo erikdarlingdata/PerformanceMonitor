@@ -194,7 +194,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
             await ExecAsync(admin, $"GRANT pg_read_all_stats TO \"{remediation}\"", ct);
             Environment.SetEnvironmentVariable(envName, secret);
 
-            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await using var store = PostgresTlsChainPolicy.CreateConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);
             await ExecAsync(store,
@@ -209,7 +209,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
             await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };
@@ -453,7 +453,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
             {
                 Username = roleName, Password = rolePassword, SearchPath = "config,public", Pooling = false,
             }.ConnectionString;
-            await using var viewerSource = NpgsqlDataSource.Create(viewerLogin);
+            await using var viewerSource = PostgresTlsChainPolicy.CreateDataSource(viewerLogin);
             await using var web = await c.WebAsync(webLogin: viewerSource, managedStore: true);
 
             c.Seats.Seat = DarlingWebSeat.SharedToken;

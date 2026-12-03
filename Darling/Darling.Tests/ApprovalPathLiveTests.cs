@@ -135,7 +135,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
             await ExecAsync(store, "INSERT INTO config.config_server_actions (server_id, action, enabled, set_by) VALUES (7, 'kill_session', true, 'test')", ct);
 
             var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
-            await using var source = NpgsqlDataSource.Create(builder.ConnectionString);
+            await using var source = PostgresTlsChainPolicy.CreateDataSource(builder.ConnectionString);
             var requests = new InvestigationRequestStore(source, 30);
             var alert = new InvestigationAlert(1, 7, "pg-7", "blocking", "Blocking", DateTime.UtcNow, Array.Empty<string>(), null, 20, 100,
                 LeaseMinutes: 15, ExpiryMinutes: 240) { AutonomyLevel = 3 };

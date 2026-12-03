@@ -33,9 +33,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// policy, with downloads and the operator's Check Certificate Revocation as they are, because a download can be the one
 /// thing that completes the chain. When Npgsql validates against one configured root certificate, the policy sets custom root
 /// trust and carries that root in the extra store as a candidate issuer, so SslStream's first chain build runs against the roots
-/// of this policy and not against this machine's stores. A verifying handshake with no configured root (the system trust path)
-/// keeps SslStream's policy untouched: no retrieval bound rejects nothing that passes and also prevents the stall, and turning
-/// downloads off would reject chains that need one.</para>
+/// of this policy and not against this machine's stores. Downloads stay on there, so a fetch point that never answers still costs that
+/// handshake one URL retrieval timeout. A verifying handshake with no configured root (the system trust path), or with a root file that
+/// holds more than one certificate, keeps SslStream's policy untouched, so a fetch point that never answers can hold that handshake
+/// until the connect timeout. No retrieval timeout is set for either: one short enough to prevent that wait also rejects a slow fetch
+/// point that does answer, and turning downloads off would reject a chain that needs a download to complete.</para>
 ///
 /// <para><b>What a verifying handshake trusts.</b> Exactly the roots Npgsql loads when it validates, as without this class.
 /// SslStream hands its first build's policy errors to Npgsql's root validation, which ignores them (it checks for a missing
@@ -149,40 +151,95 @@ public static class PostgresTlsChainPolicy
     /// The one root certificate Npgsql validates this handshake against, or null when there is none or it cannot be known for
     /// certain. Npgsql chooses the root itself when it builds the validation callback: the data source's root certificate callback,
     /// then the connection string's Root Certificate, then PGSSLROOTCERT, then the default root.crt, and it loads the file inside
-    /// the callback (NpgsqlConnector.cs, v11.0.0, 1138-1143 and 1869-1908). This calls that callback with a scratch chain and a
-    /// throwaway certificate, with downloads off and no revocation check, and reads back the roots it put in the scratch chain's
-    /// custom trust store. The choice and the load are Npgsql's, so a root set after the builder was created, an environment root, a
+    /// the callback (NpgsqlConnector.cs, v11.0.0, 1138-1143 and 1869-1908). This calls that callback twice, each time with a scratch
+    /// chain and a throwaway certificate, with downloads off and no revocation check, and reads back the roots it put in the scratch
+    /// chain's custom trust store. The second call only tells the certificates loaded from a file apart from the caller's (see
+    /// <see cref="DisposeLoadedFromFile"/>). The choice and the load are Npgsql's, so a root set after the builder was created, an environment root, a
     /// default root and a path that changed since the build are all read as the handshake will read them. A callback that checks the
     /// chain without a root leaves the store empty. An unreadable file makes the callback throw, and a file with several certificates
     /// leaves several in the store, and both count as doubt.
     /// </summary>
     private static X509Certificate2? ConfiguredRoot(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options)
     {
+        X509Certificate2Collection? first = null;
+        X509Certificate2Collection? second = null;
         try
         {
-            using var scratch = new X509Chain();
-            scratch.ChainPolicy.DisableCertificateDownloads = true;
-            scratch.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-            _ = validation(options, ProbeCertificate.Value, scratch, SslPolicyErrors.None);
-            var loaded = scratch.ChainPolicy.CustomTrustStore;
-            try
+            first = ProbeRoots(validation, options, out var customRootTrust);
+            if (first.Count == 0)
             {
-                return loaded.Count == 1 && scratch.ChainPolicy.TrustMode == X509ChainTrustMode.CustomRootTrust
-                    ? X509CertificateLoader.LoadCertificate(loaded[0].RawData)
-                    : null;
+                return null;
             }
-            finally
-            {
-                foreach (var certificate in loaded)
-                {
-                    certificate.Dispose();
-                }
-            }
+
+            second = ProbeRoots(validation, options, out _);
+            return first.Count == 1 && customRootTrust ? X509CertificateLoader.LoadCertificate(first[0].RawData) : null;
         }
         catch (System.Exception ex) when (ex is not System.OperationCanceledException)
         {
             return null;
         }
+        finally
+        {
+            DisposeLoadedFromFile(first, second);
+        }
+    }
+
+    /// <summary>
+    /// Calls Npgsql's root validation once with a scratch chain (downloads off, no revocation check) and returns the certificates it put in
+    /// the scratch chain's custom trust store, the same instances Npgsql added.
+    /// </summary>
+    private static X509Certificate2Collection ProbeRoots(RemoteCertificateValidationCallback validation, SslClientAuthenticationOptions options, out bool customRootTrust)
+    {
+        using var scratch = new X509Chain();
+        scratch.ChainPolicy.DisableCertificateDownloads = true;
+        scratch.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        _ = validation(options, ProbeCertificate.Value, scratch, SslPolicyErrors.None);
+        customRootTrust = scratch.ChainPolicy.TrustMode == X509ChainTrustMode.CustomRootTrust;
+        return new X509Certificate2Collection(scratch.ChainPolicy.CustomTrustStore);
+    }
+
+    /// <summary>
+    /// Disposes the certificates the two probes loaded from a root file and never the caller's. Npgsql reads a root file again at every
+    /// call, so each probe gets new instances, while a root given to the data source builder as certificates (UseRootCertificate and the
+    /// root certificate callbacks) is the same instance at every call of one handshake's validation, and Npgsql validates the verdict
+    /// against it. A certificate both probes returned is therefore the caller's and stays as it is. Without both probes nothing is
+    /// disposed, because an instance cannot be told apart from the caller's.
+    /// </summary>
+    private static void DisposeLoadedFromFile(X509Certificate2Collection? first, X509Certificate2Collection? second)
+    {
+        if (first is null || second is null)
+        {
+            return;
+        }
+
+        foreach (var certificate in first)
+        {
+            if (!ContainsInstance(second, certificate))
+            {
+                certificate.Dispose();
+            }
+        }
+
+        foreach (var certificate in second)
+        {
+            if (!ContainsInstance(first, certificate))
+            {
+                certificate.Dispose();
+            }
+        }
+    }
+
+    private static bool ContainsInstance(X509Certificate2Collection collection, X509Certificate2 certificate)
+    {
+        foreach (var candidate in collection)
+        {
+            if (ReferenceEquals(candidate, certificate))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>A self-signed certificate with no private key and no address to fetch, handed to Npgsql's root validation so it reads its root.</summary>

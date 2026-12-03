@@ -251,6 +251,46 @@ public sealed class PostgresTlsChainRootTests
         Assert.Equal(new[] { lab.RootThumbprint }, snapshot.ExtraRoots);
     }
 
+    /// <summary>
+    /// A root given to the builder as a certificate instance is the caller's, and Npgsql hands that same instance to the validation of every
+    /// handshake of the data source. The probe leaves it undisposed, so each open validates against it and is accepted.
+    /// </summary>
+    [Fact]
+    public async Task ARootCertificateInstanceOnTheBuilder_StaysUsable_AndEveryOpenOfTheDataSourceIsAccepted()
+    {
+        using var lab = TlsChainLab.Create();
+        var roots = new X509Certificate2Collection();
+        roots.ImportFromPemFile(lab.RootPemPath);
+        using var labRoot = Assert.Single(roots);
+        var builder = PostgresTlsChainPolicy.CreateDataSourceBuilder(lab.ConnectionString(SslMode.VerifyFull));
+        builder.UseRootCertificate(labRoot);
+        await using var source = builder.Build();
+
+        var first = await OpenSourceAsync(source);
+        var second = await OpenSourceAsync(source);
+
+        Assert.Equal(Accepted, first);
+        Assert.Equal(Accepted, second);
+        Assert.Equal(lab.RootThumbprint, labRoot.Thumbprint);
+    }
+
+    private static async Task<string> OpenSourceAsync(NpgsqlDataSource source)
+    {
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            return "opened";
+        }
+        catch (PostgresException)
+        {
+            return Accepted;
+        }
+        catch (Exception)
+        {
+            return Rejected;
+        }
+    }
+
     /* ---------------------------------------------------------------- the probe-to-handshake window: the verdict trusts the roots Npgsql loads then */
 
     /// <summary>
