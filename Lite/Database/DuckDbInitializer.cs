@@ -687,7 +687,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 90;
+    internal const int CurrentSchemaVersion = 91;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3727,6 +3727,23 @@ public partial class DuckDbInitializer : IDisposable
             if (fromVersion >= 89 && await TableExistsAsync(connection, QueryStoreIntervalNewestSql.StateTable))
             {
                 QueryStoreIntervalNewest.MarkNotReady(connection);
+            }
+        }
+
+        if (fromVersion < 91)
+        {
+            /* v91 (#10245, twinning Darling's V332): investigation_report_corrections, the dated corrections the agent that submitted a report adds
+               to it after its request closes. A new table, nothing to backfill, so non-fatal like v72: a failed CREATE leaves the correct tool
+               and the corrections reads failing and is retried by the table statements that follow. An older build refuses a file stamped v91
+               (SchemaVersionTooNewException), and the rows stay for the build that understands them. */
+            _logger?.LogInformation("Running migration to v91: adding investigation_report_corrections");
+            try
+            {
+                await ExecuteNonQueryAsync(connection, Schema.CreateInvestigationReportCorrectionsTable);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v91 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
     }

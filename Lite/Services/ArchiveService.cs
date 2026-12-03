@@ -250,12 +250,12 @@ public class ArchiveService
                                           and rebuilt, so they are not kept.
          notification_routes            : user choice (#5750), PK route_id; the destinations are in Credential Manager,
                                           keyed by route id, so restoring the rows verbatim keeps them wired.
-         investigation_requests / _request_alerts / _reports / _journal / investigation_notes /
+         investigation_requests / _request_alerts / _reports / _report_corrections / _journal / investigation_notes /
          agent_environment_profiles : Level 1 investigations (#5820). The requests are what the route limits count
                                           and the journal holds the once keys, so an empty pair would reopen and
                                           re-journal; the reports, the approved notes and the profiles are answers and
-                                          a person's choices. They reference each other by request_id only, and all
-                                          six are kept together, so the verbatim restore keeps them consistent; their
+                                          a person's choices. They reference each other by request_id only (a correction by its report_id), and all
+                                          seven are kept together, so the verbatim restore keeps them consistent; their
                                           max + 1 ids continue from the restored rows.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
@@ -278,6 +278,7 @@ public class ArchiveService
         "investigation_requests",
         "investigation_request_alerts",
         "investigation_reports",
+        "investigation_report_corrections",
         "investigation_journal",
         "investigation_notes",
         "agent_environment_profiles"
