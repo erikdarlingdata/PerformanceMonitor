@@ -460,6 +460,27 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>A marker an earlier build wrote holds the raw table's name, not a width: it reads as the starting width, and the passes
+    /// still refill every day raw holds.</summary>
+    [Fact]
+    public async Task AMarkerHoldingTheRawTableName_ReadsAsTheStartingWidth_AndTheRefillFinishes()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            await ExecuteAsync(connection, $"UPDATE collect.collector_state SET state_value = '{Raw}' WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'");
+
+            var widths = await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default);
+            Assert.True(widths.Count == RebuiltChain().Count && widths.Values.All(w => w == TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets),
+                $"a marker holding '{Raw}' must read as width {TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets}; read {string.Join(", ", widths.Select(w => $"{w.Key}={w.Value}"))}");
+
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+            await AssertEveryRawDayHeldAsync(connection, now);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
     [Fact]
     public async Task BucketsBuiltThenDroppedBelowTheFloor_AreRebuiltByAForcedSlice()
     {
