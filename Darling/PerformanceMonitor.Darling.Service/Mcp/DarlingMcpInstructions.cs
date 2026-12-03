@@ -295,6 +295,8 @@ internal static class DarlingMcpInstructions
         "list_query_tag_rules", "list_query_tags", "test_query_tag_rule", "unassign_query_tag", "update_query_tag", "update_query_tag_rule",
         /* #9640: Lite's server admin tools, the collector schedule tools and the excluded databases write, the same names as Darling's. */
         "add_servers", "edit_server", "remove_server", "set_server_excluded_databases", "get_collector_schedules", "reset_collector_schedules",
+        /* #10353: shared hotspot finder and window analyzer tool pair, the same names as Darling's. */
+        "find_hotspots", "analyze_window",
     };
 
     /* A property, not a field: the settings paragraph it carries is built from DarlingMcpWritePolicy's tool sets at run time. */
