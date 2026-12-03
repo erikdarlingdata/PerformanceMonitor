@@ -76,7 +76,7 @@ public sealed class BlockingHeadEvidenceLiveSqlTests
     }
 
     /// <summary>
-    /// What the server itself says one session's open transaction has used, one entry per database it touched: the rows the capture sums
+    /// What the server itself says one session's open transaction has used, one entry per database it touched (the resource database has no name, so its entry carries its id): the rows the capture sums
     /// into <see cref="DmvBlockingSnapshotCollector.Row.BlockingTranLogBytesUsed"/>. The record count is what separates "wrote nothing" from
     /// "wrote": a transaction that changed no data has logged at most its own begin record, and whether that record is there (0 bytes when it
     /// is not, 120 when it is) is the engine's business, so the byte figure alone cannot say it.
@@ -86,7 +86,7 @@ public sealed class BlockingHeadEvidenceLiveSqlTests
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand(@"
-SELECT DB_NAME(ddt.database_id), ddt.database_transaction_log_bytes_used, ddt.database_transaction_log_record_count
+SELECT ISNULL(DB_NAME(ddt.database_id), N'database id ' + CONVERT(nvarchar(11), ddt.database_id)), ddt.database_transaction_log_bytes_used, ddt.database_transaction_log_record_count
 FROM sys.dm_tran_session_transactions AS stx
 JOIN sys.dm_tran_database_transactions AS ddt
   ON ddt.transaction_id = stx.transaction_id
@@ -99,7 +99,7 @@ ORDER BY ddt.database_id;", connection)
         while (await reader.ReadAsync(ct))
         {
             rows.Add((
-                reader.IsDBNull(0) ? "(dropped)" : reader.GetString(0),
+                reader.GetString(0),
                 Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
                 Convert.ToInt64(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture)));
         }
