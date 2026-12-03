@@ -424,8 +424,8 @@ internal static class TrendPayloads
         + "peak_log_used_percent and peak_log_used_mb are the fullest the tempdb LOG was in the bucket, and are left out of a point where the engine could not report them or the row predates them. "
         + "The rest of the log picture is stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason are always as of the newest collection in the window. "
         + "log_holder_session_id, log_holder_login_name, and log_holder_note name the oldest open tempdb log transaction (captured only while the log is 50 percent used or more); "
-        + "log_holder_source is latest_sample when active on the newest collection or peak_in_window when falling back to the worst historical spike in the window (while log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason remain as of the newest collection), with log_holder_captured_at naming when that holder was captured. "
-        + "peak_log_holder is emitted when the window saw a separate peak log-pressure sample from the reported holder. These holder fields are null when no holder was captured.";
+        + "log_holder_source is latest_sample when a holder was captured on the newest collection, or peak_in_window when the newest collection captured none (pressure cleared, or the log is still under pressure with no holder captured) and the holder is the worst-ranked sample in the window that has one (while log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason remain as of the newest collection), with log_holder_captured_at naming when that holder was captured. "
+        + "peak_log_holder is the window sample with the highest log_used_percent, ranked first by percent so a spike with no holder columns is not hidden by a lower sample that has one, and is emitted only when it is worse than the reported holder. These holder fields are null when no holder was captured.";
 
     /// <summary>One tempdb point. The two log peaks (#8881) are written only where the bucket has a value: a store with no log reading, or rows stored before the log
     /// columns, spends nothing on them. The log's size, reuse wait and holder repeat on nearly every point, so they are stated once for the window instead.</summary>
@@ -453,12 +453,15 @@ internal static class TrendPayloads
     /// <summary><c>get_tempdb_trend</c>'s data envelope (#3960, #8881, #10350), both SKUs.</summary>
     public static string TempDbTrend(
         string serverName, int hoursBack, IReadOnlyList<TempDbBucketPoint> points, int bucketMinutes, bool requested, int autoBudget,
-        TempDbLogHolder? newestHolder = null, TempDbLogHolder? peakHolder = null)
+        TempDbLogHolder? newestHolder = null, TempDbLogHolder? peakHolder = null, TempDbLogHolder? worstHolder = null)
     {
+        /* #10369: peakHolder is the window's highest-percent sample and may carry no holder columns. worstHolder is the worst sample that has one,
+           read beside it, and is the fallback holder when the newest collection has none. */
+        var windowHolder = TempDbLogHolderLine.HasHolder(worstHolder) ? worstHolder : peakHolder;
         var newestHasHolder = TempDbLogHolderLine.HasHolder(newestHolder);
-        var peakHasHolder = TempDbLogHolderLine.HasHolder(peakHolder);
-        var reportedHolder = newestHasHolder ? newestHolder : (peakHasHolder ? peakHolder : null);
-        var holderSource = newestHasHolder ? "latest_sample" : (peakHasHolder ? "peak_in_window" : null);
+        var windowHasHolder = TempDbLogHolderLine.HasHolder(windowHolder);
+        var reportedHolder = newestHasHolder ? newestHolder : (windowHasHolder ? windowHolder : null);
+        var holderSource = newestHasHolder ? "latest_sample" : (windowHasHolder ? "peak_in_window" : null);
 
         var envelope = new Dictionary<string, object?>
         {
@@ -483,8 +486,9 @@ internal static class TrendPayloads
         };
 
         /* #10350: when the window saw a worse log-pressure sample than the reported holder (or pressure with no holder columns),
-           surface peak_log_holder as a companion object so neither the active holder nor the window peak is lost. */
-        if (peakHolder is not null && (reportedHolder is null || peakHolder.AsOfUtc != reportedHolder.AsOfUtc))
+           surface peak_log_holder as a companion object so neither the active holder nor the window peak is lost.
+           #10369: worse means a higher log_used_percent. A tie, or an older sample no fuller than the reported holder, is not worse. */
+        if (peakHolder is not null && (reportedHolder is null || (peakHolder.LogUsedPercent ?? -1) > (reportedHolder.LogUsedPercent ?? -1)))
         {
             envelope["peak_log_holder"] = new Dictionary<string, object?>
             {
