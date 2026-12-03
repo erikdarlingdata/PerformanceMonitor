@@ -153,6 +153,7 @@ JOIN config.config_notification_routes AS rt ON rt.route_id = r.route_id
 LEFT JOIN collect.servers AS sv ON sv.server_id = r.server_id
 WHERE c.corrected_at > $1
   AND rt.enabled
+  AND rt.report_notice <> 'off'
   AND EXISTS (SELECT 1 FROM config.investigation_journal AS s
               WHERE s.once_key = 'report_notice:' || r.request_id::text
                 AND s.reason IS DISTINCT FROM 'no_destination')
