@@ -177,13 +177,14 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         var now = await StoreNowAsync(connection, ct);
         var today = now.Date;
         var day = today.AddDays(-3);
-        const string MarkedSql = "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 3";
+        var markedSql = "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = DATE '"
+            + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'";
 
         await CoverAsync(connection, today.AddDays(-20), ct);
         await SeedAsync(connection, day.AddHours(12), 200, "0xQA", 2001, "0xA1", ct);
         await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
         await BackToV329AndUpgradeAsync(connection, ct);
-        Assert.Equal(1L, await CountAsync(connection, MarkedSql, ct));
+        Assert.Equal(1L, await CountAsync(connection, markedSql, ct));
         await DdlAsync(connection, "ALTER TABLE collect.query_store_interval_latest ENABLE TRIGGER trg_plan_regression_daily_late", ct);
 
         await using (var builder = new NpgsqlConnection(scratch.ConnectionString))
@@ -198,7 +199,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         }
 
         Assert.StartsWith("not whole|", await StampAsync(connection, day, ct), StringComparison.Ordinal);
-        Assert.Equal(0L, await CountAsync(connection, MarkedSql, ct));
+        Assert.Equal(0L, await CountAsync(connection, markedSql, ct));
 
         await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
         Assert.StartsWith("whole|", await StampAsync(connection, day, ct), StringComparison.Ordinal);
@@ -222,16 +223,16 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var connection = await MigratedAsync(scratch, ct);
         var now = await StoreNowAsync(connection, ct);
         var today = now.Date;
-        const string PartialSql = "SELECT CASE WHEN partial_seq = late_seq AND built_through IS NOT NULL THEN 'valid' ELSE 'not valid' END || '|' || "
+        var partialSql = "SELECT CASE WHEN partial_seq = late_seq AND built_through IS NOT NULL THEN 'valid' ELSE 'not valid' END || '|' || "
             + "CASE WHEN built_seq IS NULL THEN 'partial' ELSE 'whole' END || '|' || CASE WHEN rehash_due THEN 'marked' ELSE 'unmarked' END "
-            + "FROM collect.plan_regression_daily_built WHERE server_id = @s AND day = (now() AT TIME ZONE 'UTC')::date";
+            + "FROM collect.plan_regression_daily_built WHERE server_id = @s AND day = DATE '" + today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'";
 
         await CoverAsync(connection, today.AddDays(-1), ct);
         await ExecAsync(connection,
             "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, partial_seq, built_through, built_at, source_rows, rehash_due) "
             + "VALUES (@s, @d::date, 1, 1, @b, @t, 0, true)",
             ct, ("d", today), ("b", today), ("t", now));
-        Assert.Equal("valid|partial|marked", await TextAsync(connection, PartialSql, ct));
+        Assert.Equal("valid|partial|marked", await TextAsync(connection, partialSql, ct));
 
         await using (var builder = new NpgsqlConnection(scratch.ConnectionString))
         {
@@ -245,7 +246,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
             });
         }
 
-        Assert.Equal("not valid|partial|unmarked", await TextAsync(connection, PartialSql, ct));
+        Assert.Equal("not valid|partial|unmarked", await TextAsync(connection, partialSql, ct));
         Assert.Equal(["1|0"], await PlannedAsync(connection, now, 10, ct));
     }
 
@@ -403,9 +404,10 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         var starts = 0;
         var result = await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, () => ++starts <= 3 ? TimeSpan.Zero : PlanRegressionDaily.MaxTickDuration, ct);
 
-        const string MarkedSql = "SELECT string_agg(((now() AT TIME ZONE 'UTC')::date - day)::text, ',' ORDER BY day DESC) FROM collect.plan_regression_daily_built WHERE server_id = @s{0} AND rehash_due";
-        Assert.Equal("5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, MarkedSql, " + 1"), ct));
-        Assert.Equal("3,4,5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, MarkedSql, ""), ct));
+        var markedSql = "SELECT string_agg((DATE '" + now.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            + "' - day)::text, ',' ORDER BY day DESC) FROM collect.plan_regression_daily_built WHERE server_id = @s{0} AND rehash_due";
+        Assert.Equal("5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, markedSql, " + 1"), ct));
+        Assert.Equal("3,4,5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, markedSql, ""), ct));
         Assert.Equal(1, result.Failed);
         Assert.Equal(2, result.Built);
     }
@@ -563,8 +565,9 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
 
         await BackToV329AndUpgradeAsync(connection, ct);
 
-        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 4", ct));
-        Assert.Equal(1L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 3", ct));
+        var todayText = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        Assert.Equal(0L, await CountAsync(connection, $"SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = DATE '{todayText}' - 4", ct));
+        Assert.Equal(1L, await CountAsync(connection, $"SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = DATE '{todayText}' - 3", ct));
         await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
         Assert.Equal(stamp, await StampAsync(connection, today.AddDays(-4), ct));
     }
