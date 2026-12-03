@@ -508,22 +508,11 @@ public partial class DuckDbInitializer : IDisposable
     /// With no counted hold the tail is the configured one, so the ordinary store reads, which take milliseconds, still see
     /// a writer park for one second at most.</para>
     /// </summary>
-    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout) => EffectiveWriteLockParkTail(timeout, TimeSpan.Zero);
-
-    /// <summary>
-    /// <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> with <paramref name="heldNow"/> counted as one more recent read hold: the tail a
-    /// writer parks for once a read that still holds the lock lets it go, as a split read sets its next hold against it (#10330).
-    /// </summary>
-    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout, TimeSpan heldNow)
+    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout)
     {
-        var configured = WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
+        var configured = ConfiguredWriteLockParkTail(timeout);
         var cap = timeout * MaxAdaptiveTailShare;
         var longest = LongestRecentReadHoldWithin(cap);
-        if (heldNow > longest && heldNow <= cap)
-        {
-            longest = heldNow;
-        }
-
         if (longest <= TimeSpan.Zero)
         {
             return configured;
@@ -533,6 +522,13 @@ public partial class DuckDbInitializer : IDisposable
         var adaptive = wanted < cap ? wanted : cap;
         return adaptive > configured ? adaptive : configured;
     }
+
+    /// <summary>
+    /// The least tail a budgeted writer with <paramref name="timeout"/> parks for: <see cref="WriteLockParkTail"/>, or the whole budget when
+    /// that is shorter. <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> never returns less. No read hold moves it, so a writer that is
+    /// still polling when a hold ends has at least this much of its budget left (#10330).
+    /// </summary>
+    internal TimeSpan ConfiguredWriteLockParkTail(TimeSpan timeout) => WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
 
     /// <summary>The margin on the longest read: a read in flight at the park may be a little longer than the longest one seen.</summary>
     private const double ReadHoldTailFactor = 1.25;

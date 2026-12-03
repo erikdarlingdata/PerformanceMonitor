@@ -592,30 +592,31 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// arrives while it runs. Twice the price is the slowest lab regime (one DuckDB thread, the lab process sharing its core with a busy
     /// loop) with every derived file removed and the failures read beside the statement. A read priced past the limit splits, its first
     /// hold sized for this target, and what is left after a hold goes in one final hold only while that hold, at the rate the hold before
-    /// it measured on this host (#10330, <see cref="RemainderCeilingEstimate"/>), is estimated inside the park tail a writer parks for once
-    /// that hold lets its lock go (<see cref="RemainderCeiling"/>), so no hold it takes whole is estimated past the tail.
+    /// it measured on this host (#10330, <see cref="RemainderCeilingEstimate"/>), is estimated inside the writers' configured park tail
+    /// (<see cref="RemainderCeiling"/>), so no hold it takes whole is estimated past the time a writer that is still polling has left.
     /// </summary>
     internal static readonly TimeSpan PlanRegressionComparePairHoldTarget = TimeSpan.FromMilliseconds(1300);
 
     /// <summary>
     /// The most a hold of a compare's split read is ever let be estimated to take when it reads every database left (#10330): the point
     /// past which a budgeted writer's park tail stops following a read hold (#9196), <see cref="DuckDbInitializer.MaxAdaptiveTailShare"/>
-    /// of the housekeeping writers' <see cref="LocalDataService.DefaultWriteLockBudget"/>, 4 s of 5 s. It is the cap only: the tail a
-    /// writer parks for is shorter until reads that long have held the lock (<see cref="RemainderCeiling"/>).
+    /// of the housekeeping writers' <see cref="LocalDataService.DefaultWriteLockBudget"/>, 4 s of 5 s. It is the cap only: the ceiling a
+    /// final hold is set against is the configured tail, 1 s in the product (<see cref="RemainderCeiling"/>).
     /// </summary>
     internal static TimeSpan PlanRegressionOneHoldCeiling => LocalDataService.DefaultWriteLockBudget * DuckDbInitializer.MaxAdaptiveTailShare;
 
     /// <summary>
-    /// The longest one final hold of a compare's split read is let be estimated to take (#10330): the park tail a housekeeping writer
-    /// (<see cref="LocalDataService.DefaultWriteLockBudget"/>) parks for once the hold that measured the rate lets its lock go
-    /// (<see cref="DuckDbInitializer.EffectiveWriteLockParkTail(TimeSpan, TimeSpan)"/> with <paramref name="held"/> counted), never past
-    /// <see cref="PlanRegressionOneHoldCeiling"/>. A writer polls until its tail is all that is left of its budget, and a read that takes
-    /// the lock while it polls must end inside that tail or the writer times out, so a hold estimated inside the tail is one that writer
-    /// can outwait. The tail is re-read after every hold: the shipped 1 s, or 1.25 times the longest recent read hold.
+    /// The longest one final hold of a compare's split read is let be estimated to take (#10330): the configured park tail of a
+    /// housekeeping writer (<see cref="LocalDataService.DefaultWriteLockBudget"/>, <see cref="DuckDbInitializer.ConfiguredWriteLockParkTail"/>),
+    /// 1 s in the product, never past <see cref="PlanRegressionOneHoldCeiling"/>. A writer that is still polling when a hold ends woke last
+    /// no later than its park point, so it has at least the tail it read then left, and that tail is never less than the configured one,
+    /// which no read hold moves. A final hold estimated inside the configured tail therefore ends inside the budget of every writer that
+    /// arrived before it. The adaptive tail is not the bound: it rises with the hold just taken and with other readers' holds, while a
+    /// writer that arrived before that rise has only what is left of its budget.
     /// </summary>
-    internal static TimeSpan RemainderCeiling(DuckDbInitializer duckDb, TimeSpan held)
+    internal static TimeSpan RemainderCeiling(DuckDbInitializer duckDb)
     {
-        var tail = duckDb.EffectiveWriteLockParkTail(LocalDataService.DefaultWriteLockBudget, held);
+        var tail = duckDb.ConfiguredWriteLockParkTail(LocalDataService.DefaultWriteLockBudget);
         return tail < PlanRegressionOneHoldCeiling ? tail : PlanRegressionOneHoldCeiling;
     }
 
@@ -684,7 +685,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>
     /// Whether the rows a compare's split read has left go in one final hold (#10330): that hold's <paramref name="estimate"/>
-    /// (<see cref="RemainderCeilingEstimate"/>) is at most <paramref name="ceiling"/>, the writers' park tail
+    /// (<see cref="RemainderCeilingEstimate"/>) is at most <paramref name="ceiling"/>, the writers' configured park tail
     /// (<see cref="RemainderCeiling"/>). A hold estimated at the tail itself is one a parked writer can outwait.
     /// </summary>
     internal static bool RemainderTakesOneHold(TimeSpan estimate, TimeSpan ceiling) => estimate <= ceiling;
@@ -693,7 +694,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// The log line for the rows a compare's split read has left after a hold (#10330): whether they take one final hold, split, or are one
     /// database, which no hold splits, decided by the rate the hold measured, with the figures that reproduce the estimate: the hold's
     /// rows and time, the fixed cost and time per row the estimate used (<see cref="RemainderEstimate"/>), the margin, the rows and
-    /// databases left, the estimate and the writers' park tail (<see cref="RemainderCeiling"/>).
+    /// databases left, the estimate and the writers' configured park tail (<see cref="RemainderCeiling"/>).
     /// </summary>
     internal static string DescribeRemainder(
         string serverName, int serverId, int hold, long rowsRead, TimeSpan held, TimeSpan fixedCost, double microsPerRow,
@@ -703,7 +704,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var folds = RemainderTakesOneHold(estimate, ceiling);
         var verdict = folds ? "reads the rest in one hold" : databasesLeft == 1 ? "reads the one database left alone, as no hold splits a database," : "splits the rest";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"Plan regression cost read for {serverName} (server {serverId}) {verdict} after hold {hold}, decided by the measured rate: {microsPerRow:0.000} us a row over {rowsRead} rows in {Ms(held)} ms at {Ms(fixedCost)} ms a hold, times the margin of {PlanRegressionRemainderRateMargin:0.0#}, {remainderRows} rows left in {databasesLeft} {(databasesLeft == 1 ? "database" : "databases")} estimated {Ms(estimate)} ms, {(folds ? "inside" : "past")} the writers' park tail of {Ms(ceiling)} ms");
+            $"Plan regression cost read for {serverName} (server {serverId}) {verdict} after hold {hold}, decided by the measured rate: {microsPerRow:0.000} us a row over {rowsRead} rows in {Ms(held)} ms at {Ms(fixedCost)} ms a hold, times the margin of {PlanRegressionRemainderRateMargin:0.0#}, {remainderRows} rows left in {databasesLeft} {(databasesLeft == 1 ? "database" : "databases")} estimated {Ms(estimate)} ms, {(folds ? "inside" : "past")} the writers' configured park tail of {Ms(ceiling)} ms");
     }
 
     /// <summary>
@@ -863,7 +864,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// never split, so it is the least the hold can read, where the largest would hold the lock for as long as its rows take.
     /// <paramref name="foldBudget"/>, when set, is what the remainder is set against in place of <paramref name="budget"/>: a compare's
     /// later hold is never sized below the next database (#10330), and that floor raises the batch's budget, never the remainder's. A
-    /// compare's remainder estimated inside the writers' park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>)
+    /// compare's remainder estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>)
     /// has a fold budget of every row, so it is one final hold, and any other a fold budget of none, so it is never folded in past the tail.
     /// </summary>
     internal static (List<string> Databases, long Rows) TakeBatch(
@@ -1040,7 +1041,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// (<see cref="FitsOneHold"/>). A read that does not fit splits: its first hold takes, largest first, every database whose rows
     /// still fit <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
     /// left after a hold goes in one final hold when that hold, at the time per row the hold before it measured on this host, is
-    /// estimated inside the writers' park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>,
+    /// estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>,
     /// #10330): each hold carries the fixed cost of the path in use (<see cref="HoldFixedCost"/>). Otherwise it goes in batches, each
     /// under a hold of its own with a source of its own, sized from the statement's own time per row in the hold before it, the hold's
     /// time less its fixed cost (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>), and never below the
@@ -1077,8 +1078,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
         /* #10330: a compare's later holds are sized from the statement's own time per row, the hold's time less the per-hold fixed cost,
            taken at whichever end of the source's fixed cost sizes fewer rows, and never below the next database. What is left goes in one
-           final hold only when that hold, at the same rate times the margin, is estimated inside the park tail a writer parks for once
-           this hold lets its lock go: its fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
+           final hold only when that hold, at the same rate times the margin, is estimated inside the writers' configured park tail: its
+           fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
            past the tail the rule refused. The first hold's remainder logs which, with its figures, and so does a later one that goes in
            one final hold. Any other read sizes them from the whole hold and folds against that size. */
         void SizeNextHold(long rowsRead, TimeSpan held)
@@ -1097,7 +1098,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (pending.Count == 0) return;
 
             var remainder = pending.Sum(d => d.Rows);
-            var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb, held);
+            var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb);
             var (estimate, estimateFixedCost, estimateRate) = RemainderEstimate(remainder, rowsRead, held, holdFixedCost, lowest);
             var folds = RemainderTakesOneHold(estimate, ceiling);
             if (folds) foldBudget = long.MaxValue;
@@ -1201,7 +1202,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         firstHeldBefore = heldBefore;
                         budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
                         /* #10330: the fixed cost of a hold on the path in use, and the least it can be, which the holds after this one
-                           are sized from and the rest is set against the writers' park tail with (SizeNextHold). */
+                           are sized from and the rest is set against the writers' configured park tail with (SizeNextHold). */
                         holdFixedCost = HoldFixedCost(source);
                         lowestHoldFixedCost = LowestHoldFixedCost(source);
                         firstNoRoom = readBatches && NoDatabaseFits(pending, budget);

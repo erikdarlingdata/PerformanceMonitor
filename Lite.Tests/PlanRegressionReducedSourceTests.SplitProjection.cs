@@ -72,7 +72,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var rest = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
         Assert.Contains("reads the rest in one hold after hold 1, decided by the measured rate: ", rest, StringComparison.Ordinal);
         Assert.Contains("at 250 ms a hold", rest, StringComparison.Ordinal);
-        Assert.Contains("inside the writers' park tail of 4000 ms", rest, StringComparison.Ordinal);
+        Assert.Contains("inside the writers' configured park tail of 4000 ms", rest, StringComparison.Ordinal);
         Assert.Equal(one.Rows, past.Rows);
         Assert.Equal(past.Full, past.Rows);
     }
@@ -281,12 +281,12 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var line = DuckDbFactCollector.DescribeRemainder("SRV", 7, 1, 1_000, held, fixedCost, rate, 2_000, 2, estimate, ceiling);
         Assert.Equal(
-            "Plan regression cost read for SRV (server 7) reads the rest in one hold after hold 1, decided by the measured rate: 1000.000 us a row over 1000 rows in 1250 ms at 250 ms a hold, times the margin of 1.5, 2000 rows left in 2 databases estimated 3250 ms, inside the writers' park tail of 4000 ms",
+            "Plan regression cost read for SRV (server 7) reads the rest in one hold after hold 1, decided by the measured rate: 1000.000 us a row over 1000 rows in 1250 ms at 250 ms a hold, times the margin of 1.5, 2000 rows left in 2 databases estimated 3250 ms, inside the writers' configured park tail of 4000 ms",
             line);
 
         var one = DuckDbFactCollector.DescribeRemainder("SRV", 7, 3, 1_000, held, fixedCost, rate, 2_000, 1, estimate, TimeSpan.FromSeconds(1));
         Assert.Contains("reads the one database left alone, as no hold splits a database, after hold 3,", one, StringComparison.Ordinal);
-        Assert.Contains("past the writers' park tail of 1000 ms", one, StringComparison.Ordinal);
+        Assert.Contains("past the writers' configured park tail of 1000 ms", one, StringComparison.Ordinal);
         Assert.DoesNotContain("splits the rest", one, StringComparison.Ordinal);
     }
 }
