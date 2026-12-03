@@ -20064,6 +20064,32 @@ public sealed class RollupCoverage
             : io;
     }
 
+    /// <summary>
+    /// #10226: the name a reader of <paramref name="legacyDaily"/> (<see cref="TimescaleSupport.QueryStatsDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsDailyView"/>) hands to <see cref="StitchedRelationSql"/> for a daily window starting at
+    /// <paramref name="windowStartUtc"/>: the io daily when the interval daily ALONE serves the window (the stitch answers that one relation) and
+    /// <see cref="IoDailyFor"/> prefers the io daily, and <paramref name="legacyDaily"/> in every other case. The io daily has no successor and no
+    /// stitch, so the builder names it alone. A window the stitch splits keeps the stitch and the interval daily.
+    /// </summary>
+    public string IoServedDailyFor(string legacyDaily, DateTime windowStartUtc)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var interval = TimescaleSupport.SupersededDailyRollups
+            .FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal)).SuccessorDaily;
+        if (interval is null || TimescaleSupport.IoDailyOf(interval) is not string io)
+        {
+            return legacyDaily;
+        }
+
+        if (!string.Equals(StitchedRelationSql(legacyDaily, "f", windowStartUtc, StitchTier.Daily), $"collect.{interval} AS f", StringComparison.Ordinal))
+        {
+            return legacyDaily;
+        }
+
+        return string.Equals(IoDailyFor(interval, windowStartUtc), io, StringComparison.Ordinal) ? io : legacyDaily;
+    }
+
     /// <summary><paramref name="instant"/> cut to the start of its hour, kind kept.</summary>
     private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
 

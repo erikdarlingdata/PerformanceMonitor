@@ -154,7 +154,9 @@ public static class DarlingFinOpsDatabaseResourcesReader
                     /* #10226: the io hourly where the interval hourly alone serves the window and the io view reaches it (RollupCoverage.IoServedHourlyFor);
                        it holds the interval hourly's buckets, query_hash grain and the three sums this CTE reads. */
                     ? coverage.StitchedRelationSql(coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, windowStartUtc), "f", windowStartUtc, RollupCoverage.StitchTier.Hourly)
-                    : coverage.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", windowStartUtc, RollupCoverage.StitchTier.Daily)),
+                    /* #10226: the io daily where the interval daily alone serves the window and the io daily reaches it (RollupCoverage.IoServedDailyFor);
+                       it holds the interval daily's days, query_hash grain and the three sums this CTE reads. */
+                    : coverage.StitchedRelationSql(coverage.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, windowStartUtc), "f", windowStartUtc, RollupCoverage.StitchTier.Daily)),
                 "top consumers");
 
     public const string DatabaseResourceUsageSql = $@"

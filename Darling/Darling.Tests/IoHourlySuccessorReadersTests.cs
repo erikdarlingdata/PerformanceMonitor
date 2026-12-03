@@ -516,7 +516,7 @@ public sealed class IoHourlySuccessorReadersTests
 
     /// <summary>The query_stats pair with the interval or the legacy daily measured, as the fleet summary's mid route needs: both hourlies and the daily reach back 30 days, the hourlies end at their ceilings and the daily at today.</summary>
     private static RollupCoverage FleetCoverage(
-        bool intervalDaily = true, RollupAvailability? availability = null, DateTime? intervalCeiling = null, DateTime? ioCeiling = null)
+        bool intervalDaily = true, RollupAvailability? availability = null, DateTime? intervalCeiling = null, DateTime? ioCeiling = null, DateTime? ioDailyCeiling = null)
     {
         var dailyView = intervalDaily ? TimescaleSupport.QueryStatsIntervalDailyView : TimescaleSupport.QueryStatsDailyView;
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
@@ -531,6 +531,11 @@ public sealed class IoHourlySuccessorReadersTests
             [TimescaleSupport.QueryStatsIoHourlyView] = ioCeiling ?? Now.AddHours(-1),
             [dailyView] = Now.Date,
         };
+        if (ioDailyCeiling is DateTime ioDailyEnd)
+        {
+            floors[TimescaleSupport.QueryStatsIoDailyView] = DaysAgo(30);
+            ceilings[TimescaleSupport.QueryStatsIoDailyView] = ioDailyEnd;
+        }
         var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
             [IoHourlySampleCounts.ChildOf(TimescaleSupport.QueryStatsIoHourlyView)!] = DaysAgo(30),
@@ -596,6 +601,35 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
+    public void FleetSummary_DailyMidPlan_ReadsTheIoDaily_WhereItReachesTheMid_AndPlansTheDaysTheIntervalDailyDoes()
+    {
+        var start = Now.AddDays(-12);
+        const string ioRelation = $"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f";
+        var withIoDaily = FleetCoverage(ioDailyCeiling: Now.Date);
+        var withoutIoDaily = FleetCoverage();
+
+        var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(withIoDaily, ioRelation, start, Now, Now.AddHours(-1), Now);
+        var intervalPlan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(withoutIoDaily, ioRelation, start, Now, Now.AddHours(-1), Now);
+
+        Assert.NotNull(plan);
+        Assert.NotNull(intervalPlan);
+        Assert.Equal(TimescaleSupport.QueryStatsIoDailyView, plan!.DailyView);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoDailyView} AS d", plan.DailyRelation);
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, intervalPlan!.DailyView);
+        Assert.Equal((intervalPlan.DStart, intervalPlan.DEnd), (plan.DStart, plan.DEnd));
+    }
+
+    [Fact]
+    public void FleetSummary_DailyMidPlan_KeepsTheIntervalDaily_WhereTheIoDailyIsADayShort()
+    {
+        var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(
+            FleetCoverage(ioDailyCeiling: Now.Date.AddDays(-1)), $"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", Now.AddDays(-12), Now, Now.AddHours(-1), Now);
+
+        Assert.NotNull(plan);
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, plan!.DailyView);
+    }
+
+    [Fact]
     public void FleetSummary_DailyMidPlan_StillDeclines_WhereTheHourlyHalfIsTheIoHourlyAndTheDailyHalfIsTheLegacyDaily()
     {
         var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(
@@ -612,6 +646,75 @@ public sealed class IoHourlySuccessorReadersTests
 
         Assert.NotNull(plan);
         Assert.Equal(TimescaleSupport.QueryStatsDailyView, plan!.DailyView);
+    }
+
+    /* ─────────────────────────── the io dailies ─────────────────────────── */
+
+    /// <summary>A store whose interval daily and interval hourly reach 200 days back, the io daily too when <paramref name="ioDaily"/>, with no legacy rows.</summary>
+    private static RollupCoverage DailyCoverage(bool ioDaily, DateTime? ioDailyCeiling = null)
+    {
+        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStatsIntervalDailyView] = DaysAgo(200),
+            [TimescaleSupport.QueryStatsIntervalHourlyView] = DaysAgo(30),
+        };
+        var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStatsIntervalDailyView] = Now.Date,
+            [TimescaleSupport.QueryStatsIntervalHourlyView] = Now.AddHours(-1),
+        };
+        if (ioDaily)
+        {
+            floors[TimescaleSupport.QueryStatsIoDailyView] = DaysAgo(200);
+            ceilings[TimescaleSupport.QueryStatsIoDailyView] = ioDailyCeiling ?? Now.Date;
+        }
+
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+    }
+
+    [Fact]
+    public void IoServedDailyFor_NamesTheIoDaily_WhereTheIntervalDailyAloneServes_AndKeepsTheLegacyNameOtherwise()
+    {
+        var start = DaysAgo(120);
+        var without = DailyCoverage(ioDaily: false);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIntervalDailyView} AS f", without.StitchedRelationSql(TimescaleSupport.QueryStatsDailyView, "f", start, RollupCoverage.StitchTier.Daily));
+        Assert.Equal(TimescaleSupport.QueryStatsDailyView, without.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, start));
+
+        var with = DailyCoverage(ioDaily: true);
+        var served = with.IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, start);
+        Assert.Equal(TimescaleSupport.QueryStatsIoDailyView, served);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoDailyView} AS f", with.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Daily));
+
+        Assert.Equal(TimescaleSupport.QueryStatsDailyView, DailyCoverage(ioDaily: true, Now.Date.AddDays(-1)).IoServedDailyFor(TimescaleSupport.QueryStatsDailyView, start));
+        Assert.Equal(TimescaleSupport.QueryStatsDbDailyView, with.IoServedDailyFor(TimescaleSupport.QueryStatsDbDailyView, start));
+    }
+
+    [Fact]
+    public void FinOps_TopConsumers_DailyTier_ReadsTheIoDaily_WithTheIntervalDailysStatementOtherwise()
+    {
+        var start = DaysAgo(120);
+        var io = PerformanceMonitor.Darling.Storage.FinOps.DarlingFinOpsDatabaseResourcesReader.TopResourceConsumersSqlFor(RetentionTier.Daily, DailyCoverage(ioDaily: true), start);
+        var interval = PerformanceMonitor.Darling.Storage.FinOps.DarlingFinOpsDatabaseResourcesReader.TopResourceConsumersSqlFor(RetentionTier.Daily, DailyCoverage(ioDaily: false), start);
+
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoDailyView} AS f", io, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalDailyView, io, StringComparison.Ordinal);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalDailyView} AS f", interval, StringComparison.Ordinal);
+        Assert.Equal(interval.Replace(TimescaleSupport.QueryStatsIntervalDailyView, TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal), io);
+    }
+
+    [Fact]
+    public void Compose_DailyRoute_NamesTheIoDaily_WhereTheIntervalDailyAloneServes()
+    {
+        var start = DaysAgo(120);
+        var withIo = ComposeSourceRouter.Resolve(Plan(), Now, start, RollupAvailability.All, DailyCoverage(ioDaily: true));
+        var withoutIo = ComposeSourceRouter.Resolve(Plan(), Now, start, RollupAvailability.All, DailyCoverage(ioDaily: false));
+
+        Assert.Equal(ComposeSourceTier.Daily, withoutIo.Tier);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIntervalDailyView} AS f", withoutIo.CaggFromClause);
+        Assert.Equal(ComposeSourceTier.Daily, withIo.Tier);
+        Assert.Equal(TimescaleSupport.QueryStatsIoDailyView, withIo.CaggRelation);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoDailyView} AS f", withIo.CaggFromClause);
+        Assert.Equal(withoutIo.StitchBoundaryUtc, withIo.StitchBoundaryUtc);
     }
 
     /* ─────────────────────────── the compose router ─────────────────────────── */

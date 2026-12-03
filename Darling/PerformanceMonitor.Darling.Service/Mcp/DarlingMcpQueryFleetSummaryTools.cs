@@ -328,7 +328,14 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             return null;
         }
 
-        var dailyView = dailyIsSuccessor ? TimescaleSupport.QueryStatsIntervalDailyView : TimescaleSupport.QueryStatsDailyView;
+        /* #10226: the interval daily's mid reads the io daily where it reaches as far back from the mid's first day (RollupCoverage.IoDailyFor). The io daily
+           has no successor and no stitch, so the builder names it alone, and its ceiling, its policy window and its hole scan are its own. */
+        var dailyView = dailyIsSuccessor ? coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, dStart) : TimescaleSupport.QueryStatsDailyView;
+        if (dailyIsSuccessor && !string.Equals(dailyView, TimescaleSupport.QueryStatsIntervalDailyView, StringComparison.Ordinal))
+        {
+            dailyRelation = coverage.StitchedRelationSql(dailyView, "d", dStart, RollupCoverage.StitchTier.Daily);
+        }
+
         if (coverage.CeilingOf(dailyView) is not DateTime dailyEnd)
         {
             return null;

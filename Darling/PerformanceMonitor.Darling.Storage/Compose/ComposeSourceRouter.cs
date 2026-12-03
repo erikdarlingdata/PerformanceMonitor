@@ -437,11 +437,13 @@ public static class ComposeSourceRouter
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
                floor and its successor hourly's ceiling-of-day decide F_d (RollupCoverage.StitchedRelationSql).
-               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today. */
+               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today.
+               #10226: where the interval daily alone would serve the window and the io daily reaches as far back into it, the io daily is the
+               relation named and its FROM item is its own, as the hourly arm does for the io hourly. It holds the interval daily's days and columns. */
             _ => (new ComposeRoute(
                 ComposeSourceTier.Daily,
-                dailyView!,
-                coverage.StitchedRelationSql(dailyView!, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
+                coverage.IoServedDailyFor(dailyView!, windowStartUtc),
+                coverage.StitchedRelationSql(coverage.IoServedDailyFor(dailyView!, windowStartUtc), ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
                 coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
                 tierCoverage.DailyFloorUtc),
         };
