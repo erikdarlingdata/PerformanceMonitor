@@ -354,6 +354,17 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /* ClearTestDataAsync deletes only the seeder's own server id, and this test seeds under its own, so each section clears its own rows here. */
+    private async Task ClearPeakRowsAsync(int serverId)
+    {
+        using var conn = _duckDb.CreateConnection();
+        await conn.OpenAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM tempdb_stats WHERE server_id = $1";
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     /* #10369: the peak ranks by percent first, the worst holder row rides beside it, an unknown (NULL) wait is not reusable, and a tie is not repeated. */
     [Fact]
     public async Task ThePeak_IsTheFullestSample_TheWorstHolderRowRidesBeside_AndANullWaitOrATieBehavesLikeTheAlertGate()
@@ -401,7 +412,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
             }
 
             /* A no-holder row just under the floor with an unknown wait is nothing. At 90 percent with a NULL wait the alert gate trips, so the read returns it. */
-            await seeder.ClearTestDataAsync();
+            await ClearPeakRowsAsync(serverId);
             await InsertPeakRowAsync(serverId, serverName, 9111, now.AddMinutes(-40), TempDbLogHolderLine.MinLogUsedPercent - 1, null, null, null, null);
             Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now));
             await InsertPeakRowAsync(serverId, serverName, 9112, tA, 90.0, null, null, null, null);
@@ -410,13 +421,13 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
             Assert.Null(nullWait.LogReuseWaitDesc);
 
             /* A no-holder row at exactly the floor with a real wait is returned too. */
-            await seeder.ClearTestDataAsync();
+            await ClearPeakRowsAsync(serverId);
             await InsertPeakRowAsync(serverId, serverName, 9121, tB, TempDbLogHolderLine.MinLogUsedPercent, "ACTIVE_TRANSACTION", null, null, null);
             var floor = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
             Assert.Equal(tB.Ticks, floor!.AsOfUtc.Ticks);
 
             /* A tie on percent with the newest holder: the older sample holds more log bytes and wins the peak's tie-break, but it is no worse, so no peak_log_holder. */
-            await seeder.ClearTestDataAsync();
+            await ClearPeakRowsAsync(serverId);
             await InsertPeakRowAsync(serverId, serverName, 9131, tB, 80.0, "ACTIVE_TRANSACTION", 70, "etl_login", 3_000_000_000L);
             await InsertPeakRowAsync(serverId, serverName, 9132, tNewest, 80.0, "ACTIVE_TRANSACTION", 88, "bulk_loader", 1_000_000_000L);
             var tiePeak = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);

@@ -22,9 +22,9 @@ namespace Darling.Tests;
 /// #10369 part 1: under <c>mcp.dataDetail = metadataOnly</c> the tempdb log holder's login leaves <c>get_tempdb_trend</c> nowhere,
 /// not in <c>log_holder_login_name</c>, <c>peak_log_holder.login_name</c> or either note. Reads a real store, then masks the reply the way the host filter does.
 /// </summary>
+/* #1776 own-store: each test reads its own scratch database, so no shared fixed server id or row cleanup is needed. */
 public sealed class TempDbLogHolderMaskLiveTests
 {
-    /* #1776 own-store: each test reads its own scratch database, so no shared fixed server id or row cleanup is needed. */
     private const string ServerName = "darling-tempdb-holder-mask";
     private const string NewestLogin = "zzlogin-newest-q7c1";
     private const string PeakLogin = "zzlogin-peak-q7c1";
