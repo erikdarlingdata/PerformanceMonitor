@@ -598,7 +598,7 @@ FROM generate_series(1, {InvestigationToolCore.MaxLimit + 1}) AS t(i)");
         var stateChanging = declared.Except(reads).ToArray();
 
         Assert.Equal(new[] { "get_investigation_reports", "list_investigation_requests" }, reads);
-        Assert.Equal(new[] { "claim_investigation_request", "submit_investigation_report" }, stateChanging);
+        Assert.Equal(new[] { "claim_investigation_request", "correct_investigation_report", "submit_investigation_report" }, stateChanging);
         Assert.Equal(stateChanging, McpInvestigationPolicy.InvestigationTools.OrderBy(n => n, StringComparer.Ordinal));
     }
 }

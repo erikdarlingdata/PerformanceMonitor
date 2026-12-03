@@ -883,6 +883,63 @@ public sealed class InvestigationBriefComposerTests
         Assert.Empty(PgInvestigationBriefSourceReader.Context(null));
     }
 
+    /* ---- #10245 review: an earlier report's corrections share one limit, so one entry always fits the earlier_reports section ---- */
+
+    private static InvestigationReportCorrection Correction(int i, int length = 1_000) =>
+        new(Now.AddMinutes(-500 + i), ("c" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).PadRight(length, 'x'));
+
+    [Fact]
+    public void Corrections_TenOfAThousandCharacters_BesideAFullReport_StillLeaveTheReportInTheBrief_WithTheNewestAndTheCount()
+    {
+        var corrections = Enumerable.Range(1, InvestigationRules.MaxReportCorrections).Select(i => Correction(i)).ToArray();
+        var report = new InvestigationEarlierReport(Guid.NewGuid(), Now.AddMinutes(-600), "agent-a", "known_cause", new string('r', 1_000), true,
+            new string('s', 1_000), SameRootCause: true, Corrections: corrections);
+
+        var brief = Brief(Sources(reports: new[] { report }));
+
+        var entry = Assert.Single(brief["earlier_reports"]!.AsArray())!;
+        Assert.DoesNotContain(brief["truncated"]!["sections"]!.AsArray(), n => (string?)n!["section"] == "earlier_reports");
+        var kept = entry["corrections"]!.AsArray();
+        Assert.NotEmpty(kept);
+        Assert.True(kept.Sum(n => n!.ToJsonString().Length + 1) <= InvestigationBriefComposer.CorrectionsCharCap);
+        /* The newest correction is kept, the oldest one kept comes first, and the count says how many were left out. */
+        Assert.StartsWith("c10", (string?)kept[^1]!["text"], StringComparison.Ordinal);
+        var times = kept.Select(n => (string?)n!["corrected_at"]).ToArray();
+        Assert.Equal(times.OrderBy(t => t, StringComparer.Ordinal).ToArray(), times);
+        Assert.Equal(InvestigationRules.MaxReportCorrections - kept.Count, (int)entry["corrections_omitted"]!);
+        Assert.Contains("get_investigation_reports", (string?)entry["corrections_note"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Corrections_TwoCorrectionsThatFit_AreKeptWhole_WithNoOmittedCount()
+    {
+        var report = Report(600) with { Corrections = new[] { Correction(1, 100), Correction(2, 100) } };
+
+        var entry = Brief(Sources(reports: new[] { report }))["earlier_reports"]![0]!;
+
+        var kept = entry["corrections"]!.AsArray();
+        Assert.Equal(new[] { Correction(1, 100).Text, Correction(2, 100).Text }, kept.Select(n => (string?)n!["text"]).ToArray());
+        Assert.Null(entry["corrections_omitted"]);
+        Assert.Null(entry["corrections_note"]);
+    }
+
+    /* #10245 review: a brief stored at full and served at metadataOnly masks an earlier report's corrections as it masks root_cause. */
+    [Fact]
+    public void Corrections_AStoredFullBrief_ServedAtMetadataOnly_ReMasksTheirText()
+    {
+        var report = Report(600) with { Corrections = new[] { new InvestigationReportCorrection(Now.AddMinutes(-500), "It was WHERE id = " + LiteralCanary + ", not the scan") } };
+        var stored = InvestigationBriefComposer.Compose(Sources(reports: new[] { report }), DarlingInvestigationBriefTools.Tools, McpDataDetail.Full, Now);
+        Assert.Contains(LiteralCanary, JsonNode.Parse(stored)!["earlier_reports"]![0]!["corrections"]!.ToJsonString(), StringComparison.Ordinal);
+
+        var served = InvestigationFieldMasking.StoredBrief(stored, McpDataDetail.MetadataOnly, McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly))!.AsObject();
+        var corrections = served["earlier_reports"]![0]!["corrections"]!;
+        Assert.DoesNotContain(LiteralCanary, corrections.ToJsonString(), StringComparison.Ordinal);
+
+        var composed = Brief(Sources(reports: new[] { report }), McpDataDetail.MetadataOnly)["earlier_reports"]![0]!["corrections"]!;
+        Assert.Equal((string?)composed[0]!["text"], (string?)corrections[0]!["text"]);
+        Assert.Equal((string?)composed[0]!["corrected_at"], (string?)corrections[0]!["corrected_at"]);
+    }
+
     private static HashSet<string> RegisteredToolNames() =>
         typeof(ToolRecommendations).Assembly.GetTypes()
             .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance))

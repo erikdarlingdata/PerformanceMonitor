@@ -116,7 +116,6 @@ public sealed class IoHourlySampleCountsTests
     public void TheRungCreatesEachChildOnlyWhereItsParentIsAContinuousAggregate_AndTheProbeMarkNamesBoth()
     {
         Assert.Equal(331, IoHourlySampleCounts.Version);
-        Assert.Equal(IoHourlySampleCounts.Version, StorageVersion.SchemaVersion);
         Assert.Contains(PgMigrations.Scripts, m => m.Version == IoHourlySampleCounts.Version && m.Name == "io-hourly-sample-counts" && m.Sql == IoHourlySampleCounts.MigrationSql);
 
         foreach (var (parent, child, createSql) in IoHourlySampleCounts.Pairs)

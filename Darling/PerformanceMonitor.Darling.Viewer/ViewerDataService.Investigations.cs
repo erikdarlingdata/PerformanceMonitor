@@ -252,6 +252,15 @@ VALUES ($1, $2, $3, $4, $5)";
             }
         }
 
+        /* #10245: the agent's dated corrections, oldest first, beside the report they correct. A store below V332 has none. */
+        if (detail.Reports.Count > 0)
+        {
+            var corrections = await new InvestigationRequestStore(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds)
+                .ReadCorrectionsOrNoneAsync(connection, [requestId], ViewerReadScope.Effective(cancellationToken));
+            if (corrections.TryGetValue(requestId, out var list))
+                detail.Reports[0].Corrections.AddRange(list);
+        }
+
         await using (var journal = Command(connection, InvestigationJournalSelectSql, requestId))
         await using (var reader = await journal.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken)))
         {
@@ -679,6 +688,9 @@ public sealed class InvestigationReportViewRow
     /// <summary>The links the report recorded (#5914), as stored: render each through
     /// <see cref="InvestigationReportLinks.IsSafeUrl"/>, never straight.</summary>
     public List<InvestigationReportLink> Links { get; } = new();
+
+    /// <summary>The agent's dated corrections to this report (#10245), oldest first. The report above never changes.</summary>
+    public List<InvestigationReportCorrection> Corrections { get; } = new();
 }
 
 /// <summary>A note as the Notes tab lists it.</summary>

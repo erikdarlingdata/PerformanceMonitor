@@ -1543,10 +1543,16 @@ function feedbackForm(r, rerender) {
 
 function feedbackCard(r, canEdit, rerender) {
   const lines = (r.feedback || []).map((f) => el("li", { "data-fb-line": r.request_id, text: feedbackLine(f) }));
+  /* #10245: the agent's dated corrections to the report, oldest first, each under its own time. The text skips localizeIsoText: it is the agent's, and a date in it stays as written. */
+  const corrections = (Array.isArray(r.corrections) ? r.corrections : []).flatMap((c) => [
+    el("p", { class: "mute-label", "data-fb-correction": r.request_id, text: localizeIsoText("Correction " + c.corrected_at_utc) }),
+    el("p", { text: c.text }),
+  ]);
   return el("section", { class: "feedback-card", "data-request-id": r.request_id }, [
     el("h4", { text: r.server_name + " - " + r.family + " - " + r.first_metric }),
     el("p", { class: "mute-label", text: localizeIsoText("Reported " + r.reported_at_utc + " by " + r.agent_id + ": " + r.report_verdict) }),
     el("p", { text: r.root_cause }),
+    ...corrections,
     lines.length ? el("ul", {}, lines) : el("p", { class: "mute-label", text: "No feedback yet." }),
     canEdit ? feedbackForm(r, rerender) : null,
   ]);

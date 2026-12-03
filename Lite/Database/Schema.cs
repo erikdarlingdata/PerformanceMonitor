@@ -696,6 +696,22 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
     CHECK (state IN ('pending', 'ready', 'not_collected'))
 )";
 
+    /// <summary>
+    /// The dated corrections the agent that submitted a report added to it after its request closed (v91, #10245). Mirrors Darling's
+    /// <c>config.investigation_report_corrections</c> (V332). Append-only: the store only inserts, and the report row beside it never changes.
+    /// No foreign key, as the tables above (DuckDB has no ON DELETE CASCADE): the ids are max + 1 under the write lock and retention
+    /// deletes a request's corrections before its report. The CHECK holds the text to <c>InvestigationRules.MaxReportCorrectionChars</c>.
+    /// </summary>
+    public const string CreateInvestigationReportCorrectionsTable = @"
+CREATE TABLE IF NOT EXISTS investigation_report_corrections (
+    correction_id BIGINT PRIMARY KEY,
+    report_id BIGINT NOT NULL,
+    corrected_at TIMESTAMP NOT NULL,
+    agent_id VARCHAR NOT NULL,
+    text VARCHAR NOT NULL,
+    CHECK (length(text) BETWEEN 1 AND 4000)
+)";
+
     /// <summary>The investigation tables in the order the v69 step creates them (none depends on another).</summary>
     public static IEnumerable<string> InvestigationTableStatements()
     {
@@ -706,6 +722,7 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
         yield return CreateInvestigationNotesTable;
         yield return CreateAgentEnvironmentProfilesTable;
         yield return CreateInvestigationEvidenceTable;
+        yield return CreateInvestigationReportCorrectionsTable;
     }
 
     /// <summary>

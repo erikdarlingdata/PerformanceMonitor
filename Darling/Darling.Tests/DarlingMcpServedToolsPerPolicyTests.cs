@@ -132,6 +132,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "clear_quiet_window 01100 StoreRequired",
         "close_investigation_request 01100 StoreRequired",
         "compare_analysis 11111 FanOut server_name",
+        "correct_investigation_report 00011 StoreRequired",
         "create_custom_alert_rule 01111 StoreRequired",
         "create_custom_view 01100 StoreRequired",
         "create_known_pattern 01100 StoreRequired",

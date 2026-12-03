@@ -449,6 +449,8 @@ internal static class InvestigationToolCore
             /* #5914: absent, never [], when the report carries no link. */
             if (r.Links is { Count: > 0 } links && !node.ContainsKey("withheld"))
                 node["links"] = new JsonArray(links.Select(l => (JsonNode?)LinkNode(l, masker)).ToArray());
+            /* #10245: the agent's dated corrections, oldest first, always an array. Each text is masked as root_cause is. */
+            node["corrections"] = CorrectionsNode(r.Corrections, masker);
             node["labels"] = new JsonArray(InvestigationRules.EarlierReportLabels.Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
             /* #5913: what people said about this report. The free text is masked as the report's is; the author is a login. */
             var feedbackNodes = new JsonArray();
@@ -602,6 +604,23 @@ internal static class InvestigationToolCore
             return InvestigationFieldMasking.Mask(node, masker, ("url", link.Url));
         node["key"] = null;
         return InvestigationFieldMasking.Mask(node, masker, ("url", link.Url), ("key", link.Key));
+    }
+
+    /// <summary>A report's corrections as the <c>corrections</c> array (#10245): <c>{corrected_at, text}</c>, oldest first, the text masked as
+    /// <c>root_cause</c> is (withheld under metadata-only). Empty when there are none.</summary>
+    internal static JsonArray CorrectionsNode(IReadOnlyList<InvestigationReportCorrection>? corrections, McpDataDetailMasker masker)
+    {
+        var array = new JsonArray();
+        foreach (var c in (corrections ?? []).OrderBy(c => c.CorrectedAtUtc))
+        {
+            array.Add(InvestigationFieldMasking.Mask(new JsonObject
+            {
+                ["corrected_at"] = JsonSerializer.SerializeToNode(c.CorrectedAtUtc, McpHelpers.JsonOptions),
+                ["text"] = null,
+            }, masker, ("text", c.Text)));
+        }
+
+        return array;
     }
 
     internal static object RequestPayload(InvestigationRequestRow r)

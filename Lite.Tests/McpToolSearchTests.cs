@@ -62,7 +62,7 @@ public sealed class McpToolSearchTests
     {
         using var server = await McpWritePolicyTests.BuildServer(allowWrites: false);
 
-        foreach (var hidden in new[] { "mute_analysis_finding", "unmute_analysis_finding", "claim_investigation_request", "submit_investigation_report" })
+        foreach (var hidden in new[] { "mute_analysis_finding", "unmute_analysis_finding", "claim_investigation_request", "submit_investigation_report", "correct_investigation_report" })
         {
             Assert.DoesNotContain(hidden, await FoundAsync(server, hidden));
         }
