@@ -169,8 +169,10 @@ public sealed class TempDbLogSpaceLiveTests
             var tCleared = now.AddMinutes(-5);
             var tNothingOnly = now.AddMinutes(-15);
 
-            /* (c) log_reuse_wait_desc = NOTHING with high percent and NO holder (#9247): must NOT invent noise. */
+            /* (c) log_reuse_wait_desc = NOTHING with high percent and NO holder (#9247), AND a routine 3%-used
+               ACTIVE_TRANSACTION with NO holder (below the 50% floor): neither may invent noise. */
             await InsertPeakRowAsync(connection, peakServerId, peakServerName, tNothingOnly, 1800, 90.0, "NOTHING", null, null, null, null, null, ct);
+            await InsertPeakRowAsync(connection, peakServerId, peakServerName, tNothingOnly.AddMinutes(1), 60, 3.0, "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", null, null, null, null, ct);
             var nothingPeak = await DarlingDataReader.GetPeakTempDbLogHolderAsync(dataSource, peakServerId, now.AddHours(-1), now.AddMinutes(1), ct);
             Assert.Null(nothingPeak);
 
@@ -205,6 +207,7 @@ public sealed class TempDbLogSpaceLiveTests
                 Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
                 Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
                 Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("is held up by", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
             }
 
             /* (d) Empty window -> null peak holder. */

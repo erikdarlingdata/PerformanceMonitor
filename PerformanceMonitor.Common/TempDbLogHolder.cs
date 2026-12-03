@@ -100,6 +100,59 @@ internal static class TempDbLogHolderLine
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has already
+    /// cleared by the newest collection, so neither MCP callers nor the web UI's caption contradicts a current
+    /// <c>log_reuse_wait_desc = NOTHING</c>.
+    /// </summary>
+    public static string? BuildHistorical(TempDbLogHolder? holder)
+    {
+        if (holder is null)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        var stamp = holder.AsOfUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        if (holder.SessionId is { } session)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: session {session}");
+            sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            sb.Append(", program ").Append(string.IsNullOrWhiteSpace(holder.ProgramName) ? "unknown" : holder.ProgramName);
+        }
+        else if (holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: no session (a system or orphaned transaction)");
+        }
+        else
+        {
+            return null;
+        }
+
+        if (holder.BeginTimeUtc is { } begin)
+        {
+            var age = holder.AsOfUtc > begin ? holder.AsOfUtc - begin : TimeSpan.Zero;
+            sb.Append(", open ").Append(Age(age));
+        }
+
+        if (holder.LogBytesUsed is { } bytes)
+        {
+            sb.Append(", ").Append(Size(bytes)).Append(" of log used");
+        }
+
+        var reason = holder.HoldupReason?.Trim();
+        if (!string.IsNullOrEmpty(reason) && !string.Equals(reason, "NOTHING", StringComparison.OrdinalIgnoreCase))
+        {
+            sb.Append(" (log reuse wait was ").Append(reason).Append(").");
+        }
+        else
+        {
+            sb.Append('.');
+        }
+
+        return sb.ToString();
+    }
+
     private static string Age(TimeSpan age)
     {
         if (age.TotalDays >= 1)

@@ -206,8 +206,10 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
                 await cmd.ExecuteNonQueryAsync();
             }
 
-            /* (c) NOTHING with high percent and no holder (#9247): must NOT invent noise. */
+            /* (c) NOTHING with high percent and no holder (#9247), AND a routine 3%-used ACTIVE_TRANSACTION
+               with no holder (below the 50% floor): neither may invent noise. */
             await InsertRowAsync(9001, tNothing, 1800, 90.0, "NOTHING", null, null, null, null, null);
+            await InsertRowAsync(9004, tNothing.AddMinutes(1), 60, 3.0, "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", null, null, null, null);
             Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now));
             using (var nothingDoc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1)))
             {
@@ -240,6 +242,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
                 Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
                 Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
                 Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("is held up by", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
             }
 
             /* (d) Empty window -> null peak holder. */

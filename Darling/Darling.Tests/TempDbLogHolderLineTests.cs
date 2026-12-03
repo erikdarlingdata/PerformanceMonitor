@@ -204,7 +204,11 @@ public sealed class TempDbLogHolderLineTests
             Assert.Equal("etl_login", root.GetProperty("log_holder_login_name").GetString());
             Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
             Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
-            Assert.Equal(TempDbLogHolderLine.Build(spikeHolder), root.GetProperty("log_holder_note").GetString());
+            var note = root.GetProperty("log_holder_note").GetString()!;
+            Assert.Equal(TempDbLogHolderLine.BuildHistorical(spikeHolder), note);
+            Assert.Contains("Peak tempdb log holder at 2026-11-16 11:50:00 UTC: session 87", note, StringComparison.Ordinal);
+            Assert.EndsWith("(log reuse wait was ACTIVE_TRANSACTION).", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("is held up by", note, StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("peak_log_holder", out _));
         }
 
@@ -214,11 +218,13 @@ public sealed class TempDbLogHolderLineTests
             var root = bothDoc.RootElement;
             Assert.Equal(99, root.GetProperty("log_holder_session_id").GetInt32());
             Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
+            Assert.Contains("Log truncation is held up by ACTIVE_TRANSACTION.", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
             var peak = root.GetProperty("peak_log_holder");
             Assert.Equal(87, peak.GetProperty("session_id").GetInt32());
             Assert.Equal("etl_login", peak.GetProperty("login_name").GetString());
             Assert.Equal(95.0, peak.GetProperty("log_used_percent").GetDouble());
             Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), peak.GetProperty("captured_at").GetString());
+            Assert.Equal(TempDbLogHolderLine.BuildHistorical(spikeHolder), peak.GetProperty("note").GetString());
         }
 
         /* (d) Non-NOTHING reuse wait with no captured holder columns: top-level holder stays null, peak_log_holder surfaces the wait reason + captured_at. */

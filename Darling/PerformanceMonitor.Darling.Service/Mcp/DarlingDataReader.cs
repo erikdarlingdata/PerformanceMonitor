@@ -1117,7 +1117,7 @@ internal static partial class DarlingDataReader
             holder_session_id IS NOT NULL
             OR holder_begin_time IS NOT NULL
             OR holder_log_bytes_used IS NOT NULL
-            OR (log_reuse_wait_desc IS NOT NULL AND UPPER(TRIM(log_reuse_wait_desc)) <> 'NOTHING')
+            OR (log_used_percent >= 50 AND log_reuse_wait_desc IS NOT NULL AND UPPER(TRIM(log_reuse_wait_desc)) <> 'NOTHING')
         )
         ORDER BY
             CASE WHEN holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL THEN 0 ELSE 1 END,

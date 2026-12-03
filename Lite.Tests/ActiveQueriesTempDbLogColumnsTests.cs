@@ -54,6 +54,18 @@ public sealed class ActiveQueriesTempDbLogColumnsTests : IClassFixture<SharedDuc
     }
 
     [Fact]
+    public void TempDbPeakLogHolderSql_EnforcesNothingGateAndRankingOrder()
+    {
+        var sql = LocalDataService.TempDbPeakLogHolderSql;
+        Assert.Contains("FROM v_tempdb_stats", sql, StringComparison.Ordinal);
+        Assert.Contains("log_used_percent >= 50", sql, StringComparison.Ordinal);
+        Assert.Contains("<> 'NOTHING'", sql, StringComparison.Ordinal);
+        Assert.Contains("COALESCE(log_used_percent, -1) DESC", sql, StringComparison.Ordinal);
+        Assert.Contains("COALESCE(holder_log_bytes_used, -1) DESC", sql, StringComparison.Ordinal);
+        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TempDbAndLogColumns_AreProjectedWhenPresent_OmittedWhenZeroOrNull_AndStayUnderBudget()
     {
         var now = DateTime.UtcNow;
@@ -70,7 +82,7 @@ public sealed class ActiveQueriesTempDbLogColumnsTests : IClassFixture<SharedDuc
 
             using (var propCmd = conn.CreateCommand())
             {
-                propCmd.CommandText = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES (1, $1, $2, $3, -240)";
+                propCmd.CommandText = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, $1, $2, $3, 'Enterprise Edition', '16.0.1000.6', 'RTM', 3, -240)";
                 propCmd.Parameters.Add(new DuckDBParameter { Value = stamp });
                 propCmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
                 propCmd.Parameters.Add(new DuckDBParameter { Value = ServerName });

@@ -131,7 +131,10 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
             p.query_hash,
             p.request_id,
             p.has_query_plan,
-            p.has_live_query_plan
+            p.has_live_query_plan,
+            p.tempdb_current_mb,
+            p.tran_log_used_mb,
+            p.tran_start_time
         FROM (
             SELECT
                 w.collection_time,
@@ -162,7 +165,10 @@ public sealed class ActiveQueriesNarrowKeysLiveTests
                 w.query_hash,
                 w.request_id,
                 (w.query_plan IS NOT NULL) AS has_query_plan,
-                (w.live_query_plan IS NOT NULL) AS has_live_query_plan
+                (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
+                CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
+                CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
+                w.tran_start_time
             FROM query_snapshots AS w
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time

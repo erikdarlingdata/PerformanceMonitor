@@ -42,6 +42,7 @@ public sealed class ActiveQueriesTempDbLogColumnsTests
     {
         var sql = DarlingDataReader.TempDbPeakLogHolderSql;
         Assert.Contains("FROM v_tempdb_stats", sql, StringComparison.Ordinal);
+        Assert.Contains("log_used_percent >= 50", sql, StringComparison.Ordinal);
         Assert.Contains("<> 'NOTHING'", sql, StringComparison.Ordinal);
         Assert.Contains("COALESCE(log_used_percent, -1) DESC", sql, StringComparison.Ordinal);
         Assert.Contains("COALESCE(holder_log_bytes_used, -1) DESC", sql, StringComparison.Ordinal);

@@ -422,9 +422,9 @@ internal static class TrendPayloads
     public const string TempDbFiguresNote =
         "sessions_using_tempdb is the most sessions any collection in the bucket saw, and top_consumer_* the single largest consumer. "
         + "peak_log_used_percent and peak_log_used_mb are the fullest the tempdb LOG was in the bucket, and are left out of a point where the engine could not report them or the row predates them. "
-        + "The rest of the log picture is stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason are as of the newest collection in the window. "
+        + "The rest of the log picture is stated once for the window: log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason are always as of the newest collection in the window. "
         + "log_holder_session_id, log_holder_login_name, and log_holder_note name the oldest open tempdb log transaction (captured only while the log is 50 percent used or more); "
-        + "log_holder_source is latest_sample when active on the newest collection or peak_in_window when falling back to the worst historical spike in the window, with log_holder_captured_at naming when it was captured. "
+        + "log_holder_source is latest_sample when active on the newest collection or peak_in_window when falling back to the worst historical spike in the window (while log_total_mb, log_reuse_wait_desc, and log_truncation_holdup_reason remain as of the newest collection), with log_holder_captured_at naming when that holder was captured. "
         + "peak_log_holder is emitted when the window saw a separate peak log-pressure sample from the reported holder. These holder fields are null when no holder was captured.";
 
     /// <summary>One tempdb point. The two log peaks (#8881) are written only where the bucket has a value: a store with no log reading, or rows stored before the log
@@ -475,7 +475,9 @@ internal static class TrendPayloads
             ["log_truncation_holdup_reason"] = newestHolder?.HoldupReason,
             ["log_holder_session_id"] = reportedHolder?.SessionId,
             ["log_holder_login_name"] = reportedHolder?.LoginName,
-            ["log_holder_note"] = TempDbLogHolderLine.Build(reportedHolder),
+            ["log_holder_note"] = holderSource == "peak_in_window"
+                ? TempDbLogHolderLine.BuildHistorical(reportedHolder)
+                : TempDbLogHolderLine.Build(reportedHolder),
             ["log_holder_source"] = holderSource,
             ["log_holder_captured_at"] = reportedHolder is not null ? Stamp(reportedHolder.AsOfUtc) : null,
         };
@@ -492,7 +494,7 @@ internal static class TrendPayloads
                 ["log_truncation_holdup_reason"] = peakHolder.HoldupReason,
                 ["session_id"] = peakHolder.SessionId,
                 ["login_name"] = peakHolder.LoginName,
-                ["note"] = TempDbLogHolderLine.Build(peakHolder),
+                ["note"] = TempDbLogHolderLine.BuildHistorical(peakHolder),
             };
         }
 
