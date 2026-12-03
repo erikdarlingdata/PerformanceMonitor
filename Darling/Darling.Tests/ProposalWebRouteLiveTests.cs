@@ -59,7 +59,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
         public async Task<(NpgsqlConnection Connection, int Pid, Guid ProposalId)> ProposeKillAsync(PostgresKillLiveTests.ScramTlsCluster target)
         {
             var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(Victim, VictimPassword)) { ApplicationName = "pm7109-web-victim" };
-            var connection = new NpgsqlConnection(builder.ConnectionString);
+            var connection = target.NewConnection(builder.ConnectionString);
             await connection.OpenAsync(Ct);
             await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
             var pid = Convert.ToInt32(await pidCommand.ExecuteScalarAsync(Ct), CultureInfo.InvariantCulture);
@@ -184,7 +184,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
         await using var scratch = await ScratchPostgres.CreateAsync(Cluster!, ct, emptyStore: true);
         var bodySucceeded = false;
         Ctx? ctx = null;
-        await using var admin = new NpgsqlConnection(target.SuperuserConnectionString);
+        await using var admin = target.NewConnection(target.SuperuserConnectionString);
         await admin.OpenAsync(ct);
         try
         {
@@ -225,7 +225,7 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
             Environment.SetEnvironmentVariable(envName, null);
             await LiveStoreCleanup.RunOwnedAsync(bodySucceeded, async () =>
             {
-                await using var cleanup = new NpgsqlConnection(target.SuperuserConnectionString);
+                await using var cleanup = target.NewConnection(target.SuperuserConnectionString);
                 await cleanup.OpenAsync(CancellationToken.None);
                 try
                 {

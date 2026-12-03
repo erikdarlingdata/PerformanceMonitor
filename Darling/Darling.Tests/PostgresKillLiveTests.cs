@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -57,6 +58,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
 
         private string? _root;
         private string? _bin;
+        private X509Certificate2? _certificate;
 
         public string? SkipReason { get; private set; }
 
@@ -78,6 +80,21 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         }
 
         public string SuperuserConnectionString => ConnectionString(Superuser, SuperuserPassword, pinSearchPath: true);
+
+        /// <summary>
+        /// A connection for a test's own use against this cluster, not yet open. The certificate made for the run is its only trusted root and its chain
+        /// is built offline. Built the default way, the chain of a certificate whose root this machine does not trust takes 15 s to build on Windows
+        /// whenever its cache of that lookup has run out, every half minute or so. Npgsql gives the whole open one 15 s budget, so the handshake then succeeds and the
+        /// open still fails with "The operation has timed out".
+        /// </summary>
+        public NpgsqlConnection NewConnection(string connectionString) => new(connectionString) { SslClientAuthenticationOptionsCallback = TrustTheRunCertificate };
+
+        private void TrustTheRunCertificate(SslClientAuthenticationOptions options)
+        {
+            var policy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck, DisableCertificateDownloads = true };
+            policy.CustomTrustStore.Add(_certificate!);
+            options.CertificateChainPolicy = policy;
+        }
 
         public async ValueTask InitializeAsync()
         {
@@ -102,6 +119,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
                 using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(2));
                 await File.WriteAllTextAsync(Path.Combine(Data, "server.crt"), certificate.ExportCertificatePem());
                 await File.WriteAllTextAsync(Path.Combine(Data, "server.key"), key.ExportPkcs8PrivateKeyPem());
+                _certificate = X509CertificateLoader.LoadCertificate(certificate.RawData);
             }
 
             using (var listener = new TcpListener(IPAddress.Loopback, 0))
@@ -130,6 +148,7 @@ public sealed class PostgresKillLiveTests(PostgresKillLiveTests.ScramTlsCluster 
         {
             if (_root is null)
                 return;
+            _certificate?.Dispose();
             if (File.Exists(Path.Combine(Data, "postmaster.pid")))
                 await RunAsync("pg_ctl.exe", $"stop -D \"{Data}\" -m immediate -w -t 60", throwOnError: false);
             DarlingManagedPostgresTests.TryDeleteRecursive(_root);
