@@ -111,9 +111,10 @@ internal static class TempDbLogHolderLine
     /// <summary>
     /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has already
     /// cleared by the newest collection, so neither MCP callers nor the web UI's caption contradicts a current
-    /// <c>log_reuse_wait_desc = NOTHING</c>. The login is left out for the reason <see cref="Build"/> gives (#10369).
+    /// <c>log_reuse_wait_desc = NOTHING</c>. The login is left out for the reason <see cref="Build"/> gives (#10369). <paramref name="openingWord"/> is "Peak" for
+    /// the window's highest sample and "Worst" for the worst sample that has a holder when a fuller sample with none is the peak (#10369).
     /// </summary>
-    public static string? BuildHistorical(TempDbLogHolder? holder, bool includeLogin = false)
+    public static string? BuildHistorical(TempDbLogHolder? holder, bool includeLogin = false, string openingWord = "Peak")
     {
         if (holder is null)
         {
@@ -124,7 +125,7 @@ internal static class TempDbLogHolderLine
         var stamp = holder.AsOfUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         if (holder.SessionId is { } session)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: session {session}");
+            sb.Append(CultureInfo.InvariantCulture, $"{openingWord} tempdb log holder at {stamp} UTC: session {session}");
             if (includeLogin)
             {
                 sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
@@ -134,7 +135,7 @@ internal static class TempDbLogHolderLine
         }
         else if (holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: no session (a system or orphaned transaction)");
+            sb.Append(CultureInfo.InvariantCulture, $"{openingWord} tempdb log holder at {stamp} UTC: no session (a system or orphaned transaction)");
         }
         else
         {

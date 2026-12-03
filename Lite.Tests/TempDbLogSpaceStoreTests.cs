@@ -384,6 +384,7 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
             await InsertPeakRowAsync(serverId, serverName, 9103, tNewest, 10.0, "NOTHING", null, null, null);
             var peak = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
             var worst = await service.GetWorstTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
+            Assert.NotNull(peak);
             Assert.Equal(tA.Ticks, peak!.AsOfUtc.Ticks);
             Assert.Equal(97.0, peak.LogUsedPercent!.Value);
             Assert.Equal(tB.Ticks, worst!.AsOfUtc.Ticks);

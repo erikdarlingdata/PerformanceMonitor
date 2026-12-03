@@ -240,4 +240,51 @@ public sealed class TempDbLogHolderLineTests
             Assert.Equal(DateTime.SpecifyKind(spikeTime, DateTimeKind.Unspecified).ToString("o"), peak.GetProperty("captured_at").GetString());
         }
     }
+
+    [Fact]
+    public void TheHoldupReason_IsNamedFromHoldupReason_NotFromTheLogReuseWait()
+    {
+        /* The two differ: a note that read the reuse wait would say LOG_BACKUP. */
+        var holder = new TempDbLogHolder(AsOf, 87, "app_user", "MyApp", AsOf.AddMinutes(-14), 3_000_000_000, "ACTIVE_TRANSACTION", 1000.0, "LOG_BACKUP", 90.0);
+
+        var historical = TempDbLogHolderLine.BuildHistorical(holder)!;
+        var current = TempDbLogHolderLine.Build(holder)!;
+
+        Assert.Contains("log truncation holdup reason was ACTIVE_TRANSACTION", historical, StringComparison.Ordinal);
+        Assert.DoesNotContain("LOG_BACKUP", historical, StringComparison.Ordinal);
+        Assert.Contains("held up by ACTIVE_TRANSACTION", current, StringComparison.Ordinal);
+        Assert.DoesNotContain("LOG_BACKUP", current, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheLogin_IsLeftOutOfBothNotes_UnlessAskedFor()
+    {
+        var holder = new TempDbLogHolder(AsOf, 87, "secret_login_10369", "MyApp", AsOf.AddMinutes(-14), 3_000_000_000, "ACTIVE_TRANSACTION");
+
+        Assert.DoesNotContain("secret_login_10369", TempDbLogHolderLine.Build(holder)!, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret_login_10369", TempDbLogHolderLine.BuildHistorical(holder)!, StringComparison.Ordinal);
+        Assert.Contains("login secret_login_10369", TempDbLogHolderLine.Build(holder, includeLogin: true), StringComparison.Ordinal);
+        Assert.Contains("login secret_login_10369", TempDbLogHolderLine.BuildHistorical(holder, includeLogin: true), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheTrendPayload_CallsTheReportedHolderWorst_WhenAFullerSampleWithNoHolderIsThePeak()
+    {
+        var points = new List<TempDbBucketPoint> { new(AsOf.AddMinutes(-5), 1, 2, 3, 6, 100, 7, 4, 5, 51, 1.5) };
+        var tA = AsOf.AddMinutes(-30);
+        var tB = AsOf.AddMinutes(-20);
+        var newest = new TempDbLogHolder(AsOf, null, null, null, null, null, null, 1000.0, "NOTHING", 10.0);
+        var peakA = new TempDbLogHolder(tA, null, null, null, null, null, "ACTIVE_TRANSACTION", 1000.0, "ACTIVE_TRANSACTION", 97.0);
+        var worstB = new TempDbLogHolder(tB, 88, "bulk_loader", "MyApp", tB.AddMinutes(-5), 1_500_000_000, "ACTIVE_TRANSACTION", 1000.0, "ACTIVE_TRANSACTION", 60.0);
+
+        using var doc = JsonDocument.Parse(TrendPayloads.TempDbTrend("server-a", 24, points, 5, requested: false, autoBudget: 100, newestHolder: newest, peakHolder: peakA, worstHolder: worstB));
+        var root = doc.RootElement;
+
+        Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
+        Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
+        var note = root.GetProperty("log_holder_note").GetString()!;
+        Assert.StartsWith("Worst tempdb log holder at 2026-11-16 11:40:00 UTC: session 88", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("Peak tempdb", note, StringComparison.Ordinal);
+        Assert.Equal(97.0, root.GetProperty("peak_log_holder").GetProperty("log_used_percent").GetDouble());
+    }
 }
