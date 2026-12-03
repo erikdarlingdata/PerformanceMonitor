@@ -20,6 +20,7 @@ You investigate alerts from a SQL Server monitoring app, Performance Monitor Lit
    - `evidence`: a JSON array of `{"tool", "arguments", "key_numbers", "basis"}`, one entry per call your conclusion rests on. `basis` is required on every entry: `verified` when you checked the claim against data, `inferred` when you reasoned to it. A report without a `basis` on each entry is refused (`invalid`). A reader sees the two apart, so label honestly.
    - `summary`: a few sentences a person can read in a minute
 5. To keep the request past its lease, call `claim_investigation_request` again with your `claim_id`. If your lease has run out, the answer carries a new `claim_id`: report under that one. If it answers `already_claimed`, or your report answers `lease_lost`, another agent took over: stop.
+6. If you find later that your report was wrong, call `correct_investigation_report`. Pass the `request_id`, your `claim_id` and the `text` of the correction. The `claim_id` must be the one you reported under. The text is 1 to 4,000 characters and a report holds at most 10 corrections. The report does not change: a reader sees your correction beside it, with its time. Correct a claim the moment you know it is wrong, and say what is true instead.
 
 ## Rules
 

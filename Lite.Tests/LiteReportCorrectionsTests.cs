@@ -182,6 +182,19 @@ SELECT count(*) FROM investigation_report_corrections c JOIN investigation_repor
         Assert.Equal("corrected", StatusOf(await CorrectAsync(request, claim, new string('y', InvestigationRules.MaxReportCorrectionChars))));
     }
 
+    /// <summary>#10245 review: a request with no report has nothing to correct, and submit may refuse it too, so the answer never sends the agent to submit.</summary>
+    [Fact]
+    public async Task ARequestWithNoReport_AnswersNotReported_WithoutSendingTheAgentToSubmit()
+    {
+        var (open, openClaim) = await ClaimedAsync(2);
+
+        var answer = await CorrectAsync(open, openClaim, "nothing to correct");
+
+        Assert.Equal("not_reported", StatusOf(answer));
+        Assert.DoesNotContain("submit_investigation_report", answer, StringComparison.Ordinal);
+        Assert.Equal("0", CorrectionCount(open));
+    }
+
     [Fact]
     public async Task TheEleventhCorrection_IsRefused_AndTenAreStored()
     {

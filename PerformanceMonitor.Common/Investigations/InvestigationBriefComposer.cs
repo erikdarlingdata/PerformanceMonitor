@@ -79,6 +79,16 @@ public sealed class InvestigationBriefComposer
     /// tail and named in <c>truncated</c>.</summary>
     public const int EvidenceCap = 8_000;
 
+    /// <summary>#10245: the most characters one earlier report's corrections may take together, as JSON. A report holds up to
+    /// <c>InvestigationRules.MaxReportCorrections</c> corrections of <c>FieldCharCap</c> characters each, so without a shared limit one
+    /// entry could pass the 4,000-character earlier_reports section, and the section keeps whole entries from the front: the entry would
+    /// push every earlier report out. With this limit beside root_cause and summary (1,000 characters each) one entry always fits.</summary>
+    public const int CorrectionsCharCap = 1_000;
+
+    /// <summary>#10245: said on an earlier report that has corrections left out of the brief. A fixed string: nothing to mask.</summary>
+    internal const string CorrectionsOmittedNote =
+        "Older corrections were left out to fit the brief. get_investigation_reports returns them all.";
+
     /// <summary>The sections in fill order, with each section's cap and the tool that fetches what a cut drops.</summary>
     public static readonly IReadOnlyList<(string Section, int Cap, string? FetchTool)> Sections = new (string, int, string?)[]
     {
@@ -866,6 +876,25 @@ public sealed class InvestigationBriefComposer
             ["text"] = null,
         }, masker, cut, ("text", note.Text));
 
+    /// <summary>Fits a correction node into <paramref name="room"/> characters (#10245), cutting its text if it must be. False when
+    /// even a cut text would leave nothing but the marker, so the correction is left out whole.</summary>
+    private static bool FitCorrection(JsonObject node, int room, CutCounter cut)
+    {
+        while (true)
+        {
+            var length = node.ToJsonString().Length + 1;
+            if (length <= room)
+                return true;
+            var text = node["text"]?.GetValue<string>();
+            if (text is null)
+                return false;
+            var keep = text.Length - (length - room);
+            if (keep <= CutMarker.Length)
+                return false;
+            node["text"] = cut.CutTo(text, keep);
+        }
+    }
+
     private static JsonObject EarlierReportNode(InvestigationEarlierReport report, McpDataDetailMasker masker, CutCounter cut)
     {
         var node = Masked(new JsonObject
@@ -882,14 +911,34 @@ public sealed class InvestigationBriefComposer
             node["same_root_cause"] = true;
         node["labels"] = new JsonArray(InvestigationRules.EarlierReportLabels.Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
         /* #10245: the submitting agent's dated corrections, oldest first, absent when there are none so a report without one keeps its shape.
-           Each text is masked as the report's root_cause is. A report whose own node is withheld keeps its corrections withheld the same way. */
+           Each text is masked as the report's root_cause is. A report whose own node is withheld keeps its corrections withheld the same way.
+           Together they take at most CorrectionsCharCap characters: the newest that fit are kept, the oldest one kept is cut if it must be,
+           and corrections_omitted counts the rest. Nodes are built oldest first, as before, so the masker sees them in the same order. */
         if (report.Corrections is { Count: > 0 } corrections)
         {
-            node["corrections"] = new JsonArray(corrections.OrderBy(c => c.CorrectedAtUtc).Select(c => (JsonNode?)Masked(new JsonObject
+            var built = corrections.OrderBy(c => c.CorrectedAtUtc).Select(c => Masked(new JsonObject
             {
                 ["corrected_at"] = Time(c.CorrectedAtUtc),
                 ["text"] = null,
-            }, masker, cut, ("text", c.Text))).ToArray());
+            }, masker, cut, ("text", c.Text))).ToList();
+            var keptNodes = new List<JsonObject>();
+            var room = CorrectionsCharCap;
+            for (var i = built.Count - 1; i >= 0; i--)
+            {
+                if (!FitCorrection(built[i], room, cut))
+                    break;
+                room -= built[i].ToJsonString().Length + 1;
+                keptNodes.Insert(0, built[i]);
+                if (room <= 0)
+                    break;
+            }
+
+            node["corrections"] = new JsonArray(keptNodes.Select(n => (JsonNode?)n).ToArray());
+            if (keptNodes.Count < built.Count)
+            {
+                node["corrections_omitted"] = built.Count - keptNodes.Count;
+                node["corrections_note"] = CorrectionsOmittedNote;
+            }
         }
 
         return node;

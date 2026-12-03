@@ -424,7 +424,7 @@ public sealed class McpInvestigationTools
         "Use it when you find your report was wrong: get_investigation_reports and the next brief show the correction beside the report, " +
         "with its time. Corrections only append: the report itself never changes, and a correction cannot be edited or removed. " +
         "claim_id must be the one you submitted the report under; another agent's report, or a claim_id that is not the report's, answers " +
-        "not_yours. not_reported means the request has no report yet, so submit_investigation_report is the call. Lite has no named agent " +
+        "not_yours. not_reported means the request has no report to correct. Lite has no named agent " +
         "tokens, so claim_not_token is never answered here. text is 1 to 4,000 characters. A report takes at most " +
         "10 corrections (then corrections_capped).")]
     public static Task<string> CorrectInvestigationReport(
@@ -460,7 +460,7 @@ public sealed class McpInvestigationTools
             if (!owner.RequestExists)
                 return InvestigationToolCore.Status("not_found", $"No investigation request has id {requestId}.");
             if (!owner.HasReport)
-                return InvestigationToolCore.Status("not_reported", "The request has no report yet. Submit it with submit_investigation_report.");
+                return InvestigationToolCore.Status("not_reported", "The request has no report to correct.");
             if (owner.ClaimId != claimId)
                 return InvestigationToolCore.Status("not_yours", "That claim_id is not the one this report was submitted under. Only the agent that submitted a report can correct it.");
 
@@ -473,7 +473,7 @@ public sealed class McpInvestigationTools
                     ["note"] = "The correction is stored beside the report with its time. The report itself is unchanged.",
                 }.ToJsonString(McpHelpers.JsonOptions),
                 InvestigationCorrectionOutcome.NotFound => InvestigationToolCore.Status("not_found", $"No investigation request has id {requestId}."),
-                InvestigationCorrectionOutcome.NotReported => InvestigationToolCore.Status("not_reported", "The request has no report yet. Submit it with submit_investigation_report."),
+                InvestigationCorrectionOutcome.NotReported => InvestigationToolCore.Status("not_reported", "The request has no report to correct."),
                 InvestigationCorrectionOutcome.NotYours => InvestigationToolCore.Status("not_yours", "That claim_id is not the one this report was submitted under. Only the agent that submitted a report can correct it."),
                 _ => InvestigationToolCore.Status("corrections_capped",
                     $"The report already holds {InvestigationRules.MaxReportCorrections} corrections; this one was refused."),

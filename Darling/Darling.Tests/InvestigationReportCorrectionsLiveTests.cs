@@ -178,6 +178,39 @@ public sealed class InvestigationReportCorrectionsLiveTests
         });
     }
 
+    /// <summary>#10245 review: a request a person closed before any report has nothing to correct, and submit would refuse it, so the answer never sends the agent to submit.</summary>
+    [Fact]
+    public async Task ARequestClosedWithNoReport_AnswersNotReported_WithoutSendingTheAgentToSubmit()
+    {
+        await RunAsync(async c =>
+        {
+            var (request, claim) = await ClaimedAsync(c, Holder, "Blocking closed");
+            Assert.True(await c.Store.CloseRequestAsync(request, "person:dba", "not needed", c.Ct));
+
+            var answer = await CorrectAsync(c, request, claim, "nothing to correct", Holder);
+
+            Assert.Equal("not_reported", StatusOf(answer));
+            Assert.DoesNotContain("submit_investigation_report", answer, StringComparison.Ordinal);
+            Assert.Equal("0", await CorrectionCountAsync(c, request));
+        });
+    }
+
+    /// <summary>#10245 review: the legacy token, which has no name, corrects a report whose claim no served named token made.</summary>
+    [Fact]
+    public async Task TheLegacyToken_CorrectsItsOwnReport_WhileANamedTokenIsServed()
+    {
+        await RunAsync(async c =>
+        {
+            var (request, claim) = await ClaimedAsync(c, "legacy-agent", "Blocking legacy");
+            var named = new HashSet<string>(StringComparer.Ordinal) { Holder, Second };
+            Assert.Equal("reported", StatusOf(await DarlingMcpInvestigationTools.SubmitAsync(c.Store, request.ToString(), claim.ToString(), 1, "real",
+                "a cause", Evidence, "a summary", null, null, c.Ct, tokenName: null, namedAgentNames: named)));
+
+            Assert.Equal("corrected", StatusOf(await CorrectAsync(c, request, claim, "the legacy agent's own correction", null, named)));
+            Assert.Equal("1", await CorrectionCountAsync(c, request));
+        });
+    }
+
     [Fact]
     public async Task ASecondNamedToken_PresentingTheSubmittersClaimId_IsRefused_AndTheSubmitterStillCan()
     {
