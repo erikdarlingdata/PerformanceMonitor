@@ -142,6 +142,40 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
+    private static readonly string TopSessionQueryTemplate = @"WITH held AS
+          (
+              SELECT
+                  x.session_id,
+                  page_count = SUM(x.page_count)
+              FROM
+              (
+                  SELECT
+                      ssu.session_id,
+                      page_count =
+                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count__DEFERRED_DEALLOC_TERM__)
+                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_session_space_usage AS ssu
+
+                  UNION ALL
+
+                  SELECT
+                      tsu.session_id,
+                      page_count =
+                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
+                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_task_space_usage AS tsu
+              ) AS x
+              GROUP BY x.session_id
+              HAVING SUM(x.page_count) > 0
+          )
+          SELECT /* PerformanceMonitorLite */ TOP (1)
+              session_id = h.session_id,
+              tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
+              total_sessions = COUNT_BIG(*) OVER ()
+          FROM held AS h
+          ORDER BY h.page_count DESC, h.session_id ASC
+          OPTION(RECOMPILE);";
+
     private static readonly string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -180,81 +214,28 @@ OPTION(RECOMPILE);
    deferred to a background task: SQL Server never folds those pages back into user_objects_dealloc_page_count, so
    without subtracting it a session that dropped a large temp table would read as permanently holding those pages.
    SQL Server DMV limitation: sys.dm_db_task_space_usage has no deferred-dealloc column, so deferred drops inside an
-   in-flight batch remain counted in task space until the task completes and rolls into sys.dm_db_session_space_usage.
-   The TRY/CATCH + sp_executesql falls back to the non-deferred formula on older SQL Server builds that lack
-   user_objects_deferred_dealloc_page_count. A session is a consumer only while its held page count is above zero; an
-   idle server returns no row here and the reader stores the no-row shape (session 0, 0.00 MB, 0 sessions). */
+   in-flight batch (including a loop that repeatedly creates and drops > 8 MB temp tables within one task) remain
+   counted in task space until the task completes and rolls into sys.dm_db_session_space_usage. We deliberately do not
+   cap per-session MB against dm_db_file_space_usage here because the two DMVs are separate snapshots and capping would
+   mask real attribution rather than fix the missing task-level column.
+   The TRY/CATCH + sp_executesql falls back to the non-deferred formula only on error 207 (invalid column name on older
+   SQL Server builds that lack user_objects_deferred_dealloc_page_count) and re-throws any other error so transient
+   failures do not silently over-report. A session is a consumer only while its held page count is above zero; an idle
+   server returns no row here and the reader stores the no-row shape (session 0, 0.00 MB, 0 sessions). */
 BEGIN TRY
     EXECUTE sys.sp_executesql
-        N'WITH held AS
-          (
-              SELECT
-                  x.session_id,
-                  page_count = SUM(x.page_count)
-              FROM
-              (
-                  SELECT
-                      ssu.session_id,
-                      page_count =
-                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count)
-                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
-                  FROM sys.dm_db_session_space_usage AS ssu
-
-                  UNION ALL
-
-                  SELECT
-                      tsu.session_id,
-                      page_count =
-                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
-                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
-                  FROM sys.dm_db_task_space_usage AS tsu
-              ) AS x
-              GROUP BY x.session_id
-              HAVING SUM(x.page_count) > 0
-          )
-          SELECT /* PerformanceMonitorLite */ TOP (1)
-              session_id = h.session_id,
-              tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
-              total_sessions = COUNT_BIG(*) OVER ()
-          FROM held AS h
-          ORDER BY h.page_count DESC, h.session_id ASC
-          OPTION(RECOMPILE);';
+        N'__TOP_SESSION_WITH_DEFERRED__';
 END TRY
 BEGIN CATCH
-    EXECUTE sys.sp_executesql
-        N'WITH held AS
-          (
-              SELECT
-                  x.session_id,
-                  page_count = SUM(x.page_count)
-              FROM
-              (
-                  SELECT
-                      ssu.session_id,
-                      page_count =
-                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)
-                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
-                  FROM sys.dm_db_session_space_usage AS ssu
-
-                  UNION ALL
-
-                  SELECT
-                      tsu.session_id,
-                      page_count =
-                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
-                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
-                  FROM sys.dm_db_task_space_usage AS tsu
-              ) AS x
-              GROUP BY x.session_id
-              HAVING SUM(x.page_count) > 0
-          )
-          SELECT /* PerformanceMonitorLite */ TOP (1)
-              session_id = h.session_id,
-              tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
-              total_sessions = COUNT_BIG(*) OVER ()
-          FROM held AS h
-          ORDER BY h.page_count DESC, h.session_id ASC
-          OPTION(RECOMPILE);';
+    IF ERROR_NUMBER() = 207
+    BEGIN
+        EXECUTE sys.sp_executesql
+            N'__TOP_SESSION_WITHOUT_DEFERRED__';
+    END;
+    ELSE
+    BEGIN
+        THROW;
+    END;
 END CATCH;
 
 /* #8881: the tempdb LOG. Every read below runs in its own sp_executesql inside its own TRY/CATCH, so an engine
@@ -331,7 +312,7 @@ BEGIN
               WHERE dt.database_id = 2
               AND   dt.database_transaction_begin_time IS NOT NULL
               AND   dt.database_transaction_begin_lsn IS NOT NULL
-              ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC;',
+              ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC, st.session_id ASC;',
             N'@session_id int OUTPUT, @login_name nvarchar(128) OUTPUT, @program_name nvarchar(128) OUTPUT, @begin_time_utc datetime OUTPUT, @log_bytes_used bigint OUTPUT, @log_bytes_reserved bigint OUTPUT',
             @session_id = @holder_session_id OUTPUT,
             @login_name = @holder_login_name OUTPUT,
@@ -356,7 +337,18 @@ SELECT /* PerformanceMonitorLite */
     holder_begin_time_utc = @holder_begin_time_utc,
     holder_log_bytes_used = @holder_log_bytes_used,
     holder_log_bytes_reserved = @holder_log_bytes_reserved;
-".Replace("__LOG_HOLDER_MIN_USED_PERCENT__", TempDbLogHolderLine.MinLogUsedPercent.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+".Replace(
+        "__TOP_SESSION_WITH_DEFERRED__",
+        TopSessionQueryTemplate.Replace("__DEFERRED_DEALLOC_TERM__", " - ssu.user_objects_deferred_dealloc_page_count", StringComparison.Ordinal),
+        StringComparison.Ordinal)
+     .Replace(
+        "__TOP_SESSION_WITHOUT_DEFERRED__",
+        TopSessionQueryTemplate.Replace("__DEFERRED_DEALLOC_TERM__", string.Empty, StringComparison.Ordinal),
+        StringComparison.Ordinal)
+     .Replace(
+        "__LOG_HOLDER_MIN_USED_PERCENT__",
+        TempDbLogHolderLine.MinLogUsedPercent.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        StringComparison.Ordinal);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

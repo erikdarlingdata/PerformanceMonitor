@@ -244,25 +244,32 @@ SELECT TOP (@pages) pad = CONVERT(char(8000), N'd')
 INTO #big_deferred
 FROM sys.all_objects AS a
 CROSS JOIN sys.all_objects AS b;
-DROP TABLE #big_deferred;
 SELECT @@SPID;", dropper) { CommandTimeout = 120 })
         {
             cmd.Parameters.AddWithValue("@pages", HoldPages);
             dropperSpid = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         }
 
-        /* Confirm SQL Server recorded deferred dealloc pages on the session. */
-        long deferredPages;
-        await using (var chk = new SqlCommand(
-            "SELECT user_objects_deferred_dealloc_page_count FROM sys.dm_db_session_space_usage WHERE session_id = @spid;",
-            collector))
+        /* Baseline session dealloc and file-level user-object reserved pages before the deferred drop so
+           any pages released during SELECT INTO are separated from what DROP TABLE itself does. */
+        var (_, deallocBeforeDrop) = await ReadSessionUserDeallocPagesAsync(collector, dropperSpid, ct);
+        var userReservedWhileHeld = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+        await using (var dropCmd = new SqlCommand("DROP TABLE #big_deferred;", dropper) { CommandTimeout = 120 })
         {
-            chk.Parameters.AddWithValue("@spid", (short)dropperSpid);
-            deferredPages = Convert.ToInt64(await chk.ExecuteScalarAsync(ct));
+            await dropCmd.ExecuteNonQueryAsync(ct);
         }
 
+        /* Confirm SQL Server recorded deferred dealloc pages on the session and did NOT also credit them
+           into user_objects_dealloc_page_count (which would cause double-subtraction). */
+        var (deferredPages, deallocAfterDrop) = await ReadSessionUserDeallocPagesAsync(collector, dropperSpid, ct);
+
         var minDeferredPages = (long)(HoldPages * 0.9);
+        var maxUnexpectedDeallocPages = (long)(HoldPages * 0.1);
         Assert.True(deferredPages >= minDeferredPages, $"expected deferred dealloc pages >= {minDeferredPages} after dropping 16 MB temp table, got {deferredPages}");
+        Assert.True(
+            deallocAfterDrop - deallocBeforeDrop < maxUnexpectedDeallocPages,
+            $"DROP TABLE added {deallocAfterDrop - deallocBeforeDrop} pages to user_objects_dealloc_page_count (expected < {maxUnexpectedDeallocPages}); SQL Server may be double-counting deferred-drop pages");
 
         /* Runs on a dedicated live-SQL CI instance where no other session holds a 16 MB temp table.
            Check dropperSpid's own held figure directly as well so the deferred-drop accounting is
@@ -272,8 +279,34 @@ SELECT @@SPID;", dropper) { CommandTimeout = 120 })
             dropperLifetimeMb >= HoldPages * 8m / 1024m * 0.9m,
             $"expected dropper session {dropperSpid} lifetime allocation >= {HoldPages * 8m / 1024m * 0.9m} MB, got {dropperLifetimeMb} MB");
         Assert.True(
+            dropperHeldMb > -1m,
+            $"session {dropperSpid} dropped its 16 MB temp table (deferred_dealloc={deferredPages} pages) and reads as {dropperHeldMb} MB (possible double-subtraction)");
+        Assert.True(
             dropperHeldMb < 1m,
             $"session {dropperSpid} dropped its 16 MB temp table (deferred_dealloc={deferredPages} pages) yet still reads as holding {dropperHeldMb} MB");
+
+        /* Wait for background deferred-drop cleanup to reclaim the pages at the file level, then confirm
+           user_objects_dealloc_page_count still did not catch up later (ruling out delayed double-subtraction). */
+        var expectedReclaimedPages = (long)(HoldPages * 0.8);
+        await TestWait.UntilAsync(
+            async () =>
+            {
+                var currentUserReserved = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+                return userReservedWhileHeld - currentUserReserved >= expectedReclaimedPages;
+            },
+            $"tempdb dm_db_file_space_usage.user_object_reserved_page_count to drop by at least {expectedReclaimedPages} pages from {userReservedWhileHeld} after deferred drop cleanup",
+            TimeSpan.FromSeconds(30),
+            ct);
+
+        var (_, deallocAfterCleanup) = await ReadSessionUserDeallocPagesAsync(collector, dropperSpid, ct);
+        Assert.True(
+            deallocAfterCleanup - deallocBeforeDrop < maxUnexpectedDeallocPages,
+            $"after background deferred-drop cleanup finished, user_objects_dealloc_page_count increased by {deallocAfterCleanup - deallocBeforeDrop} pages (expected < {maxUnexpectedDeallocPages}); deferred pages caught up later");
+
+        (dropperHeldMb, _) = await ReadSessionFiguresAsync(collector, dropperSpid, ct);
+        Assert.True(
+            dropperHeldMb > -1m && dropperHeldMb < 1m,
+            $"after background deferred-drop cleanup finished, session {dropperSpid} held MB is {dropperHeldMb} (expected between -1 and 1 MB)");
 
         var tempDbRow = await RunCollectorAsync(collector, ct);
         if (dropperHeldMb <= 0m)
@@ -289,9 +322,10 @@ SELECT @@SPID;", dropper) { CommandTimeout = 120 })
 
         /* Hold an applock so the dropper sits in an active request for QuerySnapshotsCollector without any fixed sleep. */
         await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? blockedRequest = null;
         try
         {
-            var blockedRequest = Task.Run(async () =>
+            blockedRequest = Task.Run(async () =>
             {
                 await using var waitCmd = new SqlCommand(@"
 EXEC sys.sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000;
@@ -314,10 +348,22 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", dropper) 
 
             await ReleaseSessionAppLockAsync(locker, lockResource, ct);
             await blockedRequest;
+            blockedRequest = null;
         }
         finally
         {
             await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (blockedRequest is not null)
+            {
+                try
+                {
+                    await blockedRequest;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before dropper is disposed. */
+                }
+            }
         }
     }
 
@@ -347,9 +393,10 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", dropper) 
         }
 
         await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? workerTask = null;
         try
         {
-            var workerTask = Task.Run(async () =>
+            workerTask = Task.Run(async () =>
             {
                 await using var cmd = new SqlCommand(@"
 SELECT TOP (@pages) pad = CONVERT(char(8000), N't')
@@ -370,6 +417,7 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", worker) {
                 ct);
 
             var row = await RunCollectorAsync(collector, ct);
+            var sessionsHoldingPages = await ReadSessionsHoldingPagesAsync(collector, ct);
             var expectedMb = HoldPages * 8m / 1024m;
 
             Assert.True(
@@ -378,14 +426,101 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", worker) {
             Assert.True(
                 Math.Abs(row.TopSessionMb - expectedMb) <= Math.Max(1m, expectedMb * 0.15m),
                 $"expected top_session_tempdb_mb near {expectedMb} MB for active task session {workerSpid}, got {row.TopSessionMb} MB");
-            Assert.True(row.TotalSessions >= 1, $"expected total_sessions_using_tempdb >= 1, got {row.TotalSessions}");
+            Assert.True(
+                row.TotalSessions >= 1 && row.TotalSessions <= sessionsHoldingPages,
+                $"expected total_sessions_using_tempdb between 1 and {sessionsHoldingPages}, got {row.TotalSessions}");
 
             await ReleaseSessionAppLockAsync(locker, lockResource, ct);
             await workerTask;
+            workerTask = null;
         }
         finally
         {
             await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (workerTask is not null)
+            {
+                try
+                {
+                    await workerTask;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before worker is disposed. */
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10349: the tempdb log-holder query must filter out transactions with <c>database_transaction_begin_lsn IS NULL</c>
+    /// and order by <c>database_transaction_begin_lsn ASC</c> so an older 0-byte transaction that only touched tempdb
+    /// read-only cannot shadow the real tempdb log writer.
+    /// </summary>
+    [Fact]
+    public async Task LogHolder_PicksRealTempDbLogWriter_OverZeroByteTransactionWithNullLsn()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb log-holder test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var reader = new SqlConnection(ConnectionString("pm-10349-log-reader"));
+        await using var writer = new SqlConnection(ConnectionString("pm-10349-log-writer"));
+        await using var collector = new SqlConnection(ConnectionString("pm-10349-log-collector"));
+        await reader.OpenAsync(ct);
+        await writer.OpenAsync(ct);
+        await collector.OpenAsync(ct);
+
+        try
+        {
+            /* Session A opens an explicit transaction FIRST and touches tempdb read-only so it enlists
+               in sys.dm_tran_database_transactions for database_id = 2 with begin_lsn IS NULL and 0 log bytes. */
+            int readerSpid;
+            await using (var rcmd = new SqlCommand(@"
+BEGIN TRANSACTION;
+SELECT TOP (1) object_id FROM tempdb.sys.objects WITH (HOLDLOCK);
+SELECT @@SPID;", reader))
+            {
+                await using var rdr = await rcmd.ExecuteReaderAsync(ct);
+                Assert.True(await rdr.NextResultAsync(ct), "expected @@SPID result set from reader session");
+                Assert.True(await rdr.ReadAsync(ct), "expected @@SPID row from reader session");
+                readerSpid = Convert.ToInt32(rdr.GetValue(0));
+            }
+
+            var (readerHasRow, readerBeginLsnIsNull, readerLogBytes) = await ReadTempDbTranStateAsync(collector, readerSpid, ct);
+            Assert.True(readerHasRow, $"expected reader session {readerSpid} to have a tempdb row in sys.dm_tran_database_transactions");
+            Assert.True(readerBeginLsnIsNull, $"expected reader session {readerSpid} to have database_transaction_begin_lsn IS NULL");
+            Assert.Equal(0L, readerLogBytes);
+
+            /* Session B opens an explicit transaction SECOND and writes to a #temp table so it generates
+               tempdb log records (database_transaction_begin_lsn IS NOT NULL). */
+            int writerSpid;
+            await using (var wcmd = new SqlCommand(@"
+BEGIN TRANSACTION;
+CREATE TABLE #log_writer (id int NOT NULL, pad char(4000) NOT NULL);
+INSERT INTO #log_writer (id, pad)
+SELECT TOP (64) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), REPLICATE('x', 4000)
+FROM sys.all_objects;
+SELECT @@SPID;", writer))
+            {
+                writerSpid = Convert.ToInt32(await wcmd.ExecuteScalarAsync(ct));
+            }
+
+            var (writerHasRow, writerBeginLsnIsNull, writerLogBytes) = await ReadTempDbTranStateAsync(collector, writerSpid, ct);
+            Assert.True(writerHasRow, $"expected writer session {writerSpid} to have a tempdb row in sys.dm_tran_database_transactions");
+            Assert.False(writerBeginLsnIsNull, $"expected writer session {writerSpid} to have a non-NULL database_transaction_begin_lsn");
+            Assert.True(writerLogBytes > 0L, $"expected writer session {writerSpid} to have database_transaction_log_bytes_used > 0, got {writerLogBytes}");
+
+            /* Run TempDbStatsCollector's own query with the log-used-percent gate lowered to 0 so the
+               log-holder branch executes even when tempdb's log file is mostly empty on the test server. */
+            var row = await RunCollectorWithZeroLogHolderThresholdAsync(collector, ct);
+            Assert.Equal(writerSpid, row.HolderSessionId);
+            Assert.NotEqual(readerSpid, row.HolderSessionId);
+            Assert.True((row.HolderLogBytesUsed ?? 0L) > 0L, $"expected holder_log_bytes_used > 0, got {row.HolderLogBytesUsed}");
+            Assert.NotNull(row.HolderBeginTimeUtc);
+        }
+        finally
+        {
+            await TryRollbackTransactionAsync(writer, ct);
+            await TryRollbackTransactionAsync(reader, ct);
         }
     }
 
@@ -445,6 +580,77 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", worker) {
         await using var command = SqlServerTargetProvider.Instance.CreateCommand(query, connection, 60);
         await using var reader = await command.ExecuteReaderAsync(ct);
         return Assert.Single(await TempDbStatsCollector.Instance.ReadAsync(reader, context, ct));
+    }
+
+    private static async Task<TempDbStatsCollector.Row> RunCollectorWithZeroLogHolderThresholdAsync(SqlConnection connection, CancellationToken ct)
+    {
+        var context = MakeContext();
+        var original = TempDbStatsCollector.Instance.BuildQuery(context);
+        var gate = $"IF @log_used_percent >= {PerformanceMonitor.Common.TempDbLogHolderLine.MinLogUsedPercent.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        Assert.Contains(gate, original.Text, StringComparison.Ordinal);
+        var overridden = new CollectorQuery(original.Text.Replace(gate, "IF @log_used_percent >= 0", StringComparison.Ordinal), original.Parameters);
+        await using var command = SqlServerTargetProvider.Instance.CreateCommand(overridden, connection, 60);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return Assert.Single(await TempDbStatsCollector.Instance.ReadAsync(reader, context, ct));
+    }
+
+    private static async Task<(long DeferredDeallocPages, long DeallocPages)> ReadSessionUserDeallocPagesAsync(
+        SqlConnection connection,
+        int sessionId,
+        CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(
+            "SELECT user_objects_deferred_dealloc_page_count, user_objects_dealloc_page_count FROM sys.dm_db_session_space_usage WHERE session_id = @spid;",
+            connection);
+        cmd.Parameters.AddWithValue("@spid", (short)sessionId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    private static async Task<long> ReadTempDbUserObjectReservedPagesAsync(SqlConnection connection, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(
+            "SELECT SUM(user_object_reserved_page_count) FROM tempdb.sys.dm_db_file_space_usage;",
+            connection);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+    }
+
+    private static async Task<(bool HasRow, bool BeginLsnIsNull, long LogBytesUsed)> ReadTempDbTranStateAsync(
+        SqlConnection connection,
+        int sessionId,
+        CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(@"
+SELECT
+    dt.database_transaction_begin_lsn,
+    dt.database_transaction_log_bytes_used
+FROM sys.dm_tran_database_transactions AS dt
+INNER JOIN sys.dm_tran_session_transactions AS st
+  ON st.transaction_id = dt.transaction_id
+WHERE dt.database_id = 2
+AND   st.session_id = @spid;", connection);
+        cmd.Parameters.AddWithValue("@spid", (short)sessionId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return (false, true, 0L);
+        }
+
+        return (true, reader.IsDBNull(0), reader.IsDBNull(1) ? 0L : reader.GetInt64(1));
+    }
+
+    private static async Task TryRollbackTransactionAsync(SqlConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = new SqlCommand("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;", connection);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        catch (SqlException)
+        {
+            /* Connection already closed or rolled back. */
+        }
     }
 
     private static async Task<(decimal HeldMb, decimal LifetimeMb)> ReadSessionFiguresAsync(SqlConnection connection, int sessionId, CancellationToken ct)

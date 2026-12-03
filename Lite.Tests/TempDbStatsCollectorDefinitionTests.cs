@@ -99,7 +99,10 @@ public sealed class TempDbStatsCollectorDefinitionTests
         Assert.Contains("ORDER BY h.page_count DESC, h.session_id ASC", tryBlock, System.StringComparison.Ordinal);
         Assert.Contains("total_sessions = COUNT_BIG(*) OVER ()", tryBlock, System.StringComparison.Ordinal);
 
-        /* Fallback branch in BEGIN CATCH for SQL Server builds that lack user_objects_deferred_dealloc_page_count. */
+        /* Fallback branch in BEGIN CATCH for SQL Server builds that lack user_objects_deferred_dealloc_page_count,
+           guarded on error 207 (invalid column name) with THROW for all other errors. */
+        Assert.Contains("IF ERROR_NUMBER() = 207", catchBlock, System.StringComparison.Ordinal);
+        Assert.Contains("THROW;", catchBlock, System.StringComparison.Ordinal);
         Assert.Contains(
             "(ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)",
             catchBlock,
@@ -114,8 +117,8 @@ public sealed class TempDbStatsCollectorDefinitionTests
 
     /// <summary>
     /// #10349: the tempdb log-holder query filters out transactions with <c>database_transaction_begin_lsn IS NULL</c>
-    /// and orders by <c>database_transaction_begin_lsn ASC, database_transaction_begin_time ASC</c> so 0-byte
-    /// transactions cannot shadow the real log-truncation blocker.
+    /// and orders by <c>database_transaction_begin_lsn ASC, database_transaction_begin_time ASC, st.session_id ASC</c>
+    /// so 0-byte transactions cannot shadow the real log-truncation blocker and ties break deterministically.
     /// </summary>
     [Fact]
     public void Query_OrdersLogHolderByBeginLsn_AndFiltersNullBeginLsn()
@@ -123,7 +126,7 @@ public sealed class TempDbStatsCollectorDefinitionTests
         var queryText = TempDbStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text;
 
         Assert.Contains("AND   dt.database_transaction_begin_lsn IS NOT NULL", queryText, System.StringComparison.Ordinal);
-        Assert.Contains("ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC;", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC, st.session_id ASC;", queryText, System.StringComparison.Ordinal);
     }
 
     /// <summary>
