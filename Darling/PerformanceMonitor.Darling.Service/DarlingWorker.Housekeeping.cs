@@ -762,10 +762,12 @@ public sealed partial class DarlingWorker
                it is: it detaches nothing and attaches nothing. The corrected daily copy runs first: the freeze attaches only once the
                copy's marker says the corrected daily reaches as far back as the legacy daily, and the copy heals any copied day the
                corrected daily has lost on every pass. */
-            /* #10227: the copy's batches run on their own child budget, as the seam repair below does: at most QueryStoreDailyCopyBudget,
-               and no more than the pass has left after keeping the copy's own finish budget, the seam repair's budget and a minute for
-               the coverage sweep and the purge trigger. It starts no new batch once its batch cap has gone, and when that budget runs out
-               the batch under way rolls back, the pass counts as a failed copy pass and the step returns. The work after the batches (the
+            /* #10227: the copy's batches run on their own child budget, as the seam repair below does: the smaller of
+               QueryStoreDailyCopyBudget and what the pass has left after the reserve (the copy's own finish budget, the seam repair's
+               budget and a minute for the coverage sweep and the purge trigger). At the defaults that is 1.5 minutes (the 5-minute pass
+               budget less the 3.5-minute reserve, less what the pass has spent before the copy), under QueryStoreDailyCopyBudget. It
+               starts no new batch once its batch cap has gone, and when that budget runs out the batch under way rolls back, the pass
+               counts as a failed copy pass and the step returns. The work after the batches (the
                ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
                when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
                way the steps after it still run this pass. */
