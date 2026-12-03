@@ -125,10 +125,10 @@ public sealed class PerfmonStatsCollector : CollectorDefinitionBase<PerfmonStats
         "Log buffer waits",
         "Log write waits",
         /* #10354: per-database (+ _Total) SQLServer:Databases log fill and autogrowth counters. Both report
-           cntr_type = 65792 (PERF_COUNTER_LARGE_RAWCOUNT), so IsGauge writes their raw cntr_value with NULL
+           cntr_type = 65792 (PERF_COUNTER_RAWCOUNT), so IsGauge writes their raw cntr_value with NULL
            delta and NULL interval — matching the other SQLServer:Databases per-database rows already collected. */
-        "Percent Log Used",
-        "Log Growths",
+        "Percent Log Used", // _Total is SQL Server's size-weighted aggregate across all databases (not a sum >100%); per-database rows isolate individual hot databases.
+        "Log Growths", // Cumulative raw counter (cntr_type = 65792 / PERF_COUNTER_RAWCOUNT) stored as a gauge; delta across snapshots gives growth events per interval.
         /* TempDB counters */
         "Version Store Size (KB)",
         "Free Space in tempdb (KB)",

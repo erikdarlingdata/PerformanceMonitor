@@ -32,7 +32,7 @@ public sealed class DatabaseStateLogReuseWaitRungTests
     public void SchemaGeneratorAndCopyCommand_PlaceLogReuseWaitDescLast()
     {
         var ddl = PgSchemaGenerator.CreateTable(DatabaseStateCollector.Instance);
-        Assert.Contains("log_reuse_wait_desc text NULL", ddl, StringComparison.Ordinal);
+        Assert.EndsWith(",\n    log_reuse_wait_desc text\n);", ddl, StringComparison.Ordinal);
 
         var copy = PgCollectorRowWriter.CopyCommandFor(DatabaseStateCollector.Instance);
         Assert.EndsWith(", log_reuse_wait_desc) FROM STDIN (FORMAT BINARY)", copy, StringComparison.Ordinal);

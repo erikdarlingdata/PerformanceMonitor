@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -93,21 +94,38 @@ public sealed class DatabaseStateCollectorDefinitionTests
         try
         {
             /* Initialize a fresh database, then simulate a v91 store: drop log_reuse_wait_desc from
-               database_states, insert a pre-v92 row, and rewind schema_version to 91. */
-            var initial = new DuckDbInitializer(dbPath);
-            await initial.InitializeAsync();
+               database_states, insert a pre-v92 row, restore the index and v_database_states view,
+               and rewind schema_version to 91. */
+            using (var initial = new DuckDbInitializer(dbPath))
+            {
+                await initial.InitializeAsync();
+            }
 
             using (var conn = new DuckDBConnection($"Data Source={dbPath}"))
             {
                 await conn.OpenAsync();
-                await ExecAsync(conn, "DROP VIEW IF EXISTS v_database_states");
+                /* DuckDB refuses DROP COLUMN on a table that has a view or index depending on it. */
+                foreach (var view in await ListStringsAsync(conn, "SELECT view_name FROM duckdb_views() WHERE NOT internal AND sql ILIKE '%database_states%'"))
+                {
+                    await ExecAsync(conn, $"DROP VIEW IF EXISTS {view}");
+                }
+                foreach (var index in await ListStringsAsync(conn, "SELECT index_name FROM duckdb_indexes() WHERE table_name = 'database_states'"))
+                {
+                    await ExecAsync(conn, $"DROP INDEX IF EXISTS {index}");
+                }
                 await ExecAsync(conn, "ALTER TABLE database_states DROP COLUMN log_reuse_wait_desc");
                 await ExecAsync(conn, "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES (1, TIMESTAMP '2026-12-01 10:00:00', 42, 'S1', 'OldDb', 5, 'ONLINE', false)");
+                foreach (var statement in Schema.GetAllIndexStatements().Where(s => s.Contains("database_states", StringComparison.OrdinalIgnoreCase)))
+                {
+                    await ExecAsync(conn, statement);
+                }
+                await ExecAsync(conn, "CREATE OR REPLACE VIEW v_database_states AS SELECT * FROM database_states");
                 await ExecAsync(conn, "UPDATE schema_version SET version = 91");
             }
 
-            /* Re-initializing upgrades v91 -> v92 and adds log_reuse_wait_desc cleanly. */
-            var upgraded = new DuckDbInitializer(dbPath);
+            /* Re-initializing upgrades v91 -> v92 with v_database_states and its index already standing,
+               and adds log_reuse_wait_desc cleanly without hitting a DuckDB Dependency Error. */
+            using var upgraded = new DuckDbInitializer(dbPath);
             await upgraded.InitializeAsync();
 
             var dataService = new LocalDataService(upgraded);
@@ -142,5 +160,18 @@ public sealed class DatabaseStateCollectorDefinitionTests
         using var cmd = connection.CreateCommand();
         cmd.CommandText = sql;
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<List<string>> ListStringsAsync(DuckDBConnection connection, string sql)
+    {
+        var results = new List<string>();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            results.Add(reader.GetString(0));
+        }
+        return results;
     }
 }
