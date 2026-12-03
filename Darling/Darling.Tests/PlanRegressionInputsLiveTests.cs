@@ -640,6 +640,85 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
+    /// <summary>
+    /// #10262: 99 recompiling queries outrank everything, so query 397's hashed statement (0xQHMIX, a real regression) is the 100th
+    /// candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the fact's cut.
+    /// The input check never judges the NULL-hash pair, so the fact names 397 by its hashed statement only, and the drill-down lists
+    /// that statement's plans and not the unjudged NULL-hash pair.
+    /// </summary>
+    [Fact]
+    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 cut test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Cut = 397;
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                for (long q = 600; q < 699; q++)
+                {
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1000 + q * 10, "0xBEST" + q, 1_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
+                    await InsertStatsAsync(connection, ReplicaServerId, q, 1001 + q * 10, "0xLATE" + q, 20_000_000 + q, periodEnd, periodStart, periodEnd, false, ct);
+                    await InsertTextAsync(connection, ReplicaServerId, q, "SELECT 1 OPTION (RECOMPILE)", periodEnd, ct);
+                }
+
+                await InsertPlanAsync(connection, 5031, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5032, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5033, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5034, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5031, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5032, "0xR2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHMIX");
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5033, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Cut, 5034, "0xX2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: NoQueryHash);
+                await InsertTextAsync(connection, ReplicaServerId, Cut, Text, periodEnd, ct);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            Assert.Equal(99, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{Cut}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var cutRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Cut)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.Equal(["0xR1|0xR2"], cutRows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
     /// <summary>A query hash <see cref="InsertStatsAsync"/> writes as NULL on the raw table, as a statement the read cannot tell apart.</summary>
     private const string NoQueryHash = "<null>";
 

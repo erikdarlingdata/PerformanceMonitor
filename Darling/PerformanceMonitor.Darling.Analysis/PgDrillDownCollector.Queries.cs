@@ -1452,12 +1452,15 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// #10262: the fact's statements only, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists at
     /// <paramref name="queriesParameter"/> and the one after it. A row whose query every offender of names a known statement is kept
     /// only when its own statement is one of them, so a statement the input check left out never reaches the list or a force. A
-    /// row with a NULL hash, or of a query not in the list, is kept as before.
+    /// NULL-hash row of such a query is dropped too: the fact reported no NULL-hash statement of it, so the input check judged it
+    /// by its hashed statements only (its NULL-hash statement ranked below the fact's cut of 100, or below the 20 it reports).
+    /// Every row of a query not in the list (one of its offenders has a NULL hash, which the check judged with the whole query) is
+    /// kept as before.
     /// </summary>
     internal static string RegressedQueriesStatementFilterSql(int queriesParameter) =>
-        "(query_hash IS NULL OR $" + queriesParameter + "::text[] IS NULL"
+        "($" + queriesParameter + "::text[] IS NULL"
         + " OR NOT ((database_name || chr(1) || query_id::text) = ANY($" + queriesParameter + "::text[]))"
-        + " OR (database_name || chr(1) || query_id::text || chr(1) || query_hash) = ANY($" + (queriesParameter + 1) + "::text[]))";
+        + " OR (query_hash IS NOT NULL AND (database_name || chr(1) || query_id::text || chr(1) || query_hash) = ANY($" + (queriesParameter + 1) + "::text[])))";
 
     /// <summary>
     /// Top regressed queries behind a PLAN_REGRESSION finding.

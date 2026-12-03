@@ -661,6 +661,38 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Empty(rows);
     }
 
+    [Fact]
+    public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown()
+    {
+        /* #10262: 99 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
+           100th candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the
+           cost read's cut. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its hashed statement only,
+           and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
+        var source = new FixturePlanSource();
+        for (long q = 1000; q < 1099; q++)
+        {
+            await SeedRegressionAsync(q, RecompileText, factor: q);
+        }
+
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: "0xQHMIX");
+        source.Add(85, "7");
+        source.Add(86, "7");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: NoQueryHash);
+        source.Add(87, "7");
+        source.Add(88, "1");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(99, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal([$"{ManifestsB}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString());
+        Assert.Equal(["0xCHEAP85|0xCOSTLY86"], rows);
+    }
+
     /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
     private const string NoQueryHash = "<null>";
 

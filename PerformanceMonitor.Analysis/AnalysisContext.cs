@@ -605,8 +605,9 @@ public readonly record struct PlanRegressionOffender(string DatabaseName, long Q
     /// #10262: the drill-down's statement filter, as two key lists. <c>Queries</c> holds <c>database chr(1) query_id</c> for each
     /// query every offender of which has a known hash, and <c>Statements</c> holds <c>database chr(1) query_id chr(1) query_hash</c>
     /// for those offenders. A drill-down row of such a query is kept only when its own statement is listed, so a statement the
-    /// fact left out never reaches the drill-down or a force. A row with a NULL hash, and every row of a query one of whose
-    /// offenders has a NULL hash, is kept as before, because the statement cannot be told apart there.
+    /// fact left out never reaches the drill-down or a force. That holds for its NULL-hash rows too: the fact named no NULL-hash
+    /// statement of the query, so the input check never judged one with it. Every row of a query one of whose offenders has a
+    /// NULL hash is kept as before: the check judged that query whole, and the statement cannot be told apart there.
     /// </summary>
     public static (string[] Queries, string[] Statements) StatementFilter(IEnumerable<PlanRegressionOffender> offenders)
     {

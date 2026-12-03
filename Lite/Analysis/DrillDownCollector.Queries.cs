@@ -824,11 +824,13 @@ top_rows AS
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
     -- #10262: the fact's statements only ($8/$9, PlanRegressionOffender.StatementFilter's two key lists), before the LIMIT. A row of a
     -- query every offender of names a known statement is kept only when its own statement is one of them, so a statement the input
-    -- check left out never reaches the list or a force. A row with a NULL hash, or of a query not in $8, is kept as before.
-    AND   (query_hash IS NULL
-           OR $8::VARCHAR[] IS NULL
+    -- check left out never reaches the list or a force. A NULL-hash row of such a query is dropped too: the fact named no NULL-hash
+    -- statement of it, so the input check judged it by its hashed statements only (its NULL-hash statement ranked below the fact's cut).
+    -- Every row of a query not in $8 (one of its offenders has a NULL hash, judged with the whole query) is kept as before.
+    AND   ($8::VARCHAR[] IS NULL
            OR NOT list_contains($8::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR))
-           OR list_contains($9::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR) || chr(1) || query_hash))
+           OR (query_hash IS NOT NULL
+               AND list_contains($9::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR) || chr(1) || query_hash)))
     -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
     AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
     -- #9353: then the row's own key (one row per database, query, statement and replica), so ties come out in the same order every time and
