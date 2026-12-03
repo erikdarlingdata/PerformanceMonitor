@@ -111,10 +111,11 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// The holds after a snapshot are sized from the first hold's time without its copy. With the copy counted as an hour and a target
-    /// of zero, the first hold reads the smallest database alone and its statement leaves the rate unbounded, so the two databases left
-    /// go in one final hold. Sized from the whole first hold, the copy included, each would be a hold of its own. The copy logs its own
-    /// line, with its own time.
+    /// The holds after a snapshot are sized from the first hold's time without its copy. The first hold counts an hour as spent before
+    /// its statement, so a 1 s target splits the read and the first hold reads the smallest database alone. Its copy counts as an hour
+    /// and the hold as an hour and 1 ms, so its statement read the smallest database in 1 ms: at that rate the 1 s target reads a
+    /// thousand times its rows, and the two databases left go in one final hold. Sized from the whole first hold, the copy included,
+    /// the target reads none of its rows, and each would be a hold of its own. The copy logs its own line, with its own time.
     /// </summary>
     [Fact]
     public async Task TheHoldsAfterASnapshot_AreSizedFromTheFirstHoldWithoutTheCopy()
@@ -128,15 +129,19 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
         var lines = DuckDbFactCollector.CaptureSnapshotLinesForTests();
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.FromHours(1));
         DuckDbFactCollector.SetSnapshotTimeForTests(TimeSpan.FromHours(1));
+        DuckDbFactCollector.SetFirstHoldTimeForTests(TimeSpan.FromHours(1) + TimeSpan.FromMilliseconds(1));
         PairRead split;
         try
         {
-            split = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
+            split = await ReadPairInTheListHoldAsync(store, TimeSpan.FromSeconds(1));
         }
         finally
         {
+            DuckDbFactCollector.SetFirstHoldTimeForTests(null);
             DuckDbFactCollector.SetSnapshotTimeForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
         }
 
         Assert.Equal(1, split.Tally.Snapshots);
@@ -268,6 +273,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         /* A file where the folder would be: no file can be made under it. */
         var notAFolder = Path.Combine(_tempDir, "not-a-folder-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(notAFolder, "a file");
+        var lines = DuckDbFactCollector.CaptureSnapshotLinesForTests();
         QueryStoreReducedSource.Snapshot.SetFolderForTests(notAFolder);
         PairRead split;
         try
@@ -279,11 +285,107 @@ public sealed partial class PlanRegressionReducedSourceTests
             QueryStoreReducedSource.Snapshot.SetFolderForTests(null);
         }
 
-        Assert.Equal(3, split.Statements);
-        Assert.Equal(0, split.Tally.Snapshots);
-        /* A source per hold. */
-        Assert.True(split.Tally.Builds >= 3, $"{split.Tally.Builds} sources built for 3 holds");
         Assert.Equal(one.Rows, split.Rows);
         Assert.Equal(split.Full, split.Rows);
+        Assert.Equal(3, split.Statements);
+        Assert.Equal(0, split.Tally.Snapshots);
+        /* The folder is found unwritable before the copy: a source per hold, and no hold read again after a refused copy. */
+        Assert.Equal(3, split.Tally.Builds);
+        Assert.Empty(lines);
+    }
+
+    /// <summary>
+    /// A split whose copy into the snapshot is refused once the folder has taken its probe file (the copy's statement fails, which ends
+    /// the hold's transaction) reads its first hold again, once, in a new transaction with no snapshot, logs one warning that names the
+    /// refusal, and returns the one-hold rows: the first hold builds its source twice and each later hold once.
+    /// </summary>
+    [Fact]
+    public async Task ASplitWhoseCopyIsRefusedAfterTheProbe_ReadsItsFirstHoldAgainOnce_WithoutASnapshot_AndReturnsTheOneHoldRows()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(5, "Db3", 350_000));
+        Publish(store, rows);
+        await RefreshAsync(store);
+
+        var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
+        var lines = DuckDbFactCollector.CaptureSnapshotLinesForTests();
+        var refusals = 0;
+        QueryStoreReducedSource.Snapshot.SetBeforeCopyForTests(connection =>
+        {
+            refusals++;
+            RefuseOn(connection);
+        });
+        PairRead split;
+        try
+        {
+            split = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
+        }
+        finally
+        {
+            QueryStoreReducedSource.Snapshot.SetBeforeCopyForTests(null);
+        }
+
+        Assert.Equal(one.Rows, split.Rows);
+        Assert.Equal(split.Full, split.Rows);
+        Assert.Equal(1, refusals);
+        Assert.Equal(3, split.Statements);
+        Assert.Equal(0, split.Tally.Snapshots);
+        Assert.Equal(4, split.Tally.Builds);
+        var line = Assert.Single(lines);
+        Assert.Contains("could not copy its source into a snapshot", line, StringComparison.Ordinal);
+        Assert.Contains(RefusedValue, line, StringComparison.Ordinal);
+        Assert.Contains("Each of its holds reads its own source.", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A split cancelled inside its copy into the snapshot (the token fires, then the copy's statement fails, as an interrupted statement
+    /// does) reaches its caller as a cancel, with no warning of a refused copy and no second read of the hold.
+    /// </summary>
+    [Fact]
+    public async Task ASplitCancelledInsideItsCopy_ReachesTheCallerAsACancel_AndLogsNoRefusedCopy()
+    {
+        var store = await NewStoreAsync();
+        var rows = new List<Row>();
+        SeedBase(rows);
+        rows.AddRange(Query(5, "Db3", 350_000));
+        Publish(store, rows);
+        await RefreshAsync(store);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var lines = DuckDbFactCollector.CaptureSnapshotLinesForTests();
+        var tally = QueryStoreReducedSource.TallyForTests();
+        var copies = 0;
+        QueryStoreReducedSource.Snapshot.SetBeforeCopyForTests(connection =>
+        {
+            copies++;
+            cancel.Cancel();
+            RefuseOn(connection);
+        });
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => ReadPairInTheListHoldAsync(store, TimeSpan.Zero, tally: tally, cancel: cancel.Token));
+        }
+        finally
+        {
+            QueryStoreReducedSource.Snapshot.SetBeforeCopyForTests(null);
+        }
+
+        Assert.Equal(1, copies);
+        Assert.Empty(lines);
+        Assert.Equal(1, tally.Builds);
+        Assert.Equal(0, tally.Snapshots);
+    }
+
+    private const string RefusedValue = "a refused copy";
+
+    /* A statement DuckDB refuses, run on the hold's connection: it fails as the copy's would. */
+    private static void RefuseOn(DuckDBConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT CAST('{RefusedValue}' AS INTEGER)";
+        cmd.ExecuteScalar();
     }
 }

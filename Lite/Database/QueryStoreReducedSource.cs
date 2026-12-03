@@ -567,6 +567,14 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         /// <summary>A test seam, per async flow: the folder every snapshot is written to, in place of the store's. Null for the store's.</summary>
         internal static void SetFolderForTests(string? folder) => s_folderForTests.Value = folder;
 
+        private static readonly AsyncLocal<Action<DuckDBConnection>?> s_beforeCopyForTests = new();
+
+        /// <summary>
+        /// A test seam, per async flow: runs on the hold's connection once the folder has taken its probe file and before the copy, so a
+        /// test can make the copy fail as a refused statement does. Null for none, as in production.
+        /// </summary>
+        internal static void SetBeforeCopyForTests(Action<DuckDBConnection>? beforeCopy) => s_beforeCopyForTests.Value = beforeCopy;
+
         /// <summary>
         /// Deletes every snapshot file in <paramref name="folder"/> but the ones this process still uses, and returns how many it deleted.
         /// A file another process holds open stays for the next sweep.
@@ -618,6 +626,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                 return false;
             }
 
+            s_beforeCopyForTests.Value?.Invoke(connection);
             var start = from._windows.Min(w => w.Start);
             var end = from._windows.Max(w => w.End);
             /* Every database: the straddling keys' database marker is removed, not filled. */

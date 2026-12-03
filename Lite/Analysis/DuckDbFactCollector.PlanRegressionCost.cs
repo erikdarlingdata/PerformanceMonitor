@@ -798,9 +798,21 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// </summary>
     internal static void SetSnapshotTimeForTests(TimeSpan? took) => s_snapshotTook.Value = took;
 
+    private static readonly AsyncLocal<TimeSpan?> s_firstHeld = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a split read's first hold counts as having run when the holds after it are sized, in place
+    /// of the time it ran, so a test can give the rate the later holds are sized from without timing anything. Null for the time it
+    /// ran, as in production.
+    /// </summary>
+    internal static void SetFirstHoldTimeForTests(TimeSpan? held) => s_firstHeld.Value = held;
+
     private static readonly AsyncLocal<List<string>?> s_snapshotLines = new();
 
-    /// <summary>A test seam, per async flow: collects the lines <see cref="DescribeSnapshot"/> wrote on this flow from here on.</summary>
+    /// <summary>
+    /// A test seam, per async flow: collects the lines <see cref="DescribeSnapshot"/> wrote on this flow from here on, and the warning a
+    /// split read logs when its copy into the snapshot is refused.
+    /// </summary>
     internal static List<string> CaptureSnapshotLinesForTests()
     {
         var lines = new List<string>();
@@ -1061,13 +1073,20 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                             context.CancellationToken));
                         break;
                     }
-                    catch (DuckDBException) when (attempt == 0 && copyRefused is { } refused)
+                    catch (DuckDBException) when (attempt == 0 && copyRefused is { } refused && !context.CancellationToken.IsCancellationRequested)
                     {
                         /* The refused copy ended the hold's transaction, so the hold reads again, in a new one, with no snapshot. */
                         snapshotAllowed = false;
                         copyRefused = null;
-                        AppLogger.Warn("DuckDbFactCollector", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                            $"Plan regression cost read for {context.ServerName} (server {context.ServerId}) could not copy its source into a snapshot ({refused.Message}). Each of its holds reads its own source."));
+                        var refusedLine = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                            $"Plan regression cost read for {context.ServerName} (server {context.ServerId}) could not copy its source into a snapshot ({refused.Message}). Each of its holds reads its own source.");
+                        AppLogger.Warn("DuckDbFactCollector", refusedLine);
+                        s_snapshotLines.Value?.Add(refusedLine);
+                    }
+                    catch (DuckDBException e) when (context.CancellationToken.IsCancellationRequested)
+                    {
+                        /* A cancel inside the hold ends its statement as an interrupted one: the read was cancelled, and says so. */
+                        throw new OperationCanceledException(e.Message, e, context.CancellationToken);
                     }
                 }
 
@@ -1081,7 +1100,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom, copyEstimate, copyTook);
             }
             /* #10330: the later holds read no copy, so they are sized from the first hold's rate without it. */
-            if (!first) budget = NextBatchRows(firstBatchRows, time.Held - copyTook, target);
+            if (!first) budget = NextBatchRows(firstBatchRows, (s_firstHeld.Value ?? time.Held) - copyTook, target);
         }
 
         WriteHoldLines();
