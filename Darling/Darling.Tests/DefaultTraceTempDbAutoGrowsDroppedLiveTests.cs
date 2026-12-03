@@ -127,6 +127,12 @@ VALUES ($1, $2, $3, $4, $5, 'Data File Auto Grow', 'AppDb', 2000000, 9001)",
         await RunAsync(async (connection, postgres, ct) =>
         {
             await SeedCycleAsync(connection, ServerId, ServerName, AsOf.AddHours(-1), stored: 50, dropped: 10, ct);
+            /* An AppDb event, so excluding tempdb (which now reaches SQL, #10378) leaves a stored row and the answer is not the empty one that carries no count. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO default_trace_events
+    (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, database_name, duration_us, event_sequence)
+VALUES ($1, $2, $3, $4, $5, 'Data File Auto Grow', 'AppDb', 2000000, 9001)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-1)), ServerId, ServerName, DarlingMcpTestData.Naive(AsOf.AddHours(-1)));
 
             var asOf = AsOf.ToString("o", CultureInfo.InvariantCulture);
             var withoutTempDb = await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(
