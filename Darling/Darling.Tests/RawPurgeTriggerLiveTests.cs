@@ -207,8 +207,9 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
                range_start) and refresh_continuous_aggregate's own materialized buckets align — an unaligned
                window here would make the hole scan's generated series miss real materialized buckets and
                read a false hole that has nothing to do with the gate under test. */
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -260,8 +261,9 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo, includeIoHourly: false);
 
             /* What the io views hold on an upgraded store: the policy's one-day window and nothing earlier. */
@@ -359,8 +361,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             }
 
             /* The frozen interval hourly, the db-grain successor and the baseline hold every raw hour; the io hourly holds only its policy's recent window. */
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo, includeIoHourly: false);
             await using (var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}'::regclass, $1::timestamp, $2::timestamp)", connection) { CommandTimeout = SetupTimeoutSeconds })
             {
@@ -382,7 +385,7 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
 
             /* One hourly purge pass. The repair epoch is the start path's stamp, made the way the other pins make it. */
             var logger = new CapturingTestLogger();
-            await TimescaleSupport.RepairMaterializationSeamsAsync(connection, logger, DateTime.UtcNow, default);
+            await TimescaleSupport.RepairMaterializationSeamsAsync(connection, logger, utcNow, default);
             await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
             await StampCurrentEpochAsync(connection, Raw);
             await DarlingWorker.TriggerRawPurgeCoreAsync(connection, logger, default);
@@ -480,8 +483,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -540,8 +544,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -559,7 +564,7 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, target.View, default);
             Assert.NotNull(materialization);
 
-            var holeBucket = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+            var holeBucket = DateTime.SpecifyKind(utcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
             await using (var punch = new NpgsqlCommand(
                 $"DELETE FROM {materialization!.Value.Schema}.{materialization.Value.Name} WHERE bucket = $1", connection) { CommandTimeout = SetupTimeoutSeconds })
             {
@@ -611,8 +616,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -623,7 +629,7 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
                 t => string.Equals(t.View, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal));
             var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, ioTarget.View, default);
             Assert.NotNull(materialization);
-            var holeBucket = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
+            var holeBucket = DateTime.SpecifyKind(utcNow.Date.AddDays(-6), DateTimeKind.Unspecified);
 
             async Task<long> IoRowsAtHoleAsync()
             {
@@ -651,7 +657,7 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             Assert.NotNull(held);
             Assert.Equal("hole", held!.Outcome);
 
-            var repair = await TimescaleSupport.RepairMaterializationHolesAsync(connection, NullLogger.Instance, DateTime.UtcNow, default);
+            var repair = await TimescaleSupport.RepairMaterializationHolesAsync(connection, NullLogger.Instance, utcNow, default);
             Assert.True(repair.BucketsRepaired >= 1, $"the repair walk must close the io-only hole (found {repair.BucketsFound}, repaired {repair.BucketsRepaired})");
             Assert.True(await IoRowsAtHoleAsync() > 0, "the repair walk must have rebuilt the io hourly's bucket");
 
@@ -695,8 +701,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -749,8 +756,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             /* State (a): Covered this pass, current epoch, no hole — the sweep arms and writes
@@ -839,8 +847,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connection, Raw);
             await SeedRawAsync(connection);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connection, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
@@ -960,8 +969,9 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             await ArmRawJobAsync(connectionA, Raw);
             await SeedRawAsync(connectionA);
 
-            var dropFrom = TimescaleSupport.AlignDown(DateTime.UtcNow.AddDays(-11), TimeSpan.FromHours(1));
-            var dropTo = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+            var utcNow = DateTime.UtcNow;
+            var dropFrom = TimescaleSupport.AlignDown(utcNow.AddDays(-11), TimeSpan.FromHours(1));
+            var dropTo = TimescaleSupport.AlignDown(utcNow, TimeSpan.FromHours(1));
             await RefreshSuccessorsAsync(connectionA, dropFrom, dropTo);
 
             var periodic = await TimescaleSupport.EnsureRetentionPoliciesAsync(connectionA, null, TimescaleSupport.RetentionSweepPass.Periodic, default);
