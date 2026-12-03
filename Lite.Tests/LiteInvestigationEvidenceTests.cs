@@ -854,10 +854,12 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
                     (collection_id, collection_time, server_id, server_name, session_id, request_id,
                      database_name, login_name, host_name, program_name, status, wait_type,
                      total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
-                     open_transaction_count, query_text)
+                     tran_start_time, open_transaction_count, query_text)
                 VALUES
-                    (9003, TIMESTAMP '{at2}', {Server}, 'srv', 72, 0, 'SalesDb', 'etl_writer', 'ETL-HOST-01', 'BulkLoader',
-                     'running', 'WRITELOG', 12000, 1800.0, 1800.0, 620.0, 1, 'INSERT INTO #stage SELECT 1')");
+                    (9003, TIMESTAMP '{at2}', {Server}, 'srv', 72, 0, 'SalesDb', 'etl_writer', 'etl-batch-host', 'BulkLoader',
+                     'running', 'WRITELOG', 12000, 1800.0, 1800.0, 620.0, TIMESTAMP '{beginAt}', 1, 'INSERT INTO #stage SELECT 1'),
+                    (9005, TIMESTAMP '{at2}', {Server}, 'srv', 88, 0, 'SalesDb', 'app_writer', 'app-worker', 'OrderService',
+                     'running', 'WRITELOG', 9000, 0.0, 0.0, 5000.0, TIMESTAMP '{beginAt}', 1, 'UPDATE dbo.Orders SET Status = 1')");
         Exec($@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
                 VALUES (9004, {Server}, 'srv', 'tempdb_stats', TIMESTAMP '{ranAt}', 5, 'SUCCESS')");
 
@@ -876,6 +878,9 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {queryId}, {plan}, 'Regula
         var active = Assert.Single(row["active_queries"]!.AsArray())!.AsObject();
         Assert.Equal(72, active["session_id"]!.GetValue<long>());
         Assert.Equal("INSERT INTO #stage SELECT 1", active["sql_text"]!.GetValue<string>());
+        Assert.Null(active["tran_start_time"]);
+        var tranStart = active["tran_start_time_server_local"]!.GetValue<string>();
+        Assert.DoesNotContain("Z", tranStart, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1053,10 +1053,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
                   (collection_id, collection_time, server_id, server_name, session_id, request_id,
                    database_name, login_name, host_name, program_name, status, wait_type,
                    total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb, tran_log_used_mb,
-                   open_transaction_count, query_text)
-              VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8,$9,'running','WRITELOG',12000,$10,$10,$11,1,$12)",
+                   tran_start_time, open_transaction_count, query_text)
+              VALUES ($1,$2,$3,$4,$5,0,$6,$7,$8,$9,'running','WRITELOG',12000,$10,$10,$11,$12,1,$13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, spid,
-            Db, login, host, program, tempdbCurrentMb, tranLogUsedMb, queryText);
+            Db, login, host, program, tempdbCurrentMb, tranLogUsedMb, DarlingMcpTestData.Naive(at.AddMinutes(-8)), queryText);
 
     [Theory]
     [InlineData(AlertEngine.TempDbSpacePersistenceMetric)]
@@ -1072,7 +1072,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             await PlantTempDbStatAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 512, 4096, 128, 96, 75.0,
                 "NOTHING", "NOTHING", null, null, null, null, null);
             await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 72,
-                "etl_writer", "ETL-HOST-01", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 'CANARYTEMPDB' FROM dbo.Orders");
+                "etl_writer", "etl-batch-host", "BulkLoader", 1800.0, 620.0, "INSERT INTO #stage SELECT 'CANARYTEMPDB' FROM dbo.Orders");
+            /* W1: a user-DB writer with large tran_log_used_mb but zero tempdb usage must not qualify for active_queries. */
+            await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 88,
+                "app_writer", "app-worker", "OrderService", 0.0, 5000.0, "UPDATE dbo.Orders SET Status = 1");
 
             var requestId = (await setup.Requests.OpenOrJoinAsync(
                 Alert(InvestigationFamily.Resources, metric, AlertAt), ct)).RequestId!.Value;
@@ -1087,6 +1090,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             var active = Assert.Single(row["active_queries"]!.AsArray());
             Assert.Equal(72, active!["session_id"]!.GetValue<long>());
             Assert.Contains("CANARYTEMPDB", active["sql_text"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Null(active["tran_start_time"]);
+            Assert.DoesNotContain("Z", active["tran_start_time_server_local"]!.GetValue<string>(), StringComparison.Ordinal);
 
             /* metadataOnly masks sql_text, login_name, and host_name. */
             var sources = await new PgInvestigationBriefSourceReader(setup.DataSource, utcNow: () => setup.Clock.Now).ReadAsync(requestId, ct);
@@ -1094,7 +1099,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             Assert.Contains("tempdb", masked, StringComparison.Ordinal);
             Assert.DoesNotContain("CANARYTEMPDB", masked, StringComparison.Ordinal);
             Assert.DoesNotContain("etl_writer", masked, StringComparison.Ordinal);
-            Assert.DoesNotContain("ETL-HOST-01", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("etl-batch-host", masked, StringComparison.Ordinal);
         });
     }
 

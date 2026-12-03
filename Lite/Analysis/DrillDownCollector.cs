@@ -132,7 +132,7 @@ public partial class DrillDownCollector
                     await CollectLockModeBreakdown(finding, context);
 
                 if (pathKeys.Contains("TEMPDB_USAGE") || pathKeys.Contains("TEMPDB_LOG_USAGE"))
-                    await CollectTempDbBreakdown(finding, context, byLogUsage: pathKeys.Contains("TEMPDB_LOG_USAGE") && !pathKeys.Contains("TEMPDB_USAGE"));
+                    await CollectTempDbBreakdown(finding, context, byLogUsage: pathKeys.Contains("TEMPDB_LOG_USAGE"));
 
                 if (pathKeys.Contains("MEMORY_GRANT_PENDING"))
                     await CollectPendingGrants(finding, context);

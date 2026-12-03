@@ -179,7 +179,15 @@ SELECT collection_time, user_object_reserved_mb, internal_object_reserved_mb,
        log_truncation_holdup_reason, holder_session_id, holder_login_name, holder_program_name
 FROM v_tempdb_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-ORDER BY log_used_percent DESC NULLS LAST,
+ORDER BY CASE
+             WHEN log_used_percent IS NOT NULL
+              AND (UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
+                   OR holder_session_id IS NOT NULL
+                   OR holder_begin_time IS NOT NULL
+                   OR holder_log_bytes_used IS NOT NULL)
+             THEN 0 ELSE 1
+         END,
+         log_used_percent DESC NULLS LAST,
          (user_object_reserved_mb + internal_object_reserved_mb + version_store_reserved_mb) DESC
 LIMIT 5";
 

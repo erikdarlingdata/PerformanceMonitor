@@ -2196,7 +2196,7 @@ public static class FactAdvice
         return fallback with
         {
             Headline = $"TempDB transaction log reached {peakPct.Value:N1}% used{sizeClause}",
-            Investigation = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while the log could not be reused.{holderClause} {fallback.Investigation}"
+            Investigation = $"TempDB log usage peaked at {peakPct.Value:N1}%{sizeClause} while log reuse was held up or an open tempdb transaction was captured.{holderClause} {fallback.Investigation}"
         };
     }
 
@@ -3661,7 +3661,7 @@ public static class FactAdvice
 
         t["TEMPDB_LOG_USAGE"] = new AdviceBlock(
             Headline:
-                "TempDB transaction log usage is high while log reuse is held up",
+                "TempDB transaction log usage is high while log reuse is held up or an open tempdb transaction was captured",
             Investigation:
                 "The attached tempdb breakdown shows peak log usage, log reuse wait, truncation holdup reason, and any captured transaction holder. A full tempdb log stops every session writing to tempdb (error 9002). Check active queries and open transactions that create or modify large `#temp` tables, table variables, or worktables without committing.",
             Remediation:

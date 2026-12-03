@@ -129,8 +129,11 @@ public sealed class TempDbLogUsageFactTests
         var quietFacts = await collector.CollectFactsAsync(Context(quietServer));
         Assert.DoesNotContain(quietFacts, f => f.Key == "TEMPDB_LOG_USAGE");
 
-        /* Case 2: ACTIVE_TRANSACTION spike — TEMPDB_LOG_USAGE fires and scores past root bar. */
+        /* Case 2: ACTIVE_TRANSACTION spike mixed with higher-percent NOTHING/no-holder noise —
+           TEMPDB_LOG_USAGE fires on the held row and drill-down ranks the held row first (#9247). */
         var activeServer = ServerId - 1;
+        await InsertTempDbRowAsync(connection, activeServer, Clock(4), 900, 100, 64, 61, 95.3,
+            "NOTHING", "NOTHING", null, null, null, null, null, ct);
         await InsertTempDbRowAsync(connection, activeServer, Clock(5), 500, 500, 1024, 896, 87.5,
             "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(12), 500_000_000, ct);
         var activeContext = Context(activeServer);
@@ -141,19 +144,39 @@ public sealed class TempDbLogUsageFactTests
         Assert.Equal(87.5, logFact.Metadata["max_log_used_percent"], precision: 2);
         Assert.Equal(1, logFact.Metadata["holder_samples"]);
 
-        /* Drill-down includes tempdb log context. */
+        new FactScorer().ScoreAll(activeFacts);
+        Assert.True(logFact.BaseSeverity >= 0.5);
+
+        /* Drill-down includes tempdb log context and ranks the held row ahead of NOTHING/no-holder noise. */
         var finding = new AnalysisFinding
         {
             RootFactKey = "TEMPDB_LOG_USAGE",
             StoryPath = "TEMPDB_LOG_USAGE",
             PathKeys = ["TEMPDB_LOG_USAGE"],
+            Severity = logFact.BaseSeverity,
             DrillDown = new Dictionary<string, object>(),
         };
         await drillDown.EnrichFindingsAsync(new List<AnalysisFinding> { finding }, activeContext);
-        var breakdownJson = JsonSerializer.Serialize(finding.DrillDown["tempdb_breakdown"]);
-        Assert.Contains("\"log_used_percent\":87.5", breakdownJson, StringComparison.Ordinal);
-        Assert.Contains("\"log_reuse_wait_desc\":\"ACTIVE_TRANSACTION\"", breakdownJson, StringComparison.Ordinal);
-        Assert.Contains("\"holder_session_id\":72", breakdownJson, StringComparison.Ordinal);
+        Assert.NotNull(finding.DrillDown);
+        var breakdown = JsonDocument.Parse(JsonSerializer.Serialize(finding.DrillDown!["tempdb_breakdown"])).RootElement;
+        Assert.Equal(87.5, breakdown[0].GetProperty("log_used_percent").GetDouble(), precision: 2);
+        Assert.Equal("ACTIVE_TRANSACTION", breakdown[0].GetProperty("log_reuse_wait_desc").GetString());
+        Assert.Equal(72, breakdown[0].GetProperty("holder_session_id").GetInt32());
+
+        /* Joint TEMPDB_USAGE + TEMPDB_LOG_USAGE story preserves held-log ordering so held-log evidence is not dropped. */
+        var jointFinding = new AnalysisFinding
+        {
+            RootFactKey = "TEMPDB_LOG_USAGE",
+            StoryPath = "TEMPDB_LOG_USAGE -> TEMPDB_USAGE",
+            PathKeys = ["TEMPDB_LOG_USAGE", "TEMPDB_USAGE"],
+            Severity = logFact.BaseSeverity,
+            DrillDown = new Dictionary<string, object>(),
+        };
+        await drillDown.EnrichFindingsAsync(new List<AnalysisFinding> { jointFinding }, activeContext);
+        Assert.NotNull(jointFinding.DrillDown);
+        var jointBreakdown = JsonDocument.Parse(JsonSerializer.Serialize(jointFinding.DrillDown!["tempdb_breakdown"])).RootElement;
+        Assert.Equal(87.5, jointBreakdown[0].GetProperty("log_used_percent").GetDouble(), precision: 2);
+        Assert.Equal(72, jointBreakdown[0].GetProperty("holder_session_id").GetInt32());
 
         /* Case 3: NOTHING with a captured holder — TEMPDB_LOG_USAGE fires. */
         var heldServer = ServerId - 2;
@@ -162,6 +185,18 @@ public sealed class TempDbLogUsageFactTests
         var heldFacts = await collector.CollectFactsAsync(Context(heldServer));
         var heldFact = Assert.Single(heldFacts, f => f.Key == "TEMPDB_LOG_USAGE");
         Assert.Equal(0.82, heldFact.Value, precision: 4);
+
+        /* Case 4: lowercase/padded 'nothing' with no holder stays silent; NULL reuse wait (unknown) fires (#9247). */
+        var lowerNothingServer = ServerId - 3;
+        await InsertTempDbRowAsync(connection, lowerNothingServer, Clock(5), 100, 900, 64, 58, 90.6,
+            " nothing ", " nothing ", null, null, null, null, null, ct);
+        Assert.DoesNotContain(await collector.CollectFactsAsync(Context(lowerNothingServer)), f => f.Key == "TEMPDB_LOG_USAGE");
+
+        var nullWaitServer = ServerId - 4;
+        await InsertTempDbRowAsync(connection, nullWaitServer, Clock(5), 100, 900, 256, 220, 86.0,
+            null, null, null, null, null, null, null, ct);
+        var nullWaitFact = Assert.Single(await collector.CollectFactsAsync(Context(nullWaitServer)), f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal(0.86, nullWaitFact.Value, precision: 4);
     }
 
     private static Task InsertTempDbRowAsync(

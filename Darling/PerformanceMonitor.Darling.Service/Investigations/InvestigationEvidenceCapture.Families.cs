@@ -778,7 +778,7 @@ WHERE server_id = $1
 ORDER BY collection_time DESC
 LIMIT 20";
 
-    /// <summary>Distinct historical tempdb log holders in the window (#10352), gated by the #9247 predicate.</summary>
+    /// <summary>Distinct historical tempdb log holders in the window (#10352). Any row with a captured holder passes #9247.</summary>
     internal const string TempDbLogHoldersSql = @"
 SELECT holder_session_id, holder_login_name, holder_program_name, holder_begin_time,
        MIN(collection_time) AS first_seen,
@@ -792,12 +792,6 @@ WHERE server_id = $1
   AND collection_time > $2
   AND collection_time <= $3
   AND (
-      UPPER(TRIM(COALESCE(log_reuse_wait_desc, ''))) <> 'NOTHING'
-      OR holder_session_id IS NOT NULL
-      OR holder_begin_time IS NOT NULL
-      OR holder_log_bytes_used IS NOT NULL
-  )
-  AND (
       holder_session_id IS NOT NULL
       OR holder_begin_time IS NOT NULL
       OR holder_log_bytes_used IS NOT NULL
@@ -808,7 +802,9 @@ ORDER BY MAX(holder_log_bytes_used) DESC NULLS LAST,
          MAX(collection_time) DESC
 LIMIT 10";
 
-    /// <summary>Active tempdb/log-using queries in the window from <c>query_snapshots</c> (#10352).</summary>
+    /// <summary>Active tempdb-using queries in the window from <c>query_snapshots</c> (#10352).
+    /// Filtered and ranked on tempdb columns only: <c>tran_log_used_mb</c> sums across all databases,
+    /// so it is returned as informational context and never used to qualify or rank tempdb consumers.</summary>
     internal const string TempDbActiveQueriesSql = $@"
 SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
        status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
@@ -826,14 +822,13 @@ FROM (
       AND (
           COALESCE(tempdb_current_mb, 0) > 0
           OR COALESCE(tempdb_allocations_mb, 0) > 0
-          OR COALESCE(tran_log_used_mb, 0) > 0
       )
     ORDER BY session_id, COALESCE(request_id, 0),
-             (COALESCE(tempdb_current_mb, 0) + COALESCE(tran_log_used_mb, 0)) DESC,
+             COALESCE(tempdb_current_mb, 0) DESC,
              COALESCE(tempdb_allocations_mb, 0) DESC,
              collection_time DESC
 ) AS q
-ORDER BY (COALESCE(tempdb_current_mb, 0) + COALESCE(tran_log_used_mb, 0)) DESC,
+ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
          COALESCE(tempdb_allocations_mb, 0) DESC,
          collection_time DESC
 LIMIT 10";
@@ -902,7 +897,7 @@ LIMIT 10";
             ["tempdb_current_mb"] = Value(r.IsDBNull(9) ? null : r.GetValue(9)),
             ["tempdb_allocations_mb"] = Value(r.IsDBNull(10) ? null : r.GetValue(10)),
             ["tran_log_used_mb"] = Value(r.IsDBNull(11) ? null : r.GetValue(11)),
-            ["tran_start_time"] = Value(r.IsDBNull(12) ? null : r.GetValue(12)),
+            ["tran_start_time_server_local"] = FormatServerLocal(r.IsDBNull(12) ? null : r.GetValue(12)),
             ["open_transaction_count"] = Value(r.IsDBNull(13) ? null : r.GetValue(13)),
             ["sql_text"] = Cut(r.IsDBNull(14) ? null : r.GetString(14), TempDbQueryMaxChars),
         }).ConfigureAwait(false);
@@ -910,8 +905,23 @@ LIMIT 10";
         if (timeline.Count == 0 && holders.Count == 0 && queries.Count == 0)
             return new List<JsonObject>();
 
+        /* Scrub before fitting so placeholder expansion cannot push a near-cap row over MaxSectionBytes. */
+        timeline = ScrubRows(timeline, cancellationToken);
+        holders = ScrubRows(holders, cancellationToken);
+        queries = ScrubRows(queries, cancellationToken);
+
         return new List<JsonObject> { FitTempDbRow(from, to, timeline, holders, queries) };
     }
+
+    /// <summary>Formats a server-local wall-clock timestamp (e.g. <c>query_snapshots.tran_start_time</c>) as naive ISO
+    /// without a trailing <c>Z</c> so non-UTC servers are never mislabelled as UTC.</summary>
+    private static JsonValue? FormatServerLocal(object? value) => value switch
+    {
+        null or DBNull => null,
+        DateTime dt => JsonValue.Create(dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        DateTimeOffset dto => JsonValue.Create(dto.DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)),
+        _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
+    };
 
     /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c>
     /// if the envelope would otherwise exceed <see cref="MaxSectionBytes"/>.</summary>

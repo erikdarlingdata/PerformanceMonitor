@@ -182,11 +182,13 @@ public sealed class DarlingAnalysisPipelineTests
            resolve it for every plan its rough filter passes; Lite carries that text inline and has no such
            second statement. #5794 adds the per-day twin of the table read, which Lite has no store for either.
            #7448's CollectRcsiInactionFigures runs two reads (blocked-process waits, deadlocks), one more than a
-           method's one. */
-        Assert.Equal(LiteDrillDownMethodSurface.Length + 5, PgDrillDownCollector.AllSql.Count);
+           method's one. #10352's CollectTempDbBreakdown runs two reads (space-ordered TempDbBreakdownSql and
+           #9247-gated log-ordered TempDbLogBreakdownSql), one more than a method's one. */
+        Assert.Equal(LiteDrillDownMethodSurface.Length + 6, PgDrillDownCollector.AllSql.Count);
         Assert.Contains(PgDrillDownCollector.RegressedQueriesDailySql, PgDrillDownCollector.AllSql);
         Assert.Contains(PgDrillDownCollector.RegressedQueriesTableSql, PgDrillDownCollector.AllSql);
         Assert.Contains(PgDrillDownCollector.ParameterSensitiveTextSql, PgDrillDownCollector.AllSql);
+        Assert.Contains(PgDrillDownCollector.TempDbLogBreakdownSql, PgDrillDownCollector.AllSql);
     }
 
     [Fact]

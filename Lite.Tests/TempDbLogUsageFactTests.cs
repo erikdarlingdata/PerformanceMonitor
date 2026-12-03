@@ -113,6 +113,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
     public async Task DuckDbFactCollector_EmitsTempDbLogUsage_OnActiveTransactionSpike_AndDrillsDown()
     {
         const int serverId = 103_522;
+        /* Mixed noise row: higher log_used_percent and higher reserved space, but NOTHING with no holder (#9247). */
+        await InsertTempDbRowAsync(serverId, Clock(4), 900, 100, 64, 61, 95.3,
+            "NOTHING", "NOTHING", null, null, null, null, null);
         await InsertTempDbRowAsync(serverId, Clock(5), 500, 500, 1024, 896, 87.5,
             "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 72, "etl_writer", "BulkLoader", Clock(12), 500_000_000);
 
@@ -139,13 +142,30 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
             RootFactKey = story.RootFactKey,
             StoryPath = story.StoryPath,
             PathKeys = story.Path,
+            Severity = story.Severity,
             DrillDown = new Dictionary<string, object>(),
         };
         await new DrillDownCollector(_duckDb).EnrichFindingsAsync(new List<AnalysisFinding> { finding }, context);
-        var breakdownJson = JsonSerializer.Serialize(finding.DrillDown["tempdb_breakdown"]);
-        Assert.Contains("\"log_used_percent\":87.5", breakdownJson, StringComparison.Ordinal);
-        Assert.Contains("\"log_reuse_wait_desc\":\"ACTIVE_TRANSACTION\"", breakdownJson, StringComparison.Ordinal);
-        Assert.Contains("\"holder_session_id\":72", breakdownJson, StringComparison.Ordinal);
+        Assert.NotNull(finding.DrillDown);
+        var breakdown = JsonDocument.Parse(JsonSerializer.Serialize(finding.DrillDown!["tempdb_breakdown"])).RootElement;
+        Assert.Equal(87.5, breakdown[0].GetProperty("log_used_percent").GetDouble(), precision: 2);
+        Assert.Equal("ACTIVE_TRANSACTION", breakdown[0].GetProperty("log_reuse_wait_desc").GetString());
+        Assert.Equal(72, breakdown[0].GetProperty("holder_session_id").GetInt32());
+
+        /* Joint TEMPDB_USAGE + TEMPDB_LOG_USAGE story preserves held-log ordering so held-log evidence is not dropped. */
+        var jointFinding = new AnalysisFinding
+        {
+            RootFactKey = "TEMPDB_LOG_USAGE",
+            StoryPath = "TEMPDB_LOG_USAGE -> TEMPDB_USAGE",
+            PathKeys = ["TEMPDB_LOG_USAGE", "TEMPDB_USAGE"],
+            Severity = story.Severity,
+            DrillDown = new Dictionary<string, object>(),
+        };
+        await new DrillDownCollector(_duckDb).EnrichFindingsAsync(new List<AnalysisFinding> { jointFinding }, context);
+        Assert.NotNull(jointFinding.DrillDown);
+        var jointBreakdown = JsonDocument.Parse(JsonSerializer.Serialize(jointFinding.DrillDown!["tempdb_breakdown"])).RootElement;
+        Assert.Equal(87.5, jointBreakdown[0].GetProperty("log_used_percent").GetDouble(), precision: 2);
+        Assert.Equal(72, jointBreakdown[0].GetProperty("holder_session_id").GetInt32());
     }
 
     [Fact]
@@ -159,5 +179,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
 
         var logFact = Assert.Single(facts, f => f.Key == "TEMPDB_LOG_USAGE");
         Assert.Equal(0.82, logFact.Value, precision: 4);
+    }
+
+    [Fact]
+    public async Task DuckDbFactCollector_HandlesLowercaseNothing_AndNullReuseWait()
+    {
+        const int lowerNothingServer = 103_524;
+        await InsertTempDbRowAsync(lowerNothingServer, Clock(5), 100, 900, 64, 58, 90.6,
+            " nothing ", " nothing ", null, null, null, null, null);
+        Assert.DoesNotContain(
+            await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context(lowerNothingServer)),
+            f => f.Key == "TEMPDB_LOG_USAGE");
+
+        const int nullWaitServer = 103_525;
+        await InsertTempDbRowAsync(nullWaitServer, Clock(5), 100, 900, 256, 220, 86.0,
+            null, null, null, null, null, null, null);
+        var logFact = Assert.Single(
+            await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context(nullWaitServer)),
+            f => f.Key == "TEMPDB_LOG_USAGE");
+        Assert.Equal(0.86, logFact.Value, precision: 4);
     }
 }
