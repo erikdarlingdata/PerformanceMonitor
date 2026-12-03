@@ -300,8 +300,8 @@ public sealed class DarlingStoreJobCrashLiveTests
     /// backend carries the job's application name. While this database's scheduler is alive that run reads as running, one crash less and
     /// not in backoff, to the owner and to a role that cannot see backend state. A crash a scheduler has seen (LAST_CRASH_REPORTED set) stays
     /// a crash in backoff with the scheduler alive, at the -infinity next_start it keeps while it backs off and at a finite one. The same
-    /// provisional row stays crashed when its run started over a minute ago by the database's clock, and when no scheduler is alive (a run
-    /// that died with its scheduler). The scheduler is stood in for by a session that carries its application name, renamed rather than
+    /// provisional row stays crashed when its run started over a minute ago by the database's clock, when its start is ten minutes ahead of
+    /// that clock (a clock that stepped back), and when no scheduler is alive (a run that died with its scheduler). The scheduler is stood in for by a session that carries its application name, renamed rather than
     /// closed so each read sees the change at once, and the real scheduler is stopped so nothing else writes the row, after the test has
     /// seen a real scheduler in this database carry that name.
     /// </summary>
@@ -411,6 +411,10 @@ public sealed class DarlingStoreJobCrashLiveTests
             }
 
             await NameAsync(DarlingStoreJobCrashReader.SchedulerApplicationName);
+
+            /* Written again right before the reads: the arm takes a start from the last minute only, so the start these reads see is
+               moments old however long the setup above took. */
+            await WriteAsync("-infinity", 0);
             foreach (var source in new[] { dataSource, plainSource })
             {
                 var starting = await DarlingStoreJobCrashReader.ReadAsync(source, ct);
@@ -463,6 +467,19 @@ public sealed class DarlingStoreJobCrashLiveTests
                 Assert.Equal(1, job.ConsecutiveCrashes);
                 Assert.True(job.CrashBackoff);
                 Assert.Contains(stale.Crashing, j => j.JobId == jobId);
+            }
+
+            /* The same provisional crash with its start ten minutes ahead of the database's clock, as a server clock that stepped back
+               leaves it, with the scheduler alive: it is no start this clock has seen, so it reads as the crash it is. */
+            await WriteAsync("-infinity", 0, "-10 minutes");
+            foreach (var source in new[] { dataSource, plainSource })
+            {
+                var ahead = await DarlingStoreJobCrashReader.ReadAsync(source, ct);
+                var job = Assert.Single(ahead.Jobs, j => j.JobId == jobId);
+                Assert.False(job.Running, $"job {jobId}'s unreported provisional crash ten minutes ahead of the database's clock read as running with the scheduler alive");
+                Assert.Equal(1, job.ConsecutiveCrashes);
+                Assert.True(job.CrashBackoff);
+                Assert.Contains(ahead.Crashing, j => j.JobId == jobId);
             }
 
             /* The run's provisional crash with no scheduler alive: it died with its scheduler. */
