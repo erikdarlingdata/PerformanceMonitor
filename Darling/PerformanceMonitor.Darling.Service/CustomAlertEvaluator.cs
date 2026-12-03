@@ -267,11 +267,14 @@ public sealed class CustomAlertEvaluator
            means looked up, nothing unregistered). A fault answers with the storage name itself, the safe fallback the lookup documents. */
         var unregistered = await ComposeServerScope.FindUnregisteredAsync(_viewer, new[] { storageName }, cancellationToken, _logger)
             ?? (IReadOnlyList<string>)Array.Empty<string>();
+        /* #10279: the storage name's registry ids, once per server as well; every rule below binds the same array. A fault answers null and
+           each rule then resolves its own ids in its own transaction. */
+        var serverIds = await ComposeServerScope.ResolveServerIdsAsync(_viewer, new[] { storageName }, cancellationToken, _logger);
         foreach (var (row, def, _) in applicable)
         {
             try
             {
-                await EvaluateRuleForServerAsync(row, def, serverId, storageName, displayName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
+                await EvaluateRuleForServerAsync(row, def, serverId, storageName, displayName, now, rollups, coverage, composedSeconds, unregistered, serverIds, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -320,7 +323,7 @@ public sealed class CustomAlertEvaluator
     private async Task EvaluateRuleForServerAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string storageName, string displayName,
         DateTime now, RollupAvailability rollups, RollupCoverage coverage, int composedSeconds,
-        IReadOnlyList<string> unregistered, CancellationToken cancellationToken)
+        IReadOnlyList<string> unregistered, IReadOnlyList<int>? serverIds, CancellationToken cancellationToken)
     {
         var state = await _stateStore.LoadAsync(row.Id, serverId, row.Version, cancellationToken);
 
@@ -333,7 +336,7 @@ public sealed class CustomAlertEvaluator
 
         var nextDue = now.AddSeconds(intervalSeconds);
 
-        var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, cancellationToken);
+        var value = await RunScalarAsync(def, storageName, now, rollups, coverage, composedSeconds, unregistered, serverIds, cancellationToken);
 
         if (value is null && def.NoRowsIsClear
             && await CollectorRanInWindowAsync(_viewer, serverId, def.Plan.Measure.SourceTable, now.AddHours(-def.WindowHours), now, composedSeconds, cancellationToken))
@@ -552,8 +555,8 @@ public sealed class CustomAlertEvaluator
 
     private Task<double?> RunScalarAsync(
         CustomAlertRuleDefinition def, string storageName, DateTime now, RollupAvailability rollups, RollupCoverage coverage,
-        int composedSeconds, IReadOnlyList<string> unregistered, CancellationToken cancellationToken) =>
-        EvaluateScalarNowAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, cancellationToken, unregistered);
+        int composedSeconds, IReadOnlyList<string> unregistered, IReadOnlyList<int>? serverIds, CancellationToken cancellationToken) =>
+        EvaluateScalarNowAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, cancellationToken, unregistered, serverIds);
 
     /// <summary>
     /// Compiles the rule's Scalar metric scoped to ONE server and reads its current value on the given
@@ -571,14 +574,16 @@ public sealed class CustomAlertEvaluator
     public static async Task<double?> EvaluateScalarNowAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, DateTime nowUtc,
         RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
-        ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null)
+        ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null,
+        IReadOnlyList<int>? resolvedServerIds = null)
     {
         var start = nowUtc.AddHours(-definition.WindowHours);
         var servers = new[] { storageName };
         /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name. */
         var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
+        /* #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered);
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
 
         var (compiled, compileError) = ComposeCompiler.Compile(definition.Plan, context);
         if (compileError is not null || compiled is null)
@@ -587,8 +592,16 @@ public sealed class CustomAlertEvaluator
             return null;
         }
 
-        var scalar = compiled.FoldsAdHocHandles
-            ? await ReadFoldedScalarAsync(pool, compiled, composedQuerySeconds, cancellationToken)
+        /* A sweep and a backtest resolve the ids once per server and pass them (resolvedServerIds), so a rule's read is one autocommit
+           statement, or the folded statement's own transaction. A caller that passes none (the evaluate-now tool) has its ids resolved
+           ahead of the read, in the read's own read only transaction. */
+        if (resolvedServerIds is not null)
+        {
+            ComposePanelRunner.BindServerIds(compiled, resolvedServerIds);
+        }
+
+        var scalar = compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
+            ? await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken)
             : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
         return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
     }
@@ -611,17 +624,20 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// #9960: a compiled statement that folds the ad hoc handles of its module pre-aggregate (<see cref="ComposeCompiled.FoldsAdHocHandles"/>)
-    /// runs as the panel runner runs it: on one connection of <paramref name="pool"/>, in a read only transaction, after the runner's own
-    /// <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/> has raised <c>hash_mem_multiplier</c> for the transaction. Without the
-    /// raise, a store at a small <c>work_mem</c> scans the module keys once per fact row, the command times out, and the rule reads no
-    /// value, which is never a breach. The transaction is read only and ends with a rollback, which also drops the raised setting.
+    /// The compiled statement runs as the panel runner runs its own: on one connection of <paramref name="pool"/>, in a read only
+    /// transaction that ends with a rollback. A statement comes here when its transaction carries something it needs ahead of it. A scoped
+    /// storage name whose ids no caller resolved resolves to them on this connection (<see cref="ComposePanelRunner.BindServerIdsAsync"/>,
+    /// #10279), so the planner knows the ids when it plans the fact scan. And a statement that folds the ad hoc handles of its module pre-aggregate
+    /// (<see cref="ComposeCompiled.FoldsAdHocHandles"/>, #9960) has the runner's own <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/>
+    /// raise <c>hash_mem_multiplier</c> for the transaction: without the raise, a store at a small <c>work_mem</c> scans the module keys
+    /// once per fact row, the command times out, and the rule reads no value, which is never a breach. The rollback also drops the raised setting.
     /// </summary>
-    private static async Task<object?> ReadFoldedScalarAsync(
+    private static async Task<object?> ReadScalarInTransactionAsync(
         NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
     {
         await using var connection = await pool.OpenConnectionAsync(cancellationToken);
         await using var transaction = await ComposePanelRunner.BeginComposeReadOnlyTransactionAsync(connection, cancellationToken);
+        await ComposePanelRunner.BindServerIdsAsync(connection, compiled, cancellationToken);
         await ComposePanelRunner.RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
         return await ReadScalarAsync(new NpgsqlCommand(compiled.Sql, connection, transaction), compiled, composedQuerySeconds, cancellationToken);
     }
