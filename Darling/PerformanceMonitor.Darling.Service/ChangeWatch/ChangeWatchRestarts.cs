@@ -138,7 +138,10 @@ internal static class ChangeWatchRestarts
     /// The one rule that leaves out a snapshot from a wrong clock, as a SQL condition over the <c>server_properties</c> row named <paramref name="alias"/>: its start time,
     /// taken to UTC through the offset of its own capture, is no later than the capture by more than <see cref="FutureStartTolerance"/>. The SQL reads use it to choose the
     /// baseline, the high-water seed and the newest snapshot among rows that pass it, and <see cref="StartsAfterCapture"/> is the same rule through the snapshot's zone, which
-    /// <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check (the two differ only for a start within an hour of a clock change).
+    /// <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check. The two differ only for a start within an hour of a clock change, because the SQL turns the start
+    /// into UTC through the offset the capture was taken at: after a fall-back, the start of an instance that began before the change reads one offset step (an hour) late. A
+    /// restart whose first capture lands within about 55 minutes after it (an hour less <see cref="FutureStartTolerance"/>) therefore reads as ahead of its capture and is left
+    /// out of the SQL read, and it surfaces at the next capture of the snapshot, where the start is no longer ahead of it.
     /// </summary>
     internal static string PlausibleStartSql(string alias) =>
         alias + ".sqlserver_start_time - make_interval(mins => coalesce(" + alias + ".utc_offset_minutes, 0)) <= " + alias + ".collection_time + make_interval(secs => "
@@ -180,7 +183,8 @@ ORDER BY p.collection_time";
     /// <summary>
     /// Whether the snapshot's start time is later than its own capture by more than <see cref="FutureStartTolerance"/> (as UTC, through the clock of that snapshot): an
     /// instance cannot have started after the capture that shows it, so the start time comes from a wrong clock. <see cref="Diff"/> and <see cref="DiffResizes"/> leave
-    /// such a snapshot out, and <see cref="PlausibleStartSql"/> is the same rule in the SQL reads.
+    /// such a snapshot out, and <see cref="PlausibleStartSql"/> is the same rule in the SQL reads, through the offset of the capture instead of its zone (it differs from this
+    /// exact check only for a start within an hour of a clock change, as that documentation says).
     /// </summary>
     internal static bool StartsAfterCapture(Snapshot snapshot) => StartUtc(snapshot) - snapshot.CollectionTime > FutureStartTolerance;
 
@@ -278,9 +282,16 @@ ORDER BY p.collection_time";
     internal static async Task<List<ChangeWatchRestart>> ReadAsync(
         NpgsqlConnection connection, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
+        return Diff(await ReadSnapshotsAsync(connection, serverId, after, upTo, commandTimeoutSeconds, cancellationToken));
+    }
+
+    /// <summary>The snapshots <see cref="SnapshotsSql"/> returns on an open connection, oldest first, before <see cref="Diff"/> reads them.</summary>
+    internal static async Task<List<Snapshot>> ReadSnapshotsAsync(
+        NpgsqlConnection connection, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(connection);
         await using var command = new NpgsqlCommand(SnapshotsSql, connection);
-        return Diff(await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken));
+        return await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
     }
 
     /// <summary>The restarts and the resizes with no restart that the snapshots in the same range show, from one read.</summary>
@@ -297,9 +308,7 @@ ORDER BY p.collection_time";
     internal static async Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadBothAsync(
         NpgsqlConnection connection, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(connection);
-        await using var command = new NpgsqlCommand(SnapshotsSql, connection);
-        var snapshots = await ReadSnapshotsAsync(command, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
+        var snapshots = await ReadSnapshotsAsync(connection, serverId, after, upTo, commandTimeoutSeconds, cancellationToken);
         return (Diff(snapshots), DiffResizes(snapshots));
     }
 

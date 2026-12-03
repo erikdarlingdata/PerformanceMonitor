@@ -778,8 +778,9 @@ WHERE after.hit IS NULL";
 
                 if (attempt > ChangeWatchStore.MaxAttempts)
                 {
-                    /* #6239 round 3, M2: claimed over and over without one ending in a failure being recorded (the claimer kept dying): stop. */
-                    await _store.FailAttemptAsync(watch.WatchId, $"the watch was claimed {attempt} times without finishing", cancellationToken);
+                    /* #6239 round 3, M2: claimed over and over without one ending in a failure being recorded (the claimer kept dying): stop. The close is logged
+                       like every other (RecordFailureAsync names the watch, its attempts and the last error). */
+                    await RecordFailureAsync(watch, $"the watch was claimed {attempt} times without finishing", cancellationToken);
                     continue;
                 }
 
@@ -880,27 +881,38 @@ WHERE after.hit IS NULL";
     /// claimed here and the attempt counted, which puts it on the path of a failed evaluation: it stays claimed and is tried again once the claim is stale, and at
     /// <see cref="ChangeWatchStore.MaxAttempts"/> attempts it closes as failed. An open watch that is due defers every later change of its server (<see cref="ChangeWatchStore"/>
     /// records nothing behind it), so a check that always faults would otherwise hold the watch open, and those changes unread, until they age out of the detect look-back.
-    /// A fault in the claim itself (the store is out of reach) reaches the caller's catch.
+    /// The warning is logged once the claim is held, with the attempt it counted: a claim that returns null means another pass holds the watch and has the attempt, so this pass
+    /// logs nothing of the kind, and the attempt that reaches the cap says only that the watch closed as failed (<see cref="RecordFailureAsync"/>). A fault in the claim itself
+    /// (the store is out of reach) reaches the caller's catch, which logs its own warning.
     /// </summary>
     private async Task CheckFailedAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
     {
-        _logger.LogWarning(
-            "Change watch {WatchId} on {Server}: the instance's start time could not be checked, so the watch is claimed and the attempt counted; it is tried again when its claim goes stale and closed as failed after {MaxAttempts} attempts: {Message}",
-            watch.WatchId, watch.ServerName, ChangeWatchStore.MaxAttempts, message);
-        if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not null)
+        if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not { } attempt)
         {
-            await RecordFailureAsync(watch, message, cancellationToken);
+            return;
         }
+
+        if (attempt < ChangeWatchStore.MaxAttempts)
+        {
+            _logger.LogWarning(
+                "Change watch {WatchId} on {Server}: the instance's start time could not be checked; the watch is claimed and attempt {Attempt} of {MaxAttempts} is counted, and it is tried again once its claim goes stale: {Message}",
+                watch.WatchId, watch.ServerName, attempt, ChangeWatchStore.MaxAttempts, message);
+        }
+
+        await RecordFailureAsync(watch, message, cancellationToken);
     }
 
-    /// <summary>#6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error.</summary>
+    /// <summary>
+    /// #6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error. Every close as
+    /// failed that comes through here logs one warning that names the watch, the server, the cap it closed at and the last error.
+    /// </summary>
     private async Task RecordFailureAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
     {
         try
         {
             if (await _store.FailAttemptAsync(watch.WatchId, message, cancellationToken))
             {
-                _logger.LogWarning("Change watch {WatchId} on {Server} failed {Attempts} times and is closed as failed: {Message}",
+                _logger.LogWarning("Change watch {WatchId} on {Server} is closed as failed at the cap of {MaxAttempts} attempts: {Message}",
                     watch.WatchId, watch.ServerName, ChangeWatchStore.MaxAttempts, message);
             }
         }
