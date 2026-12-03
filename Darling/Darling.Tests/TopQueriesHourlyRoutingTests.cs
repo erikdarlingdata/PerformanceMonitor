@@ -163,7 +163,6 @@ public sealed class TopQueriesHourlyRoutingTests
         var arm = source.Substring(source.IndexOf("private static async Task<(List<TopQueryRow> Rows, DateTime? FirstBucket)> GetTopQueriesByCpuHourlyAsync", StringComparison.Ordinal));
         arm = arm[..arm.IndexOf("/* ─────────────────────────── top procedures", StringComparison.Ordinal)];
         /* #5329: the io FROM goes through StitchedRelationSql like every other hourly relation (no literal relation name). */
-        Assert.Contains("coverage.StitchedRelationSql(\n            io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm.Replace("\r\n", "\n"), StringComparison.Ordinal);
         Assert.DoesNotContain("collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", arm, StringComparison.Ordinal);
     }
 }

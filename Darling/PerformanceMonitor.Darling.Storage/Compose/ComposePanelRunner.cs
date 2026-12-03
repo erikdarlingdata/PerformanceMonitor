@@ -1344,10 +1344,13 @@ internal static class ComposePanelRunner
                the rollup is a continuous aggregate and the ensure sweep has created it, so its presence is read in the same snapshot, and a store
                without it compiles the plain form. */
             var withSampleCounts = false;
-            if (schemaVersion >= IntervalHourlySampleCounts.Version)
+            /* #10226: the guard proves the relation the panel's middle hours read, which is the candidate's, and reads that relation's own child: the
+               interval hourly's from V323, the io hourly's from V331. The io hourly is a separate materialization, so the interval child proves nothing
+               about it. A store below the child's rung, or without the child, compiles the plain form over the same relation. */
+            if (schemaVersion >= IntervalRollupCountGuard.SampleCountRungVersionFor(candidate.SourceTable, candidate.SuccessorView))
             {
                 await using var countProbe = new NpgsqlCommand(SampleCountViewProbeSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
-                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable) });
+                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable, candidate.SuccessorView) });
                 withSampleCounts = await countProbe.ExecuteScalarAsync(cancellationToken) is true;
             }
 
@@ -1356,7 +1359,7 @@ internal static class ComposePanelRunner
             long mismatches;
             /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape McpReadCommandTimeoutTests'
                store-receiver census recognises; a method call as the first argument is an unclassifiable receiver there (#5525). */
-            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts, byResolvedIds);
+            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts, candidate.SuccessorView, byResolvedIds);
             await using (var guard = new NpgsqlCommand(guardSql, connection) { CommandTimeout = guardSeconds + HourlyEdgesGuardClientHeadroomSeconds })
             {
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(candidate.HourStartUtc, DateTimeKind.Unspecified) });
@@ -1409,7 +1412,7 @@ internal static class ComposePanelRunner
             }
 
             return mismatches == 0
-                ? new ComposeHourlyEdgesVerdict(candidate.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, scope)
+                ? new ComposeHourlyEdgesVerdict(candidate.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, scope, candidate.SuccessorView)
                 : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

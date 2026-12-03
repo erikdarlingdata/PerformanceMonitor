@@ -279,7 +279,9 @@ public sealed partial class ViewerDataService
         /* #5329: the io hourly rollup, when it reaches the window's start, in place of the interval rollup (same
            columns plus the three I/O sums); otherwise today's route and blank columns. See the queries arm. */
         var useIo = IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.ProcedureStatsIoHourlyView, startUtc);
-        var answeringView = useIo ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView;
+        /* #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io hourly
+           reaches as far back into it (RollupCoverage.IoServedHourlyFor); its columns and rows stay the stitched shape's. */
+        var answeringView = useIo ? TimescaleSupport.ProcedureStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, startUtc);
         var fromClause = coverage.StitchedRelationSql(answeringView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         /* #5329: the materialization-ceiling bound and the window's real edges, as the queries arm and the service do. */
         var ceiling = coverage.HourlyEndCeiling(answeringView, startUtc);

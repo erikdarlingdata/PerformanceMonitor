@@ -278,6 +278,46 @@ ORDER BY total_worker_time DESC, query_hash";
         });
 
     /// <summary>
+    /// #10226: an upgraded store whose frozen interval hourly reaches further back than the io hourly, with the io hourly's floor inside a
+    /// 168 hour window and raw rows for the rest. The route reads the io hourly from its floor and raw below it, and returns the raw
+    /// statement's rows. A relation stitched to the interval hourly below the io floor carries no logical reads or writes, so the statement
+    /// would fail on it.
+    /// </summary>
+    [Fact]
+    public Task AnIntervalHourlyOlderThanTheIoHourly_WithTheIoFloorInsideTheWindow_TheRouteEqualsTheRawStatement() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            const string interval = TimescaleSupport.QueryStatsIntervalHourlyView;
+            var ioFloor = At(10, 3, 0);
+            await PlantSeedAsync(connection, ct);
+            await RefreshAsync(connection, ioFloor, RollupCeiling, ct);
+            await using (var refreshInterval = new NpgsqlCommand(
+                $"CALL refresh_continuous_aggregate('collect.{interval}'::regclass, $1::timestamp, $2::timestamp)", connection))
+            {
+                refreshInterval.Parameters.AddWithValue(RollupFrom);
+                refreshInterval.Parameters.AddWithValue(ioFloor);
+                await refreshInterval.ExecuteNonQueryAsync(ct);
+            }
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [IoView] = ioFloor, [interval] = RollupFrom };
+            var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [IoView] = RollupCeiling, [interval] = ioFloor };
+            var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+            var cutoff = Now.AddHours(-168);
+
+            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, coverage, cutoff);
+            Assert.NotNull(route);
+            Assert.Equal((ioFloor, RollupCeiling), (route.HourlyStartUtc, route.HourlyEndUtc));
+            foreach (var topN in new[] { 2, 50 })
+            {
+                var oracle = await RunRawOracleAsync(connection, cutoff, topN, ct);
+                var hourly = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, topN, 60, route, Now, ct));
+                Assert.Equal(oracle, hourly);
+                Assert.Contains(hourly, r => r.Hash == "0xREADS" && r.Reads == 9_500_000);
+            }
+        });
+
+    /// <summary>
     /// The whole read against the wall clock and the store's own rollup probe: a 168 hour window whose oldest rows raw no longer holds is
     /// answered from the rollup, by the storage read and by get_finops, whose notice says the window was not truncated.
     /// </summary>

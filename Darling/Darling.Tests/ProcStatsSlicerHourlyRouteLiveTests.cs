@@ -196,7 +196,7 @@ public sealed class ProcStatsSlicerHourlyRouteLiveTests
             Assert.Equal(expectedDbA, Lines(await viewer3.GetProcStatsSlicerDataAsync(ServerId, unaligned.Start, unaligned.End, ["DbA"], ct)));
 
             /* ── phase 4: a store without the io rollup keeps the raw read, which shows what raw holds now. ── */
-            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE", connection))
             {
                 await drop.ExecuteNonQueryAsync(ct);
             }

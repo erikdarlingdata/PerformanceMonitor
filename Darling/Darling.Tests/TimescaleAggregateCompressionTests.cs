@@ -102,13 +102,16 @@ public sealed class TimescaleAggregateCompressionTests
            every member of all three source lists, with nothing subtracted — 6 + 7 + 7. */
         /* #5329 appended the two io hourlies, so the hourly list is 8 and the band is 8 + 7 + 7 = 22 of the 23
            hours available. */
-        Assert.Equal(8, TimescaleSupport.HourlyAggregates.Length);
+        /* #10226 froze the query and procedure interval hourlies and their interval dailies
+           (FrozenRollupAggregates), and the two io dailies take the interval dailies' places on the daily list,
+           so the band is 6 + 7 + 7 = 20. */
+        Assert.Equal(6, TimescaleSupport.HourlyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.DailyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.BaselineAggregates.Length);
         Assert.Equal(
             TimescaleSupport.HourlyAggregates.Length + TimescaleSupport.DailyAggregates.Length + TimescaleSupport.BaselineAggregates.Length,
             targets.Count);
-        Assert.Equal(22, targets.Count);
+        Assert.Equal(20, targets.Count);
 
         Assert.Equal(targets.Count, targets.Select(t => t.View).Distinct(StringComparer.Ordinal).Count());
 
@@ -130,12 +133,12 @@ public sealed class TimescaleAggregateCompressionTests
                 StringComparer.Ordinal);
 
             Assert.Equal(
-                view == TimescaleSupport.QueryStatsIntervalHourlyView ? TimescaleSupport.DailyAggregateCompressAfterSpan   // #8570: the daily's re-read source stays uncompressed as long as the daily's window
+                view == TimescaleSupport.QueryStatsIoHourlyView ? TimescaleSupport.DailyAggregateCompressAfterSpan   // #8570: the daily's re-read source stays uncompressed as long as the daily's window (#10226: the io daily re-reads the query io hourly)
                     : hourly ? TimescaleSupport.HourlyAggregateCompressAfterSpan
                     : TimescaleSupport.DailyRefreshStartSpanFor(view) + TimescaleSupport.AggregateCompressMarginSpan,   // #6070: a daily-parented daily's window is a bucket wider
                 TimescaleSupport.AggregateCompressAfterSpanFor(view));
             Assert.Equal(
-                view == TimescaleSupport.QueryStatsIntervalHourlyView ? TimescaleSupport.DailyAggregateCompressAfter
+                view == TimescaleSupport.QueryStatsIoHourlyView ? TimescaleSupport.DailyAggregateCompressAfter
                     : hourly ? TimescaleSupport.HourlyAggregateCompressAfter
                     : TimescaleSupport.WholeDaysInterval(TimescaleSupport.DailyRefreshStartSpanFor(view) + TimescaleSupport.AggregateCompressMarginSpan),
                 TimescaleSupport.AggregateCompressAfterFor(view));
@@ -207,7 +210,8 @@ public sealed class TimescaleAggregateCompressionTests
            that matched nothing. */
         /* #5329: the two io hourlies are leaves with a retention policy and a compression target, so two
            more: 14 + 2 = 16. */
-        Assert.Equal(17 - 3 + 2, checkedTiers);
+        /* #10226 froze the query and procedure interval hourlies off HourlyAggregates, so two fewer: 16 - 2 = 14. */
+        Assert.Equal(17 - 3 + 2 - 2, checkedTiers);
     }
 
     /// <summary>
@@ -246,7 +250,8 @@ public sealed class TimescaleAggregateCompressionTests
         var secondsPastHeaviest = (minute - TimescaleSupport.HeaviestRefreshStartMinute) * 60;
         /* #5329: (35 - 17) * 60 = 1,080 s past the heaviest start (1,200 s at :15 before the two io hourlies),
            184 s over the 896 s ceiling (was 304 s). #8053: (34 - 16) * 60, the same 1,080 s. */
-        Assert.Equal(1080, secondsPastHeaviest);
+        /* #10226: (34 - 14) * 60 = 1,200 s past the heaviest start at :14, 304 s over the 896 s ceiling. */
+        Assert.Equal(1200, secondsPastHeaviest);
         Assert.True(
             secondsPastHeaviest > TimescaleSupport.HeaviestHourlyRefreshObservedCeilingSeconds,
             $"the daily band's minute is {secondsPastHeaviest}s past the heaviest refresh's start against a "
@@ -327,7 +332,7 @@ public sealed class TimescaleAggregateCompressionTests
             var sql = TimescaleSupport.AddAggregateCompressionPolicySql(view, night);
 
             Assert.StartsWith($"SELECT add_compression_policy('collect.{view}', ", sql, StringComparison.Ordinal);
-            Assert.Contains($"compress_after => INTERVAL '{(hourly && view != TimescaleSupport.QueryStatsIntervalHourlyView ? "2 days" : view == TimescaleSupport.QueryStoreStatsDayGrainDailyView ? "6 days" : "5 days")}'", sql, StringComparison.Ordinal);
+            Assert.Contains($"compress_after => INTERVAL '{(hourly && view != TimescaleSupport.QueryStatsIoHourlyView ? "2 days" : view == TimescaleSupport.QueryStoreStatsDayGrainDailyView ? "6 days" : "5 days")}'", sql, StringComparison.Ordinal);
             Assert.Contains("schedule_interval => INTERVAL '1 day'", sql, StringComparison.Ordinal);
             Assert.Contains("if_not_exists => true", sql, StringComparison.Ordinal);
             Assert.Contains(
@@ -465,13 +470,15 @@ public sealed class TimescaleAggregateCompressionTests
     }
 
     /// <summary>
-    /// #8570: query_stats_interval_hourly is an hourly target held to the daily compression window, so its staging backlog is the
-    /// daily eligible count. The hourly count would include chunks its policy does not compress yet.
+    /// #8570: query_stats_io_hourly is an hourly target held to the daily compression window, so its staging backlog is the
+    /// daily eligible count. The hourly count would include chunks its policy does not compress yet. #10226: the rule is on the
+    /// query io hourly because the io daily and the fleet summary's mid route re-read it, and the frozen interval hourly is no
+    /// compression target.
     /// </summary>
     [Fact]
-    public void ApplyAggregateCompressionSizes_QueryStatsIntervalHourly_TakesTheDailyCount()
+    public void ApplyAggregateCompressionSizes_QueryStatsIoHourly_TakesTheDailyCount()
     {
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var state = new TimescaleSupport.AggregateCompressionState(view, CompressionEnabled: true, JobId: null, CompressAfterSeconds: null,
             ScheduleIntervalSeconds: null, FixedSchedule: false, PhaseHour: null, PhaseMinute: null, MaterializationBytes: 0, EligibleChunksNow: 0);
         var rows = new Dictionary<string, (long Bytes, long EligibleHourly, long EligibleDaily)>(StringComparer.Ordinal)
@@ -685,7 +692,8 @@ public sealed class TimescaleAggregateCompressionTests
                moves without the other. */
             Assert.Contains($"{TimescaleSupport.AggregateCompressionTargets.Count}/{TimescaleSupport.AggregateCompressionTargets.Count} materializations chunked at {TimescaleSupport.MaterializationChunkInterval}", firstLog.Joined, StringComparison.Ordinal);
             /* Twenty-two since #5329 appended the two io hourlies to the twenty of LC. */
-            Assert.Equal(22, TimescaleSupport.AggregateCompressionTargets.Count);
+            /* Twenty since #10226 froze the two interval hourlies and their two interval dailies, and put the two io dailies in the dailies' places. */
+            Assert.Equal(20, TimescaleSupport.AggregateCompressionTargets.Count);
             Assert.Contains($"{wideBefore} changed this start", firstLog.Joined, StringComparison.Ordinal);
 
             /* A settled store issues no set_chunk_time_interval at all: the direct call returns zero changes and
@@ -853,7 +861,9 @@ public sealed class TimescaleAggregateCompressionTests
                entirely (EnsureAggregateCompressionAsync never attaches it a policy to drift), so the alter_job
                below would match no row. procedure_stats_interval_hourly, its interval-honest successor, is
                still hourly-tier compressed and stands in as the example. */
-            var view = TimescaleSupport.ProcedureStatsIntervalHourlyView;
+            /* #10226: the procedure interval hourly is frozen too, off AggregateCompressionTargets; its io hourly is
+               hourly-tier compressed and stands in. */
+            var view = TimescaleSupport.ProcedureStatsIoHourlyView;
 
             /* Drift one policy the way an older build would have left it: the raw tier's window and tick, an
                anchor off the band. */
@@ -910,13 +920,15 @@ public sealed class TimescaleAggregateCompressionTests
 
     /// <summary>
     /// #8570: the fleet summary's plan-cache mid route reads the daily's whole re-read window out of
-    /// <c>query_stats_interval_hourly</c>, so that one hourly keeps its recent days uncompressed for as long as
-    /// the daily tier does. A store whose policy is still on the hourly tier's old 2 days is moved onto the
-    /// daily window by the startup ensure, and no other aggregate's policy changes. Live, because the policy is
-    /// a real job row.
+    /// <c>query_stats_io_hourly</c>, so that one hourly keeps its recent days uncompressed for as long as
+    /// the daily tier does. A store whose policy is still on the hourly tier's 2 days (every store that ran a
+    /// build where the io hourly was on the hourly tier) is moved onto the daily window by the startup ensure,
+    /// and no other aggregate's policy changes. Live, because the policy is a real job row. #10226: the io
+    /// hourly carries the rule because the io daily and the mid route read it, and the frozen interval hourly
+    /// is no compression target, so it has no policy the ensure converges.
     /// </summary>
     [Fact]
-    public async Task EndToEnd_QueryStatsIntervalHourly_OldTwoDayPolicy_MovesOntoTheDailyWindow_OthersUnchanged_AgainstDevPostgres()
+    public async Task EndToEnd_QueryStatsIoHourly_OldTwoDayPolicy_MovesOntoTheDailyWindow_OthersUnchanged_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -940,7 +952,7 @@ public sealed class TimescaleAggregateCompressionTests
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
 
-            var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+            var view = TimescaleSupport.QueryStatsIoHourlyView;
 
             /* The store an earlier build left: this one hourly on the hourly tier's 2 days. */
             using (var drift = new NpgsqlCommand($@"
@@ -1095,8 +1107,9 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.DoesNotContain("range_end", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("eligible_under", sql, StringComparison.Ordinal);
 
-        /* Exactly six — one per FrozenRollupAggregates member. */
-        Assert.Equal(6, TimescaleSupport.FrozenRollupAggregates.Length);
+        /* One per FrozenRollupAggregates member: the legacy six, plus per io pair (#10226) its interval hourly, that hourly's
+           sample-count child and its interval daily. */
+        Assert.Equal(6 + 3 * TimescaleSupport.IoSupersededHourlyRollups.Length, TimescaleSupport.FrozenRollupAggregates.Length);
 
         var remove = TimescaleSupport.RemoveFrozenDailyCompressionPolicySql(TimescaleSupport.QueryStatsDailyView);
         Assert.Contains("remove_compression_policy('collect.query_stats_daily'", remove, StringComparison.Ordinal);

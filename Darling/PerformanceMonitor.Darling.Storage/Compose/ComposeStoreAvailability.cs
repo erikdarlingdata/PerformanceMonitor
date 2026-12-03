@@ -639,11 +639,14 @@ internal static class ComposeStoreAvailability
         return sources;
     }
 
-    /* The registry's pairs: an hourly legacy and its successor (TimescaleSupport.SuccessorOf), a daily legacy and its
-       successor daily (TimescaleSupport.SupersededDailyRollups). */
+    /* The registry's pairs: an hourly legacy and its successor (TimescaleSupport.SuccessorOf), the successor's io hourly
+       (TimescaleSupport.IoSuccessorOf, which serves in the successor's place and so takes the same bound), a daily legacy and
+       its successor daily (TimescaleSupport.SupersededDailyRollups). */
     private static bool IsSuccessorOfAnother(string relation, IReadOnlyList<string> clauseRelations) =>
         clauseRelations.Any(other =>
             string.Equals(TimescaleSupport.SuccessorOf(other), relation, StringComparison.Ordinal)
+            || (TimescaleSupport.SuccessorOf(other) is { } successor
+                && string.Equals(TimescaleSupport.IoSuccessorOf(successor), relation, StringComparison.Ordinal))
             || TimescaleSupport.SupersededDailyRollups.Any(p =>
                 string.Equals(p.LegacyDaily, other, StringComparison.Ordinal) && string.Equals(p.SuccessorDaily, relation, StringComparison.Ordinal)));
 
