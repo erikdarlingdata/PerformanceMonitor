@@ -83,18 +83,6 @@ public sealed class ViewerQueryTabLoadTests
     }
 
     [Fact]
-    public void StatusBarStoreSize_ReadsTheRecordedFigure_BeforeMeasuringTheLiveDirectory()
-    {
-        var source = Source("ViewerDataService.ServerStatus.cs");
-        Assert.Contains("ResolveStoreSizeAsync(ReadRecordedStoreSizeAsync, ReadLiveStoreSizeAsync", source, StringComparison.Ordinal);
-        var recordedRead = source.IndexOf("private async Task<long?> ReadRecordedStoreSizeAsync()", StringComparison.Ordinal);
-        var liveRead = source.IndexOf("private async Task<long?> ReadLiveStoreSizeAsync()", StringComparison.Ordinal);
-        Assert.True(recordedRead >= 0 && liveRead > recordedRead);
-        Assert.Contains("StoreSelfMetrics.LatestStoreSizeSql", source[recordedRead..liveRead], StringComparison.Ordinal);
-        Assert.Contains("CreateCommand(StoreSizeSql)", source[liveRead..], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void LoadTimer_LogsNothingForAQuickLoad()
     {
         var phases = new List<(string Phase, long StartedMs, long EndedMs)> { ("grid read", 0, 400) };

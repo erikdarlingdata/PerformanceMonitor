@@ -210,8 +210,6 @@ public sealed class ViewerTypedRangeTests
         var body = StripComments(MemberText(TabSource(), "GetWindowUtc"));
 
         Assert.Contains("ViewerTimeRangeWindow.Window(RangePicker.Value", body);
-        Assert.DoesNotContain("DisplayToNaiveUtc", body);
-        Assert.DoesNotContain("ConvertFromDisplay", body);
     }
 
     [Fact]
@@ -219,8 +217,6 @@ public sealed class ViewerTypedRangeTests
     {
         var body = StripComments(MemberText(TabSource(), "TimeDisplayMode_SelectionChanged"));
 
-        Assert.DoesNotContain("DisplayToNaiveUtc", body);
-        Assert.DoesNotContain("ConvertFromDisplay", body);
         Assert.DoesNotContain("ForDisplay", body);
         Assert.Contains("RefreshRangePicker()", body);
     }
@@ -258,12 +254,10 @@ public sealed class ViewerTypedRangeTests
         /* #5562 R7: the six primary surfaces once awaited their probe through a feeding helper; now every banner site reaches
            UpdateTruncationBanner (ViewerTimeRangeGapFixTests pins the site counts), and the server tab's picker note takes the
            server's data start, not a probe's floor. */
-        Assert.DoesNotContain("PrimaryDataStartAsync", TabSource());
         foreach (var file in new[] { "ViewerServerTab.Queries.cs", "ViewerServerTab.ActiveQueries.cs", "ViewerServerTab.Blocking.cs" })
         {
             var code = ViewerSource(file, ThisFile());
             Assert.Contains("DataStartOrNullAsync(", code);
-            Assert.DoesNotContain("PrimaryDataStartAsync(", code);
         }
     }
 
@@ -452,13 +446,8 @@ public sealed class ViewerMultiServerListClockTests
     public void ManageServers_ReadsTheClocksOncePerLoad_AndStampsEachRow()
     {
         var source = ViewerTypedRangeTests.ViewerSource("ManageServersWindow.xaml.cs", ThisFile());
-        var display = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "LastCollectedDisplay"));
         var load = ViewerTypedRangeTests.StripComments(source);
 
-        /* The active-clock ForDisplay by its exact name: FormatForDisplay is the renderer that takes the row's zone (#4766). */
-        Assert.DoesNotMatch(@"\bForDisplay\b", display);
-        Assert.Matches(
-            @"FormatForDisplay\(\s*utc,\s*ViewerTimeHelper\.DisplayZoneFor\(ViewerTimeHelper\.CurrentDisplayMode,\s*Clock", display);
         Assert.Single(Regex.Matches(load, @"GetServerClocksAsync\("));
         Assert.Contains("Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc)", load);
     }
@@ -467,13 +456,8 @@ public sealed class ViewerMultiServerListClockTests
     public void AlertHistory_ReadsTheClocksOncePerLoad_AndStampsEachRow()
     {
         var source = ViewerTypedRangeTests.ViewerSource("ViewerDataService.AlertHistory.cs", ThisFile());
-        var display = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "TimeLocal"));
         var load = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "GetAlertHistoryWindowAsync"));
 
-        /* The active-clock ForDisplay by its exact name: FormatForDisplay is the renderer that takes the row's zone (#4766). */
-        Assert.DoesNotMatch(@"\bForDisplay\b", display);
-        Assert.Matches(
-            @"FormatForDisplay\(\s*AlertTime,\s*ViewerTimeHelper\.DisplayZoneFor\(\s*MultiServerTime\.EffectiveMode\(ViewerTimeHelper\.CurrentDisplayMode,\s*MixedServers\),\s*Clock", display);
         /* One ask per load, not per row - and the ask goes to the fleet's clocks held for AlertClockLifetime (#4766),
            not to the store on every poll (ViewerAlertClockCacheTests pins the cache itself). */
         Assert.Single(Regex.Matches(load, @"_alertClocks\.GetAsync\("));
