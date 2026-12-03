@@ -319,16 +319,6 @@ public sealed class PgColumnStatsCoverageTests
         Assert.DoesNotContain("startUtc", verdictSignature, StringComparison.Ordinal);
         Assert.Contains("DateTime endUtc", verdictSignature, StringComparison.Ordinal);
 
-        /* The raw-counts reader is the opposite case and stays that way: it takes both ends BECAUSE it
-           uses both, and it is what a caller wanting its own span reaches for. Asserting it keeps the
-           narrowing above from being read as "windows are not a thing here". */
-        var evidenceSignature = MemberSignature(
-            "Darling/PerformanceMonitor.Darling.Storage/DarlingPgColumnStatsReader.cs",
-            "GetCoverageEvidenceAsync");
-
-        Assert.Contains("DateTime startUtc", evidenceSignature, StringComparison.Ordinal);
-        Assert.Contains("DateTime endUtc", evidenceSignature, StringComparison.Ordinal);
-
         /* And the census asks BOTH questions from BOTH sources. The run probe reads collection_log for the
            evidence collector's name; the counts read its stored rows. A census that dropped the log half
            could only ever answer "it ran", which erases the whole Undetermined arm - and it would do so

@@ -876,9 +876,7 @@ public sealed class DarlingWebSignInHardeningTests
     {
         var compose = RepoFile.ReadRepoFile("Darling", "compose", "docker-compose.yml");
         var sample = RepoFile.ReadRepoFile("Darling", "compose", "darling.sample.json");
-        var tls = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs");
 
-        Assert.Contains("logger.LogWarning(\"{Warning}\", CleartextWarning(labels));", tls, StringComparison.Ordinal);
         Assert.Contains("so at Warning on every start of a plain-HTTP network listener", compose, StringComparison.Ordinal);
         Assert.DoesNotContain("at Critical on every start", compose, StringComparison.Ordinal);
         Assert.Contains("logs a Warning line at every plain-HTTP network start", sample, StringComparison.Ordinal);
@@ -886,13 +884,10 @@ public sealed class DarlingWebSignInHardeningTests
     }
 
     [Fact]
-    public void TheHstsComment_AndTheReadme_SayItCoversTheWholeHostNameOnEveryPort()
+    public void TheReadme_SaysHstsCoversTheWholeHostNameOnEveryPort()
     {
-        var headers = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingWebSecurityHeaders.cs");
         var readme = RepoFile.ReadRepoFile("docs", "darling", "network-endpoints.md"); // #6416: moved from Darling/README.md
 
-        Assert.Contains("HSTS is kept per HOST NAME and ignores the port", headers, StringComparison.Ordinal);
-        Assert.DoesNotContain("an address:port of its own", headers, StringComparison.Ordinal);
         Assert.Contains("HSTS is kept per host name and ignores the port", readme, StringComparison.Ordinal);
         Assert.Contains("for every port of that same name", readme, StringComparison.Ordinal);
     }

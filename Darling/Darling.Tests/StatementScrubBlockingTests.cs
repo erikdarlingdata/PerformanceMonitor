@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -56,18 +55,18 @@ public sealed partial class StatementCollectionCensusTests
         + "<keylock hobtid=\"2\" dbid=\"5\" objectname=\"db1.dbo.t2\" id=\"lock2\" mode=\"X\"><owner-list/><waiter-list/></keylock>"
         + "</resource-list></deadlock>";
 
-    /// <summary>The context the cases judge through: every session it hands out is on the held judge and clock
+    /// <summary>The context the census cases judge through: every session it hands out is on the held judge and clock
     /// (<see cref="StatementScrubHeldJudge"/>), so host load cannot withhold a value a case expects to be kept.</summary>
-    private static CollectorContext BlockingContext()
+    private static CollectorContext HeldJudgeContext()
     {
-        var context = ProductJudgeContext();
+        var context = BlockingContext();
         context.ScrubSessionFactory = StatementScrubHeldJudge.NewSession;
         return context;
     }
 
-    /// <summary>The context with the product judge, its 250 ms match timeout and its 15-second session budget. The
-    /// timing guard runs on it, since it measures the product path, and it asserts only that the canary is withheld.</summary>
-    private static CollectorContext ProductJudgeContext() => new()
+    /// <summary>The context the collectors read under. It sets no session factory, so every read starts the product's own
+    /// statement filter session: the 15 second budget and the timed-out memo every session shares.</summary>
+    internal static CollectorContext BlockingContext() => new()
     {
         ServerId = 42,
         ServerName = "test-server",
@@ -128,33 +127,43 @@ public sealed partial class StatementCollectionCensusTests
         return dataSet.CreateDataReader();
     }
 
-    private static async Task<(List<BlockedProcessReportCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunBprAsync(
-        CollectorContext context, DataTableReader reader)
+    /// <summary>Reads the reports and writes each row. <paramref name="afterRow"/> runs after every written row: the
+    /// timing guard's self-test plants a collector-level cost there. A cancelled <paramref name="cancellation"/> stops the
+    /// read and the write at the next row.</summary>
+    internal static async Task<(List<BlockedProcessReportCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunBprAsync(
+        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
+        CancellationToken cancellation = default)
     {
-        var rows = await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var rows = await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
         {
+            cancellation.ThrowIfCancellationRequested();
             BlockedProcessReportCollector.Instance.WritePayload(row, writer, context);
+            afterRow?.Invoke(writer);
         }
 
         return (rows, writer);
     }
 
-    private static async Task<(List<DeadlocksCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunDeadlocksAsync(
-        CollectorContext context, DataTableReader reader)
+    /// <summary>The deadlock-graph twin of <see cref="RunBprAsync"/>.</summary>
+    internal static async Task<(List<DeadlocksCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunDeadlocksAsync(
+        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
+        CancellationToken cancellation = default)
     {
-        var rows = await DeadlocksCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var rows = await DeadlocksCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
         {
+            cancellation.ThrowIfCancellationRequested();
             DeadlocksCollector.Instance.WritePayload(row, writer, context);
+            afterRow?.Invoke(writer);
         }
 
         return (rows, writer);
     }
 
-    private static void AssertNoNeedle(StatementScrubRecordingWriter writer)
+    internal static void AssertNoNeedle(StatementScrubRecordingWriter writer)
     {
         foreach (var needle in StatementScrubCanary.SecretNeedles)
         {
@@ -178,7 +187,7 @@ public sealed partial class StatementCollectionCensusTests
     public async Task BlockedProcessReport_blocked_sql_text_blocking_sql_text_blocked_process_report_xml_and_both_plans_AreWithheld()
     {
         var xml = BlockedReportXml(StatementScrubCanary.CanaryStatement, StatementScrubCanary.CanaryStatement);
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
 
         var (rows, writer) = await RunBprAsync(context, BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
 
@@ -198,7 +207,7 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Equal("55", (string?)stored.Element("blocked-process")!.Element("process")!.Attribute("spid"));
 
         // A second run over the same input stores the same text (identity is computed from the filtered value).
-        var (_, again) = await RunBprAsync(BlockingContext(), BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
+        var (_, again) = await RunBprAsync(HeldJudgeContext(), BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
         Assert.Equal(writer.Strings.ToList(), again.Strings.ToList());
 
         // The cycle reports what the filter did.
@@ -210,7 +219,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var xml = BlockedReportXml(StatementScrubCanary.PlainStatement, StatementScrubCanary.PlainStatement);
 
-        var (rows, writer) = await RunBprAsync(BlockingContext(), BprReader((xml, null, null)));
+        var (rows, writer) = await RunBprAsync(HeldJudgeContext(), BprReader((xml, null, null)));
 
         var row = Assert.Single(rows);
         Assert.Same(xml, row.ReportXml);
@@ -224,7 +233,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         // The resolved "schema.object" replaces a placeholder that was not statement text; it is a new string entering
         // the row, so it is judged again. A name that reads as a statement (object 9, the canary) is withheld.
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
         var xml = BlockedReportXml("Proc [Database Id = 5 Object Id = 7]", "Proc [Database Id = 5 Object Id = 8]");
         var (rows, _) = await RunBprAsync(context, BprReader((xml, null, null)));
         Assert.Equal("Proc [Database Id = 5 Object Id = 7]", rows[0].BlockedSqlText);
@@ -261,7 +270,7 @@ public sealed partial class StatementCollectionCensusTests
     public async Task Deadlocks_victim_sql_text_deadlock_graph_xml_and_victim_query_plan_xml_AreWithheld()
     {
         var graph = DeadlockGraph(StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement);
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
 
         var (rows, writer) = await RunDeadlocksAsync(context, DeadlockReader((EventTime, graph, StatementScrubCanary.CanaryPlan())));
 
@@ -288,10 +297,10 @@ public sealed partial class StatementCollectionCensusTests
     {
         var graph = DeadlockGraph(StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement);
 
-        var (first, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (first, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
         var stored = new HashSet<(DateTime Time, string Graph)>(
             first.Select(r => DeadlocksCollector.Instance.GetIdentity(r)!.Value));
-        var (second, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (second, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
 
         Assert.Empty(DeadlocksCollector.Instance.DropAlreadyStored(second, stored));
     }
@@ -305,7 +314,7 @@ public sealed partial class StatementCollectionCensusTests
         var truncatedA = "<deadlock><process-list><process id=\"process1\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
         var truncatedB = "<deadlock><process-list><process id=\"process9\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
 
-        var (rows, writer) = await RunDeadlocksAsync(BlockingContext(),
+        var (rows, writer) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReaderWithVictims((EventTime, truncatedA, null, "process1"), (EventTime, truncatedB, null, "process9")));
 
         Assert.Equal(2, rows.Count);
@@ -321,7 +330,7 @@ public sealed partial class StatementCollectionCensusTests
         var kept = 0;
         for (var cycle = 0; cycle < 3; cycle++)
         {
-            var (again, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, truncatedA, null)));
+            var (again, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, truncatedA, null)));
             var survivors = DeadlocksCollector.Instance.DropAlreadyStored(again, stored);
             kept += survivors.Count;
             foreach (var survivor in survivors)
@@ -336,7 +345,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var truncated = "<deadlock><process-list><process id=\"process1\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
 
-        var (rows, _) = await RunDeadlocksAsync(BlockingContext(),
+        var (rows, _) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReader((EventTime, truncated, null), (EventTime.AddSeconds(30), truncated, null)));
 
         Assert.Equal(2, DeadlocksCollector.Instance.DropAlreadyStored(rows,
@@ -346,7 +355,7 @@ public sealed partial class StatementCollectionCensusTests
 
         // No victim process id: nothing tells this row apart from another whole-marker row at its time, so it has
         // no identity and is never dropped.
-        var (noVictim, _) = await RunDeadlocksAsync(BlockingContext(),
+        var (noVictim, _) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReaderWithVictims((EventTime, truncated, null, "")));
         Assert.Null(DeadlocksCollector.Instance.GetIdentity(noVictim[0]));
     }
@@ -356,8 +365,8 @@ public sealed partial class StatementCollectionCensusTests
     {
         var graph = DeadlockGraph(StatementScrubCanary.PlainStatement, StatementScrubCanary.PlainStatement);
 
-        var (rows, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
-        var (again, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (rows, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
+        var (again, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
 
         Assert.Same(graph, rows[0].GraphXml);
         Assert.Equal(StatementScrubCanary.PlainStatement, rows[0].VictimSqlText);
@@ -391,7 +400,7 @@ public sealed partial class StatementCollectionCensusTests
             StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement, "l1", "h1", "a1", "l2", "h2", "a2",
             EventTime, EventTime, 1, 0L);
 
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
         var rows = await DmvBlockingSnapshotCollector.Instance.ReadAsync(table.CreateDataReader(), context, CancellationToken.None);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)
@@ -405,11 +414,19 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Contains(StatementScrubCanary.PlainStatement, writer.Strings);
     }
 
-    // ── timing: a 4 MB ring buffer of reports and graphs ──
+    // ── work: a 4 MB ring buffer of reports and graphs ──
 
-    /// <summary>The input a timing run judges: about <paramref name="bytes"/> of blocked-process reports, a fifth of
+    /// <summary>The size of the baseline run the linearity guards compare against.</summary>
+    internal const int SmallBytes = 1_000_000;
+
+    /// <summary>The size of the big run: four times the baseline's. The session memo holds 4,096 verdicts and the 4 MB runs
+    /// carry about 2,000 distinct statements, so a BigBytes past about 8 MB fills the memo, values are judged again and the
+    /// work arm reads growth that no regression made.</summary>
+    internal const int BigBytes = 4_000_000;
+
+    /// <summary>The input a judging run reads: about <paramref name="bytes"/> of blocked-process reports, a fifth of
     /// them carrying the canary statement.</summary>
-    private static (DataTableReader Reader, int Count, int Bytes) BprInput(int bytes)
+    internal static (DataTableReader Reader, int Count, int Bytes) BprInput(int bytes)
     {
         var reports = new List<(string, string?, string?)>();
         var size = 0;
@@ -424,9 +441,9 @@ public sealed partial class StatementCollectionCensusTests
         return (BprReader(reports.ToArray()), reports.Count, size);
     }
 
-    /// <summary>The input a timing run judges: about <paramref name="bytes"/> of deadlock graphs, a fifth of them
+    /// <summary>The input a judging run reads: about <paramref name="bytes"/> of deadlock graphs, a fifth of them
     /// carrying the canary statement.</summary>
-    private static (DataTableReader Reader, int Count, int Bytes) GraphInput(int bytes)
+    internal static (DataTableReader Reader, int Count, int Bytes) GraphInput(int bytes)
     {
         var graphs = new List<(DateTime, string, string?)>();
         var size = 0;
@@ -441,91 +458,373 @@ public sealed partial class StatementCollectionCensusTests
         return (DeadlockReader(graphs.ToArray()), graphs.Count, size);
     }
 
-    /// <summary>Judges one blocked-process buffer of about <paramref name="bytes"/> and returns the seconds it took,
-    /// its size in megabytes, and the writer (for the no-leak check). The input is built before the clock starts.</summary>
-    private static async Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)> TimeBprAsync(int bytes)
+    /// <summary>What one judging run did: its size, the work the statement filter did (characters handed to the judge,
+    /// budget polls of the document walk, one per node it reads) and the writer for the no-leak check.</summary>
+    internal sealed record JudgingRun(
+        double Megabytes, int Count, long CharsHandedToJudge, long BudgetPolls, StatementScrubRecordingWriter Writer)
+    {
+        public double CharsPerMegabyte => CharsHandedToJudge / Megabytes;
+
+        public double PollsPerMegabyte => BudgetPolls / Megabytes;
+    }
+
+    /// <summary>A context whose statement filter sessions are the ones <paramref name="newSession"/> builds, each
+    /// recorded in <paramref name="sessions"/>. The default session has a budget that cannot run out on a slow runner and
+    /// its own timed-out memo, so what it judges depends on the input alone, never on the host's speed or on what an
+    /// earlier test remembered.</summary>
+    internal static CollectorContext CountedContext(List<SensitiveStatements.Session> sessions, Func<SensitiveStatements.Session>? newSession = null)
+    {
+        var context = BlockingContext();
+        context.ScrubSessionFactory = () =>
+        {
+            var session = newSession?.Invoke()
+                ?? new SensitiveStatements.Session(null, null, TimeSpan.FromHours(1), new SensitiveStatements.TimedOutMemo());
+            sessions.Add(session);
+            return session;
+        };
+        return context;
+    }
+
+    /// <summary>The kind of session <paramref name="context"/> starts for a read: true when the session
+    /// <see cref="CollectorContext.BeginStatementScrub"/> hands out judges against the shared timed-out memo, as the
+    /// product's own does, false when a test seam supplies a session with a memo of its own, as <see cref="CountedContext"/>
+    /// does. It starts a session the way a collector does and reads the memo that session holds, so it reports what the
+    /// product starts and not whether a factory is set.</summary>
+    internal static bool StartsTheDefaultSession(CollectorContext context) =>
+        ReferenceEquals(context.BeginStatementScrub().TimedOutVerdicts, SensitiveStatements.TimedOutMemo.Shared);
+
+    /// <summary>The work the <paramref name="sessions"/> of one run did, with the run's size and output.</summary>
+    internal static JudgingRun CountedRun(
+        List<SensitiveStatements.Session> sessions, int count, int bytes, StatementScrubRecordingWriter writer) =>
+        new(bytes / 1_000_000.0, count, sessions.Sum(s => s.CharsHandedToJudge), sessions.Sum(s => s.BudgetPolls), writer);
+
+    /// <summary>Judges one blocked-process buffer of about <paramref name="bytes"/>.</summary>
+    internal static async Task<JudgingRun> JudgeBprAsync(int bytes, Func<SensitiveStatements.Session>? newSession = null)
     {
         var (reader, count, size) = BprInput(bytes);
-        var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunBprAsync(ProductJudgeContext(), reader);
-        return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
+        var sessions = new List<SensitiveStatements.Session>();
+        var (_, writer) = await RunBprAsync(CountedContext(sessions, newSession), reader);
+        return CountedRun(sessions, count, size, writer);
     }
 
-    /// <summary>The deadlock-graph twin of <see cref="TimeBprAsync"/>.</summary>
-    private static async Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)> TimeDeadlocksAsync(int bytes)
+    /// <summary>The deadlock-graph twin of <see cref="JudgeBprAsync"/>.</summary>
+    internal static async Task<JudgingRun> JudgeDeadlocksAsync(int bytes, Func<SensitiveStatements.Session>? newSession = null)
     {
         var (reader, count, size) = GraphInput(bytes);
-        var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunDeadlocksAsync(ProductJudgeContext(), reader);
-        return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
+        var sessions = new List<SensitiveStatements.Session>();
+        var (_, writer) = await RunDeadlocksAsync(CountedContext(sessions, newSession), reader);
+        return CountedRun(sessions, count, size, writer);
     }
 
+    /// <summary>A linear judge measures 0.99 to 1.00 on both counts from a 1 MB run to a 4 MB run; one that re-judges per
+    /// value seen, or a walk that revisits nodes, measures about 4.</summary>
+    internal const double WorkGrowthLimit = 1.25;
+
     /// <summary>
-    /// The seconds-per-megabyte of the fastest of <paramref name="runs"/> runs at <paramref name="bytes"/>, with the
-    /// last run's count and writer. The fastest, not the mean: a busy machine only ever adds time, so the minimum is
-    /// the run least touched by it.
+    /// The ways the work per megabyte of <paramref name="big"/> is not linear against <paramref name="baseline"/>'s:
+    /// characters handed to the judge and budget polls, each compared per megabyte. A counter that stayed at zero is a
+    /// failure too, since it would read as a ratio of zero or NaN and pass. Empty when the work is linear.
     /// </summary>
-    private static async Task<(double SecondsPerMegabyte, double Seconds, int Count, StatementScrubRecordingWriter Writer)> FastestRateAsync(
-        Func<int, Task<(double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer)>> run, int bytes, int runs)
+    internal static List<string> WorkGrowthFailures(string label, JudgingRun baseline, JudgingRun big)
     {
-        var best = double.MaxValue;
-        var bestSeconds = double.MaxValue;
-        var count = 0;
-        StatementScrubRecordingWriter? writer = null;
-        for (var i = 0; i < runs; i++)
+        var failures = new List<string>();
+        if (baseline.CharsHandedToJudge <= 0 || big.CharsHandedToJudge <= 0)
         {
-            var result = await run(bytes);
-            best = Math.Min(best, result.Seconds / result.Megabytes);
-            bestSeconds = Math.Min(bestSeconds, result.Seconds);
-            count = result.Count;
-            writer = result.Writer;
+            failures.Add($"{label}: the judge was handed no characters, so its work is not being counted");
         }
 
-        return (best, bestSeconds, count, writer!);
+        if (baseline.BudgetPolls <= 0 || big.BudgetPolls <= 0)
+        {
+            failures.Add($"{label}: the document walk polled its budget never, so its work is not being counted");
+        }
+
+        if (failures.Count > 0)
+        {
+            return failures;
+        }
+
+        var chars = big.CharsPerMegabyte / baseline.CharsPerMegabyte;
+        if (chars > WorkGrowthLimit)
+        {
+            failures.Add(
+                $"{label}: {big.CharsPerMegabyte:F0} chars handed to the judge per MB at {big.Megabytes:F2} MB against {baseline.CharsPerMegabyte:F0} at {baseline.Megabytes:F2} MB is not linear (x{chars:F2})");
+        }
+
+        var polls = big.PollsPerMegabyte / baseline.PollsPerMegabyte;
+        if (polls > WorkGrowthLimit)
+        {
+            failures.Add(
+                $"{label}: {big.PollsPerMegabyte:F0} budget polls per MB at {big.Megabytes:F2} MB against {baseline.PollsPerMegabyte:F0} at {baseline.Megabytes:F2} MB is not linear (x{polls:F2})");
+        }
+
+        return failures;
     }
 
     /// <summary>
-    /// A blocked-process ring buffer and a deadlock set of about 4 MB each are judged in time LINEAR in their size.
-    /// The guard's purpose is a judge that goes quadratic on a big buffer, and it is not a clock test: a fixed
-    /// seconds ceiling failed on a busy machine, because a busy machine slows a correct judge too. So the 4 MB
-    /// seconds-per-megabyte is compared with a 1 MB baseline measured in the SAME run, each the fastest of a few
-    /// runs: load scales both, a quadratic judge makes the 4 MB rate about four times the baseline's, and a linear
-    /// one keeps the two equal. The 2.5 limit sits between. Both sides take the fastest of three runs (#5561: the big side took two,
-    /// so a stall across both could fail a correct judge). The absolute ceiling is only a hang backstop, far above
-    /// anything a loaded machine produces.
+    /// A blocked-process ring buffer and a deadlock set of about 4 MB each are judged with work LINEAR in their size.
+    /// The statement filter's session counts the characters it hands to the judge and the polls its document walk makes
+    /// of the budget (one per node it reads). Each is a function of the input alone (the budget cannot run out and the
+    /// timed-out memo is private to the session), so a linear judge keeps the per-megabyte work of 4 MB equal to that of
+    /// 1 MB, and one that re-judges per value, or walks a document more than a fixed number of times, makes the 4 MB
+    /// figure grow with the size. No load can move a count, so this half never flakes. It does not see work outside the
+    /// filter, which the clock half does: <see cref="StatementScrubBlockingTimingTests"/> is a pass/fail gate of its own,
+    /// unconditional and in the <c>timing</c> collection so no parallel class shares its CPU, and a regression outside the
+    /// filter fails there. Both halves gate the guard.
     /// </summary>
     [Fact]
-    public async Task ABlockingRingBufferOfAboutFourMegabytes_IsJudgedInTimeLinearInItsSize()
+    public async Task ABlockingRingBufferOfAboutFourMegabytes_IsJudgedWithWorkLinearInItsSize()
     {
-        const int Small = 1_000_000;
-        const int Big = 4_000_000;
-        const double RateGrowthLimit = 2.5;
-        const double BaselineFloorSecondsPerMegabyte = 0.02;
-        const double HangBackstopSeconds = 60;
-
         await StatementFilterWarmUp.EnsureAsync();
-        await TimeBprAsync(Small);
-        await TimeDeadlocksAsync(Small);
 
-        var bprBase = await FastestRateAsync(TimeBprAsync, Small, 3);
-        var bprBig = await FastestRateAsync(TimeBprAsync, Big, 3);
-        var deadlockBase = await FastestRateAsync(TimeDeadlocksAsync, Small, 3);
-        var deadlockBig = await FastestRateAsync(TimeDeadlocksAsync, Big, 3);
+        var reportsBaseline = await JudgeBprAsync(SmallBytes);
+        var reportsBig = await JudgeBprAsync(BigBytes);
+        var graphsBaseline = await JudgeDeadlocksAsync(SmallBytes);
+        var graphsBig = await JudgeDeadlocksAsync(BigBytes);
+        foreach (var run in new[] { reportsBaseline, reportsBig, graphsBaseline, graphsBig })
+        {
+            AssertNoNeedle(run.Writer);
+        }
 
         TestContext.Current.SendDiagnosticMessage(
-            $"R4 timing: {bprBig.Count} reports in {bprBig.Seconds:F2} s ({bprBig.SecondsPerMegabyte:F3} s/MB; 1 MB baseline {bprBase.SecondsPerMegabyte:F3} s/MB), "
-            + $"{deadlockBig.Count} graphs in {deadlockBig.Seconds:F2} s ({deadlockBig.SecondsPerMegabyte:F3} s/MB; 1 MB baseline {deadlockBase.SecondsPerMegabyte:F3} s/MB)");
-        AssertNoNeedle(bprBase.Writer);
-        AssertNoNeedle(bprBig.Writer);
-        AssertNoNeedle(deadlockBase.Writer);
-        AssertNoNeedle(deadlockBig.Writer);
-        Assert.True(bprBig.Seconds < HangBackstopSeconds && deadlockBig.Seconds < HangBackstopSeconds,
-            $"{bprBig.Seconds:F2} s for reports, {deadlockBig.Seconds:F2} s for graphs: past the hang backstop");
+            $"work: {reportsBig.Count} reports, {reportsBig.CharsHandedToJudge} chars handed to the judge and {reportsBig.BudgetPolls} budget polls "
+            + $"(per megabyte, 4 MB against 1 MB: chars x{reportsBig.CharsPerMegabyte / reportsBaseline.CharsPerMegabyte:F2}, polls x{reportsBig.PollsPerMegabyte / reportsBaseline.PollsPerMegabyte:F2}); "
+            + $"{graphsBig.Count} graphs, {graphsBig.CharsHandedToJudge} chars and {graphsBig.BudgetPolls} polls "
+            + $"(chars x{graphsBig.CharsPerMegabyte / graphsBaseline.CharsPerMegabyte:F2}, polls x{graphsBig.PollsPerMegabyte / graphsBaseline.PollsPerMegabyte:F2})");
+
+        var failures = WorkGrowthFailures("reports", reportsBaseline, reportsBig)
+            .Concat(WorkGrowthFailures("graphs", graphsBaseline, graphsBig))
+            .ToList();
+        Assert.True(failures.Count == 0, string.Join(" | ", failures));
+    }
+
+    /// <summary>A session whose judge, for every new value, also judges every value it was handed before (each again
+    /// under a name no memo holds), so the work it asks of the budget grows with the square of the values read.</summary>
+    internal static SensitiveStatements.Session ReJudgingSession()
+    {
+        var seen = new List<string>();
+        var calls = 0;
+        var reJudging = false;
+        SensitiveStatements.Session? session = null;
+
+        SensitiveStatements.Verdict Judge(string text)
+        {
+            if (reJudging)
+            {
+                return SensitiveStatements.Verdict.Clean;
+            }
+
+            calls++;
+            reJudging = true;
+            try
+            {
+                foreach (var earlier in seen)
+                {
+                    session!.Text(earlier + calls.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
+            }
+            finally
+            {
+                reJudging = false;
+            }
+
+            seen.Add(text);
+            return SensitiveStatements.Verdict.Clean;
+        }
+
+        session = new SensitiveStatements.Session(Judge, null, TimeSpan.FromHours(1), new SensitiveStatements.TimedOutMemo());
+        return session;
+    }
+
+    /// <summary>
+    /// The work check is red for a judge that re-judges earlier values. The same check, the same collectors and the same
+    /// counters that gate the real filter run against <see cref="ReJudgingSession"/> at a quarter and a full megabyte,
+    /// and the characters it hands to its budget grow about four times per megabyte: the check names that growth. It is
+    /// a count, so the result does not depend on the host.
+    /// </summary>
+    [Fact]
+    public async Task AJudgeThatReJudgesEarlierValues_FailsTheWorkGrowthCheck()
+    {
+        const int Quarter = SmallBytes / 4;
+
+        var reportsBaseline = await JudgeBprAsync(Quarter, ReJudgingSession);
+        var reportsBig = await JudgeBprAsync(SmallBytes, ReJudgingSession);
+        var graphsBaseline = await JudgeDeadlocksAsync(Quarter, ReJudgingSession);
+        var graphsBig = await JudgeDeadlocksAsync(SmallBytes, ReJudgingSession);
+
+        var reports = WorkGrowthFailures("reports", reportsBaseline, reportsBig);
+        var graphs = WorkGrowthFailures("graphs", graphsBaseline, graphsBig);
+
+        Assert.Contains(reports, f => f.Contains("chars handed to the judge", StringComparison.Ordinal));
+        Assert.Contains(graphs, f => f.Contains("chars handed to the judge", StringComparison.Ordinal));
         Assert.True(
-            bprBig.SecondsPerMegabyte <= Math.Max(bprBase.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte) * RateGrowthLimit,
-            $"reports: {bprBig.SecondsPerMegabyte:F3} s/MB at 4 MB against {bprBase.SecondsPerMegabyte:F3} s/MB at 1 MB is not linear");
+            reportsBig.CharsPerMegabyte > 2 * reportsBaseline.CharsPerMegabyte,
+            $"{reportsBig.CharsPerMegabyte:F0} chars per MB against {reportsBaseline.CharsPerMegabyte:F0}: the re-judging session did not grow the work");
+    }
+
+    /// <summary>The check is not red for work that is linear: a judge that hands each value to its budget once, and the
+    /// walk's one poll per node, keep the per-megabyte counts of a quarter megabyte and a full megabyte equal.</summary>
+    [Fact]
+    public async Task ALinearJudge_PassesTheWorkGrowthCheck_AtTheSizesTheSelfTestUses()
+    {
+        const int Quarter = SmallBytes / 4;
+
+        var baseline = await JudgeBprAsync(Quarter);
+        var big = await JudgeBprAsync(SmallBytes);
+
+        var failures = WorkGrowthFailures("reports", baseline, big);
+
+        Assert.True(failures.Count == 0, string.Join(" | ", failures));
+    }
+
+    /// <summary>A session whose judge, for every value it is handed, also has the session walk a one-node document once
+    /// for each value it was handed before. The walk is revisited, so the polls it makes of the budget grow with the
+    /// square of the values read, while the characters handed to the judge stay linear (the document holds no value).</summary>
+    internal static SensitiveStatements.Session RevisitingSession()
+    {
+        var valuesSeen = 0;
+        SensitiveStatements.Session? session = null;
+
+        SensitiveStatements.Verdict Judge(string text)
+        {
+            for (var earlier = 0; earlier < valuesSeen; earlier++)
+            {
+                session!.Xml("<v/>");
+            }
+
+            valuesSeen++;
+            return SensitiveStatements.Verdict.Clean;
+        }
+
+        session = new SensitiveStatements.Session(Judge, null, TimeSpan.FromHours(1), new SensitiveStatements.TimedOutMemo());
+        return session;
+    }
+
+    /// <summary>
+    /// The polls arm is red for a walk that revisits nodes. The same check, collectors and counters that gate the real
+    /// filter run against <see cref="RevisitingSession"/> at a quarter and a full megabyte, and the check names the budget
+    /// polls and only the polls: the characters handed to the judge stay linear. It is a count, so the result does not
+    /// depend on the host.
+    /// </summary>
+    [Fact]
+    public async Task AWalkThatRevisitsNodes_FailsTheWorkGrowthCheckOnPollsAlone()
+    {
+        const int Quarter = SmallBytes / 4;
+
+        var reportsBaseline = await JudgeBprAsync(Quarter, RevisitingSession);
+        var reportsBig = await JudgeBprAsync(SmallBytes, RevisitingSession);
+        var graphsBaseline = await JudgeDeadlocksAsync(Quarter, RevisitingSession);
+        var graphsBig = await JudgeDeadlocksAsync(SmallBytes, RevisitingSession);
+
+        foreach (var failures in new[]
+        {
+            WorkGrowthFailures("reports", reportsBaseline, reportsBig),
+            WorkGrowthFailures("graphs", graphsBaseline, graphsBig),
+        })
+        {
+            var failure = Assert.Single(failures);
+            Assert.Contains("budget polls", failure, StringComparison.Ordinal);
+        }
+
         Assert.True(
-            deadlockBig.SecondsPerMegabyte <= Math.Max(deadlockBase.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte) * RateGrowthLimit,
-            $"graphs: {deadlockBig.SecondsPerMegabyte:F3} s/MB at 4 MB against {deadlockBase.SecondsPerMegabyte:F3} s/MB at 1 MB is not linear");
+            reportsBig.PollsPerMegabyte > 2 * reportsBaseline.PollsPerMegabyte,
+            $"{reportsBig.PollsPerMegabyte:F0} polls per MB against {reportsBaseline.PollsPerMegabyte:F0}: the revisiting session did not grow the walk");
+    }
+
+    // ---- the check itself, on synthetic runs: no collector, no clock ----
+
+    private static JudgingRun SyntheticRun(double megabytes, long chars, long polls) =>
+        new(megabytes, 1, chars, polls, new StatementScrubRecordingWriter());
+
+    /// <summary>A 1 MB run of 85,000 characters and 60,000 polls, and a 4 MB run with the same work per megabyte.</summary>
+    private static readonly JudgingRun LinearBaseline = SyntheticRun(1.0, 85_000, 60_000);
+
+    private static readonly JudgingRun LinearBig = SyntheticRun(4.0, 340_000, 240_000);
+
+    [Fact]
+    public void WorkThatGrowsInStepWithTheSize_PassesTheWorkGrowthCheck()
+    {
+        Assert.Empty(WorkGrowthFailures("reports", LinearBaseline, LinearBig));
+    }
+
+    [Fact]
+    public void PollsPerMegabyteThatGrowFourTimes_FailTheWorkGrowthCheckOnPollsAlone()
+    {
+        var failure = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000, 960_000)));
+
+        Assert.Contains("budget polls", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CharsPerMegabyteThatGrowFourTimes_FailTheWorkGrowthCheckOnCharsAlone()
+    {
+        var failure = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 1_360_000, 240_000)));
+
+        Assert.Contains("chars handed to the judge", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BothCountsGrowingFourTimes_FailTheWorkGrowthCheckOnBoth()
+    {
+        var failures = WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 1_360_000, 960_000));
+
+        Assert.Equal(2, failures.Count);
+        Assert.Contains(failures, f => f.Contains("chars handed to the judge", StringComparison.Ordinal));
+        Assert.Contains(failures, f => f.Contains("budget polls", StringComparison.Ordinal));
+    }
+
+    /// <summary>The limit is 1.25 per megabyte: a growth of 1.24 passes and one of 1.26 fails, on either count.</summary>
+    [Fact]
+    public void AGrowthJustUnderTheLimitPasses_AndJustOverItFails()
+    {
+        Assert.Empty(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000 * 124 / 100, 240_000 * 124 / 100)));
+
+        var chars = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000 * 126 / 100, 240_000)));
+        Assert.Contains("chars handed to the judge", chars, StringComparison.Ordinal);
+
+        var polls = Assert.Single(WorkGrowthFailures("reports", LinearBaseline, SyntheticRun(4.0, 340_000, 240_000 * 126 / 100)));
+        Assert.Contains("budget polls", polls, StringComparison.Ordinal);
+    }
+
+    /// <summary>A counter that stayed at zero is a failure of its own, whichever run it stayed at zero in, and it names
+    /// the characters and not the polls: a ratio of zero would otherwise read as no growth.</summary>
+    [Fact]
+    public void ACharsCounterThatStayedAtZero_FailsAsNotCounted_ForEitherRun()
+    {
+        foreach (var (baseline, big) in new[]
+        {
+            (SyntheticRun(1.0, 0, 60_000), LinearBig),
+            (LinearBaseline, SyntheticRun(4.0, 0, 240_000)),
+            (SyntheticRun(1.0, 0, 60_000), SyntheticRun(4.0, 0, 240_000)),
+        })
+        {
+            var failure = Assert.Single(WorkGrowthFailures("reports", baseline, big));
+            Assert.Contains("handed no characters", failure, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The twin for the polls: a walk that never polled its budget is not being counted.</summary>
+    [Fact]
+    public void APollsCounterThatStayedAtZero_FailsAsNotCounted_ForEitherRun()
+    {
+        foreach (var (baseline, big) in new[]
+        {
+            (SyntheticRun(1.0, 85_000, 0), LinearBig),
+            (LinearBaseline, SyntheticRun(4.0, 340_000, 0)),
+            (SyntheticRun(1.0, 85_000, 0), SyntheticRun(4.0, 340_000, 0)),
+        })
+        {
+            var failure = Assert.Single(WorkGrowthFailures("reports", baseline, big));
+            Assert.Contains("polled its budget never", failure, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void BothCountersAtZero_FailOnBothAsNotCounted()
+    {
+        var failures = WorkGrowthFailures("reports", SyntheticRun(1.0, 0, 0), SyntheticRun(4.0, 0, 0));
+
+        Assert.Equal(2, failures.Count);
+        Assert.Contains(failures, f => f.Contains("handed no characters", StringComparison.Ordinal));
+        Assert.Contains(failures, f => f.Contains("polled its budget never", StringComparison.Ordinal));
     }
 }

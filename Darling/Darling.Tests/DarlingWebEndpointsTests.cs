@@ -514,8 +514,9 @@ public sealed class DarlingWebEndpointsTests
     }
 
     /// <summary>
-    /// #5644 W22 source pin: the /api/read dispatch loop and /api/fleet both call the check BEFORE any tool or reader
-    /// runs, and every key the dispatch reads through QueryInt/Rows/Hours is in the list.
+    /// #5644 W22 source pin: the /api/read dispatch loop and /api/fleet both call the check, and every key the
+    /// dispatch reads through QueryInt/Rows/Hours is in the list. That the /api/read refusal runs before the
+    /// handler is run by ReadCacheWebEndToEndTests.ANonIntegerWindow_OnAHeavyRouteWithNoFreeSlot_Answers400AtOnce.
     /// </summary>
     [Fact]
     public void NonIntegerParamRefusal_RunsBeforeEveryReadAndCoversEveryIntegerKnob()
@@ -523,8 +524,6 @@ public sealed class DarlingWebEndpointsTests
         var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs");
 
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, @"NonIntegerParamRefusal\(context\) is \{ \}").Count);
-        Assert.True(source.IndexOf("NonIntegerParamRefusal(context) is { } nonIntegerRefusal", StringComparison.Ordinal)
-            < source.IndexOf("result = await handler(context, postgres, analysis);", StringComparison.Ordinal));
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
