@@ -207,7 +207,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// <paramref name="cCollation"/> or <paramref name="plainPostgres"/> database, and returns its handle.</summary>
     internal static async Task<ScratchPostgres> MintAsync(
         string baseConnectionString, string? template, string creator, CancellationToken cancellationToken, bool cCollation = false,
-        bool plainPostgres = false)
+        bool plainPostgres = false, Action<string>? holderReport = null)
     {
         /* The factory's pattern (prefix, creation stamp, 12 hex): safe to interpolate as a quoted identifier. */
         var databaseName = ScratchDatabaseSweep.NewName(DateTime.UtcNow);
@@ -236,11 +236,43 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             catch (PostgresException ex) when (template is not null && ex.SqlState == PostgresErrorCodes.ObjectInUse)
             {
                 /* 55006 (#10274): a session is connected to the template. PostgreSQL waits about 5 seconds for it to leave
-                   before it refuses, so the holder is no passing backend. Name it, so the failure says who it was. */
-                throw new InvalidOperationException(
-                    $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" failed with 55006. Sessions in the template: "
-                    + await DescribeTemplateHoldersAsync(admin.Connection, template),
-                    ex);
+                   before it refuses, so the holder is no passing backend. Name it, so the failure says who it was, and write
+                   the same text to the test output so a CI log names the holder even when the retry below succeeds. */
+                var first = await DescribeTemplateHoldersAsync(admin.Connection, template);
+                (holderReport ?? Report)($"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" was refused with 55006 (#10274). Sessions in the template: {first}");
+
+                /* A store template is closed with ALLOW_CONNECTIONS false once built. That keeps new sessions out but does not
+                   end one already in, and no test uses a closed template except to clone it, so a session found in a closed
+                   template is a stray, whoever holds it. End it and clone once more. The second try also covers an autovacuum
+                   worker that started again during PostgreSQL's own wait. An open source (datallowconn true) is another test's
+                   live database: its sessions are never ended here. */
+                var retried = false;
+                string? second = null;
+                PostgresException? thrown = ex;
+                if (!await TemplateAllowsConnectionsAsync(admin.Connection, template, cancellationToken))
+                {
+                    retried = true;
+                    await EndTemplateSessionsAsync(admin.Connection, template, cancellationToken);
+                    try
+                    {
+                        await create.ExecuteNonQueryAsync(cancellationToken);
+                        thrown = null;
+                    }
+                    catch (PostgresException again) when (again.SqlState == PostgresErrorCodes.ObjectInUse)
+                    {
+                        second = await DescribeTemplateHoldersAsync(admin.Connection, template);
+                        thrown = again;
+                    }
+                }
+
+                if (thrown is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" failed with 55006. Sessions in the template: {first}"
+                        + (retried ? $" After ending them and creating again it failed with 55006 again. Sessions in the template then: {second}"
+                                   : " The template allows connections, so its sessions were left alone."),
+                        thrown);
+                }
             }
 
             /* The store's database-default search_path, set before any test connection exists (#8231). MigrateAsync sets the
@@ -276,6 +308,43 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             databaseName,
             PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString),
             builder.ConnectionString);
+    }
+
+    /// <summary>Whether <paramref name="template"/> accepts connections (<c>pg_database.datallowconn</c>). A store template is closed
+    /// once built (#10274), so false is how a closed template is told from a live database another test holds.</summary>
+    private static async Task<bool> TemplateAllowsConnectionsAsync(NpgsqlConnection admin, string template, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT datallowconn FROM pg_database WHERE datname = $1", admin);
+        command.Parameters.AddWithValue(template);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>Ends every session in <paramref name="template"/> and waits up to 10 seconds for pg_stat_activity to show none
+    /// (#10274). A session that is still listed after that is left for the create to refuse again.</summary>
+    private static async Task EndTemplateSessionsAsync(NpgsqlConnection admin, string template, CancellationToken cancellationToken)
+    {
+        await using (var terminate = new NpgsqlCommand(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin))
+        {
+            terminate.Parameters.AddWithValue(template);
+            await using var reader = await terminate.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+            }
+        }
+
+        var started = TimeProvider.System.GetTimestamp();
+        while (TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromSeconds(10))
+        {
+            await using var left = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", admin);
+            left.Parameters.AddWithValue(template);
+            if (Convert.ToInt64(await left.ExecuteScalarAsync(cancellationToken)) == 0)
+            {
+                return;
+            }
+
+            await Task.Delay(100, cancellationToken);
+        }
     }
 
     /// <summary>The <c>pg_stat_activity</c> rows of <paramref name="template"/>, one line each, for a 55006 message. Never throws:
