@@ -546,6 +546,13 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>How many recent read holds are kept. Reads past this many displace the oldest, and they are the current load.</summary>
     private const int ReadHoldRingSize = 64;
 
+    /// <summary>
+    /// Whether this initializer's read locks note no measured hold time when they are released (#10330): a test that gives its reads'
+    /// holds their times notes them itself with <see cref="RecordReadHold"/>, so the park tail follows only the times it gives and none
+    /// of the wall clock's. False outside tests.
+    /// </summary>
+    internal bool NotesNoMeasuredReadHoldForTests { get; set; }
+
     private readonly object _readHoldLock = new();
     private readonly long[] _readHoldTicks = new long[ReadHoldRingSize];
     private readonly long[] _readHoldSeenAt = new long[ReadHoldRingSize];
@@ -688,7 +695,7 @@ public partial class DuckDbInitializer : IDisposable
                 }
             }
             /* #9196: how long reads hold the lock sets how long a budgeted writer must park to get past one in flight. */
-            _readOwner?.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
+            if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
             StoreLockHolders.Unregister(_holdId);
             if (_write) _lock.ExitWriteLock();
             else _lock.ExitReadLock();

@@ -472,7 +472,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            so one that arrives 2.5 s before a hold of 3 s that reads the rest parks inside it and times out at 0.5 s short of its end. A
            writer that is polling when the hold that reads the rest starts gets the lock inside its budget only when that hold is no
            longer than the tail it parks for. After the first hold the tail is still 1 s, and the rest, about 2 s at the host's rate, splits
-           until what is left is estimated inside the tail the holds before it have set. */
+           until what is left is estimated inside the tail the holds before it have set. The store's reads note no wall-clock hold, so the
+           tail follows the given times only. */
+        _duckDb.NotesNoMeasuredReadHoldForTests = true;
         Seed(Regresses.InBoth, queries: 40, databases: 40);
         _duckDb.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         var host = LabScaledHost(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 0.29);
