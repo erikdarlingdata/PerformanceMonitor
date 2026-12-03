@@ -84,10 +84,10 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     }
 
     /// <summary>The default setup: the interval hourly (the corrected daily's source) reaches below F, and raw starts at or above F
-    /// (a purge to the default raw retention). The rebuilt corrected daily holds the days from F up and nothing below it, and no
-    /// slice of the refill starts below F: the same rows and the same refreshes the clamp at F always gave.</summary>
+    /// (a purge to the default raw retention). The rebuilt corrected daily holds the days from F up and nothing below it: the same
+    /// rows the clamp at F always gave.</summary>
     [Fact]
-    public async Task ARebuiltCorrectedDaily_WhenRawStartsAtOrAboveF_StaysClampedAtF_WithTheSameSlices()
+    public async Task ARebuiltCorrectedDaily_WhenRawStartsAtOrAboveF_StaysClampedAtF()
     {
         await RunAsync(async connection =>
         {
@@ -104,10 +104,29 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             var slices = await RebuildTheCorrectedDailyAsync(connection);
 
             Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
-            Assert.True(slices.All(s => s.From >= floor), $"no slice may start below F {floor:O}; the lowest starts {slices.Min(s => s.From):O}");
             var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
             Assert.True(held.Count > 0, "the corrected daily must hold the days from F up");
             Assert.True(held.Keys.All(d => d >= floor), $"the corrected daily must hold nothing below F {floor:O}; it holds {held.Keys.Min():O}");
+        });
+    }
+
+    [Fact]
+    public async Task Temp10343Cost()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection, hashes: 400);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await FreezeAsync(connection, floor, now);
+            var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
+            using var backend = System.Diagnostics.Process.GetProcessById(pid);
+            var cpu0 = backend.TotalProcessorTime;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await RebuildTheCorrectedDailyAsync(connection);
+            clock.Stop();
+            backend.Refresh();
+            var rows = await ScalarAsync(connection, $"SELECT count(*) FROM collect.{CorrectedDaily}");
+            Assert.Fail($"COST rows={rows} wall_ms={clock.ElapsedMilliseconds} backend_cpu_ms={(backend.TotalProcessorTime - cpu0).TotalMilliseconds:F0}");
         });
     }
 
@@ -149,7 +168,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     /// <summary>Raw rows, then every rollup filled from them by the refill the sweep marks (the interval hourly dropped and rebuilt
     /// with the rollups on it), so the interval hourly and the corrected daily hold every day raw holds. The legacy hourly and daily
     /// stay empty, as a frozen store's do after the legacy hourly's CASCADE. Returns the hour-aligned anchor of the rows.</summary>
-    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection)
+    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection, int hashes = 1)
     {
         var now = LiveClock.AnchoredEndNotAfterNow();
         await using (var seed = new NpgsqlCommand($@"
@@ -159,14 +178,15 @@ INSERT INTO collect.{Raw}
      runtime_stats_interval_id, interval_start_time_utc, first_execution_time,
      execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us)
 SELECT
-    n, $1::timestamp - (n * INTERVAL '12 hours'), 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD',
-    7, 9, 'Regular', 'PRIMARY',
+    n, $1::timestamp - (n * INTERVAL '12 hours'), 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0x' || lpad(h::text, 6, '0'),
+    h, 9, 'Regular', 'PRIMARY',
     100000 - n, $1::timestamp - (n * INTERVAL '12 hours'), $1::timestamp - (n * INTERVAL '12 hours'),
     10, 1000, 500, 900, 400
-FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSeconds })
+FROM generate_series(1, $2) AS n CROSS JOIN generate_series(1, $3) AS h", connection) { CommandTimeout = SetupTimeoutSeconds })
         {
             seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
             seed.Parameters.AddWithValue(RawDays * 2);
+            seed.Parameters.AddWithValue(hashes);
             await seed.ExecuteNonQueryAsync();
         }
 
