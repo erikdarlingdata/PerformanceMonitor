@@ -27,8 +27,9 @@ public sealed partial class DarlingMcpPlanForceTools
     internal const string ExpectedPlanHashKey = "expected_plan_hash";
 
     /// <summary>
-    /// A force proposal's stored target: the database, query and plan, and the plan the call named (<paramref name="namedPlanHash"/>) under <see cref="ExpectedPlanHashKey"/>
-    /// when it named one. The press prepares the force again from it, so the plan-hash check it runs is the call's own. A call that named none stores the three values alone.
+    /// A force proposal's stored target: the database, query and plan, and the plan's hash (<paramref name="namedPlanHash"/>) under <see cref="ExpectedPlanHashKey"/> when there
+    /// is one: the hash the call named, or with none named the live hash when the collected rows carry it (<c>ProposalPlanHashFor</c>). The press prepares the force again
+    /// from it, so it runs the same plan-hash check. With no hash (none named and none collected) the target stores the three values alone.
     /// </summary>
     internal static object ForceProposalTarget(string database, long queryId, long planId, string? namedPlanHash) =>
         namedPlanHash is null

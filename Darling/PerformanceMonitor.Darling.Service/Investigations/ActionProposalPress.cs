@@ -221,11 +221,24 @@ public sealed class ActionProposalPress
     }
 
     /// <summary>
-    /// The <c>query_plan_hash</c> the proposing call named, read from the stored target (<see cref="DarlingMcpPlanForceTools.ForceProposalTarget"/> writes it). A proposal that
-    /// named none, or an unforce (which runs no plan-hash check), has none.
+    /// The <c>query_plan_hash</c> stored with the proposal, read from its target (<see cref="DarlingMcpPlanForceTools.ForceProposalTarget"/> writes it): the hash the proposing
+    /// call named, or with none named the live hash when the collected rows carried it. A proposal stored with no hash, or an unforce (which runs no plan-hash check), has none.
     /// </summary>
     internal static string? NamedPlanHash(JsonObject target, bool force) =>
         force && target[DarlingMcpPlanForceTools.ExpectedPlanHashKey] is { } named ? named.GetValue<string>() : null;
+
+    /// <summary>
+    /// The force's <c>plan_hash_not_expected</c> refusal, worded for the person pressing: the hash it checks is the one stored with the proposal, not one they named, so the
+    /// words say the plan behind the plan_id changed since the proposal was made and the force is proposed again. Any other answer is returned as it is.
+    /// </summary>
+    internal static string? PressWordedAnswer(string? answer, string? storedPlanHash, long planId)
+    {
+        if (storedPlanHash is null || answer is null || JsonNode.Parse(answer) is not JsonObject node
+            || node["reason"]?.GetValue<string>() != DarlingMcpPlanForceTools.PlanHashNotExpected)
+            return answer;
+        node["message"] = $"The plan behind plan_id {planId} changed since this force was proposed: the proposal was made for the plan with query_plan_hash {storedPlanHash}, and the server's plan behind plan_id {planId} now is not confirmed as that plan. Nothing was run. To force a plan for this query, propose the force again from a current read of the query.";
+        return node.ToJsonString();
+    }
 
     /// <summary>Force and unforce: the stored database, query and plan, the prepare step with the executor's dry run, and the write. The after
     /// image holds the plan state read after the write, as the agent's call journals it.</summary>
@@ -233,12 +246,12 @@ public sealed class ActionProposalPress
     {
         var queryId = target["query_id"]!.GetValue<long>();
         var planId = target["plan_id"]!.GetValue<long>();
-        /* The plan the agent's call named when it proposed the force: the press checks it against the plan the server has behind the plan_id now, as the call did. */
+        /* The plan hash stored when the force was proposed (named by the call, or the live one then): the press checks it against the plan the server has behind the plan_id now. */
         var expectedPlanHash = NamedPlanHash(target, force);
         var prepared = await DarlingMcpPlanForceTools.PrepareForcePlanAsync(_owner, _owner, _logger, permit, proposal.ServerId, permit.ServerName, force,
             Text(target, "database"), queryId, planId, dryRun: true, NoRefusalRow, expectedPlanHash, ct);
         if (prepared.Facts is not { } facts)
-            return PlanStop(prepared.Answer, permit.ServerName);
+            return PlanStop(PressWordedAnswer(prepared.Answer, expectedPlanHash, planId), permit.ServerName);
         var executor = prepared.Executor!;
         return new Prepared(DarlingMcpPlanForceTools.ForcePlanBinding(facts), async (runPermit, token) =>
         {

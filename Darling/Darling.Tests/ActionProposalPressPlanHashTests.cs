@@ -77,4 +77,41 @@ public sealed class ActionProposalPressPlanHashTests
         Assert.Null(DarlingMcpPlanForceTools.ProposalPlanHashFor(null, Hash, []));
         Assert.Null(DarlingMcpPlanForceTools.ProposalPlanHashFor(null, null, [Hash]));
     }
+
+    /// <summary>
+    /// The person pressing named no hash, so the press's plan_hash_not_expected refusal says the plan changed since the proposal was made and to propose again, not to pass
+    /// the hash of the plan they mean. Its reason and status stay, so the proposal is still superseded.
+    /// </summary>
+    [Fact]
+    public void ThePressRefusalForAMovedPlan_SaysThePlanChangedSinceTheProposal_AndToProposeAgain()
+    {
+        var answer = new JsonObject
+        {
+            ["status"] = "refused",
+            ["reason"] = DarlingMcpPlanForceTools.PlanHashNotExpected,
+            ["message"] = "expected_plan_hash 0xABCDEF0123456789 is not the plan behind plan_id 7 ... pass the hash of the plan you mean. Nothing was run.",
+        }.ToJsonString();
+
+        var worded = JsonNode.Parse(ActionProposalPress.PressWordedAnswer(answer, Hash, 7)!)!.AsObject();
+        var message = (string?)worded["message"] ?? "";
+
+        Assert.Equal("refused", (string?)worded["status"]);
+        Assert.Equal(DarlingMcpPlanForceTools.PlanHashNotExpected, (string?)worded["reason"]);
+        Assert.Contains("plan_id 7 changed since this force was proposed", message, System.StringComparison.Ordinal);
+        Assert.Contains(Hash, message, System.StringComparison.Ordinal);
+        Assert.Contains("propose the force again", message, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("pass the hash", message, System.StringComparison.Ordinal);
+    }
+
+    /// <summary>Another refusal, or a proposal stored with no hash, keeps the tool's own answer.</summary>
+    [Fact]
+    public void AnotherRefusal_OrAProposalWithNoStoredHash_KeepsTheToolsAnswer()
+    {
+        var changed = new JsonObject { ["status"] = "refused", ["reason"] = DarlingMcpPlanForceTools.PlanHashChanged, ["message"] = "m" }.ToJsonString();
+        var notExpected = new JsonObject { ["status"] = "refused", ["reason"] = DarlingMcpPlanForceTools.PlanHashNotExpected, ["message"] = "m" }.ToJsonString();
+
+        Assert.Equal(changed, ActionProposalPress.PressWordedAnswer(changed, Hash, 7));
+        Assert.Equal(notExpected, ActionProposalPress.PressWordedAnswer(notExpected, null, 7));
+        Assert.Null(ActionProposalPress.PressWordedAnswer(null, Hash, 7));
+    }
 }

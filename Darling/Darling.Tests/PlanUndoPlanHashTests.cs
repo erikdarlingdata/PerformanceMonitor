@@ -45,6 +45,19 @@ public sealed class PlanUndoPlanHashTests
         Assert.Contains("Plan 20", refusal.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>After an unforce nothing is forced, so the way out is a force of the plan meant, by its hash; no plan is said to stay forced.</summary>
+    [Fact]
+    public void TheUndoOfAnUnforce_RefusedAsPlanHashChanged_SaysNothingIsForced_AndToForceThePlanMeantByItsHash()
+    {
+        var refusal = DarlingMcpPlanForceTools.UndoPlanHashRefusal(Unforce(H1), Force(20), Live(20, H2), "db");
+
+        Assert.NotNull(refusal);
+        Assert.Contains("No plan is forced for query 10", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("call force_query_store_plan", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("expected_plan_hash", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("stays forced", refusal.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheUndoOfAForceThatReplacedAPlan_ChecksTheReplacedPlansJournaledHash()
     {
@@ -54,6 +67,21 @@ public sealed class PlanUndoPlanHashTests
         Assert.Equal("plan_hash_changed", refusal.Reason);
         Assert.Contains("Plan 30", refusal.Message, StringComparison.Ordinal);
         Assert.Null(DarlingMcpPlanForceTools.UndoPlanHashRefusal(ReplacedForce(H1), Force(30), Live(30, H1), "db"));
+    }
+
+    /// <summary>
+    /// Every retry of the undo reads the same moved plan and refuses again, so the refusal names the plan the change forced (20), says it stays forced, and gives
+    /// the routes that remove it: the unforce tool for that plan, or sp_query_store_unforce_plan by hand.
+    /// </summary>
+    [Fact]
+    public void TheUndoOfAForceThatReplacedAPlan_RefusedAsPlanHashChanged_NamesThePlanThatStaysForced_AndHowToUnforceIt()
+    {
+        var refusal = DarlingMcpPlanForceTools.UndoPlanHashRefusal(ReplacedForce(H1), Force(30), Live(30, H2), "db");
+
+        Assert.NotNull(refusal);
+        Assert.Contains("Plan 20 stays forced", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("call unforce_query_store_plan for plan 20", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("sp_query_store_unforce_plan in db", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

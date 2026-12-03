@@ -260,6 +260,18 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.Equal(expected, Summarize(await RawRowsAsync(connection, ct)));
         Assert.Equal(expected, Summarize(await TableRowsAsync(connection, ct)));
         Assert.Equal(expected, Summarize(await DailyRowsAsync(connection, ct)));
+
+        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's plans. Each winner is
+           seeded second, so an insertion-order pick does not pass. */
+        static string Hashes(JsonElement r) => string.Join("|",
+            r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+            r.GetProperty("latest_plan_hash").GetString(),
+            r.GetProperty("best_plan_hash").GetString());
+        Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
+        foreach (var route in new[] { "raw", "table", "daily" })
+        {
+            Assert.Equal("800|0xL8|0xC81\n810|0xR82|0xB81", await DrillDownRowsAsync(postgres, route, [800, 810], ct, Hashes));
+        }
     }
 
     /// <summary>One line per row of a fact read: the query, both costs, both plan_ids and both hashes, ordered by query.</summary>
@@ -412,7 +424,46 @@ public sealed class PlanIdWithTwoHashesLiveTests
     }
 
     /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
-    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct)
+    /// <summary>
+    /// The force target's three columns for a best hash that has no <c>plan_pick</c> group. plan_dedup and plan_pick read the same <c>plan_pairs</c>, which
+    /// the statement computes once, so no rows reach that case; the drill-down's own expressions and join run here over a hand-made <c>top_five</c> and
+    /// <c>plan_pick</c>, the rows Lite's <c>PlanIdWithTwoHashesTests</c> runs Lite's through (its first three: Lite has no plan map, so no moved row). A row
+    /// with no group is withheld as Lite withholds it: plan_id 0, not forceable, <c>plan_id_unconfirmed</c>, not plan_dedup's id. A group with an id offers
+    /// it, and a group with none says why.
+    /// </summary>
+    [Fact]
+    public async Task TheDrillDownTarget_OfABestHashWithNoPlanPickGroup_IsWithheldAsUnconfirmed_AsLitesIs()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(baseCs!);
+        await connection.OpenAsync(ct);
+        var sql = @"WITH top_five (database_name, query_id, replica_role, best_plan_id) AS
+(
+    VALUES ('db', 1::bigint, NULL::text, 901::bigint), ('db', 2, NULL, 902), ('db', 3, NULL, 903), ('db', 4, NULL, 904)
+),
+plan_pick (database_name, query_id, replica_role, hash_groups, plan_id, reused) AS
+(
+    VALUES ('db', 2::bigint, NULL::text, 1::bigint, 802::bigint, FALSE), ('db', 3, NULL, 2, NULL, TRUE), ('db', 4, NULL, 1, NULL, FALSE)
+)
+SELECT
+    t.query_id,
+    " + PgDrillDownCollector.RegressedQueriesBestPlanIdSql + @",
+    " + PgDrillDownCollector.RegressedQueriesBestPlanForceableSql + @",
+    " + PgDrillDownCollector.RegressedQueriesBestPlanWithheldSql + @"
+FROM top_five AS t
+" + PgDrillDownCollector.RegressedQueriesBestPlanJoin + @"
+ORDER BY t.query_id";
+        await using var command = new NpgsqlCommand(sql, connection);
+
+        var expected = new[] { "1|0|False|plan_id_unconfirmed", "2|802|True|<null>", "3|0|False|plan_id_reused", "4|0|False|plan_hash_moved" };
+        Assert.Equal(expected, await RowsAsync(command, ct));
+    }
+
+    /// <summary>The drill-down's rows on <paramref name="route"/>, one line each by query: the force target columns, or <paramref name="format"/>'s line when given.</summary>
+    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct, Func<JsonElement, string>? format = null)
     {
         var context = new AnalysisContext
         {
@@ -440,7 +491,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
         var rows = JsonSerializer.SerializeToElement(raw).EnumerateArray().ToList();
         return string.Join("\n", rows
             .OrderBy(r => r.GetProperty("query_id").GetInt64())
-            .Select(r => string.Join("|",
+            .Select(r => format is not null ? format(r) : string.Join("|",
                 r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
                 r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
                 r.GetProperty("best_plan_forceable").GetBoolean(),

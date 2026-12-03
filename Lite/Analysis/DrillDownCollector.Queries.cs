@@ -538,6 +538,23 @@ QUALIFY ROW_NUMBER() OVER
     internal readonly record struct RegressedQueryRow(object Item, DuckDbFactCollector.PlanRegressionRankKey Key);
 
     /// <summary>
+    /// #10260: the best plan's force target in the regressed-queries statement, from <c>plan_pick</c>'s group of the best hash: its plan_id when one no other
+    /// hash holds remains, else 0, not forceable, and why (<c>plan_id_reused</c>, or <c>plan_id_unconfirmed</c> when the read has no group for the hash).
+    /// Darling's drill-down gives the same target for the same groups (<c>PgDrillDownCollector.RegressedQueriesBestPlanIdSql</c>).
+    /// </summary>
+    internal const string BestPlanIdSql = "COALESCE(pk.plan_id, 0)";
+
+    internal const string BestPlanForceableSql = "(pk.plan_id IS NOT NULL)";
+
+    internal const string BestPlanWithheldSql = "CASE WHEN pk.plan_id IS NULL THEN CASE WHEN pk.hash_groups > 0 THEN 'plan_id_reused' ELSE 'plan_id_unconfirmed' END END";
+
+    internal const string BestPlanJoin = @"LEFT JOIN plan_pick AS pk
+  ON  pk.database_name = t.database_name
+  AND pk.query_id = t.query_id
+  AND pk.replica_role IS NOT DISTINCT FROM t.replica_role
+  AND pk.query_plan_hash = t.best_plan_hash";
+
+    /// <summary>
     /// Runs the regressed-queries statement on the caller's open connection, which holds the store's read lock: for one
     /// <paramref name="database"/>, or for all of them when it is null (#9353).
     /// </summary>
@@ -847,7 +864,7 @@ SELECT
     t.best_plan_hash,
     -- #10260: the best hash's own plan_id from plan_pick, 0 when every id of the hash is held by another hash or plan_pick has no group for
     -- the hash (best_plan_forceable and best_plan_withheld_reason say which), so a plan_id this read did not confirm is never offered.
-    COALESCE(pk.plan_id, 0) AS best_plan_id,
+    " + BestPlanIdSql + @" AS best_plan_id,
     t.best_cpu,
     t.best_dur,
     t.regression_factor,
@@ -860,15 +877,11 @@ SELECT
     -- #9353: appended, the ranking key, so a read that took the databases one at a time can put their rows in this statement's order.
     t.lost_cpu_us,
     -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
-    (pk.plan_id IS NOT NULL) AS best_plan_forceable,
-    CASE WHEN pk.plan_id IS NULL THEN CASE WHEN pk.hash_groups > 0 THEN 'plan_id_reused' ELSE 'plan_id_unconfirmed' END END AS best_plan_withheld_reason,
+    " + BestPlanForceableSql + @" AS best_plan_forceable,
+    " + BestPlanWithheldSql + @" AS best_plan_withheld_reason,
     COALESCE(pk.reused, FALSE) AS best_plan_id_shared
 FROM top_rows AS t
-LEFT JOIN plan_pick AS pk
-  ON  pk.database_name = t.database_name
-  AND pk.query_id = t.query_id
-  AND pk.replica_role IS NOT DISTINCT FROM t.replica_role
-  AND pk.query_plan_hash = t.best_plan_hash
+" + BestPlanJoin + @"
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });

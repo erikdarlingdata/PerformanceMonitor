@@ -410,4 +410,49 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         Assert.True(row.GetProperty("best_plan_forceable").GetBoolean());
         Assert.False(row.GetProperty("best_plan_id_shared").GetBoolean());
     }
+
+    /// <summary>
+    /// The force target's three columns for a best hash that has no <c>plan_pick</c> group, through the drill-down's own expressions and join over a hand-made
+    /// <c>top_rows</c> and <c>plan_pick</c>: rows cannot reach that case, since both read the statement's one <c>plan_agg</c>. These are the rows Darling's
+    /// <c>PlanIdWithTwoHashesLiveTests</c> runs its drill-down's through, and the answer is Darling's: no group is plan_id 0, not forceable,
+    /// <c>plan_id_unconfirmed</c>; a group with an id offers it; a group whose ids another hash holds is <c>plan_id_reused</c>.
+    /// </summary>
+    [Fact]
+    public void TheDrillDownTarget_OfABestHashWithNoPlanPickGroup_IsWithheldAsUnconfirmed_AsDarlingsIs()
+    {
+        var sql = @"WITH top_rows (database_name, query_id, replica_role, best_plan_hash) AS
+(
+    VALUES ('db', 1::BIGINT, NULL::VARCHAR, '0xB1'), ('db', 2, NULL, '0xB2'), ('db', 3, NULL, '0xB3')
+),
+plan_pick (database_name, query_id, replica_role, query_plan_hash, hash_groups, plan_id, reused) AS
+(
+    VALUES ('db', 2::BIGINT, NULL::VARCHAR, '0xB2', 1::BIGINT, 802::BIGINT, FALSE), ('db', 3, NULL, '0xB3', 2, NULL, TRUE)
+)
+SELECT
+    t.query_id,
+    " + DrillDownCollector.BestPlanIdSql + @",
+    " + DrillDownCollector.BestPlanForceableSql + @",
+    " + DrillDownCollector.BestPlanWithheldSql + @"
+FROM top_rows AS t
+" + DrillDownCollector.BestPlanJoin + @"
+ORDER BY t.query_id";
+        using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        var rows = new List<string>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var values = new string[reader.FieldCount];
+                for (var i = 0; i < reader.FieldCount; i++)
+                    values[i] = reader.IsDBNull(i) ? "<null>" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                rows.Add(string.Join("|", values));
+            }
+        }
+
+        var expected = new[] { "1|0|False|plan_id_unconfirmed", "2|802|True|<null>", "3|0|False|plan_id_reused" };
+        Assert.Equal(expected, rows);
+    }
 }
