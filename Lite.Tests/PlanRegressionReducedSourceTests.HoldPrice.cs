@@ -93,6 +93,37 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
+    /// The price learns from a call's first hold only. A read whose every hold counts as having run past its target, with more than
+    /// one hold, leaves the factor at 1: its later holds, sized from the first hold's measured rate, are not a second overrun in a row.
+    /// A second such call raises it, because its first hold overran after the first call's. The store's price reads a clock the test
+    /// holds still.
+    /// </summary>
+    [Fact]
+    public async Task ACallsLaterHolds_AreNotASecondOverrunInARow_SoOneSlowCallLeavesThePriceAtOne_AndASecondRaisesIt()
+    {
+        var store = await NewStoreOfThreeDatabasesAsync();
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldActualForTests(TimeSpan.FromSeconds(30));
+        try
+        {
+            var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
+
+            var one = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
+            Assert.True(one.Statements > 1, "the read has one hold, so it has no later hold to leave out of the price");
+            Assert.Equal(1.0, price.Factor);
+
+            var other = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
+            Assert.True(other.Statements > 1);
+            Assert.True(price.Factor > 1.0, "the second call's first hold overran after the first call's, and did not raise the factor");
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldActualForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+    }
+
+    /// <summary>
     /// The lines a read's holds log past their target are written once each hold's read lock is let go: the log sink never runs under
     /// the store's read lock. The first hold's line says the price factor it was priced at, and a hold priced at 1 says none. A target of
     /// zero puts every hold past it.
