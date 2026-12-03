@@ -1,0 +1,216 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using NpgsqlTypes;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// V330 (#10262) hands the built days of the window whose source is whole back to the builder (<see cref="PlanRegressionDailyQueryHash.InvalidateSql"/>),
+/// so the builder's next tick builds them again with the statement hash. Each fact builds the days with the builder's own tick, takes the store back to
+/// V329 (the column dropped, the rung's version row deleted), migrates again and runs the tick again. The seeds sit relative to the real clock, because
+/// the rung bounds its days by the store's clock. Live facts run when <c>DARLING_TEST_PG</c> is set, each on its own scratch store.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
+public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
+{
+    private const int ServerId = -10262301;
+
+    private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the V330 rebuild's live pins (each mints its own scratch database).";
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static long s_interval = 30000;
+
+    /// <summary>
+    /// Query 200 holds statement 0xQA (plan 2001) ten and nine days back and statement 0xQB (plan 2001 again, renumbered, and plan 2002) three and two
+    /// days back. Query 300 is one statement, 0xQC. The days are built, then the store goes back to V329 and its rows lose their hash, and the upgrade
+    /// and one tick give back the rows a fresh build wrote, the statement hash of each included.
+    /// </summary>
+    [Fact]
+    public async Task ADayBuiltBeforeV330_WhoseSourceIsWhole_IsBuiltAgain_ToTheRowsOfAFreshBuild_WithTheStatementHash()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var today = now.Date;
+
+        await CoverAsync(connection, today.AddDays(-20), ct);
+        foreach (var (day, query, statement, plan, hash) in new (int, long, string, long, string)[]
+        {
+            (-10, 200, "0xQA", 2001, "0xA1"), (-9, 200, "0xQA", 2001, "0xA1"),
+            (-3, 200, "0xQB", 2001, "0xB1"), (-2, 200, "0xQB", 2002, "0xB1"),
+            (-10, 300, "0xQC", 3001, "0xC1"), (-2, 300, "0xQC", 3002, "0xC2"),
+        })
+        {
+            await SeedAsync(connection, today.AddDays(day).AddHours(12), query, statement, plan, hash, ct);
+        }
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        var from = today.AddDays(-13);
+        var fresh = await DailyRowsAsync(connection, from, ct);
+        Assert.Contains(fresh, r => r.Contains("|200|2001|0xA1|0xQA|", StringComparison.Ordinal));
+        Assert.Contains(fresh, r => r.Contains("|200|2001|0xB1|0xQB|", StringComparison.Ordinal));
+
+        await BackToV329AndUpgradeAsync(connection, ct);
+        Assert.Equal(0L, await CountAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND query_hash IS NOT NULL", ct));
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+
+        Assert.Equal(fresh, await DailyRowsAsync(connection, from, ct));
+    }
+
+    /// <summary>
+    /// Query 400 ran fourteen days back, at the window's old edge, where the interval table's retention horizon falls inside the rows the day's build
+    /// reads (from the day's start less a day). The source no longer holds the day's rows. The upgrade leaves the day's build as it is: its rows, with the
+    /// statement unknown, and its stamp. Built again it would have no rows.
+    /// </summary>
+    [Fact]
+    public async Task ADayWhoseSourceIsPartlyGone_KeepsItsBuild_RowsAndStamp()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var edge = now.Date.AddDays(-PlanRegressionDaily.WindowDays);
+
+        await CoverAsync(connection, now.Date.AddDays(-20), ct);
+        await SeedAsync(connection, edge.AddHours(12), 400, "0xQD", 4001, "0xD1", ct);
+        await SeedAsync(connection, edge.AddHours(14), 400, "0xQD", 4002, "0xD2", ct);
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        var built = await DailyRowsAsync(connection, edge, ct, through: edge.AddDays(1));
+        Assert.Equal(2, built.Count);
+        var stamp = await StampAsync(connection, edge, ct);
+        Assert.StartsWith("whole|", stamp, StringComparison.Ordinal);
+
+        /* The source loses the day, as the interval table's purge takes the rows below its horizon. */
+        await ExecAsync(connection, "DELETE FROM collect.query_store_interval_latest WHERE server_id = @s AND first_execution_time < @t", ct, ("t", edge.AddDays(1)));
+
+        await BackToV329AndUpgradeAsync(connection, ct);
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+
+        Assert.Equal(built.Select(r => r.Replace("|0xQD|", "|<null>|", StringComparison.Ordinal)), await DailyRowsAsync(connection, edge, ct, through: edge.AddDays(1)));
+        Assert.Equal(stamp, await StampAsync(connection, edge, ct));
+    }
+
+    private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        /* The late-row trigger is not under test, and the builder's tick builds every seeded day anyway. */
+        await DdlAsync(connection, "ALTER TABLE collect.query_store_interval_latest DISABLE TRIGGER trg_plan_regression_daily_late", ct);
+        return connection;
+    }
+
+    /// <summary>The store as V329 left it: no <c>query_hash</c> on either table and the rung not run. Then the ladder runs again, which runs V330.</summary>
+    private static async Task BackToV329AndUpgradeAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DdlAsync(connection, "ALTER TABLE collect.plan_regression_daily DROP COLUMN query_hash", ct);
+        await DdlAsync(connection, "ALTER TABLE collect.plan_regression_block DROP COLUMN query_hash", ct);
+        await DdlAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + PlanRegressionDailyQueryHash.Version.ToString(CultureInfo.InvariantCulture), ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var version = new NpgsqlCommand("SELECT MAX(version) FROM darling_schema_version", connection);
+        Assert.Equal(PlanRegressionDailyQueryHash.Version, Convert.ToInt32(await version.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
+    }
+
+    private static async Task CoverAsync(NpgsqlConnection connection, DateTime filledSince, CancellationToken ct)
+    {
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'srv10262r3', TRUE) ON CONFLICT (server_id) DO NOTHING", ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f)", ct, ("f", filledSince));
+    }
+
+    /// <summary>One closed interval row of database qsA: first at <paramref name="first"/>, last half an hour later, collected an hour later, 600
+    /// executions at 400 us a call.</summary>
+    private static async Task SeedAsync(
+        NpgsqlConnection connection, DateTime first, long query, string statement, long plan, string hash, CancellationToken ct)
+    {
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_latest (server_id, database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time, collection_time, query_plan_hash, query_hash, execution_count, avg_cpu_time_us, avg_duration_us, last_execution_time, is_forced_plan, force_failure_count) "
+            + "VALUES (@s, 'qsA', @q, @p, NULL, @i, @f, @f + interval '1 hour', @h, @qh, 600, 400, 1200, @f + interval '30 minutes', false, 0)",
+            ct, ("q", query), ("p", plan), ("i", Interlocked.Increment(ref s_interval)), ("f", first), ("h", hash), ("qh", statement));
+    }
+
+    /// <summary>The server's daily rows from <paramref name="from"/> (to <paramref name="through"/> when given), a line per row.</summary>
+    private static async Task<List<string>> DailyRowsAsync(NpgsqlConnection connection, DateTime from, CancellationToken ct, DateTime? through = null)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT day, query_id, plan_id, query_plan_hash, query_hash, execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum "
+            + "FROM collect.plan_regression_daily WHERE server_id = @s AND day >= @a AND day < @b ORDER BY day, query_id, plan_id, query_plan_hash", connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        command.Parameters.AddWithValue("a", NpgsqlDbType.Date, DateOnly.FromDateTime(from));
+        command.Parameters.AddWithValue("b", NpgsqlDbType.Date, DateOnly.FromDateTime(through ?? from.AddDays(30)));
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var values = new string[reader.FieldCount];
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                values[i] = reader.IsDBNull(i) ? "<null>" : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
+            }
+
+            rows.Add("|" + string.Join("|", values) + "|");
+        }
+
+        return rows;
+    }
+
+    /// <summary>The day's stamp: "whole" when built_seq = late_seq, then late_seq, built_seq and built_at.</summary>
+    private static async Task<string> StampAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT CASE WHEN built_seq = late_seq THEN 'whole' ELSE 'not whole' END || '|' || late_seq || '|' || COALESCE(built_seq::text, '<null>') || '|' || COALESCE(built_at::text, '<null>') "
+            + "FROM collect.plan_regression_daily_built WHERE server_id = @s AND day = @d", connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        command.Parameters.AddWithValue("d", NpgsqlDbType.Date, DateOnly.FromDateTime(day));
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task<long> CountAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task DdlAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params (string Name, object Value)[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}
