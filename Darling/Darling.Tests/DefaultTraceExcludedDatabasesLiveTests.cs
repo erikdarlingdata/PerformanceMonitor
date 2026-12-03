@@ -12,6 +12,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -54,6 +56,8 @@ public sealed class DefaultTraceExcludedDatabasesLiveTests
             await PlantAsync(connection, 1, t, "tempdb", ct);
             await PlantAsync(connection, 2, t.AddSeconds(1), AppDb, ct);
             await PlantAsync(connection, 3, t.AddSeconds(2), null, ct);
+            /* One cycle note inside the window: the cap dropped 10 tempdb auto-grows, which only tempdb's answer may carry (#10366). */
+            await PlantDroppedNoteAsync(connection, t, 10, ct);
 
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
             var end = DateTime.UtcNow;
@@ -84,6 +88,15 @@ public sealed class DefaultTraceExcludedDatabasesLiveTests
             Assert.Contains(events, e => e.GetProperty("database_name").ValueKind == JsonValueKind.String
                 && e.GetProperty("database_name").GetString() == AppDb);
             Assert.Contains(events, e => e.GetProperty("database_name").ValueKind == JsonValueKind.Null);
+            /* The dropped tempdb grows are tempdb's too: excluding tempdb leaves no count to report. */
+            Assert.Equal(0, answer.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
+
+            /* Unfiltered, the same seeded note is reported, so the 0 above means excluded and not nothing seeded. */
+            var allJson = await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(
+                postgres, ServerName, 24, 100, DatabaseFilter.All, null, null, ct);
+            using var allAnswer = JsonDocument.Parse(allJson);
+            Assert.Equal(3, allAnswer.RootElement.GetProperty("total_events").GetInt32());
+            Assert.Equal(10, allAnswer.RootElement.GetProperty("tempdb_autogrows_dropped").GetInt64());
             bodySucceeded = true;
         }
         finally
@@ -91,6 +104,17 @@ public sealed class DefaultTraceExcludedDatabasesLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    private static Task PlantDroppedNoteAsync(NpgsqlConnection connection, DateTime cycleUtc, long dropped, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log
+(log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1, $2, $3, $4, $5, 100, 'SUCCESS', $6, 3, 80, 20)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DefaultTraceEventsCollector.Instance.Name, cycleUtc,
+            CollectorMeasurementNote.Render(new[]
+            {
+                new CollectorMeasurement(DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement, dropped),
+            }));
 
     private static Task PlantAsync(NpgsqlConnection connection, long id, DateTime eventTime, string? databaseName, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
