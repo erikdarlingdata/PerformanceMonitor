@@ -474,11 +474,11 @@ public sealed class RebuiltRollupRefillLiveTests
                 $"the policy's shape must leave compressed chunks inside the sample window; {store.RollupCompressed} compressed, {below.Count} wholly below the window");
 
             var seen = await ObserveTheProbeAsync(connection, store);
-            var compressedTables = await CompressedChunkTablesAsync(connection, store.Mat);
-            Assert.True(compressedTables.Count == store.RollupCompressed,
-                $"the catalog must name a compressed table for each of the {store.RollupCompressed} compressed chunks; it names {compressedTables.Count}");
+            /* The hourly's own relations: the hypertable and its chunks. Any other relation the sample reads is a compressed chunk's table. */
+            var own = await ChunkNamesAsync(connection, store.Mat);
+            own.Add(store.Mat.Split('.')[1]);
             var indexReads = new List<string>();
-            IndexScansOfTables(seen.SamplePlan.RootElement[0].GetProperty("Plan"), compressedTables, indexReads);
+            IndexScansOutside(seen.SamplePlan.RootElement[0].GetProperty("Plan"), own, indexReads);
             Assert.True(indexReads.Count == 0,
                 $"the sample must read no compressed chunk's table by an index scan; its plan holds {indexReads.Count}: {string.Join(", ", indexReads)}");
             Assert.True(seen.Settings.Count == 2 && seen.Settings[0] == ("rest", store.Session) && seen.Settings[1] == ("sample", store.Session),
@@ -576,14 +576,15 @@ public sealed class RebuiltRollupRefillLiveTests
         Assert.Equal(expected, seen.Probe);
     }
 
-    /// <summary>Every index-driven scan node of a plan (an index scan, an index only scan, or a bitmap heap scan) whose relation is one
-    /// of <paramref name="tables"/>, by that relation. Scans of any other relation, the plain chunks among them, are the planner's
-    /// choice and are not counted.</summary>
-    private static void IndexScansOfTables(JsonElement node, HashSet<string> tables, List<string> found)
+    /// <summary>Every index-driven scan node of a plan (an index scan, an index only scan, or a bitmap heap scan) whose relation is not
+    /// one of <paramref name="own"/>, by that relation. Over a hypertable's own relations (it and its chunks) every other relation is a
+    /// compressed chunk's table, whatever this TimescaleDB names it. How the planner reads the plain chunks is its own choice and is
+    /// not counted.</summary>
+    private static void IndexScansOutside(JsonElement node, HashSet<string> own, List<string> found)
     {
         var type = node.GetProperty("Node Type").GetString();
         if (type is "Index Scan" or "Index Only Scan" or "Bitmap Heap Scan"
-            && node.TryGetProperty("Relation Name", out var name) && tables.Contains(name.GetString()!))
+            && node.TryGetProperty("Relation Name", out var name) && !own.Contains(name.GetString()!))
         {
             found.Add(name.GetString()!);
         }
@@ -592,33 +593,9 @@ public sealed class RebuiltRollupRefillLiveTests
         {
             foreach (var child in children.EnumerateArray())
             {
-                IndexScansOfTables(child, tables, found);
+                IndexScansOutside(child, own, found);
             }
         }
-    }
-
-    /// <summary>The tables that hold the compressed chunks of <paramref name="hypertable"/> (a quoted <c>schema.table</c>), by name, from
-    /// TimescaleDB's own catalog: whatever this version names them.</summary>
-    private static async Task<HashSet<string>> CompressedChunkTablesAsync(NpgsqlConnection connection, string hypertable)
-    {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        using var read = new NpgsqlCommand(@"
-SELECT cc.table_name::text
-FROM _timescaledb_catalog.chunk AS c
-JOIN _timescaledb_catalog.hypertable AS h ON h.id = c.hypertable_id
-JOIN _timescaledb_catalog.chunk AS cc ON cc.id = c.compressed_chunk_id
-WHERE format('%I.%I', h.schema_name, h.table_name) = $1", connection)
-        {
-            CommandTimeout = SetupTimeoutSeconds,
-        };
-        read.Parameters.AddWithValue(hypertable);
-        await using var reader = await read.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            names.Add(reader.GetString(0));
-        }
-
-        return names;
     }
 
     /// <summary>A lock on raw taken as each slice starts, after the probe read raw, defers the hourly on the slice runner's own 55P03 (the
