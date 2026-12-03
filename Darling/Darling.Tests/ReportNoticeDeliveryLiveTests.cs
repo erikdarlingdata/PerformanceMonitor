@@ -50,13 +50,216 @@ public sealed class ReportNoticeDeliveryLiveTests
     {
         public List<(string Channel, string Destination, ReportNoticeContent Content)> Sent { get; } = [];
 
+        public List<(string Channel, string Destination, ReportCorrectionNoticeContent Content)> Corrections { get; } = [];
+
+        /// <summary>Every send in the order it was made: <c>report</c>, or <c>correction:&lt;text&gt;</c> (#10345).</summary>
+        public List<string> Order { get; } = [];
+
         public string? Error { get; set; }
 
         public Task<string?> TrySendReportNoticeAsync(string channel, string destination, ReportNoticeContent content, CancellationToken cancellationToken = default)
         {
             Sent.Add((channel, destination, content));
+            Order.Add("report");
             return Task.FromResult(Error);
         }
+
+        public Task<string?> TrySendReportCorrectionNoticeAsync(string channel, string destination, ReportCorrectionNoticeContent content, CancellationToken cancellationToken = default)
+        {
+            Corrections.Add((channel, destination, content));
+            Order.Add("correction:" + content.Text);
+            return Task.FromResult(Error);
+        }
+    }
+
+    /// <summary>#10345: the agent adds a correction to the request's report at the clock's time, as the correct tool does.</summary>
+    private async Task CorrectAsync(InvestigationRequestStore store, NpgsqlConnection connection, Guid request, string text, CancellationToken ct)
+    {
+        var claim = Guid.Parse((await ScalarAsync(connection, $"SELECT claim_id FROM config.investigation_reports WHERE request_id = '{request}'", ct))!);
+        Assert.Equal(InvestigationCorrectionOutcome.Corrected, await store.CorrectReportAsync(request, claim, text, ct));
+    }
+
+    [Fact]
+    public async Task ASentReportThenACorrection_SendsOneCorrectionNotice_AndASecondPassSendsNone()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "needs_person_or_change", "needs_person", "A person must look.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)]);
+            Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Notices);
+
+            await CorrectAsync(store, connection, request, "The blocker was a backup job.", ct);
+            _now = _now.AddMinutes(1);
+            Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Notices);
+
+            var (channel, destination, content) = Assert.Single(notices.Corrections);
+            Assert.Equal("Slack", channel);
+            Assert.Equal(RouteSlack, destination);
+            Assert.Equal(request, content.RequestId);
+            Assert.Equal("needs_person", content.Verdict);
+            Assert.Equal("srv-101", content.ServerName);
+            Assert.Equal("High CPU", content.Metric);
+            Assert.Equal("The blocker was a backup job.", content.Text);
+            Assert.Equal(T0.AddMinutes(1), content.CorrectedAtUtc);
+            Assert.Equal("https://dash.example", content.BaseUrl);
+
+            _now = _now.AddMinutes(1);
+            Assert.Equal(0, (await delivery.RunOnceAsync(ct)).Notices);
+            Assert.Single(notices.Corrections);
+            Assert.Single(notices.Sent);
+        });
+    }
+
+    [Fact]
+    public async Task ACorrection_GoesToTheRoutesCurrentReportNoticeDestinations()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack, teams: "https://hooks.example/route-teams")]);
+            await delivery.RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            _now = _now.AddMinutes(1);
+            await delivery.RunOnceAsync(ct);
+
+            Assert.Equal(notices.Sent.Select(x => (x.Channel, x.Destination)).Order(), notices.Corrections.Select(x => (x.Channel, x.Destination)).Order());
+            Assert.Equal(2, notices.Corrections.Count);
+        });
+    }
+
+    [Theory]
+    [InlineData("off")]
+    [InlineData("needs_person_or_change")]
+    public async Task AReportWhoseNoticeWasNeverSent_SendsNoCorrectionNotice(string setting)
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            /* off: the route sends no notice. needs_person_or_change: a real report with no change does not qualify. */
+            var request = await ReportedAsync(store, connection, 1, setting, "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)]);
+            await delivery.RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            _now = _now.AddMinutes(1);
+
+            Assert.Equal(0, (await delivery.RunOnceAsync(ct)).Notices);
+            Assert.Empty(notices.Sent);
+            Assert.Empty(notices.Corrections);
+        });
+    }
+
+    [Fact]
+    public async Task AReportMarkedWithNoDestination_SendsNoCorrectionNotice_EvenWhenADestinationIsSetLater()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            await Delivery(store, notices, [Route(1)]).RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            _now = _now.AddMinutes(1);
+
+            await Delivery(store, notices, [Route(1, slack: RouteSlack)]).RunOnceAsync(ct);
+            Assert.Empty(notices.Corrections);
+        });
+    }
+
+    [Theory]
+    [InlineData(McpDataDetail.Full, "Blocked by 'alice' on 42 rows")]
+    [InlineData(McpDataDetail.MaskLiterals, "Blocked by '?' on ? rows")]
+    [InlineData(McpDataDetail.MetadataOnly, null)]
+    public async Task ACorrectionNotice_IsMaskedAsTheRootCauseIs(McpDataDetail mode, string? expected)
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Blocked by 'alice' on 42 rows", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)], dataDetail: mode);
+            await delivery.RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Blocked by 'alice' on 42 rows", ct);
+            _now = _now.AddMinutes(1);
+            await delivery.RunOnceAsync(ct);
+
+            var content = Assert.Single(notices.Corrections).Content;
+            Assert.Equal(expected, content.Text);
+            Assert.Equal(Assert.Single(notices.Sent).Content.RootCauseFirstLine, content.Text);
+        });
+    }
+
+    [Fact]
+    public async Task AReportNoticeAndTwoCorrectionsPendingInOnePass_GoReportThenTheOlderCorrectionThenTheNewer()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            await CorrectAsync(store, connection, request, "first", ct);
+            _now = _now.AddMinutes(1);
+            await CorrectAsync(store, connection, request, "second", ct);
+            _now = _now.AddMinutes(1);
+            var notices = new FakeNotices();
+
+            Assert.Equal(3, (await Delivery(store, notices, [Route(1, slack: RouteSlack)]).RunOnceAsync(ct)).Notices);
+
+            Assert.Equal(["report", "correction:first", "correction:second"], notices.Order);
+        });
+    }
+
+    [Fact]
+    public async Task ACorrectionWhoseMarkIsWritten_IsNeverSentAgain_AsAfterARestartBetweenTheMarkAndTheSend()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)]);
+            await delivery.RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            _now = _now.AddMinutes(1);
+
+            /* The first pass wrote the mark and died before the send. */
+            var pending = Assert.Single(await store.PendingReportCorrectionNoticesAsync(_now.AddMinutes(-30), 10, ct));
+            Assert.True(await store.MarkReportCorrectionNoticeAsync(pending, "sent", ct));
+
+            Assert.Equal(0, (await Delivery(store, notices, [Route(1, slack: RouteSlack)]).RunOnceAsync(ct)).Notices);
+            Assert.Empty(notices.Corrections);
+            Assert.False(await store.MarkReportCorrectionNoticeAsync(pending, "sent", ct));
+        });
+    }
+
+    [Fact]
+    public async Task ACorrectionOnARouteSwitchedToOffAfterItsReportNoticeWentOut_SendsNoNoticeAndWritesNoMark()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)]);
+            Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Notices);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            await ExecAsync(connection, "UPDATE config.config_notification_routes SET report_notice = 'off' WHERE route_id = 1", ct);
+            _now = _now.AddMinutes(1);
+
+            Assert.Equal(0, (await delivery.RunOnceAsync(ct)).Notices);
+            Assert.Empty(notices.Corrections);
+            Assert.Equal("0", await ScalarAsync(connection, "SELECT count(*) FROM config.investigation_journal WHERE once_key LIKE 'report_correction_notice:%'", ct));
+        });
+    }
+
+    [Fact]
+    public async Task ACorrectionOnADisabledRoute_IsNotReadIntoThePage()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var delivery = Delivery(store, new FakeNotices(), [Route(1, slack: RouteSlack)]);
+            await delivery.RunOnceAsync(ct);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            await ExecAsync(connection, "UPDATE config.config_notification_routes SET enabled = false WHERE route_id = 1", ct);
+
+            Assert.Empty(await store.PendingReportCorrectionNoticesAsync(_now.AddMinutes(-30), 10, ct));
+        });
     }
 
     /// <summary>The agent-route sends, which these facts do not look at.</summary>
