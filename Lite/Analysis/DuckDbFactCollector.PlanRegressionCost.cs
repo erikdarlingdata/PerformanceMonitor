@@ -536,15 +536,16 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>A cost statement row with the two things its order needs besides the candidate's own fields.</summary>
     internal readonly record struct RankedPlanRegression(PlanRegressionCandidate Candidate, double LostCpu, string? ReplicaRole)
     {
-        internal PlanRegressionRankKey Key => new(LostCpu, Candidate.RegressionFactor, Candidate.DatabaseName, Candidate.QueryId, ReplicaRole);
+        internal PlanRegressionRankKey Key => new(LostCpu, Candidate.RegressionFactor, Candidate.DatabaseName, Candidate.QueryId, Candidate.QueryHash, ReplicaRole);
     }
 
     /// <summary>
-    /// What the plan regression statements order by (#9353): the CPU the regression lost, the factor, then (database, query, replica),
-    /// which is unique to a row. A pass that reads its databases in turn puts their rows through <see cref="InRankOrder"/>, and the
-    /// result is the one statement's order, ties included. NULL sorts last in the statement, as -infinity does here.
+    /// What the plan regression statements order by (#9353): the CPU the regression lost, the factor, then (database, query, statement
+    /// hash, replica), which is unique to a row (#10262: a query_id renumbered after a Query Store clear holds two statements). A pass
+    /// that reads its databases in turn puts their rows through <see cref="InRankOrder"/>, and the result is the one statement's order,
+    /// ties included. NULL sorts last in the statement, as -infinity and a NULL hash or replica do here.
     /// </summary>
-    internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? ReplicaRole);
+    internal readonly record struct PlanRegressionRankKey(double LostCpu, double Factor, string Database, long QueryId, string? QueryHash, string? ReplicaRole);
 
     /// <summary>
     /// The statement's database predicate for its <c>/*DB*/</c> marker (#9353), the names written into it as string constants
@@ -793,6 +794,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             .ThenByDescending(r => key(r).Factor)
             .ThenBy(r => key(r).Database, StringComparer.Ordinal)
             .ThenBy(r => key(r).QueryId)
+            .ThenBy(r => key(r).QueryHash is null ? 1 : 0)
+            .ThenBy(r => key(r).QueryHash, StringComparer.Ordinal)
             .ThenBy(r => key(r).ReplicaRole is null ? 1 : 0)
             .ThenBy(r => key(r).ReplicaRole, StringComparer.Ordinal);
 

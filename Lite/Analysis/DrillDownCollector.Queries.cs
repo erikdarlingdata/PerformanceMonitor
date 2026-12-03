@@ -901,7 +901,9 @@ SELECT
     -- #10260: appended, whether the best plan has a force target, why not, and whether its plan_id was chosen from among ids another hash also holds.
     " + BestPlanForceableSql + @" AS best_plan_forceable,
     " + BestPlanWithheldSql + @" AS best_plan_withheld_reason,
-    COALESCE(pk.reused, FALSE) AS best_plan_id_shared
+    COALESCE(pk.reused, FALSE) AS best_plan_id_shared,
+    -- #10262: appended, the row's statement hash, the ranking key's tie-break after the query_id, as in the ORDER BY below.
+    t.query_hash
 FROM top_rows AS t
 " + BestPlanJoin + @"
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role";
@@ -983,6 +985,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 Factor: reader.IsDBNull(9) ? 0.0 : Convert.ToDouble(reader.GetValue(9)),
                 Database: reader.IsDBNull(0) ? "" : reader.GetString(0),
                 QueryId: reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
+                QueryHash: reader.IsDBNull(20) ? null : reader.GetString(20),
                 ReplicaRole: reader.IsDBNull(11) ? null : reader.GetString(11))));
         }
 

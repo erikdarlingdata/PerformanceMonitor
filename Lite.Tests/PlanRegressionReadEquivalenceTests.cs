@@ -96,7 +96,7 @@ public sealed class PlanRegressionReadEquivalenceTests : IDisposable
     /// <paramref name="digest"/> is set (what the collector writes now).</summary>
     private string Row(long query, long plan, string? hash, long interval, DateTime collected, DateTime lastExec, long? execs, double cpu,
         double? rows = 10, string? role = null, bool forced = false, long failures = 0, string? text = null, bool digest = false,
-        string execType = "Regular", string database = "Db1")
+        string execType = "Regular", string database = "Db1", string? statement = null)
     {
         var textColumn = digest ? "NULL" : Lit(text);
         var digestColumn = digest && text is not null ? $"unhex(sha256({Lit(text)}))" : "NULL";
@@ -104,16 +104,17 @@ public sealed class PlanRegressionReadEquivalenceTests : IDisposable
      execution_type_desc, first_execution_time, last_execution_time, query_text, query_text_digest, query_hash, execution_count, avg_cpu_time_us,
      avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, replica_role, avg_rowcount)
 VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {query}, {plan}, {Lit(execType)}, {Ts(lastExec.AddHours(-1))}, {Ts(lastExec)},
-     {textColumn}, {digestColumn}, {Lit("0xQ" + query)}, {Num(execs)}, {Num(cpu)}, {Num(cpu + 20000)}, {Lit(hash)}, {(forced ? "true" : "false")}, {failures},
+     {textColumn}, {digestColumn}, {Lit(statement ?? "0xQ" + query)}, {Num(execs)}, {Num(cpu)}, {Num(cpu + 20000)}, {Lit(hash)}, {(forced ? "true" : "false")}, {failures},
      {interval}, {Ts(lastExec.AddHours(-1))}, {Lit(role)}, {Num(rows)})";
     }
 
     private static string DimRow(string text) =>
         $"INSERT INTO query_text_dim (digest, query_text) SELECT unhex(sha256({Lit(text)})), {Lit(text)} WHERE NOT EXISTS (SELECT 1 FROM query_text_dim WHERE digest = unhex(sha256({Lit(text)})))";
 
-    /// <summary>A query's cheap plan in the archive (two intervals, two snapshots each) and its costly newest plan in the hot store.</summary>
+    /// <summary>A query's cheap plan in the archive (two intervals, two snapshots each) and its costly newest plan in the hot store.
+    /// <paramref name="statement"/> is the rows' query_hash, 0xQ and the query id when null.</summary>
     private void Query(long q, string? coldText, string? hotText, double costlyCpu, string? role = null, string database = "Db1",
-        bool hotDigest = true, bool forced = false, long failures = 0, DateTime? latest = null, long? planBase = null)
+        bool hotDigest = true, bool forced = false, long failures = 0, DateTime? latest = null, long? planBase = null, string? statement = null)
     {
         var newest = latest ?? Recent;
         var cheap = (planBase ?? q * 10) + 1;
@@ -121,11 +122,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         for (var interval = 0; interval < 2; interval++)
         {
             var coldLast = Old.AddHours(interval);
-            _statements.Add(Row(q, cheap, "0xCHEAP" + cheap, 1 + interval, coldLast.AddMinutes(1), coldLast, 30, 20_000, 10, role, text: coldText, database: database));
-            _statements.Add(Row(q, cheap, "0xCHEAP" + cheap, 1 + interval, coldLast.AddMinutes(2), coldLast, 60, 20_000, 10, role, text: coldText, database: database));
+            _statements.Add(Row(q, cheap, "0xCHEAP" + cheap, 1 + interval, coldLast.AddMinutes(1), coldLast, 30, 20_000, 10, role, text: coldText, database: database, statement: statement));
+            _statements.Add(Row(q, cheap, "0xCHEAP" + cheap, 1 + interval, coldLast.AddMinutes(2), coldLast, 60, 20_000, 10, role, text: coldText, database: database, statement: statement));
             var hotLast = newest.AddMinutes(interval * 10);
-            _statements.Add(Row(q, costly, "0xCOSTLY" + costly, 11 + interval, newest.AddMinutes(interval * 10 + 1), hotLast, 30, costlyCpu, 10, role, forced, failures, hotText, hotDigest, database: database));
-            _statements.Add(Row(q, costly, "0xCOSTLY" + costly, 11 + interval, newest.AddMinutes(interval * 10 + 2), hotLast, 60, costlyCpu, 10, role, forced, failures, hotText, hotDigest, database: database));
+            _statements.Add(Row(q, costly, "0xCOSTLY" + costly, 11 + interval, newest.AddMinutes(interval * 10 + 1), hotLast, 30, costlyCpu, 10, role, forced, failures, hotText, hotDigest, database: database, statement: statement));
+            _statements.Add(Row(q, costly, "0xCOSTLY" + costly, 11 + interval, newest.AddMinutes(interval * 10 + 2), hotLast, 60, costlyCpu, 10, role, forced, failures, hotText, hotDigest, database: database, statement: statement));
         }
     }
 
@@ -521,6 +522,79 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
             .Select(r => System.Text.Json.JsonDocument.Parse(r).RootElement)
             .Select(e => (e.GetProperty("database").GetString()!, e.GetProperty("query_id").GetInt64(), e.GetProperty("replica_role").GetString()!)).ToList();
         Assert.Equal(ReplicaTieOrder.Take(5).Select(r => (r.Database, r.QueryId, r.Role)).ToList(), Keys(oneStatement));
+        Assert.Equal(oneStatement, inTurn);
+    }
+
+    /// <summary>
+    /// #10262: two databases, each with query 1 renumbered after a Query Store clear, so it holds two statements (0xQA and 0xQB), each on a
+    /// PRIMARY and a SECONDARY replica. Every row ties on the CPU lost, the factor, the database and the query, so the statement hash orders
+    /// them and the replica role after it. A statement's role carries plan_ids of its own (latest plan 112 and 122 for 0xQA, 132 and 142 for
+    /// 0xQB). The rows are written 0xQB first, SECONDARY first, and the databases in reverse, so no order is the insert order.
+    /// </summary>
+    private async Task SeedStatementTiesAsync()
+    {
+        foreach (var database in new[] { "DbB", "DbA" })
+        {
+            Query(1, null, "SELECT 1 FROM dbo.renumbered", 300_000, role: "SECONDARY", database: database, hotDigest: false, planBase: 140, statement: "0xQB");
+            Query(1, null, "SELECT 1 FROM dbo.renumbered", 300_000, role: "PRIMARY", database: database, hotDigest: false, planBase: 130, statement: "0xQB");
+            Query(1, null, "SELECT 1 FROM dbo.renumbered", 300_000, role: "SECONDARY", database: database, hotDigest: false, planBase: 120, statement: "0xQA");
+            Query(1, null, "SELECT 1 FROM dbo.renumbered", 300_000, role: "PRIMARY", database: database, hotDigest: false, planBase: 110, statement: "0xQA");
+        }
+
+        await FlushAsync();
+    }
+
+    /* Per database: 0xQA's PRIMARY and SECONDARY, then 0xQB's (the statement's ORDER BY on query_hash, then replica_role). */
+    private static readonly (string Database, string Statement, string Role, long LatestPlanId)[] StatementTieOrder =
+        new[] { "DbA", "DbB" }.SelectMany(d => new[]
+        {
+            (d, "0xQA", "PRIMARY", 112L), (d, "0xQA", "SECONDARY", 122L), (d, "0xQB", "PRIMARY", 132L), (d, "0xQB", "SECONDARY", 142L),
+        }).ToArray();
+
+    [Fact]
+    public async Task ReadingTheDatabasesInTurn_GivesTheOneStatementsRowsInItsOrder_WhenTwoStatementsOfOneQueryIdTieOnEverythingButTheirHashAndRole()
+    {
+        await SeedStatementTiesAsync();
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), TestContext.Current.CancellationToken);
+
+        var (inTurn, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+        var oneStatement = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql, keepHash: true);
+
+        var expected = StatementTieOrder.Select(r => (r.Database, (string?)r.Statement, r.LatestPlanId)).ToList();
+        Assert.Equal(expected, oneStatement.Select(c => (c.DatabaseName, c.QueryHash, c.LatestPlanId!.Value)).ToList());
+        Assert.Equal(expected, inTurn.Select(c => (c.DatabaseName, c.QueryHash, c.LatestPlanId!.Value)).ToList());
+        Assert.Equal(oneStatement, inTurn);
+    }
+
+    [Fact]
+    public async Task TheRegressedQueriesDrillDown_ReadingTheDatabasesInTurn_GivesTheOneStatementsRowsInItsOrder_WhenTwoStatementsOfOneQueryIdTieOnEverythingButTheirHashAndRole()
+    {
+        await SeedStatementTiesAsync();
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync(
+            System.Threading.CancellationToken.None,
+            new ArchiveWindow("query_stats", "collection_time", context.TimeRangeStart),
+            new ArchiveWindow("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14)));
+
+        List<string> oneStatement;
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            oneStatement = (await DrillDownCollector.ReadRegressedQueriesAsync(connection, context, plan, databases: null))
+                .Select(r => System.Text.Json.JsonSerializer.Serialize(r.Item)).ToList();
+        }
+
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+        await new DrillDownCollector(_duckDb).EnrichFindingsAsync([finding], Context());
+        var inTurn = ((IEnumerable<object>)finding.DrillDown!["regressed_queries"]).Select(i => System.Text.Json.JsonSerializer.Serialize(i)).ToList();
+
+        /* The drill-down keeps five of the eight: DbA's four, then DbB's first. */
+        static List<(string, string, string)> Keys(List<string> rows) => rows
+            .Select(r => System.Text.Json.JsonDocument.Parse(r).RootElement)
+            .Select(e => (e.GetProperty("database").GetString()!, e.GetProperty("replica_role").GetString()!, e.GetProperty("latest_plan_hash").GetString()!)).ToList();
+        Assert.Equal(StatementTieOrder.Take(5).Select(r => (r.Database, r.Role, "0xCOSTLY" + r.LatestPlanId)).ToList(), Keys(oneStatement));
         Assert.Equal(oneStatement, inTurn);
     }
 
