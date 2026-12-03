@@ -20299,11 +20299,12 @@ public sealed class RollupCoverage
     /// </summary>
     private bool IoStitchServes(string intervalView, string ioView, StitchTier tier, DateTime windowStartUtc)
     {
-        if (IoStitchBoundary(ioView, tier, windowStartUtc) is null)
-        {
-            return false;
-        }
+        return IoStitchBoundary(ioView, tier, windowStartUtc) is not null && IoCeilingServes(intervalView, ioView, tier);
+    }
 
+    /// <summary>#10226: whether <paramref name="ioView"/>'s ceiling is not in an earlier hour (or day) than <paramref name="intervalView"/>'s. True when either is not measured.</summary>
+    private bool IoCeilingServes(string intervalView, string ioView, StitchTier tier)
+    {
         if (CeilingOf(ioView) is DateTime ioCeiling && CeilingOf(intervalView) is DateTime intervalCeiling)
         {
             return tier == StitchTier.Hourly
@@ -20365,7 +20366,12 @@ public sealed class RollupCoverage
     public const string HourlyFirstBucketSql =
         "SELECT least(" +
         "(SELECT f.bucket FROM collect.$LEGACY$ AS f WHERE f.server_id = $1 AND f.bucket >= $2 AND f.bucket < $4 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1), " +
-        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1))";
+        "(SELECT f.bucket FROM collect.$SUCCESSOR$ AS f WHERE f.server_id = $1 AND f.bucket >= $4 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)" +
+        HourlyFirstBucketIoPlaceholder + ")";
+
+    /// <summary>#10226: where <see cref="HourlyFirstBucketSql"/> takes a three-way stitch's io hourly probe (a leading comma and one more ordered
+    /// <c>LIMIT 1</c>), and the empty string for any other stitch.</summary>
+    public const string HourlyFirstBucketIoPlaceholder = "$IOPROBE$";
 
     /// <summary>
     /// The coverage probe when <see cref="StitchFloor"/> answers null: the window is served by ONE
@@ -20420,21 +20426,30 @@ public sealed class RollupCoverage
         {
             /* #10226: an io hourly stitched to its frozen interval hourly reads the interval hourly below the floor and itself from it. */
             var ioLegacy = IoStitchBoundary(legacy, StitchTier.Hourly, startUtc) is null ? null : IoStitchLegacyOf(legacy, StitchTier.Hourly);
-            sql = HourlyFirstBucketSql;
+            var successor = ioLegacy is null ? HourlyStitchSuccessorOf(legacy)! : legacy;
+            var ioProbe = "";
 
-            /* #10226: a three-way stitch's io hourly holds the hours after the frozen interval hourly, so a server with no row below its boundary starts there. */
+            /* #10226: a three-way stitch's io hourly holds the hours after the frozen interval hourly, so a server with no row below its boundary starts there.
+               An io hourly that reaches the interval hourly's floor is the successor from the stitch floor up (IoLegAbove). */
             if (HourlyStitchIoLegOf(legacy, startUtc) is { } ioLeg)
             {
-                var ioFloor = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioLeg.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
-                sql = sql[..^1]
-                    + ", (SELECT f.bucket FROM collect." + ioLeg.IoHourly + " AS f WHERE f.server_id = $1 AND f.bucket >= " + ioFloor
-                    + " AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1))";
+                if (ioLeg.Boundary <= floor)
+                {
+                    successor = ioLeg.IoHourly;
+                }
+                else
+                {
+                    var ioFloor = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioLeg.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+                    ioProbe = ", (SELECT f.bucket FROM collect." + ioLeg.IoHourly + " AS f WHERE f.server_id = $1 AND f.bucket >= " + ioFloor
+                        + " AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1)";
+                }
             }
 
-            sql = sql
+            sql = HourlyFirstBucketSql
+                .Replace(HourlyFirstBucketIoPlaceholder, ioProbe, StringComparison.Ordinal)
                 .Replace(HourlyCeilingPlaceholder, ceiling is null ? "" : HourlyCeilingClause(5), StringComparison.Ordinal)
                 .Replace("$LEGACY$", ioLegacy ?? legacy, StringComparison.Ordinal)
-                .Replace("$SUCCESSOR$", ioLegacy is null ? HourlyStitchSuccessorOf(legacy)! : legacy, StringComparison.Ordinal);
+                .Replace("$SUCCESSOR$", successor, StringComparison.Ordinal);
         }
 
         await using var command = dataSource.CreateCommand(sql);
@@ -20750,7 +20765,10 @@ public sealed class RollupCoverage
         /* #10226: a window that starts below the frozen interval rollup's floor reads the io rollup above it (IoLegAbove). */
         if (IoLegAbove(successor, tier, boundary, windowStartUtc) is { } ioLeg)
         {
-            return SplitRelationSql(legacy, successor, legacy, alias, boundary, ioLeg.Io, ioLeg.Boundary);
+            /* An io rollup that reaches the interval rollup's floor is the successor from the legacy boundary up. */
+            return ioLeg.Boundary <= boundary
+                ? SplitRelationSql(legacy, ioLeg.Io, legacy, alias, boundary)
+                : SplitRelationSql(legacy, successor, legacy, alias, boundary, ioLeg.Io, ioLeg.Boundary);
         }
 
         return SplitRelationSql(legacy, successor, legacy, alias, boundary);
@@ -20762,13 +20780,25 @@ public sealed class RollupCoverage
     /// above an interval daily. The interval rollups are frozen behind the io rollups, so a window that starts below the interval rollup's floor reads three
     /// relations: the legacy rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it. Null when
     /// <paramref name="successor"/> has no io rollup, the io rollup does not start after <paramref name="legacyBoundary"/>, or its ceiling is in an earlier
-    /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>).
+    /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>), or is not measured where the interval rollup's is (as <see cref="IoServedHourlyFor"/>
+    /// refuses it). An io rollup that reaches as far back as the interval rollup holds every row the interval rollup does, so it is the successor itself: the
+    /// boundary is <paramref name="legacyBoundary"/>, and the stitch reads the legacy rollup below it and the io rollup from it, as <see cref="HourlyStitchSuccessor"/>
+    /// swaps the io hourly in for an interval hourly that holds no row.
     /// </summary>
     private (string Io, DateTime Boundary)? IoLegAbove(string successor, StitchTier tier, DateTime legacyBoundary, DateTime windowStartUtc)
     {
         var io = tier == StitchTier.Hourly ? TimescaleSupport.IoSuccessorOf(successor) : TimescaleSupport.IoDailyOf(successor);
-        if (io is null
-            || IoStitchBoundary(io, tier, windowStartUtc) is not DateTime ioBoundary
+        if (io is null || !_availability.Has(io) || !_availability.Has(successor) || (CeilingOf(successor) is not null && CeilingOf(io) is null))
+        {
+            return null;
+        }
+
+        if (FloorOf(successor) is DateTime intervalFloor && FloorOf(io) is DateTime ioFloor && ioFloor <= intervalFloor)
+        {
+            return IoCeilingServes(successor, io, tier) ? (io, legacyBoundary) : null;
+        }
+
+        if (IoStitchBoundary(io, tier, windowStartUtc) is not DateTime ioBoundary
             || ioBoundary <= legacyBoundary
             || !IoStitchServes(successor, io, tier, windowStartUtc))
         {

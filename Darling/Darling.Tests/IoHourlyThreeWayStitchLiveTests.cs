@@ -83,6 +83,12 @@ public sealed class IoHourlyThreeWayStitchLiveTests
                 $"SELECT count(DISTINCT f.bucket) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
             Assert.True(hours == seededHours,
                 $"the 45-day hourly read must hold every seeded hour of the legacy, interval and io hourlies ({seededHours}), found {hours} (relation {served}, from {from})");
+
+            /* Each seam's hour is seeded on both sides of it (day 30 in the legacy and interval hourlies, day 3 in the interval and io hourlies), so a row
+               read from both sides shows here and not in the distinct count above. */
+            var rows = await ScalarAsync(connection,
+                $"SELECT count(*) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
+            Assert.True(rows == seededHours, $"the 45-day hourly read must hold each seeded hour once ({seededHours} rows), found {rows} (from {from})");
             Assert.Equal(1L, await ScalarAsync(connection, $"SELECT count(*) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket = {Literal(today.AddHours(1))}", ct));
             Assert.NotNull(coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView));
             Assert.True(coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView) == ceiling,
@@ -159,6 +165,182 @@ public sealed class IoHourlyThreeWayStitchLiveTests
             Assert.True(expected.SequenceEqual(calendar.Select(r => r.Day)),
                 $"the 11-day Daily Summary hourly tier must list every seeded day ({seededDays}), found {calendar.Count}, last {(calendar.Count == 0 ? "none" : calendar[^1].Day.ToString("O", CultureInfo.InvariantCulture))}");
             Assert.All(calendar, r => Assert.Equal(1L, r.UniqueQueries));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AnHourlyWindowBelowTheIntervalHourlysFloor_WhereTheIoHourlyReachesAsFarBack_ReadsTheLegacyHourly_AndTheIoHourly()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 hourly three-way stitch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareAsync(connection, ct);
+
+            /* Fact 1's store, but the io hourly reaches back as far as the frozen interval hourly (days 30 to 0 before D0), as it does where both floors sit
+               at the retention edge or the io hourly was backfilled to the interval hourly's floor. */
+            var today = D0;
+            await SeedAsync(connection, TimescaleSupport.QueryStatsHourlyView, today, firstDaysAgo: 30, lastDaysAgo: 60, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today, firstDaysAgo: 3, lastDaysAgo: 30, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, today, firstDaysAgo: 3, lastDaysAgo: 30, hourOffset: 0, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 0, lastDaysAgo: 30, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoDailyView, today, firstDaysAgo: 0, lastDaysAgo: 2, hourOffset: 0, ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            var end = today.AddDays(1);
+            var start = end.AddDays(-45);
+            const int seededHours = 45;
+
+            var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+            var from = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+            var ceiling = coverage.HourlyEndCeiling(served, start);
+            var rows = await ScalarAsync(connection,
+                $"SELECT count(*) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
+            var hours = await ScalarAsync(connection,
+                $"SELECT count(DISTINCT f.bucket) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
+            Assert.True(hours == seededHours && rows == seededHours,
+                $"the 45-day hourly read must hold every seeded hour of the legacy and io hourlies once ({seededHours}), found {hours} hours in {rows} rows (relation {served}, from {from})");
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView} ", from, StringComparison.Ordinal);
+            Assert.NotNull(coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView));
+            Assert.True(coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView) == ceiling,
+                $"the 45-day hourly read must end at the io hourly's ceiling ({coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView):O}), ended at {ceiling:O}");
+            Assert.Equal(start.AddHours(1), await coverage.GetHourlyFirstBucketAsync(dataSource, served, ServerId, start, end, ceiling, 30, ct));
+
+            var mcp = await DarlingDataReader.GetTopQueriesByCpuRoutedAsync(
+                dataSource, ServerId, start, end, 10, DatabaseFilter.One(null), cancellationToken: ct, nowUtc: end);
+            Assert.Equal(RetentionTier.Hourly, mcp.Tier);
+            Assert.Equal(ceiling, mcp.HourlyCeiling);
+            Assert.Equal(start.AddHours(1), mcp.HourlyFirstBucket);
+
+            var calendar = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, start), start, end, ct);
+            var expected = Enumerable.Range(0, seededHours).Select(d => start.AddDays(d)).ToArray();
+            Assert.True(expected.SequenceEqual(calendar.Select(r => r.Day)),
+                $"the 45-day Daily Summary hourly tier must list every seeded day ({seededHours}), found {calendar.Count}, last {(calendar.Count == 0 ? "none" : calendar[^1].Day.ToString("O", CultureInfo.InvariantCulture))}");
+            Assert.All(calendar, r => Assert.Equal(1L, r.UniqueQueries));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheDailySummaryHourlyTier_CutsTheIntervalAndIoHourliesAtTheIoFloorHour_AsTheTopQueriesGridDoes()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 hourly three-way stitch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareAsync(connection, ct);
+
+            /* The freeze and the io floor fall on the same day X, two days before D0: the frozen interval hourly holds days 10 to 3 at 01:00 and day X at 01:00
+               and 13:00, the io hourly day X at 10:00 and 14:00 (a second query at 14:00) and days 1 to 0 at 01:00. The legacy hourly holds days 20 to 10. */
+            var today = D0;
+            var dayX = today.AddDays(-2);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsHourlyView, today, firstDaysAgo: 10, lastDaysAgo: 20, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today, firstDaysAgo: 3, lastDaysAgo: 10, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, dayX, firstDaysAgo: 0, lastDaysAgo: 0, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, dayX, firstDaysAgo: 0, lastDaysAgo: 0, hourOffset: 13, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, dayX, firstDaysAgo: 0, lastDaysAgo: 0, hourOffset: 10, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, dayX, firstDaysAgo: 0, lastDaysAgo: 0, hourOffset: 14, ct);
+            await SeedAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, today, firstDaysAgo: 0, lastDaysAgo: 1, hourOffset: 1, ct);
+            var ioMaterialization = await MaterializationAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await ExecuteAsync(connection, $"UPDATE {ioMaterialization} SET query_hash = '0x02' WHERE bucket = {Literal(dayX.AddHours(14))}", ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            var end = today.AddDays(1);
+            var start = end.AddDays(-21);
+            Assert.Equal(dayX.AddHours(10), coverage.HourlyStitchIoLegOf(TimescaleSupport.QueryStatsHourlyView, start)?.Boundary);
+
+            /* The Top Queries grid's read: each day's distinct queries from the FROM item the Viewer's and the MCP's hourly reads share. */
+            var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+            var from = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+            var grid = new List<CalendarRow>();
+            await using (var read = new NpgsqlCommand(
+                $"SELECT date_trunc('day', f.bucket), count(DISTINCT f.query_hash) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)} GROUP BY 1 ORDER BY 1",
+                connection))
+            {
+                await using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    grid.Add(new CalendarRow(reader.GetDateTime(0), reader.GetInt64(1)));
+                }
+            }
+
+            Assert.Contains(new CalendarRow(dayX, 2L), grid);
+
+            var calendar = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, start), start, end, ct);
+            Assert.True(calendar.Any(r => r.Day == dayX), "the Daily Summary hourly tier must list day X, the day the io hourly starts");
+            Assert.True(grid.SequenceEqual(calendar),
+                "the Daily Summary hourly tier must count each day's queries from the hours the Top Queries grid reads, grid "
+                + string.Join(", ", grid.Select(r => FormattableString.Invariant($"{r.Day:MM-dd}={r.UniqueQueries}")))
+                + ", Daily Summary " + string.Join(", ", calendar.Select(r => FormattableString.Invariant($"{r.Day:MM-dd}={r.UniqueQueries}"))));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task AProcedureHourlyWindowBelowTheIntervalHourlysFloor_ReadsTheLegacyHourly_TheFrozenIntervalHourly_AndTheIoHourly()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 hourly three-way stitch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareAsync(connection, ct);
+
+            /* Fact 1's seed on the procedure hourlies: the legacy hourly days 60 to 30, the frozen interval hourly 30 to 3, the io hourly 3 to 0. */
+            var today = D0;
+            await SeedAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, today, firstDaysAgo: 30, lastDaysAgo: 60, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, today, firstDaysAgo: 3, lastDaysAgo: 30, hourOffset: 1, ct);
+            await SeedAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, today, firstDaysAgo: 0, lastDaysAgo: 3, hourOffset: 1, ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            var end = today.AddDays(1);
+            var start = end.AddDays(-45);
+            const int seededHours = 45;
+
+            var served = coverage.IoServedHourlyFor(TimescaleSupport.ProcedureStatsHourlyView, start);
+            var from = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+            var rows = await ScalarAsync(connection,
+                $"SELECT count(*) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
+            var hours = await ScalarAsync(connection,
+                $"SELECT count(DISTINCT f.bucket) FROM {from} WHERE f.server_id = {ServerId} AND f.bucket >= {Literal(start)} AND f.bucket < {Literal(end)}", ct);
+            Assert.True(hours == seededHours && rows == seededHours,
+                $"the 45-day procedure hourly read must hold every seeded hour of the legacy, interval and io hourlies once ({seededHours}), found {hours} hours in {rows} rows (relation {served}, from {from})");
+            Assert.NotNull(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+            Assert.Equal(coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView), coverage.HourlyEndCeiling(served, start));
+            Assert.Equal(start.AddHours(1), await coverage.GetHourlyFirstBucketAsync(dataSource, served, ServerId, start, end, coverage.HourlyEndCeiling(served, start), 30, ct));
 
             bodySucceeded = true;
         }

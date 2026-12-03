@@ -968,14 +968,15 @@ public static class DailySummarySql
             ioSourceRead = ioTarget.Source;
         }
 
-        /* #10226: an hourly window that starts below the frozen interval hourly's floor reads the io hourly from its first whole day up
-           (RollupCoverage.HourlyStitchIoLegOf). Both hourlies are built from raw, so the not-carried probe keeps the interval hourly's raw source. */
+        /* #10226: an hourly window that starts below the frozen interval hourly's floor reads the io hourly from its boundary hour up
+           (RollupCoverage.HourlyStitchIoLegOf), the hour StitchedRelationSql cuts the grids' read at. The successor half reads both hourlies under one
+           DISTINCT per day and hash, so a cut inside a day counts each hash once. Both hourlies are built from raw, so the not-carried probe keeps the
+           interval hourly's raw source. */
         if (hourlyIoLeg is { } hourlyIo)
         {
-            var ioDay = hourlyIo.Boundary == hourlyIo.Boundary.Date ? hourlyIo.Boundary : hourlyIo.Boundary.Date.AddDays(1);
-            var ioDayLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioDay:yyyy-MM-dd HH:mm:ss.ffffff}'");
-            successorRelation = $"(SELECT server_id, bucket, query_hash FROM collect.{successor} WHERE bucket < {ioDayLiteral} "
-                + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{hourlyIo.IoHourly} WHERE bucket >= {ioDayLiteral})";
+            var ioHourLiteral = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{hourlyIo.Boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+            successorRelation = $"(SELECT server_id, bucket, query_hash FROM collect.{successor} WHERE bucket < {ioHourLiteral} "
+                + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{hourlyIo.IoHourly} WHERE bucket >= {ioHourLiteral})";
             successorFrom = successorRelation + " AS successor_io";
         }
 
