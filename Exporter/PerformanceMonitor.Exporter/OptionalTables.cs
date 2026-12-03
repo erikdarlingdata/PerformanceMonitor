@@ -239,7 +239,9 @@ public static class OptionalTables
             "Numeric/state only, small.")
         {
             Grain = ExportGrain.Change,
-            Change = new ChangeSpec(["server_name", "database_name"], []),
+            /* #10375: log_reuse_wait_desc is the engine's live reason the log cannot truncate, so it flips between LOG_BACKUP, NOTHING and
+               ACTIVE_TRANSACTION while the state stays put. It is carried in each emitted row, but only a state change is a change. */
+            Change = new ChangeSpec(["server_name", "database_name"], ["log_reuse_wait_desc"]),
         },
         new("ag_database_replica_states", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
             "Numeric/state only, small. Change + Hourly from one store read (an exception to the usual one-grain rule).")
