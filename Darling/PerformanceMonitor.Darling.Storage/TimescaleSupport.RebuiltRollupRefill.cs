@@ -548,6 +548,14 @@ SELECT EXISTS (
         var freeze = await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow ?? DateTime.UtcNow, cancellationToken);
         var targets = RollupBackfill.TargetsFor(freeze);
 
+        /* #10347: Unknown is not only a failed read. A store whose latch is written and whose policy is detached, with the daily copy's
+           marker not done and the milestone slipped, reads Unknown on every pass until the copy finishes or the milestone holds again, and both legacy markers stand
+           across all of them (--backfill-rollups refreshes both legacy views on Unknown, but never reads or deletes a marker). Information ("left N") would say nothing, so the deferral warns, once a UTC day per view. */
+        void WarnDeferredOnUnknownFreeze(string view) => logger?.Log(
+            Daily(view, "freeze-unknown"),
+            "Rebuilt rollup refill: {View} is not refilled and its marker stays, because the store's legacy Query Store freeze reads Unknown (a read that failed, or a store whose freeze latch is written with the policy detached, no whole daily copy and the corrected hourly short of the hourly tier's horizon). The store leaves Unknown when the daily copy finishes or the corrected hourly reaches the horizon again, and the first pass that reads the freeze as Frozen or NotReached then works the marker or deletes it. --backfill-rollups refills the view's rows now (and, on a store whose raw is deep enough, can deepen the corrected hourly to the horizon), but the marker and this warning stay until such a pass.",
+            view);
+
         /* A marker whose view is not one of the freeze's targets (a legacy hourly this store froze, or a retired view) has nothing to
            refill and is deleted. On Unknown (a read that failed) the legacy hourly stays a target and keeps its marker: a pass that
            reads the freeze works it or deletes it. */
@@ -570,12 +578,20 @@ SELECT EXISTS (
             if (freeze == LegacyQueryStoreFreeze.Unknown && IsLegacyQueryStoreHourly(target.View))
             {
                 deferred++;
+                WarnDeferredOnUnknownFreeze(target.View);
                 continue;
             }
 
             if (SourceChainMarked(target, marked) || slicesRun >= maxSlices)
             {
                 deferred++;
+                /* #10347: the legacy daily is built on the legacy hourly, so its marker waits on the hourly's Unknown too. */
+                if (freeze == LegacyQueryStoreFreeze.Unknown && marked.Contains(QueryStoreStatsHourlyView)
+                    && string.Equals(target.View, QueryStoreStatsDailyView, StringComparison.Ordinal))
+                {
+                    WarnDeferredOnUnknownFreeze(target.View);
+                }
+
                 continue;
             }
 

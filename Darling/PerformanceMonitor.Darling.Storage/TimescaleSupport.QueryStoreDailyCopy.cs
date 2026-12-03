@@ -256,9 +256,45 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         return QueryStoreDailyCopyMarker.Parse(await read.ExecuteScalarAsync(cancellationToken) as string);
     }
 
-    /// <summary>The floor every refresh of the corrected daily is clamped to: the marker's F, or null when no copy has started.</summary>
-    public static async Task<DateTime?> ReadQueryStoreDailyCopyFloorAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
-        => (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.Floor;
+    /// <summary>
+    /// The floor every refresh of the corrected daily is clamped to, or null when no copy has started. It is the marker's F, with one
+    /// exception (#10343): a frozen store (the copy whole and the legacy hourly's policy detached) whose raw table still holds rows
+    /// below F. The legacy daily is the only other holder of the days below F, and a legacy hourly that was rebuilt on a frozen store
+    /// (its CASCADE emptied the legacy daily, and a frozen hourly is never refilled) leaves the copy nothing to heal them from. Those
+    /// days still have source rows, so the floor drops to the first day the source and raw both hold whole: the midnight at or after
+    /// the later of their oldest rows, the same edge the copy's heal uses. The day those rows fall in is held only in part, so it
+    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Reads nothing beyond the marker unless
+    /// the caller's range starts below F (<paramref name="fromUtc"/>), so a refresh above F, or on a store whose raw starts at or
+    /// above F (the default raw retention is far shorter than the corrected hourly's reach, which is what the freeze waits for),
+    /// clamps to F as before.
+    /// <para>What changes on an intact store: when the legacy daily is still whole (the legacy hourly was not rebuilt), the copy
+    /// has already put every day below F in the corrected daily from the legacy daily. A refresh that starts below F now
+    /// re-materializes the whole days in [that lowest day, F) from the source, replacing the copied legacy rows with corrected
+    /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
+    /// </summary>
+    public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken)
+    {
+        if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
+        {
+            return null;
+        }
+
+        if (fromUtc >= marker.Floor || !marker.IsDone
+            || await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is not DateTime raw
+            || raw >= marker.Floor
+            || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
+            || await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
+        {
+            return marker.Floor;
+        }
+
+        /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
+           later of their oldest rows falls in, is left to the copy (it came from the legacy daily), and only a day both hold whole is
+           rebuilt from the source. CeilDay leaves a midnight oldest row as it is, so that day is whole and rebuilt. */
+        var lowest = CeilDay(source > raw ? source : raw);
+        return lowest < marker.Floor ? lowest : marker.Floor;
+    }
 
     private static async Task WriteQueryStoreDailyCopyStateAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, string key, string value, CancellationToken cancellationToken)
