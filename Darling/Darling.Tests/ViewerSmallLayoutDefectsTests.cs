@@ -87,7 +87,7 @@ public sealed class ViewerSmallLayoutDefectsTests
             try
             {
                 var status = (TextBlock)w.FindName("StatusText");
-                status.Text = "sql-prod-eastus2-reporting-07x.reporting.corp.example.com:14330 (read-only intent) — refreshed 18:33:05 UTC";
+                status.Text = "sql-prod-eastus2-reporting-07x — refreshed 18:33:05 UTC, 3 servers not collected in the last 15 minutes";
                 foreach (var (name, text) in new[]
                 {
                     ("SeatText", "Access: read-only"),

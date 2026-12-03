@@ -37,7 +37,7 @@ public sealed class ViewerStatusBarFitTests
     [InlineData(1.0)]
     public void AMessageWiderThanThePartsLeave_ShowsWhole_At900x600(double pointsLarger)
     {
-        const string message = "srv-prod-east-01 did not load: the store did not answer";
+        const string message = "reporting-warehouse did not load: the store did not answer";
         var (natural, actual, needed, bar, lines, rightEdge, hostWidth) = InHostedWindow(900, 600, (w, host) =>
         {
             var status = (TextBlock)w.FindName("StatusText");

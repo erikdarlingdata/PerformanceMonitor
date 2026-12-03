@@ -90,8 +90,8 @@ public sealed class OfflineServerStatusTextTests
     /// line inside the window.
     /// </summary>
     [Theory]
-    [InlineData("SQL2022-PRODUCTION-01", 0.0)]
-    [InlineData("SQL2022-PRODUCTION-01", 1.0)]
+    [InlineData("SQL2022-REPORTING-EAST", 0.0)]
+    [InlineData("SQL2022-REPORTING-EAST", 1.0)]
     public void AnOfflineServersStatus_ShowsWhole_WhenTheBarCannotHoldEveryPartWhole(string serverName, double pointsLarger)
     {
         var text = MainWindow.OfflineStatusText(serverName);
