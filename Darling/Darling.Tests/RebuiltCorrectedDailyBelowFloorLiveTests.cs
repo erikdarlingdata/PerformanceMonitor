@@ -1,0 +1,303 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10343: a frozen store (the legacy Query Store hourly's policy detached, the corrected daily copy whole at its floor F) whose
+/// corrected daily is rebuilt. After the legacy hourly's CASCADE the legacy daily is empty, so the copy's heal has nothing to copy
+/// below F, and the slice runner clamps the corrected daily at F. A raw table that still holds days below F (a long Query Store raw
+/// retention, or a raw purge held back) then leaves those days absent from the corrected daily, which is the only daily the router
+/// reads on a frozen store. A rebuilt corrected daily has to hold every day raw holds.
+///
+/// <para>A real migrated store with its real continuous aggregates and no background workers, so every bucket the rebuilt daily
+/// holds came from the refill. The copy's marker is written the way #10227 leaves a whole copy, at an F the test picks.</para>
+///
+/// <para><b>#1776 own-store</b>: deliberately NOT <c>[Collection("live-postgres")]</c>. Goes through
+/// <see cref="ScratchPostgres.CreateAsync"/> and never touches the shared database's tables.</para>
+/// </summary>
+public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
+{
+    private const string Raw = "query_store_stats";
+
+    private const string CorrectedDaily = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+
+    private const string LegacyHourly = TimescaleSupport.QueryStoreStatsHourlyView;
+
+    private const int SetupTimeoutSeconds = 120;
+
+    /// <summary>Two raw rows a day, twelve hours apart, this many days back.</summary>
+    private const int RawDays = 30;
+
+    /// <summary>F sits this many days before today.</summary>
+    private const int FloorDaysBack = 12;
+
+    private const int MaxPasses = 120;
+
+    private static readonly TimeSpan Budget = TimeSpan.FromHours(1);
+
+    private static Task<(long FreeBytes, string? Error)> Plenty(CancellationToken _) => Task.FromResult((200L * 1024 * 1024 * 1024, (string?)null));
+
+    /// <summary>The reaching setup: raw holds <see cref="RawDays"/> days, F is <see cref="FloorDaysBack"/> days back, so raw holds
+    /// the days below F. The corrected daily is rebuilt and refilled, and the copy's heal runs as the Periodic pass runs it. Every
+    /// day raw holds (before today's open day) is read back from the corrected daily with its raw execution count.</summary>
+    [Fact]
+    public async Task ARebuiltCorrectedDaily_OnAFrozenStore_HoldsTheDaysBelowF_ThatRawStillHolds()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await FreezeAsync(connection, floor, now);
+
+            var slices = await RebuildTheCorrectedDailyAsync(connection);
+
+            Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
+            var rawDays = await DayCountsAsync(connection, $"collect.{Raw}", "collection_time", "execution_count", now.Date);
+            var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
+            var belowF = rawDays.Keys.Count(d => d < floor);
+            Assert.True(belowF >= 10, $"raw must hold at least ten whole days below F; it holds {belowF}");
+
+            var missing = rawDays.Keys.Where(d => !held.ContainsKey(d)).OrderBy(d => d).ToList();
+            Assert.True(missing.Count == 0,
+                $"the rebuilt corrected daily must hold every day raw holds; it misses {missing.Count} of {rawDays.Count}, {belowF} of them below F {floor:yyyy-MM-dd}: "
+                + string.Join(", ", missing.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))));
+
+            var wrong = rawDays.Where(d => held[d.Key] != d.Value).Select(d => $"{d.Key:yyyy-MM-dd} raw {d.Value} corrected {held[d.Key]}").ToList();
+            Assert.True(wrong.Count == 0, "the rebuilt corrected daily's execution counts must equal raw's: " + string.Join("; ", wrong));
+        });
+    }
+
+    /// <summary>The default setup: the interval hourly (the corrected daily's source) reaches below F, and raw starts at or above F
+    /// (a purge to the default raw retention). The rebuilt corrected daily holds the days from F up and nothing below it, and no
+    /// slice of the refill starts below F: the same rows and the same refreshes the clamp at F always gave.</summary>
+    [Fact]
+    public async Task ARebuiltCorrectedDaily_WhenRawStartsAtOrAboveF_StaysClampedAtF_WithTheSameSlices()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+
+            /* A raw purge: drop_chunks makes no invalidation, so the interval hourly keeps its days. */
+            await ExecuteAsync(connection, $"SELECT drop_chunks('collect.{Raw}', older_than => now() AT TIME ZONE 'UTC' - interval '{FloorDaysBack} days')");
+            var rawFloor = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            var floor = rawFloor.Date;
+            var source = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
+            Assert.True(source < floor.AddDays(-5), $"the source must reach well below F for the clamp to bite; it starts {source:O}, F is {floor:O}");
+            await FreezeAsync(connection, floor, now);
+
+            var slices = await RebuildTheCorrectedDailyAsync(connection);
+
+            Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
+            Assert.True(slices.All(s => s.From >= floor), $"no slice may start below F {floor:O}; the lowest starts {slices.Min(s => s.From):O}");
+            var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
+            Assert.True(held.Count > 0, "the corrected daily must hold the days from F up");
+            Assert.True(held.Keys.All(d => d >= floor), $"the corrected daily must hold nothing below F {floor:O}; it holds {held.Keys.Min():O}");
+        });
+    }
+
+    /// <summary>The ensure sweep's rebuild of the corrected daily over a frozen store, then the refill passes and the copy's heal
+    /// passes the service runs. Returns the slices the refill ran on the corrected daily.</summary>
+    private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(NpgsqlConnection connection)
+    {
+        await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{CorrectedDaily} CASCADE");
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
+        Assert.Contains(CorrectedDaily, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+
+        var slices = new List<(DateTime From, DateTime To)>();
+        for (var pass = 1; pass <= MaxPasses; pass++)
+        {
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                afterSlice: (view, from, to) =>
+                {
+                    if (string.Equals(view, CorrectedDaily, StringComparison.Ordinal))
+                    {
+                        slices.Add((from, to));
+                    }
+                });
+            Assert.Equal(0, summary.Failures);
+            if (summary.MarkersLeft == 0)
+            {
+                break;
+            }
+
+            Assert.True(pass < MaxPasses, "the refill still had markers after every pass");
+        }
+
+        /* The Periodic pass's heal, after the refill: the legacy daily is empty, so it copies nothing. */
+        var outcome = await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, DateTime.UtcNow, default);
+        Assert.NotEqual(QueryStoreDailyCopyOutcome.Refused, outcome);
+        return slices;
+    }
+
+    /// <summary>Raw rows, then every rollup filled from them by the refill the sweep marks (the interval hourly dropped and rebuilt
+    /// with the rollups on it), so the interval hourly and the corrected daily hold every day raw holds. The legacy hourly and daily
+    /// stay empty, as a frozen store's do after the legacy hourly's CASCADE. Returns the hour-aligned anchor of the rows.</summary>
+    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection)
+    {
+        var now = LiveClock.AnchoredEndNotAfterNow();
+        await using (var seed = new NpgsqlCommand($@"
+INSERT INTO collect.{Raw}
+    (collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash,
+     query_id, plan_id, execution_type_desc, replica_role,
+     runtime_stats_interval_id, interval_start_time_utc, first_execution_time,
+     execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us)
+SELECT
+    n, $1::timestamp - (n * INTERVAL '12 hours'), 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD',
+    7, 9, 'Regular', 'PRIMARY',
+    100000 - n, $1::timestamp - (n * INTERVAL '12 hours'), $1::timestamp - (n * INTERVAL '12 hours'),
+    10, 1000, 500, 900, 400
+FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSeconds })
+        {
+            seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
+            seed.Parameters.AddWithValue(RawDays * 2);
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        var chain = Chain();
+        foreach (var view in RollupBackfill.Targets.Select(t => t.View).Where(chain.Contains).Reverse())
+        {
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{view} CASCADE");
+        }
+
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
+        for (var pass = 1; pass <= MaxPasses; pass++)
+        {
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default);
+            Assert.Equal(0, summary.Failures);
+            if (summary.MarkersLeft == 0)
+            {
+                return now;
+            }
+        }
+
+        Assert.Fail("the first fill still had markers after every pass");
+        return now;
+    }
+
+    /// <summary>The interval hourly and every backfill target whose source chain reaches it.</summary>
+    private static HashSet<string> Chain()
+    {
+        var chain = new HashSet<string>(StringComparer.Ordinal) { TimescaleSupport.QueryStoreStatsIntervalHourlyView };
+        foreach (var target in RollupBackfill.Targets)
+        {
+            var source = target.Source;
+            for (var hop = 0; hop < TimescaleSupport.RollupViews.Length; hop++)
+            {
+                if (chain.Contains(source))
+                {
+                    chain.Add(target.View);
+                    break;
+                }
+
+                var current = source;
+                var parent = Array.FindIndex(TimescaleSupport.RollupViews, r => string.Equals(r.View, current, StringComparison.Ordinal));
+                if (parent < 0)
+                {
+                    break;
+                }
+
+                source = TimescaleSupport.RollupViews[parent].Source;
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>The freeze as #10227 leaves a store with a whole copy at <paramref name="floor"/>: the legacy hourly's refresh policy
+    /// detached and the copy's marker done.</summary>
+    private static async Task FreezeAsync(NpgsqlConnection connection, DateTime floor, DateTime now)
+    {
+        await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyHourly));
+        await using (var copy = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
+            connection))
+        {
+            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+            copy.Parameters.AddWithValue(new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done).Serialize());
+            await copy.ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+        Assert.Null(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsDailyView}"));
+    }
+
+    /// <summary>Per day before <paramref name="before"/>, the sum of <paramref name="sumColumn"/>.</summary>
+    private static async Task<Dictionary<DateTime, long>> DayCountsAsync(
+        NpgsqlConnection connection, string relation, string timeColumn, string sumColumn, DateTime before)
+    {
+        var days = new Dictionary<DateTime, long>();
+        await using var read = new NpgsqlCommand(
+            $"SELECT date_trunc('day', {timeColumn}), sum({sumColumn})::bigint FROM {relation} WHERE {timeColumn} < $1 GROUP BY 1", connection)
+        { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(DateTime.SpecifyKind(before, DateTimeKind.Unspecified));
+        await using var reader = await read.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            days[reader.GetDateTime(0)] = reader.GetInt64(1);
+        }
+
+        return days;
+    }
+
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        var value = await command.ExecuteScalarAsync();
+        return value is DBNull ? null : value;
+    }
+
+    private static async Task RunAsync(Func<NpgsqlConnection, Task> body)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10343 rebuilt corrected daily tests.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync();
+            await PgMigrations.MigrateAsync(connection, default);
+
+            var enabled = await TimescaleSupport.TryEnableAsync(connection, null, default);
+            Assert.SkipWhen(!enabled, "The live #10343 rebuilt corrected daily tests need TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, default);
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
+            await TimescaleSupport.EnsureMaterializationChunkIntervalAsync(connection, null, default);
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()");
+
+            await body(connection);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+}
