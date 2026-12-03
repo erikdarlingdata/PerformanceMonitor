@@ -114,16 +114,16 @@ public sealed class DarlingMcpSessionTools
     /// the shape those already use). <c>truncated</c> / <c>total_snapshots</c>
     /// already tell a caller who wants more to raise limit or narrow hours_back. The web viewer is not this
     /// budget's caller (#4198 lane W2): its <c>/api/read</c> mirror keeps the pre-#4198 2,000-character
-    /// preview every caller got before this tool's default fell to 500 and then, with the window-floor keys (#4966), to 400, through the internal overload below
+    /// preview every caller got before this tool's default fell to 500, with the window-floor keys (#4966) to 400, and with the tempdb/log columns (#10350) to 300, through the internal overload below
     /// (the split #3897's trend tools use — one MCP-facing method, one budget-taking overload).
     /// </summary>
-    private const int QueryTextPreviewLength = 400;
+    private const int QueryTextPreviewLength = 300;
 
     /// <inheritdoc cref="QueryTextPreviewLength"/>
     private const int DefaultLimit = 25;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots (sys.dm_exec_requests) in a window ending at as_of: text, wait, CPU, blocking, DOP. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or narrow hours_back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_active_queries"), Description("Active query snapshots in a window ending at as_of: text, wait, CPU, blocking, DOP, tempdb/log. database_name/blocking_only filter IN SQL: total_snapshots is the filtered count; truncated means over limit or the 32 KB budget (budget_truncated). wait_time_ms, dop, granted_query_memory_gb, open_transaction_count: null = zero or not applicable. Head blockers are never stripped (is_head_blocker); blocker_not_shown is not_captured, filtered, or past_page. Empty: no snapshot in the window, or none matching filters; not_collected (unfiltered only): engine can't run it. <<GUIDE>> query_text is a preview by default (query_text_truncated: true), pass full_text for the whole text. Gets active query snapshots captured from sys.dm_exec_requests. Shows what queries were running at each collection point: session ID, query text, wait type, CPU time, elapsed time, blocking info, DOP, and memory grants. Use hours_back to look at a specific time window: critical for finding what was running during a CPU spike or blocking event. EVERY FILTER IS PART OF THE QUERY: database_name, blocking_only and wait_type are applied in SQL before the page is cut, total_snapshots is the count of snapshot rows in the window that pass your filters, snapshots_returned is how many you got, and truncated says the filtered population held more than limit, raise limit or narrow hours_back when it is true (NEWEST CAPTURE FIRST, highest CPU first within a capture; oldest_returned_collection_time / newest_returned_collection_time bound the page). Applied in SQL, so total_snapshots counts the blocking population and truncated is measured against it. HEAD BLOCKERS ARE NEVER STRIPPED: a session another row in the same capture names as its blocker is on the page whatever its text (including a WAITFOR shell holding locks). is_head_blocker marks one that nothing blocks in turn: in a chain, only the top session has it. A victim whose blocker is NOT on the page says why in blocker_not_shown: not_captured (the blocker held no running request at that capture, an idle open transaction is the classic case; get_blocking has its input buffer from the blocked-process report), filtered (your database_name or wait_type filter excluded it), or past_page (it is in the filtered population but beyond limit). When the store did not cover the whole window, effective_start, window_truncated and truncation_note say where its data starts. A row waiting on a page latch (PAGELATCH_ or PAGEIOLATCH_) carries page_latch: page_kind names the fixed allocation and header pages by their page number (file header, PFS, GAM, SGAM, DCM, BCM, boot page) and calls every other page data or index page, which can still be an IAM or system table page; for a data or index page the indexes come from the statement's own stored plan, ranked by the daily index snapshot's page latch waits, with match saying exact (the plan names one index in that database), plan or inferred; an index the snapshot has no row for shows null latch_wait_ms and latch_wait_count. tempdb_current_mb, tran_log_used_mb, and tran_start_time are omitted when zero or null." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetActiveQueries(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -132,7 +132,7 @@ public sealed class DarlingMcpSessionTools
         [Description("Show only queries involved in blocking: rows with blocking_session_id > 0, plus the head blockers those rows name in the same capture.")] bool blocking_only = false,
         [Description("Only rows waiting on this wait type at capture, e.g. PAGEIOLATCH_SH: exact name, any case. Applied in SQL. A head blocker on another wait is then off the page (blocker_not_shown = filtered).")] string? wait_type = null,
         [Description("Maximum number of rows to return. Default 25 (down from 50, sized to fit the response budget). The page is bounded by limit, not hours_back: truncated says whether the window held more.")] int limit = DefaultLimit,
-        [Description("Return each row's full query text instead of a 400-character preview. Default false.")] bool full_text = false,
+        [Description("Return each row's full query text instead of a 300-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(QueryTagReadJoin.TagParameterDescription)] string? tag = null,
         [Description("One snapshot's rows: a collection_time exactly as this tool returned it. hours_back/as_of are then ignored. Not with snapshots_only.")] string? collection_time = null,
@@ -301,6 +301,9 @@ public sealed class DarlingMcpSessionTools
                 granted_query_memory_gb = r.GrantedQueryMemoryGb > 0 ? r.GrantedQueryMemoryGb : (double?)null,
                 transaction_isolation_level = string.IsNullOrEmpty(r.TransactionIsolationLevel) ? null : r.TransactionIsolationLevel,
                 open_transaction_count = r.OpenTransactionCount > 0 ? r.OpenTransactionCount : (int?)null,
+                tempdb_current_mb = r.TempdbCurrentMb is > 0 ? r.TempdbCurrentMb : (double?)null,
+                tran_log_used_mb = r.TranLogUsedMb is > 0 ? r.TranLogUsedMb : (double?)null,
+                tran_start_time = r.TranStartTimeUtc?.ToString("o"),
                 percent_complete = r.PercentComplete > 0 ? r.PercentComplete : null,
                 query_hash = string.IsNullOrEmpty(r.QueryHash) ? null : r.QueryHash,
                 /* #5228: the plan key and its presence flags. request_id completes the row's natural key
@@ -362,13 +365,13 @@ public sealed class DarlingMcpSessionTools
                 node.Remove("truncation_note");
             }
 
-            /* #5228: JsonOptions writes a null as null, so the plan flags and a null request_id are dropped per row here,
-               which is what makes "written only when true" so. */
+            /* #5228, #10350: JsonOptions writes a null as null, so the plan flags, a null request_id, and zero/null
+               tempdb/log columns are dropped per row here, keeping default pages compact under the 32 KB response budget. */
             if (node["queries"] is JsonArray queryRows)
             {
                 foreach (var row in queryRows.OfType<JsonObject>())
                 {
-                    foreach (var key in new[] { "request_id", "has_query_plan", "has_live_query_plan" })
+                    foreach (var key in new[] { "request_id", "has_query_plan", "has_live_query_plan", "tempdb_current_mb", "tran_log_used_mb", "tran_start_time" })
                         if (row[key] is null) row.Remove(key);
                 }
 

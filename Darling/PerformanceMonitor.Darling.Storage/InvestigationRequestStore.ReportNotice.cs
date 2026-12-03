@@ -28,6 +28,12 @@ public sealed record ReportNoticeCandidate(
 /// (<c>target.id</c>, and <c>target.database</c> when the tool gave one) as the journal holds it, and how the call ended.</summary>
 public sealed record RequestChangeRow(long CalledId, string Tool, string TargetId, string? Database, AgentChangeResult Result);
 
+/// <summary>#10345: one report correction whose report's notice went to a channel and that has no notice of its own yet. <see cref="Text"/> is
+/// the correction's text as stored (the caller masks it), <see cref="CorrectedAtUtc"/> its time.</summary>
+public sealed record ReportCorrectionNoticeCandidate(
+    long CorrectionId, Guid RequestId, int RouteId, int ServerId, string ServerName, string Verdict, string Metric,
+    DateTime CorrectedAtUtc, string Text);
+
 public sealed partial class InvestigationRequestStore
 {
     /* #6979: the reports whose route asks for a notice, reported after $1, with no notice mark yet, oldest first. The window runs
@@ -127,5 +133,68 @@ LIMIT $2";
         ArgumentNullException.ThrowIfNull(candidate);
         return MarkOnceAsync(candidate.RequestId, candidate.RouteId, candidate.ServerId, InvestigationEvents.ReportNoticeSent, reason,
             InvestigationEvents.ReportNoticeOnceKey(candidate.RequestId), cancellationToken);
+    }
+
+    /* #10345: the corrections made after $1 to a report whose notice was sent, with no notice of their own yet, oldest first (the id breaks a tie
+       of the clock). A report's notice is sent when its once mark exists with a reason other than no_destination (that mark says the route had
+       nowhere to send, so the channel never saw the report): the mark is the unique once_key index, as is each correction's own mark, so both
+       tests are index probes. A correction on a disabled or gone route is filtered here, before the LIMIT, as PendingReportNoticesSql does:
+       left to the caller it would hold the page. The same holds for a route whose report_notice is now off: the setting is read as it is now,
+       as the report notice read does, so switching a route to off stops its corrections too. A practice request has no report notice mark, so its corrections never match. The window
+       runs on corrected_at, which has no index of its own (the corrections index leads on report_id), so the read reads the whole corrections
+       index once and the journal and the report are reached only for the rows inside the window. */
+    internal const string PendingReportCorrectionNoticesSql = @"
+SELECT c.correction_id, r.request_id, r.route_id, r.server_id, COALESCE(sv.display_name, sv.server_name, r.server_name),
+       p.verdict, COALESCE(p.metric_name, r.first_metric), c.corrected_at, c.text
+FROM config.investigation_report_corrections AS c
+JOIN config.investigation_reports AS p ON p.report_id = c.report_id
+JOIN config.investigation_requests AS r ON r.request_id = p.request_id
+JOIN config.config_notification_routes AS rt ON rt.route_id = r.route_id
+LEFT JOIN collect.servers AS sv ON sv.server_id = r.server_id
+WHERE c.corrected_at > $1
+  AND rt.enabled
+  AND rt.report_notice <> 'off'
+  AND EXISTS (SELECT 1 FROM config.investigation_journal AS s
+              WHERE s.once_key = 'report_notice:' || r.request_id::text
+                AND s.reason IS DISTINCT FROM 'no_destination')
+  AND NOT EXISTS (SELECT 1 FROM config.investigation_journal AS m
+                  WHERE m.once_key = 'report_correction_notice:' || c.correction_id::text)
+ORDER BY c.corrected_at, c.correction_id
+LIMIT $2";
+
+    /// <summary>
+    /// #10345: up to <paramref name="limit"/> corrections made after <paramref name="sinceUtc"/> to a report whose notice was sent (its mark,
+    /// <see cref="InvestigationEvents.ReportNoticeOnceKey"/>, exists and is not the no-destination one), on an enabled route whose report_notice is not off, that have no
+    /// notice mark of their own (<see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>), oldest first. Writes nothing.
+    /// </summary>
+    public async Task<IReadOnlyList<ReportCorrectionNoticeCandidate>> PendingReportCorrectionNoticesAsync(
+        DateTime sinceUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null, PendingReportCorrectionNoticesSql,
+            P(DateTime.SpecifyKind(sinceUtc, DateTimeKind.Utc)), P(limit));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<ReportCorrectionNoticeCandidate>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new ReportCorrectionNoticeCandidate(
+                reader.GetInt64(0), reader.GetGuid(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetString(4), reader.GetString(5),
+                reader.GetString(6), reader.GetFieldValue<DateTime>(7), reader.GetString(8)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// #10345: writes the correction's notice mark (once key <see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>) with
+    /// <paramref name="reason"/> and answers whether THIS call wrote it. The caller sends only on true, so a correction is announced at
+    /// most once however often the pass reads it.
+    /// </summary>
+    public Task<bool> MarkReportCorrectionNoticeAsync(ReportCorrectionNoticeCandidate candidate, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        return MarkOnceAsync(candidate.RequestId, candidate.RouteId, candidate.ServerId, InvestigationEvents.ReportCorrectionNoticeSent, reason,
+            InvestigationEvents.ReportCorrectionNoticeOnceKey(candidate.CorrectionId), cancellationToken);
     }
 }

@@ -40,8 +40,20 @@ public partial class WebhookAlertService : IReportNoticeSends
     private const string ReportNoticeChangesRoute = "/#/admin/agent-changes";
 
     /// <inheritdoc />
-    public async Task<string?> TrySendReportNoticeAsync(
-        string channel, string destination, ReportNoticeContent content, CancellationToken cancellationToken = default)
+    public Task<string?> TrySendReportNoticeAsync(
+        string channel, string destination, ReportNoticeContent content, CancellationToken cancellationToken = default) =>
+        SendReportNoticePayloadAsync(channel, destination,
+            slack => slack ? BuildReportNoticeSlackPayload(content, _branding) : BuildReportNoticeTeamsPayload(content), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string?> TrySendReportCorrectionNoticeAsync(
+        string channel, string destination, ReportCorrectionNoticeContent content, CancellationToken cancellationToken = default) =>
+        SendReportNoticePayloadAsync(channel, destination,
+            slack => slack ? BuildReportCorrectionSlackPayload(content, _branding) : BuildReportCorrectionTeamsPayload(content), cancellationToken);
+
+    /* The one send path of a report notice and a correction notice (#10345): the same channels, pacing, proxy and health bookkeeping. */
+    private async Task<string?> SendReportNoticePayloadAsync(
+        string channel, string destination, Func<bool, string> buildPayload, CancellationToken cancellationToken)
     {
         if (channel != NotificationRouter.SlackChannel && channel != NotificationRouter.TeamsChannel)
         {
@@ -54,7 +66,7 @@ public partial class WebhookAlertService : IReportNoticeSends
             var settings = _settings.SnapshotForDelivery();
             entries = EntriesNaming(settings, channel, destination);
             var slack = channel == NotificationRouter.SlackChannel;
-            var payload = slack ? BuildReportNoticeSlackPayload(content, _branding) : BuildReportNoticeTeamsPayload(content);
+            var payload = buildPayload(slack);
             var error = await PostPacedAsync(
                 channel, destination, destination, payload, slack ? settings.SlackProxyAddress : settings.TeamsProxyAddress,
                 headers: null, signing: null, spacing: TimeSpan.Zero, cancellationToken);
@@ -218,6 +230,93 @@ public partial class WebhookAlertService : IReportNoticeSends
         }
 
         return blocks;
+    }
+
+    private const string CorrectionNoticeNoText = "A correction was added. The data detail setting leaves its text out.";
+
+    private static string CorrectionNoticeTitle(ReportCorrectionNoticeContent content) => $"Agent report corrected: {content.Verdict}";
+
+    private static string CorrectionNoticeTime(ReportCorrectionNoticeContent content) =>
+        DateTime.SpecifyKind(content.CorrectedAtUtc, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
+
+    private static string? CorrectionNoticeRequestLink(ReportCorrectionNoticeContent content) =>
+        ReportNoticeLinks(new ReportNoticeContent(content.RequestId, content.Verdict, content.ServerName, content.Metric, null, [], content.BaseUrl)).Request;
+
+    /// <summary>The Slack payload of a report correction notice (#10345): a header, the server, the metric and the verdict of the report it
+    /// corrects, the correction's time and text (bounded as a root cause is) and the link to the request.</summary>
+    internal static string BuildReportCorrectionSlackPayload(ReportCorrectionNoticeContent content, AlertBranding branding)
+    {
+        var title = ReportNoticeClip(CorrectionNoticeTitle(content), SlackHeaderTextLimit - 3);
+        var blocks = new List<object>
+        {
+            new { type = "header", text = new { type = "plain_text", text = title, emoji = true } },
+            new
+            {
+                type = "section",
+                fields = new object[]
+                {
+                    new { type = "mrkdwn", text = $"*Server:*\n{SlackEscapedBounded(content.ServerName, SlackFieldTextLimit - 12)}" },
+                    new { type = "mrkdwn", text = $"*Metric:*\n{SlackEscapedBounded(content.Metric, SlackFieldTextLimit - 12)}" },
+                    new { type = "mrkdwn", text = $"*Corrected report's verdict:*\n{SlackEscapedBounded(content.Verdict, SlackFieldTextLimit - 12)}" },
+                },
+            },
+            new
+            {
+                type = "section",
+                text = new
+                {
+                    type = "mrkdwn",
+                    text = $"*Correction, {CorrectionNoticeTime(content)}:*\n"
+                        + (string.IsNullOrWhiteSpace(content.Text) ? CorrectionNoticeNoText : SlackEscapedBounded(content.Text, ReportNoticeRootCauseLimit)),
+                },
+            },
+        };
+
+        var requestUrl = CorrectionNoticeRequestLink(content);
+        if (requestUrl is not null)
+        {
+            blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"<{SlackLinkTarget(requestUrl)}|Open the request>" } } });
+        }
+
+        blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"Sent by {branding.EditionName}" } } });
+        return JsonSerializer.Serialize(new { attachments = new object[] { new { color = "#F7630C", blocks } } }, s_jsonOptions);
+    }
+
+    /// <summary>The Teams MessageCard of a report correction notice (#10345), with the link as markdown in the text as the report notice has it.</summary>
+    internal static string BuildReportCorrectionTeamsPayload(ReportCorrectionNoticeContent content)
+    {
+        var facts = new List<object>
+        {
+            new { name = "Server", value = TeamsEscape(ReportNoticeClip(content.ServerName, 200)) },
+            new { name = "Metric", value = TeamsEscape(ReportNoticeClip(content.Metric, 200)) },
+            new { name = "Corrected report's verdict", value = TeamsEscape(ReportNoticeClip(content.Verdict, 200)) },
+        };
+        var sections = new List<object>
+        {
+            new { activityTitle = TeamsEscape(CorrectionNoticeTitle(content)), facts, markdown = true },
+            new
+            {
+                activityTitle = $"Correction, {CorrectionNoticeTime(content)}",
+                text = TeamsEscape(string.IsNullOrWhiteSpace(content.Text) ? CorrectionNoticeNoText : ReportNoticeClip(content.Text, ReportNoticeRootCauseLimit)),
+                markdown = true,
+            },
+        };
+
+        var requestUrl = CorrectionNoticeRequestLink(content);
+        if (requestUrl is not null)
+        {
+            sections.Add(new { text = $"[Open the request]({requestUrl})", markdown = true });
+        }
+
+        var card = new
+        {
+            @type = "MessageCard",
+            @context = "http://schema.org/extensions",
+            themeColor = "F7630C",
+            summary = $"[SQL Monitor] {CorrectionNoticeTitle(content)} on {content.ServerName}",
+            sections,
+        };
+        return JsonSerializer.Serialize(card, s_jsonOptions);
     }
 
     /// <summary>A link target inside a mrkdwn <c>&lt;url|label&gt;</c>: escaped, and a pipe percent-encoded so it cannot end the target early.</summary>

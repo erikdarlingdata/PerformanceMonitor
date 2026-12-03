@@ -162,6 +162,10 @@ public sealed class McpPayloadClockFrameDisciplineTests
             "PvsStatsCollector ships sys.dm_tran_persistent_version_store_stats verbatim, and all four "
             + "measure -240.0 against collection_time on two stores — the offrow pair with every one of "
             + "5,754 and 1,008 rows inside a 10-minute band around -240, the cleaner running continuously"),
+        ("ActiveQueriesSql",
+            [new("tran_start_time")],
+            "QuerySnapshotsCollector ships MIN(at.transaction_begin_time) from sys.dm_tran_active_transactions "
+            + "verbatim in the monitored server's local wall clock (#10350)"),
     ];
 
     /// <summary>
@@ -204,6 +208,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
         "PvsTrendSql" => DarlingPvsReader.PvsTrendSql,
         "PlanCorrectionsSql" => DarlingPlanCorrectionReader.PlanCorrectionsSql,
         "AutomaticTuningSql" => DarlingPlanCorrectionReader.AutomaticTuningSql,
+        "ActiveQueriesSql" => DarlingSessionReader.ActiveQueriesSql,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "unknown read"),
     };
 
@@ -230,7 +235,10 @@ public sealed class McpPayloadClockFrameDisciplineTests
                 + "convert each row in C# with the server's ServerClock: one subtracted offset is an hour off "
                 + "for a value from before the zone's last daylight saving change (#4793).");
 
-            var projected = sql.Split('\n').Select(static l => l.Trim().TrimEnd(',')).ToHashSet(StringComparer.Ordinal);
+            var projected = sql.Split('\n')
+                .Select(static l => l.Trim().TrimEnd(','))
+                .Select(static l => l.Contains(' ', StringComparison.Ordinal) ? l : l[(l.LastIndexOf('.') + 1)..])
+                .ToHashSet(StringComparer.Ordinal);
             foreach (var column in columns)
             {
                 var projection = column.Source is null ? column.Alias : $"{column.Source} AS {column.Alias}";
@@ -319,6 +327,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
         ("Lite/Mcp/McpObjectStatsTools.cs", ["LastUserAccess"]),
         ("Lite/Mcp/McpPvsTools.cs",
             ["AbortedCleanerStartTime", "AbortedCleanerEndTime", "OffrowCleanerStartTime", "OffrowCleanerEndTime"]),
+        ("Lite/Mcp/McpSessionTools.cs", ["TranStartTime"]),
     ];
 
     /// <summary>
@@ -460,7 +469,7 @@ public sealed class McpPayloadClockFrameDisciplineTests
             .Count();
         var liteFields = LiteToolSites.Sum(x => x.Properties.Length);
 
-        Assert.Equal(14, darlingFields);
+        Assert.Equal(15, darlingFields);
         Assert.Equal(darlingFields, liteFields);
 
         /* And the overlap is exactly the DMV fallback's two columns — named as a number so that a THIRD read
@@ -471,8 +480,8 @@ public sealed class McpPayloadClockFrameDisciplineTests
         var liteAlreadyUtcFields = LiteAlreadyUtcToolSites.Sum(x => x.Properties.Length);
 
         Assert.Equal(4, liteAlreadyUtcFields);
-        Assert.Equal(18, darlingFields + liteAlreadyUtcFields);
-        Assert.Equal(18, liteFields + liteAlreadyUtcFields);
+        Assert.Equal(19, darlingFields + liteAlreadyUtcFields);
+        Assert.Equal(19, liteFields + liteAlreadyUtcFields);
     }
 
     /* ───────────────────────── the discriminators, both directions ───────────────────────── */

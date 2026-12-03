@@ -27,9 +27,20 @@ public sealed record ReportNoticeContent(
     Guid RequestId, string Verdict, string ServerName, string Metric, string? RootCauseFirstLine,
     IReadOnlyList<ReportNoticeChange> Changes, string BaseUrl);
 
+/// <summary>
+/// #10345: what one report correction notice says. <see cref="Text"/> is already masked, and null when the data detail leaves the text out.
+/// <see cref="CorrectedAtUtc"/> is the correction's time. <see cref="BaseUrl"/> is the web dashboard's public base URL, empty for no links.
+/// </summary>
+public sealed record ReportCorrectionNoticeContent(
+    Guid RequestId, string Verdict, string ServerName, string Metric, DateTime CorrectedAtUtc, string? Text, string BaseUrl);
+
 /// <summary>#6979: sends one report notice to one Slack or Teams destination. Null on success, else the error.</summary>
 public interface IReportNoticeSends
 {
     Task<string?> TrySendReportNoticeAsync(
         string channel, string destination, ReportNoticeContent content, CancellationToken cancellationToken = default);
+
+    /// <summary>#10345: sends one report correction notice to one Slack or Teams destination. Null on success, else the error.</summary>
+    Task<string?> TrySendReportCorrectionNoticeAsync(
+        string channel, string destination, ReportCorrectionNoticeContent content, CancellationToken cancellationToken = default);
 }

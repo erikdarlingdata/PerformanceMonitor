@@ -418,7 +418,7 @@ OUTER APPLY
     (
         SELECT
             alloc = dssu.user_objects_alloc_page_count + dssu.internal_objects_alloc_page_count,
-            dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count
+            dealloc = {8}
         FROM sys.dm_db_session_space_usage AS dssu
         WHERE dssu.session_id = der.session_id
 
@@ -691,7 +691,7 @@ OUTER APPLY
     (
         SELECT
             alloc = dssu.user_objects_alloc_page_count + dssu.internal_objects_alloc_page_count,
-            dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count
+            dealloc = {8}
         FROM sys.dm_db_session_space_usage AS dssu
         WHERE dssu.session_id = der.session_id
 
@@ -747,6 +747,12 @@ OUTER APPLY
        renders nothing, and the read gives it the plan that request fetched. */
     private const string SharedPlanState = "CASE WHEN rk.key_state = 0 AND rk.key_ordinal > 1 THEN 4 ELSE rk.key_state END";
 
+    private const string SessionDeallocWithDeferred =
+        "dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count + dssu.internal_objects_dealloc_page_count";
+
+    private const string SessionDeallocWithoutDeferred =
+        "dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count";
+
     /// <summary>
     /// Builds the query snapshots SQL with or without live query plan support, the single source for both the
     /// scheduled collector and Lite's live snapshot button (#857 for the Azure #req staging).
@@ -758,11 +764,26 @@ OUTER APPLY
     /// the requests that share a plan key, and the plan_state, live_plan_over_cap and plan_key columns that
     /// <see cref="ReadAsync"/> reads to give those requests the plan the target did not send.</para>
     /// </summary>
-    public static string BuildSnapshotQuery(bool supportsLiveQueryPlan, bool isAzureSqlDatabase, bool boundPlans = false)
-        => BuildSnapshotQuery(supportsLiveQueryPlan, isAzureSqlDatabase, boundPlans, NoHeldPlansPredicate, exclusionClause: "");
+    public static string BuildSnapshotQuery(
+        bool supportsLiveQueryPlan,
+        bool isAzureSqlDatabase,
+        bool boundPlans = false,
+        bool supportsDeferredDealloc = true)
+        => BuildSnapshotQuery(
+            supportsLiveQueryPlan,
+            isAzureSqlDatabase,
+            boundPlans,
+            NoHeldPlansPredicate,
+            exclusionClause: "",
+            supportsDeferredDealloc: supportsDeferredDealloc);
 
     private static string BuildSnapshotQuery(
-        bool supportsLiveQueryPlan, bool isAzureSqlDatabase, bool boundPlans, string heldPlansPredicate, string exclusionClause)
+        bool supportsLiveQueryPlan,
+        bool isAzureSqlDatabase,
+        bool boundPlans,
+        string heldPlansPredicate,
+        string exclusionClause,
+        bool supportsDeferredDealloc)
     {
         var cap = (boundPlans ? MaxPlansPerRun : int.MaxValue).ToString(CultureInfo.InvariantCulture);
         var liveQueryPlanColumn = supportsLiveQueryPlan
@@ -777,10 +798,11 @@ OUTER APPLY
             ? "CONVERT(bit, CASE WHEN der.plan_handle IS NOT NULL AND der.live_plan_rank > " + cap + " THEN 1 ELSE 0 END)"
             : "CONVERT(bit, 0)";
         var planState = boundPlans ? SharedPlanState : "rk.key_state";
+        var sessionDealloc = supportsDeferredDealloc ? SessionDeallocWithDeferred : SessionDeallocWithoutDeferred;
         var template = isAzureSqlDatabase ? s_snapshotsAzureBaseFormat : s_snapshotsBaseFormat;
         return string.Format(
             null, template, liveQueryPlanColumn, liveQueryPlanApply, heldPlansPredicate, cap, exclusionClause, livePlanOverCap, planState,
-            exclusionClause.Length == 0 ? OnPremCachedOptions : OnPremRecompileOptions);
+            exclusionClause.Length == 0 ? OnPremCachedOptions : OnPremRecompileOptions, sessionDealloc);
     }
 
     /* #9683: the on-prem statement carries no OPTION(RECOMPILE) when no database is excluded, the one parameterized
@@ -806,6 +828,18 @@ OUTER APPLY
     public static bool SupportsLiveQueryPlan(CollectorTargetInfo target)
         => !target.IsAzureSqlDb
            && (target.SqlMajorVersion >= 13 || target.SqlMajorVersion == 0 || target.IsAzureManagedInstance);
+
+    /// <summary>
+    /// Whether <c>sys.dm_db_session_space_usage</c> carries <c>user_objects_deferred_dealloc_page_count</c> (#10349):
+    /// added in SQL Server 2012 SP2 / 2014 SP1, so gated at SQL Server 2016 (major version 13, matching the
+    /// collector's supported floor) to avoid assuming the column on unpatched 2012/2014 RTM builds; always present
+    /// on Azure SQL DB, Managed Instance, and when version is unknown.
+    /// </summary>
+    public static bool SupportsDeferredDealloc(CollectorTargetInfo target)
+        => target.SqlMajorVersion >= 13
+           || target.SqlMajorVersion == 0
+           || target.IsAzureSqlDb
+           || target.IsAzureManagedInstance;
 
     /// <summary>
     /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
@@ -863,7 +897,12 @@ OUTER APPLY
         }
 
         var query = BuildSnapshotQuery(
-            SupportsLiveQueryPlan(context.Target), context.Target.IsAzureSqlDb, boundPlans: true, heldPlansPredicate, exclusionClause);
+            SupportsLiveQueryPlan(context.Target),
+            context.Target.IsAzureSqlDb,
+            boundPlans: true,
+            heldPlansPredicate,
+            exclusionClause,
+            SupportsDeferredDealloc(context.Target));
 
         return new CollectorQuery(query, parameters);
     }

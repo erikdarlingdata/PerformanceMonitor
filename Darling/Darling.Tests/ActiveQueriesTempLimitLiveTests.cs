@@ -68,7 +68,10 @@ public sealed class ActiveQueriesTempLimitLiveTests
                 CAST(percent_complete AS double precision) AS percent_complete,
                 query_hash, request_id,
                 (query_plan IS NOT NULL) AS has_query_plan,
-                (live_query_plan IS NOT NULL) AS has_live_query_plan
+                (live_query_plan IS NOT NULL) AS has_live_query_plan,
+                CAST(tempdb_current_mb AS double precision) AS tempdb_current_mb,
+                CAST(tran_log_used_mb AS double precision) AS tran_log_used_mb,
+                tran_start_time
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time > $2
@@ -114,7 +117,8 @@ public sealed class ActiveQueriesTempLimitLiveTests
                 AND   q.session_id = p.blocking_session_id
             ) AS blocker_in_population,
             COUNT(*) OVER () AS population_count,
-            p.wait_resource, p.percent_complete, p.query_hash, p.request_id, p.has_query_plan, p.has_live_query_plan
+            p.wait_resource, p.percent_complete, p.query_hash, p.request_id, p.has_query_plan, p.has_live_query_plan,
+            p.tempdb_current_mb, p.tran_log_used_mb, p.tran_start_time
         FROM population AS p
         ORDER BY p.collection_time DESC, p.cpu_time_ms DESC
         LIMIT $4
