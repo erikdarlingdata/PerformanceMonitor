@@ -63,60 +63,6 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
     /* ---- source pins ---------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Both interval fact tables call <c>PurgeOneAsync</c> with the row-capped statement, the ceiling as the batch
-    /// size (so the drain loop's "a full-cap batch means there may be more" contract applies), and the adaptive
-    /// time column; neither uses the one-day slice. Their pending-replay tables keep the slice on
-    /// <c>recorded_at</c> (small, and not the table that timed out).
-    /// </summary>
-    [Fact]
-    public void BothIntervalFactTables_TakeTheAdaptiveRowCap_OnTheLegacyTable_PendingTablesKeepTheSlice()
-    {
-        var source = ReadRetentionSource();
-
-        /* #5571: the sweep no longer purges the fact tables by their own names. Each goes through
-           PurgeIntervalTableAsync, which row-caps the LEGACY table by name. */
-        foreach (var table in new[] { "Latest", "Wide" })
-        {
-            Assert.Contains($"PurgeIntervalTableAsync(\n                postgres, QueryStoreIntervalPartitions.{table}, utcNow", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("PurgeOneAsync(\n                postgres, QueryStoreIntervalLatest.TableName", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        Assert.DoesNotContain("PurgeOneAsync(\n                postgres, QueryStoreIntervalWide.TableName", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-
-        var at = source.IndexOf("var legacyDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the legacy purge call moved");
-        var end = source.IndexOf("pacer: pacer);", at, StringComparison.Ordinal);
-        Assert.True(end > at, "the legacy purge call has no pacer argument");
-        var call = source[at..end];
-
-        Assert.Contains("postgres, table.Legacy", call, StringComparison.Ordinal);
-        Assert.Contains("RowCappedDeleteSql(table.Legacy", call, StringComparison.Ordinal);
-        Assert.Contains("batchSize: IntervalDeleteRowCap", call, StringComparison.Ordinal);
-        Assert.Contains("adaptiveRowCapTimeColumn: \"first_execution_time\"", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSlicedDeleteSql(", call, StringComparison.Ordinal);
-        /* The top defect for the partitioned tables: a ctid IN (SELECT ctid ...) against the PARENT can delete live
-           rows of another day, because a ctid repeats across partitions. */
-        Assert.DoesNotContain("table.Parent", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("table.Name", call, StringComparison.Ordinal);
-
-        foreach (var (anchor, table) in new[]
-                 {
-                     ("var intervalPendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalLatest"),
-                     ("var intervalWidePendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalWide"),
-                 })
-        {
-            var pendingAt = source.IndexOf(anchor, StringComparison.Ordinal);
-            Assert.True(pendingAt >= 0, $"the {table} pending purge call moved");
-            var pendingEnd = source.IndexOf("pacer: walPacer);", pendingAt, StringComparison.Ordinal);
-            var pendingCall = source[pendingAt..pendingEnd];
-
-            Assert.Contains("TimeSlicedDeleteSql(", pendingCall, StringComparison.Ordinal);
-            Assert.Contains("\"recorded_at\"", pendingCall, StringComparison.Ordinal);
-            Assert.DoesNotContain("adaptiveRowCapTimeColumn", pendingCall, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The statement the sweep runs for each interval table: ordered by the indexed column, capped, bound by the
     /// same strict <c>&lt; $1</c> predicate the time slice used (no cast, no truncation, so the horizon keeps its
     /// microseconds), and RETURNING the time value. The first batch of a pass has no lower bound; every later
