@@ -382,7 +382,7 @@ public sealed class RebuiltRollupRefillLiveTests
                     var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
                         connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
                     Assert.Equal(0, summary.SlicesRun);
-                    var said = logger.Warnings.Where(w => w.Contains("passes in a row", StringComparison.Ordinal)).ToList();
+                    var said = logger.Warnings.Where(w => w.Contains("passes since a pass last ran one of its slices", StringComparison.Ordinal)).ToList();
                     var expected = pass == TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning ? 1 : 0;
                     /* The probe's read of raw gives up at the session's lock_timeout, not at the pass's budget: the text says so for both. */
                     Assert.True(said.Count == expected && said.All(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("before its wait for that lock ended", StringComparison.Ordinal)),
@@ -474,8 +474,11 @@ public sealed class RebuiltRollupRefillLiveTests
                 $"the policy's shape must leave compressed chunks inside the sample window; {store.RollupCompressed} compressed, {below.Count} wholly below the window");
 
             var seen = await ObserveTheProbeAsync(connection, store);
+            var compressedTables = await CompressedChunkTablesAsync(connection, store.Mat);
+            Assert.True(compressedTables.Count == store.RollupCompressed,
+                $"the catalog must name a compressed table for each of the {store.RollupCompressed} compressed chunks; it names {compressedTables.Count}");
             var indexReads = new List<string>();
-            IndexScansUnderACustomScan(seen.SamplePlan.RootElement[0].GetProperty("Plan"), underCustomScan: false, indexReads);
+            IndexScansOfTables(seen.SamplePlan.RootElement[0].GetProperty("Plan"), compressedTables, indexReads);
             Assert.True(indexReads.Count == 0,
                 $"the sample must read no compressed chunk's table by an index scan; its plan holds {indexReads.Count}: {string.Join(", ", indexReads)}");
             Assert.True(seen.Settings.Count == 2 && seen.Settings[0] == ("rest", store.Session) && seen.Settings[1] == ("sample", store.Session),
@@ -573,23 +576,49 @@ public sealed class RebuiltRollupRefillLiveTests
         Assert.Equal(expected, seen.Probe);
     }
 
-    /// <summary>Every index scan node of a plan that sits under a custom scan node (TimescaleDB's read of a compressed chunk), by the
-    /// relation it reads.</summary>
-    private static void IndexScansUnderACustomScan(JsonElement node, bool underCustomScan, List<string> found)
+    /// <summary>Every index-driven scan node of a plan (an index scan, an index only scan, or a bitmap heap scan) whose relation is one
+    /// of <paramref name="tables"/>, by that relation. Scans of any other relation, the plain chunks among them, are the planner's
+    /// choice and are not counted.</summary>
+    private static void IndexScansOfTables(JsonElement node, HashSet<string> tables, List<string> found)
     {
         var type = node.GetProperty("Node Type").GetString();
-        if (underCustomScan && type is "Index Scan" or "Index Only Scan" or "Bitmap Index Scan")
+        if (type is "Index Scan" or "Index Only Scan" or "Bitmap Heap Scan"
+            && node.TryGetProperty("Relation Name", out var name) && tables.Contains(name.GetString()!))
         {
-            found.Add(node.TryGetProperty("Relation Name", out var name) ? name.GetString()! : node.GetProperty("Index Name").GetString()!);
+            found.Add(name.GetString()!);
         }
 
         if (node.TryGetProperty("Plans", out var children))
         {
             foreach (var child in children.EnumerateArray())
             {
-                IndexScansUnderACustomScan(child, underCustomScan || type == "Custom Scan", found);
+                IndexScansOfTables(child, tables, found);
             }
         }
+    }
+
+    /// <summary>The tables that hold the compressed chunks of <paramref name="hypertable"/> (a quoted <c>schema.table</c>), by name, from
+    /// TimescaleDB's own catalog: whatever this version names them.</summary>
+    private static async Task<HashSet<string>> CompressedChunkTablesAsync(NpgsqlConnection connection, string hypertable)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        using var read = new NpgsqlCommand(@"
+SELECT cc.table_name::text
+FROM _timescaledb_catalog.chunk AS c
+JOIN _timescaledb_catalog.hypertable AS h ON h.id = c.hypertable_id
+JOIN _timescaledb_catalog.chunk AS cc ON cc.id = c.compressed_chunk_id
+WHERE format('%I.%I', h.schema_name, h.table_name) = $1", connection)
+        {
+            CommandTimeout = SetupTimeoutSeconds,
+        };
+        read.Parameters.AddWithValue(hypertable);
+        await using var reader = await read.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
     }
 
     /// <summary>A lock on raw taken as each slice starts, after the probe read raw, defers the hourly on the slice runner's own 55P03 (the
@@ -639,7 +668,7 @@ public sealed class RebuiltRollupRefillLiveTests
                     }
                 }
 
-                var said = logger.Warnings.Where(w => w.Contains("passes in a row", StringComparison.Ordinal)).ToList();
+                var said = logger.Warnings.Where(w => w.Contains("passes since a pass last ran one of its slices", StringComparison.Ordinal)).ToList();
                 Assert.True(said.Count == expected && said.All(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("could not take a lock it needs", StringComparison.Ordinal)),
                     $"{what} must warn {expected} time(s) that the hourly could not take a lock it needs; warned: {string.Join(" | ", logger.Warnings)}");
             }
@@ -714,7 +743,7 @@ public sealed class RebuiltRollupRefillLiveTests
                         var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
                             connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
                         Assert.Equal(0, summary.SlicesRun);
-                        var said = logger.Warnings.Where(w => w.Contains("passes in a row", StringComparison.Ordinal)).ToList();
+                        var said = logger.Warnings.Where(w => w.Contains("passes since a pass last ran one of its slices", StringComparison.Ordinal)).ToList();
                         Assert.True(said.Count == 0, $"{what}, deferral {n} must not warn; warned: {string.Join(" | ", logger.Warnings)}");
                     }
                 }
@@ -763,6 +792,28 @@ public sealed class RebuiltRollupRefillLiveTests
             Assert.True(logger.Informations.All(i => !i.Contains("holds its source's history again", StringComparison.Ordinal)),
                 $"an empty real-time hourly must not read as refilled; said: {string.Join(" | ", logger.Informations)}");
             Assert.Equal(0, summary.Completed);
+        });
+    }
+
+    /// <summary>The rebuilt hourly made real-time with nothing materialized, and its first slice cut mid-run with the width to blame: the
+    /// floor after the cut is read from the materialization, as the probe's was, so it reads unmoved (none) and the width halves. Read
+    /// through the view it would be raw's oldest row, a floor that looks moved, and the width would stay.</summary>
+    [Fact]
+    public async Task ARealTimeRebuiltRollup_CutOnItsFirstSlice_HalvesTheWidth()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            await ExecuteAsync(connection, $"ALTER MATERIALIZED VIEW collect.{Dropped} SET (timescaledb.materialized_only = false)");
+            Assert.NotNull(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{Dropped}"));
+            Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+
+            await CutTheFirstSliceAsync(connection, connectionString, new ListLogger(), new RebuiltRollupRefillWarnings());
+            Assert.Null(await TimescaleSupport.RebuiltRollupRefillFloorAsync(connection, Dropped, default));
+            var width = (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped];
+            Assert.True(width == TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets / 2,
+                $"a blamed cut of the empty real-time hourly's first slice must halve its width from {TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets}; it reads {width}");
         });
     }
 

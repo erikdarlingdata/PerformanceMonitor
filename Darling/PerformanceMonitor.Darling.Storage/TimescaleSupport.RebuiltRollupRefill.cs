@@ -72,7 +72,7 @@ public static partial class TimescaleSupport
     public const int RebuiltRollupRefillInitialWidthBuckets = 6;
 
     /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320).</summary>
-    private static readonly TimeSpan AfterCutTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RebuiltRollupRefillAfterCutTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Writes a rollup's refill marker: $1 the view, $2 the starting slice width.</summary>
     private const string MarkRebuiltRollupSql = $@"
@@ -237,21 +237,56 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// shutdown) neither halves the width nor counts as a stall.</summary>
     public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
 
-    /// <summary>Passes in a row a rollup may be deferred on a lock its work could not take (55P03) before the refill warns (#10320),
-    /// once per UTC day: at the hourly pass, six hours. Only a pass that runs one of the rollup's slices or deletes its marker ends the
-    /// run.</summary>
+    /// <summary>How many passes may defer a rollup on a lock its work could not take (55P03) before the refill warns (#10320), once per
+    /// UTC day: at the hourly pass, six hours at the least. Only a pass that runs one of the rollup's slices or deletes its marker starts
+    /// the count again. A pass that defers the rollup for another reason (a source still marked, the slice cap, the disk check) neither
+    /// counts nor starts it again, so the passes counted need not follow one another.</summary>
     public const int RebuiltRollupRefillLockDeferralsBeforeWarning = 6;
 
     /// <summary>How far back from the rollup's newest bucket the refill's probe samples its calibration (#10320): a fixed window, so the
     /// rows it reads do not grow with what the refill has filled.</summary>
     public static readonly TimeSpan RebuiltRollupRefillSampleWindow = TimeSpan.FromDays(7);
 
-    /// <summary>The materialization hypertable of the rollup <c>$1</c> names, as a quoted <c>schema.table</c>, or no row when the
-    /// rollup is not a continuous aggregate on this store.</summary>
+    /// <summary>The materialization hypertable of the rollup <c>$1</c> names, as a quoted <c>schema.table</c>, then its schema and its
+    /// name, or no row when the rollup is not a continuous aggregate on this store.</summary>
     private const string RebuiltRollupRefillMaterializationSql = @"
-SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)
+SELECT format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name),
+       c.materialization_hypertable_schema::text, c.materialization_hypertable_name::text
 FROM timescaledb_information.continuous_aggregates AS c
 WHERE c.view_schema = 'collect' AND c.view_name = $1";
+
+    /// <summary>A rollup's materialization hypertable (#10320): <see cref="Quoted"/> as a quoted <c>schema.table</c>, and its
+    /// <see cref="Schema"/> and <see cref="Name"/> as the catalog holds them.</summary>
+    private readonly record struct RebuiltRollupMaterialization(string Quoted, string Schema, string Name);
+
+    /// <summary>Reads <see cref="RebuiltRollupRefillMaterializationSql"/> for <paramref name="view"/>. A rollup that is not a continuous
+    /// aggregate throws, a failure of that rollup's pass.</summary>
+    private static async Task<RebuiltRollupMaterialization> ResolveRebuiltRollupMaterializationAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string view, CancellationToken cancellationToken)
+    {
+        using var resolve = new NpgsqlCommand(RebuiltRollupRefillMaterializationSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+        resolve.Parameters.AddWithValue(view);
+        await using var reader = await resolve.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        {
+            throw new InvalidOperationException($"collect.{view} is not a continuous aggregate on this store.");
+        }
+
+        return new RebuiltRollupMaterialization(reader.GetString(0), reader.GetString(1), reader.GetString(2));
+    }
+
+    /// <summary>The oldest bucket <paramref name="view"/>'s materialization hypertable holds, or null when it holds none (#10320): the
+    /// floor the refill's probe reads, read the same way. Never through the view, which on a real-time rollup
+    /// (<c>materialized_only = false</c>) answers from its source above the watermark too, so an empty rollup would read as holding its
+    /// source's oldest row.</summary>
+    internal static async Task<DateTime?> RebuiltRollupRefillFloorAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        var materialization = await ResolveRebuiltRollupMaterializationAsync(connection, null, view, cancellationToken);
+        using var floor = new NpgsqlCommand($"SELECT min(bucket) FROM {materialization.Quoted}", connection) { CommandTimeout = SetupTimeoutSeconds };
+        return await floor.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
+    }
 
     /// <summary>The refill's probe of one rollup (#10320), planned at the session's own settings: the source's oldest row, the oldest
     /// and newest bucket the rollup has materialized, and its materialized bytes and approximate row count from the chunk statistics.
@@ -279,16 +314,24 @@ SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
 FROM {materialization}
 WHERE bucket > $1";
 
-    /// <summary>True when a compressed chunk of the materialization hypertable <c>$1</c> (as text) reaches above <c>$2</c>, the sample
-    /// window's start: every chunk not wholly below the start (<c>show_chunks</c> with <c>older_than</c>, in the dimension's own type)
-    /// that is compressed.</summary>
+    /// <summary>True when a compressed chunk of the materialization hypertable (<c>$1</c> its schema, <c>$2</c> its name) reaches above
+    /// <c>$3</c>, the sample window's start: every chunk not wholly below the start (<c>show_chunks</c> with <c>older_than</c>, in the
+    /// dimension's own type) that is compressed. The hypertable is matched by plain equality on the catalog's schema and name, so the
+    /// planner narrows the chunk list to that hypertable's chunks. The chunks <c>show_chunks</c> lists are matched by the catalog's own
+    /// names, with no cast of a chunk's name, so a chunk retention drops while this runs drops out of the answer instead of failing it.</summary>
     private const string RebuiltRollupRefillWindowCompressedSql = @"
 SELECT EXISTS (
     SELECT 1
     FROM timescaledb_information.chunks AS i
-    WHERE format('%I.%I', i.hypertable_schema, i.hypertable_name) = $1
+    WHERE i.hypertable_schema = $1::name
+      AND i.hypertable_name = $2::name
       AND i.is_compressed
-      AND format('%I.%I', i.chunk_schema, i.chunk_name)::regclass NOT IN (SELECT show_chunks($1::text::regclass, older_than => $2::timestamp)))";
+      AND NOT EXISTS (
+          SELECT 1
+          FROM show_chunks(format('%I.%I', $1::text, $2::text)::regclass, older_than => $3::timestamp) AS o(chunk)
+          JOIN pg_class AS c ON c.oid = o.chunk
+          JOIN pg_namespace AS n ON n.oid = c.relnamespace
+          WHERE n.nspname = i.chunk_schema AND c.relname = i.chunk_name))";
 
     /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
     /// The sample's distinct buckets are the divisor, never the span between the oldest and newest bucket, which counts the holes too
@@ -328,10 +371,14 @@ SELECT EXISTS (
     /// <c>SET LOCAL enable_seqscan = off</c>, which the commit ends: a plain rollup chunk wider than the window that the start cannot
     /// exclude is so read by its bucket index from the start, never whole, at any planner's costing. When a compressed chunk is in the
     /// window, the sample runs at the session's own setting: the setting would push the compressed chunk's own table to an index scan
-    /// that reads more than its sequential scan, and the compression policy compresses by age, so the plain chunks in such a window
-    /// lie above the compressed one, wholly inside the window, where a sequential scan reads no row the sample does not count. Nothing else in the probe is planned under the setting. An empty rollup
-    /// binds no start, and the sample counts nothing. <paramref name="beforeRead"/> is called with each of the two read statements
-    /// just before it runs, inside the transaction.</summary>
+    /// that reads more than its sequential scan. When compression goes by age, as the compression policy's does, the plain chunks in
+    /// such a window lie above the compressed one, wholly inside the window, where a sequential scan reads no row the sample does not
+    /// count. A chunk compressed or decompressed by hand can leave a plain chunk across the window's start, which the sample then reads
+    /// whole: about one chunk more, with the same answer. Nothing else in the probe is planned under the setting. The check and the
+    /// sample are two statements of a READ COMMITTED transaction, so a chunk the policy compresses between them is read under the
+    /// setting on that one pass: a few more buffers, with the same answer. An empty rollup binds no start, and the sample counts
+    /// nothing. <paramref name="beforeRead"/> is called with each of the two read statements just before it runs, inside the
+    /// transaction.</summary>
     public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
         NpgsqlConnection connection, RollupBackfillTarget target, CancellationToken cancellationToken,
         Func<NpgsqlCommand, CancellationToken, Task>? beforeRead = null)
@@ -340,13 +387,8 @@ SELECT EXISTS (
         ArgumentNullException.ThrowIfNull(target);
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        string materialization;
-        using (var resolve = new NpgsqlCommand(RebuiltRollupRefillMaterializationSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds })
-        {
-            resolve.Parameters.AddWithValue(target.View);
-            materialization = await resolve.ExecuteScalarAsync(cancellationToken) as string
-                ?? throw new InvalidOperationException($"collect.{target.View} is not a continuous aggregate on this store.");
-        }
+        var resolved = await ResolveRebuiltRollupMaterializationAsync(connection, transaction, target.View, cancellationToken);
+        var materialization = resolved.Quoted;
 
         DateTime? sourceOldest, coverageOldest, newest;
         long materializedRows, materializedBytes;
@@ -373,7 +415,8 @@ SELECT EXISTS (
         if (newest is not null)
         {
             using var compressed = new NpgsqlCommand(RebuiltRollupRefillWindowCompressedSql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
-            compressed.Parameters.AddWithValue(materialization);
+            compressed.Parameters.AddWithValue(resolved.Schema);
+            compressed.Parameters.AddWithValue(resolved.Name);
             compressed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = start });
             windowCompressed = await compressed.ExecuteScalarAsync(cancellationToken) is true;
         }
@@ -455,7 +498,7 @@ SELECT EXISTS (
     /// <paramref name="maxSlices"/> slices in all. <paramref name="freeSpace"/> answers the disk preflight (the free bytes on the store
     /// volume, or why they are unknown). <paramref name="budget"/> is the caller's time budget for the pass: it sets the width rule and
     /// bounds the 55P03 wait, and the caller's <paramref name="cancellationToken"/> enforces it. <paramref name="warnings"/> keeps each
-    /// kind of WARNING to once per UTC day per rollup and counts a rollup's lock deferrals in a row. With it null, every other kind
+    /// kind of WARNING to once per UTC day per rollup and counts a rollup's lock deferrals since a pass last ran one of its slices. With it null, every other kind
     /// warns every time and the lock deferral warning never fires, since nothing counts the deferrals. <paramref name="beforeSlice"/> and
     /// <paramref name="afterSlice"/> are called around each slice with the view and the slice's bounds. <paramref name="clock"/> answers
     /// the time since the pass began (a stopwatch unless given), which the width rule and the 55P03 wait read. Failure-isolated per rollup: a
@@ -661,8 +704,8 @@ SELECT EXISTS (
                         continue;
                     }
 
-                    var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, target.View, cancellationToken);
-                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
+                    var floor = await RebuiltRollupRefillFloorAsync(connection, target.View, cancellationToken);
+                    var sourceOldest =await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
                     if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the
@@ -696,7 +739,7 @@ SELECT EXISTS (
                 {
                     logger?.Log(
                         Daily(target.View, "lock"),
-                        "Rebuilt rollup refill: {View} has been deferred {Passes} passes in a row, each time because the refill could not take a lock it needs before its wait for that lock ended. The marker stays, and --backfill-rollups refills it without the pass's budget.",
+                        "Rebuilt rollup refill: {View} has been deferred on a lock by {Passes} passes since a pass last ran one of its slices, each time because the refill could not take a lock it needs before its wait for that lock ended. The marker stays, and --backfill-rollups refills it without the pass's budget.",
                         target.View, inARow);
                 }
                 else
@@ -734,14 +777,15 @@ SELECT EXISTS (
     {
         try
         {
-            using var shortWait = new CancellationTokenSource(AfterCutTimeout);
+            using var shortWait = new CancellationTokenSource(RebuiltRollupRefillAfterCutTimeout);
             if (!blamed)
             {
                 await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
                 return;
             }
 
-            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, view, shortWait.Token);
+            /* The probe's floor, read the same way: a floor through a real-time view would read its source's oldest row and never match. */
+            var floor = await RebuiltRollupRefillFloorAsync(connection, view, shortWait.Token);
             if (floor != floorAtStart)
             {
                 await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
@@ -786,7 +830,7 @@ SELECT EXISTS (
     {
         try
         {
-            using var shortWait = new CancellationTokenSource(AfterCutTimeout);
+            using var shortWait = new CancellationTokenSource(RebuiltRollupRefillAfterCutTimeout);
             await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
         }
         catch (Exception ex)
@@ -824,7 +868,7 @@ public sealed class RebuiltRollupRefillWarnings
     private readonly Dictionary<string, int> _lockDeferrals = new(StringComparer.Ordinal);
 
     /// <summary>Counts a pass that deferred <paramref name="view"/> on a lock its work could not take (55P03), and returns how many
-    /// passes in a row have since one last ran a slice of it.</summary>
+    /// passes have deferred it on a lock since one last ran a slice of it (or its marker was deleted).</summary>
     public int DeferredOnALock(string view)
     {
         lock (_lockDeferrals)
