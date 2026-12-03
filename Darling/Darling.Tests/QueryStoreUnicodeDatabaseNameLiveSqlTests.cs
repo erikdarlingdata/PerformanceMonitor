@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// create a database; skips without.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class QueryStoreUnicodeDatabaseNameLiveSqlTests
 {
     private static SqlConnectionStringBuilder? Connection(string database)

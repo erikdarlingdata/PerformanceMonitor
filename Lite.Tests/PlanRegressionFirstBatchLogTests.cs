@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitorLite.Analysis;
@@ -18,9 +19,9 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #9994: the slow two-window cost read's log line says how its first batch was priced: the database list's time, the statement / list
-/// ratio and where it came from, the estimated hold and the first hold's actual time. The figures come from the read's own clock, so
-/// the tests read which fields the line carries and what ratio it names, never how long anything took.
+/// #9994: the slow two-window cost read's log line says how its first hold was priced: the rows the database list returned, the cost
+/// for each row, the estimated hold and the first hold's actual time. The figures come from the read's own clock, so the test reads
+/// which fields the line carries, never how long anything took.
 ///
 /// <para>Collection <c>app-logger-statics</c>: the tests drain the process-wide log buffer and set the process-wide slow threshold.</para>
 /// </summary>
@@ -42,7 +43,7 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
 
     public void Dispose()
     {
-        ReadLockWaitTally.SlowReadThreshold = TimeSpan.FromSeconds(2);
+        ReadLockWaitTally.SlowReadThreshold = ReadLockWaitTally.DefaultSlowReadThreshold;
         _duckDb.Dispose();
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
     }
@@ -55,16 +56,39 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
         TimeRangeEnd = end,
     };
 
-    /// <summary>The line of a two-window read over the store, with the keep holding <paramref name="remembered"/> for the server when it is set.</summary>
-    private async Task<string> ReadLineAsync(double? remembered)
+    private static string Ts(DateTime t) => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'";
+
+    /// <summary>
+    /// One Regular run of one database, last executed half an hour before <paramref name="anchor"/> and collected a minute later: inside
+    /// both windows' scans and after neither window's end, so the cost read's database list names one database with one row.
+    /// </summary>
+    private void SeedOneListedRow(DateTime anchor)
+    {
+        global::Lite.Tests.RawQueryStoreReads.Mark(_duckDb);
+        var lastExecution = anchor.AddMinutes(-30);
+
+        /* Synchronous on purpose: the store's lock is thread-affine, so no await sits between taking it and letting it go. */
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+     execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us,
+     avg_duration_us, query_plan_hash, is_forced_plan, force_failure_count, runtime_stats_interval_id, interval_start_time_utc, avg_rowcount)
+VALUES (1, {Ts(lastExecution.AddMinutes(1))}, {ServerId}, '{ServerName}', 'ListedDb', 1, 11, 'Regular', {Ts(lastExecution.AddHours(-1))}, {Ts(lastExecution)},
+     'SELECT 1 FROM dbo.t1', '0xQ1', 30, 20000.0, 40000.0, '0xCHEAP1', false, 0, 1, {Ts(lastExecution.AddHours(-1))}, 10)";
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>The line of a two-window read over the store, which holds one listed row when <paramref name="oneListedRow"/> and none otherwise.</summary>
+    private async Task<string> ReadLineAsync(bool oneListedRow)
     {
         ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
         AppLogger.DrainBufferedLines();
-        var keep = new PlanRegressionCostKeep();
-        if (remembered is { } ratio) keep.RememberStatementRatio(ServerId, ratio);
         var anchor = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
+        if (oneListedRow) SeedOneListedRow(anchor);
 
-        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = keep };
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
         Assert.True(await collector.ReadPlanRegressionCostForBothAsync(Window(anchor.AddHours(-24)), Window(anchor)));
 
         return Assert.Single(
@@ -72,40 +96,63 @@ public sealed class PlanRegressionFirstBatchLogTests : IDisposable
             l => l.Contains("Plan regression cost read for two windows", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal));
     }
 
-    private static void AssertFields(string line)
+    [Fact]
+    public async Task ALine_NamesTheListedRowsTheCostPerRowAndTheEstimatedAndActualHold()
     {
-        Assert.Contains("first batch priced from list ", line, StringComparison.Ordinal);
-        Assert.Contains(" ms at statement / list ratio ", line, StringComparison.Ordinal);
+        var line = await ReadLineAsync(oneListedRow: true);
+
+        Assert.Contains("first hold priced from 1 listed rows at ", line, StringComparison.Ordinal);
+        Assert.Contains("first hold priced from ", line, StringComparison.Ordinal);
+        Assert.Contains(" listed rows at ", line, StringComparison.Ordinal);
+        Assert.Contains($"{DuckDbFactCollector.PlanRegressionStatementRowMicroseconds:0.00} microseconds a row plus {(long)DuckDbFactCollector.PlanRegressionStatementFixedCost.TotalMilliseconds} ms", line, StringComparison.Ordinal);
         Assert.Contains("estimated hold ", line, StringComparison.Ordinal);
         Assert.Contains("actual hold ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("ratio", line, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #9994: a read whose database list names none runs no cost statement, so no first hold is priced and the line carries no account of
+    /// one. It still says the statement time, the rows (none), the read lock wait and the longest hold, which is the list's own.
+    /// </summary>
     [Fact]
-    public async Task ALineWithNoMeasuredRatio_NamesTheLabConstantsAndTheirTotal()
+    public async Task ALineOfAReadWithNoListedRow_CarriesNoFirstHoldAccount_BecauseNoHoldWasPriced()
     {
-        var line = await ReadLineAsync(null);
+        var line = await ReadLineAsync(oneListedRow: false);
 
-        AssertFields(line);
-        Assert.Contains("ratio 28.0 (lab constants)", line, StringComparison.Ordinal);
+        Assert.Contains(" ms for 0 and 0 rows (read lock wait ", line, StringComparison.Ordinal);
+        Assert.Contains("longest single read lock hold ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("first hold priced from ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("estimated hold ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("actual hold ", line, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #9994: a window of a compare takes its failures from the compare's one read of both windows and runs no statement for them, so
+    /// its own line says it waited for that read, never that it read failures itself with a read lock wait of its own. Each window
+    /// logs a line of its own. The test reads which words the line carries, never how long anything took.
+    /// </summary>
     [Fact]
-    public async Task ALineWithAMeasuredRatio_NamesTheRatioAndItsSource()
+    public async Task AWindowHandedTheComparesFailures_SaysItWaitedForThatRead_AndNotThatItReadThemItself()
     {
-        var line = await ReadLineAsync(50);
+        ReadLockWaitTally.SlowReadThreshold = TimeSpan.Zero;
+        AppLogger.DrainBufferedLines();
+        var anchor = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-1), DateTimeKind.Unspecified);
 
-        AssertFields(line);
-        Assert.Contains("ratio 50.0 (measured by an earlier read)", line, StringComparison.Ordinal);
-    }
+        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
+        await collector.CollectFactsForBothAsync(Window(anchor.AddHours(-24)), Window(anchor), pairCostReads: true);
 
-    [Theory]
-    [InlineData(1000, "112.0")]
-    [InlineData(5, "28.0")]
-    public async Task ALineWithAMeasuredRatioPastABound_NamesTheBoundItUsed(double remembered, string used)
-    {
-        var line = await ReadLineAsync(remembered);
+        /* Not vacuous: the one read of both windows ran and no window read its own. */
+        Assert.Equal(1, collector.PlanRegressionFailurePairReadsForTests);
+        Assert.Equal(0, collector.PlanRegressionFailureOwnReadsForTests);
 
-        AssertFields(line);
-        Assert.Contains($"ratio {used} (measured by an earlier read)", line, StringComparison.Ordinal);
+        var lines = AppLogger.DrainBufferedLines()
+            .Where(l => l.Contains("Plan regression read took", StringComparison.Ordinal) && l.Contains(ServerName, StringComparison.Ordinal))
+            .ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, line =>
+        {
+            Assert.Contains("failures taken from the compare's one read of both windows for 0 rows (waited ", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("failures read ", line, StringComparison.Ordinal);
+        });
     }
 }

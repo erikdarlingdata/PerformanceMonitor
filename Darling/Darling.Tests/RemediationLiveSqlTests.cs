@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// login, hands the login to the code as an <c>env:</c> reference set in this process, and drops both in its own <c>finally</c>.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class RemediationLiveSqlTests
 {
     private static string? Host => Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
@@ -501,27 +502,27 @@ public sealed class RemediationLiveSqlTests
             (victim, sessionId, loginTime) = await OpenVictimAsync(scratch, ct);
             var executor = scratch.Executor(new CapturingLogger());
             var permit = Permit(ServerActionNames.KillSession, sessionId.ToString(CultureInfo.InvariantCulture), null);
-            await using var admin = await OpenAsync(Admin(), ct);
-            var lastEndSql = $"SELECT last_request_end_time FROM sys.dm_exec_sessions WHERE session_id = {sessionId};";
 
-            var before = (DateTime)(await ScalarAsync(admin, lastEndSql, ct))!;
-            /* The session finishes a new batch: its last_request_end_time moves on (datetime resolution is about 3 ms). */
-            await Task.Delay(50, ct);
-            Assert.Equal(1, Convert.ToInt32(await ScalarAsync(victim, "SELECT 1;", ct), CultureInfo.InvariantCulture));
-            var after = (DateTime)(await ScalarAsync(admin, lastEndSql, ct))!;
-            Assert.NotEqual(before, after);
+            /* The dry run reads the session's last_request_end_time in the batch that decides, so the value a write must match is the server's own
+               read of the idle victim, and no second read by the test races the end of the victim's last request. */
+            var seen = await executor.KillSessionAsync(permit, sessionId, loginTime, dryRun: true, ct);
+            Assert.True(seen is { Outcome: RemediationOutcome.Done, Wrote: false }, seen.Message);
+            var current = seen.Session!.LastRequestEndTime;
+            Assert.True(current.HasValue, "the dry run read the session's last_request_end_time");
+            /* The end time the session held before its latest batch: a value the test sets, one second before the session's own. */
+            var stale = current.GetValueOrDefault().AddSeconds(-1);
 
             foreach (var dry in new[] { true, false })
             {
-                var refused = await executor.KillSessionAsync(permit, sessionId, loginTime, dry, ct, new KillExpectedActivity(before));
+                var refused = await executor.KillSessionAsync(permit, sessionId, loginTime, dry, ct, new KillExpectedActivity(stale));
                 Assert.Equal(RemediationOutcome.Refused, refused.Outcome);
                 Assert.Equal(RemediationResult.Reasons.SessionChanged, refused.Reason);
                 Assert.False(refused.Wrote);
                 Assert.True(await SessionExistsAsync(sessionId, loginTime, ct));
             }
 
-            /* The refusals did not touch the victim, so its last_request_end_time is still the value read after its second batch. */
-            var killed = await executor.KillSessionAsync(permit, sessionId, loginTime, dryRun: false, ct, new KillExpectedActivity(after));
+            /* The refusals did not touch the victim, so its last_request_end_time is still the value the dry run read. */
+            var killed = await executor.KillSessionAsync(permit, sessionId, loginTime, dryRun: false, ct, new KillExpectedActivity(current));
             Assert.True(killed is { Outcome: RemediationOutcome.Done, Wrote: true }, killed.Message);
         }
         finally

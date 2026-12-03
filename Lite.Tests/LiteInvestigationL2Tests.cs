@@ -30,6 +30,7 @@ namespace PerformanceMonitorLite.Tests;
 /// (#6004: family_of, commit and release links, basis on evidence, queries_run), plus the v74 schema step. The names come from
 /// the server list (<see cref="ServerManager"/>): Lite's DuckDB servers table is never written.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class LiteInvestigationL2Tests : IDisposable
 {
     private const string Evidence = "[{\"tool\":\"get_blocking\",\"arguments\":{},\"key_numbers\":\"head blocker 412 s\",\"basis\":\"verified\"}]";
