@@ -54,9 +54,9 @@ public sealed partial class PlanRegressionReducedSourceTests : IDisposable
         long Id, DateTime CollectionTime, long? Executions, long QueryId, long PlanId, string Hash, long Cpu, long Interval, DateTime LastExecution,
         string Database = "Db1", string? Role = null);
 
-    private async Task<DuckDbInitializer> NewStoreAsync()
+    private async Task<DuckDbInitializer> NewStoreAsync(string folder = "")
     {
-        var store = new DuckDbInitializer(Path.Combine(_tempDir, "store.duckdb"));
+        var store = new DuckDbInitializer(Path.Combine(_tempDir, folder, "store.duckdb"));
         _stores.Add(store);
         await store.InitializeAsync();
         return store;

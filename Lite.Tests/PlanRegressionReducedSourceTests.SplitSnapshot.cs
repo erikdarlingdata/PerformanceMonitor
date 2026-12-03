@@ -60,14 +60,6 @@ public sealed partial class PlanRegressionReducedSourceTests
             token);
     }
 
-    private async Task<DuckDbInitializer> NewStoreInAsync(string folder)
-    {
-        var store = new DuckDbInitializer(Path.Combine(_tempDir, folder, "store.duckdb"));
-        _stores.Add(store);
-        await store.InitializeAsync();
-        return store;
-    }
-
     /// <summary>
     /// A split's snapshot holds the rows the cost statement's filter passes and no others, on a store that is ready with two raw archive
     /// files and no derived file (the older file's rows lie wholly before the windows), and on a store that is not ready, whose hot rows
@@ -216,7 +208,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     [Fact]
     public async Task ASplitOfAStoreWhosePathHoldsADollarAndDigits_TakesItsSnapshot_AndReturnsTheOneHoldRows()
     {
-        var store = await NewStoreInAsync("store$1x$12");
+        var store = await NewStoreAsync("store$1x$12");
         var rows = new List<Row>();
         SeedBase(rows);
         rows.AddRange(Query(5, "Db3", 350_000));
