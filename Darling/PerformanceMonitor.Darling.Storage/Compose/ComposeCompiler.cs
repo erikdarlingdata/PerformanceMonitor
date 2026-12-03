@@ -64,6 +64,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// panel on the wide route reads from raw <c>collect.query_store_stats</c> while every other server in scope reads the interval table.
 /// Each server reads from exactly one source. Null or empty (the default, and every run whose servers all passed) compiles the
 /// all-wide text unchanged, with no new parameter.
+/// <see cref="ScopeByResolvedIds"/> (#10279) is the runner's statement that it resolves <see cref="Servers"/> to registry ids on the
+/// read's own connection, in the read's own transaction and before the fact statement, and binds them to
+/// <see cref="ComposeCompiled.ServerIdsParameter"/>. The compile then scopes every fact read as <c>server_id = ANY($ids)</c> (an
+/// <c>int[]</c> parameter, so the planner knows the ids when it plans the fact scan) where the default scopes it with a sub-select on
+/// the registry, whose ids come from an InitPlan the planner cannot see. False (the default) compiles the sub-select text and binds no
+/// ids parameter. It binds nothing when <see cref="Servers"/> is empty (a fleet run, or one scoped by <see cref="AuthorizedServerIds"/> alone).
 public sealed record ComposeRunContext(
     IReadOnlyList<string>? Servers,
     DateTime StartUtc,
@@ -82,7 +88,8 @@ public sealed record ComposeRunContext(
     bool ModuleMapMissing = false,
     IReadOnlyList<int>? QueryStoreRawServerIds = null,
     bool QueryStoreFleetReady = false,
-    IReadOnlyList<int>? AuthorizedServerIds = null)
+    IReadOnlyList<int>? AuthorizedServerIds = null,
+    bool ScopeByResolvedIds = false)
 {
     public static readonly IReadOnlyDictionary<string, string?> NoVariables =
         new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -98,6 +105,15 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
     /// PostgreSQL hashes only when it estimates the key set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>. The panel runner
     /// raises that limit for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
     public bool FoldsAdHocHandles { get; init; }
+
+    /// <summary>#10279: the <c>int[]</c> parameter that holds the registry ids of <see cref="ServerScopeNames"/>, or null when the statement
+    /// does not scope by resolved ids (a fleet run, or a context whose <see cref="ComposeRunContext.ScopeByResolvedIds"/> is false). It is
+    /// created without a value: the runner sets it with <see cref="ComposePanelRunner.BindServerIdsAsync"/> on the connection and in the
+    /// transaction the statement runs in, and a statement run with it unset fails in the driver instead of reading no rows.</summary>
+    public NpgsqlParameter? ServerIdsParameter { get; init; }
+
+    /// <summary>#10279: the scoped server names the <see cref="ServerIdsParameter"/> resolves; null when it is null.</summary>
+    public IReadOnlyList<string>? ServerScopeNames { get; init; }
 }
 
 /// <summary>
@@ -689,10 +705,20 @@ public static class ComposeCompiler
         var startParam = p.AddTimestamp(context.StartUtc);
         var endParam = p.AddTimestamp(context.EndUtc);
         var hasServerScope = context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null;
-        var serverScopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+        var namesScoped = context.Servers is { Count: > 0 };
+        /* The scoped names bind here when every scope cites them (the default spelling, a sub-select on the registry). A run that scopes
+           by resolved ids (#10279) cites its names in one place only, the map-first module CTE's read of collect.module_map, so it binds
+           them there (ScopedNamesParam binds once, on first use) and a statement with no such CTE binds no names at all. */
+        string? boundNames = null;
+        string? ScopedNamesParam() => boundNames ??= namesScoped ? p.AddTextArray(context.Servers!) : null;
+        var serverScopeParam = context.ScopeByResolvedIds ? null : ScopedNamesParam();
         var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
         var unregisteredParam = hasServerScope && context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
-        string FactScope() => ServerScope($"{FactAlias}.", serverScopeParam!, unregisteredParam, authorizedParam);
+        /* #10279: the registry ids of the scoped names, one int[] parameter the runner binds on the statement's own connection before it
+           runs (ComposePanelRunner.BindServerIdsAsync). Every scope below then reads `server_id = ANY($n)`, so the planner plans the fact scan
+           with the ids in hand. Bound only for a run that names servers and whose runner resolves them. */
+        var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
+        string FactScope() => ServerScope($"{FactAlias}.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam);
 
         /* The hourly-raw-edges route binds its two edge instants here and no other route binds anything, so every
            other compile keeps its parameters. wideStartParam below is Query Store only and the hybrid route never
@@ -797,12 +823,14 @@ public static class ComposeCompiler
             && string.Equals(plan.Measure.SourceTable, QueryStoreTable, StringComparison.Ordinal);
 
         /* The stamp relation's inputs: its partial columns, $stampThrough, and the server scope spelled on the registry join the
-           three arms share (`s.`), because the rollup rows and the wide rows both carry server_id and the registry row carries the name. */
+           three arms share (`s.`), because the rollup rows and the wide rows both carry server_id and the registry row carries the name.
+           A run that scopes by resolved ids reads them there, and on the ledger row (`b.`), through an InitPlan (see ServerScope); the
+           outer fact predicate keeps the bound array. */
         var stampRelation = stampPlan is null
             ? null
             : new StampRelation(stampPlan.Partials, stampThroughParam!,
-                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam!, unregisteredParam, authorizedParam) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
-                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam!, null, authorizedParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("s.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"s.server_id <> ALL({splitRawParam})"),
+                AndScope(hasServerScope ? ServerScope("b.", serverScopeParam, null, authorizedParam, serverIdsParam, idsThroughInitPlan: true) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
         /* #9960: the module pre-aggregate, on every raw route that joins modules (raw and hourly-raw-edges, with either module CTE).
@@ -1045,7 +1073,7 @@ public static class ComposeCompiler
                #5811. */
             if (!context.ModuleMapMissing && context.AuthorizedServerIds is null && moduleOverlayFloorParam is not null)
             {
-                AppendMapFirstModuleCte(sql, startParam, endParam, moduleOverlayFloorParam, hasServerScope ? serverScopeParam : null, unregisteredParam);
+                AppendMapFirstModuleCte(sql, startParam, endParam, moduleOverlayFloorParam, hasServerScope ? ScopedNamesParam() : null, unregisteredParam, serverIdsParam);
             }
             else
             {
@@ -1059,7 +1087,7 @@ public static class ComposeCompiler
                 sql.Append("          AND collection_time <= ").Append(endParam).Append('\n');
                 if (hasServerScope)
                 {
-                    sql.Append("          AND ").Append(ServerScope(string.Empty, serverScopeParam!, unregisteredParam, authorizedParam)).Append('\n');
+                    sql.Append("          AND ").Append(ServerScope(string.Empty, serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
                 }
 
                 sql.Append("          AND sql_handle IS NOT NULL\n");
@@ -1245,7 +1273,12 @@ public static class ComposeCompiler
                 break;
         }
 
-        return (new ComposeCompiled(sql.ToString(), p.Parameters, route) { FoldsAdHocHandles = adHocFold }, null);
+        return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
+        {
+            FoldsAdHocHandles = adHocFold,
+            ServerIdsParameter = p.ServerIds,
+            ServerScopeNames = p.ServerIds is null ? null : context.Servers,
+        }, null);
     }
 
     /// <summary>
@@ -1328,7 +1361,7 @@ public static class ComposeCompiler
     /// carries a scoped name.</para>
     /// </summary>
     internal static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
-        string? unregisteredParam)
+        string? unregisteredParam, string? serverIdsParam = null)
     {
         var schema = PgSchemaGenerator.CollectSchema;
 
@@ -1375,7 +1408,7 @@ public static class ComposeCompiler
         {
             /* The registry rows in scope, by id like every fact read (#5525), so an out-of-scope server gets no per-server read. A scoped
                name with no registry row matches no srv row; its handles resolve from m_unreg and the map, both scoped by name below. */
-            sql.Append("    WHERE ").Append(ServerScope("srv.", serverScopeParam, unregisteredParam)).Append('\n');
+            sql.Append("    WHERE ").Append(ServerScope("srv.", serverScopeParam, unregisteredParam, null, serverIdsParam)).Append('\n');
         }
 
         sql.Append("    ORDER BY rows_ps.server_name, rows_ps.sql_handle, rows_ps.collection_time DESC\n");
@@ -1436,6 +1469,20 @@ public static class ComposeCompiler
     /// the Query Store dedupe window, whose PARTITION BY carries <c>server_id</c>), and keeps this compiler free of a connection
     /// and the parameter list unchanged. The text is <see cref="ServerScopeSql.Predicate"/>, shared with the hourly-edges count guard.
     ///
+    /// <para><b>Resolved ids (#10279).</b> A run whose runner resolves the names itself (<see cref="ComposeRunContext.ScopeByResolvedIds"/>)
+    /// passes <paramref name="resolvedIdsParam"/>, an <c>int[]</c> parameter holding the registry ids of the scoped names, and the scope is
+    /// <see cref="ServerScopeSql.ResolvedPredicate"/>: <c>&lt;prefix&gt;server_id = ANY($ids)</c>. The InitPlan above keeps the ids from the
+    /// planner when it plans the fact scan, and a bound array does not. The rows are the same ones, and the unregistered arm is unchanged.
+    /// That scope cites no names, so <paramref name="namesParam"/> is null for it, and a statement binds the names only where it reads
+    /// the name-keyed module map.</para>
+    ///
+    /// <para><b>Ids through an InitPlan.</b> The stamp relation's registry join and ledger probe pass <paramref name="idsThroughInitPlan"/>,
+    /// and the same ids are read as <see cref="ServerScopeSql.ResolvedInitPlanPredicate"/>: <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT
+    /// unnest($ids)))</c>. A bound array there is planned by its length, and for one id the planner starts from the registry row and loops
+    /// an index scan of the stamp table once per ledger hour; read through an InitPlan the array's length is unknown to the planner, as the
+    /// registry sub-select's is, and it does not choose that loop per id and per ledger hour. The relation's outer fact predicate
+    /// (<c>f.</c>) keeps the bound array, whose length tells the planner how few servers the read takes.</para>
+    ///
     /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
     /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
     /// and its only key is <c>server_id</c>, so a name can be held by two rows. Fact rows keep the name they were written under, so:
@@ -1446,10 +1493,23 @@ public static class ComposeCompiler
     /// registry row resolves to no id (the runner finds those, <see cref="ComposeRunContext.UnregisteredServers"/>), so those
     /// names alone also match on the row's stored <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
     /// </summary>
-    internal static string ServerScope(string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null)
+    internal static string ServerScope(
+        string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null,
+        bool idsThroughInitPlan = false)
     {
-        var requested = namesParam is null ? null : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
+        var requested = resolvedIdsParam is not null
+            ? idsThroughInitPlan
+                ? ServerScopeSql.ResolvedInitPlanPredicate(prefix, resolvedIdsParam, unregisteredParam)
+                : ServerScopeSql.ResolvedPredicate(prefix, resolvedIdsParam, unregisteredParam)
+            : namesParam is null ? null
+            : ServerScopeSql.Predicate(prefix, namesParam, unregisteredParam);
         var authorized = authorizedParam is null ? null : $"{prefix}server_id = ANY({authorizedParam})";
+        if (requested is null && authorized is null)
+        {
+            /* A call site that forgot the ids parameter of a resolved run would otherwise spell no scope and read every server. */
+            throw new InvalidOperationException("The server scope was asked for with no names, no resolved ids and no authorized ids to spell it from.");
+        }
+
         return requested is null ? authorized!
             : authorized is null ? requested : $"({requested} AND {authorized})";
     }
@@ -1480,15 +1540,21 @@ public static class ComposeCompiler
         sql.Append("WHERE utc_offset_minutes IS NOT NULL\n");
         if (context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null)
         {
-            var scopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+            var namesScoped = context.Servers is { Count: > 0 };
+            var scopeParam = namesScoped && !context.ScopeByResolvedIds ? p.AddTextArray(context.Servers!) : null;
             var unregisteredParam = context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
             var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
-            sql.Append("AND   ").Append(ServerScope(string.Empty, scopeParam, unregisteredParam, authorizedParam)).Append('\n');
+            var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
+            sql.Append("AND   ").Append(ServerScope(string.Empty, scopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
         }
 
         sql.Append("ORDER BY server_name, collection_time DESC");
 
-        return new ComposeCompiled(sql.ToString(), p.Parameters, ComposeRoute.Raw);
+        return new ComposeCompiled(sql.ToString(), p.Parameters, ComposeRoute.Raw)
+        {
+            ServerIdsParameter = p.ServerIds,
+            ServerScopeNames = p.ServerIds is null ? null : context.Servers,
+        };
     }
 
     /// <summary>
@@ -1662,9 +1728,11 @@ public static class ComposeCompiler
         var startParam = p.AddTimestamp(context.StartUtc);
         var endParam = p.AddTimestamp(context.EndUtc);
         var hasServerScope = context.Servers is { Count: > 0 } || context.AuthorizedServerIds is not null;
-        var serverScopeParam = context.Servers is { Count: > 0 } ? p.AddTextArray(context.Servers) : null;
+        var namesScoped = context.Servers is { Count: > 0 };
+        var serverScopeParam = namesScoped && !context.ScopeByResolvedIds ? p.AddTextArray(context.Servers!) : null;
         var authorizedParam = context.AuthorizedServerIds is not null ? p.AddIntArray(context.AuthorizedServerIds) : null;
         var unregisteredParam = hasServerScope && context.UnregisteredServers is { Count: > 0 } ? p.AddTextArray(context.UnregisteredServers) : null;
+        var serverIdsParam = namesScoped && context.ScopeByResolvedIds ? p.AddServerIds() : null;
         var serverLocal = source.Frame == AnnotationClockFrame.ServerLocal;
 
         var ts = serverLocal
@@ -1686,13 +1754,17 @@ public static class ComposeCompiler
         sql.Append("  AND ").Append(ts).Append(" <= ").Append(endParam).Append('\n');
         if (hasServerScope)
         {
-            sql.Append("  AND ").Append(ServerScope($"{FactAlias}.", serverScopeParam!, unregisteredParam, authorizedParam)).Append('\n');
+            sql.Append("  AND ").Append(ServerScope($"{FactAlias}.", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam)).Append('\n');
         }
 
         sql.Append("ORDER BY ts\n");
         sql.Append("LIMIT ").Append(ComposeLimits.MaxAnnotationEvents);
 
-        return new ComposeCompiled(sql.ToString(), p.Parameters, ComposeRoute.Raw);
+        return new ComposeCompiled(sql.ToString(), p.Parameters, ComposeRoute.Raw)
+        {
+            ServerIdsParameter = p.ServerIds,
+            ServerScopeNames = p.ServerIds is null ? null : context.Servers,
+        };
     }
 
     /// <summary>The qualified reference for a dimension column: <c>f.</c> for a fact column; for a
@@ -2568,6 +2640,17 @@ public static class ComposeCompiler
         public string AddIntArray(IReadOnlyList<int> values)
         {
             _parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = values.ToArray() });
+            return Placeholder();
+        }
+
+        /// <summary>The <c>int[]</c> parameter of the resolved server ids (#10279), added without a value; the runner sets it before the
+        /// statement runs. Null until <see cref="AddServerIds"/> adds it.</summary>
+        public NpgsqlParameter? ServerIds { get; private set; }
+
+        public string AddServerIds()
+        {
+            ServerIds = new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer };
+            _parameters.Add(ServerIds);
             return Placeholder();
         }
 
