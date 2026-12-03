@@ -564,7 +564,7 @@ AND   ca.user_view_name = '{view}'";
     /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
     /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync"/>): the days below it are copied from the
     /// legacy daily and have no source rows, so any refresh over them deletes them. A frozen store whose raw table still holds days
-    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first of them. A range
+    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first day the source and raw hold whole. A range
     /// wholly below the floor is refused (nothing runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
     /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
     /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
