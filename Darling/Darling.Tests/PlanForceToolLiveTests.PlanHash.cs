@@ -184,4 +184,37 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal(planA, await c.Sql.ForcedPlanAsync(query, c.Ct));
         }, approval: "required");
     }
+
+    /// <summary>
+    /// A proposal of a force whose plan moved before the press: the proposal stores the other collected plan's hash, so the plan behind the plan_id on the server is not the
+    /// plan the proposal was made for. The first press ends the proposal superseded with the press's own words (the plan changed since the proposal, propose the force again),
+    /// and nothing is forced or journaled as run.
+    /// </summary>
+    [Fact]
+    public async Task AProposalOfAForceWhosePlanMovedBeforeThePress_EndsSuperseded_SayingToProposeTheForceAgain()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            await SinglePersonAsync(c);
+            var (query, planA, _) = await c.Sql.TwoPlansAsync("pfp7", c.Ct);
+            var live = await c.Sql.PlanHashAsync(planA, c.Ct);
+            Assert.NotNull(live);
+            await SeedCollectedPlanAsync(c, c.Sql.Database, query, planA, queryPlanHash: live);
+            await SeedCollectedPlanAsync(c, c.Sql.Database, query, planA, queryPlanHash: OtherPlanHash);
+
+            var proposalId = ProposalIdOf(await CallForceAsync(c, force: true, query, planA, dryRun: false, expectedPlanHash: live));
+            var id = proposalId.ToString();
+            await PgExecAsync(c.Connection,
+                $"UPDATE config.agent_action_proposals SET target = jsonb_set(target, '{{expected_plan_hash}}', to_jsonb('{OtherPlanHash}'::text)) WHERE proposal_id = '{id}'::uuid", c.Ct);
+
+            var first = await Press(c).FirstPressAsync(proposalId, Approver, c.Ct);
+            Assert.True("superseded" == first.Status, first.Code + " " + first.Message);
+            Assert.Equal(PlanHashNotExpected, first.Code);
+            Assert.Contains($"The plan behind plan_id {planA} changed since this force was proposed", first.Message, StringComparison.Ordinal);
+            Assert.Contains("propose the force again", first.Message, StringComparison.Ordinal);
+            Assert.Equal("superseded", await ProposalStateAsync(c, proposalId));
+            Assert.Null(await c.Sql.ForcedPlanAsync(query, c.Ct));
+            Assert.Equal(0, await JournalActionRowsAsync(c));
+        }, approval: "required");
+    }
 }
