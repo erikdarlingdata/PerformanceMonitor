@@ -16,16 +16,16 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10354: pins V333 (<c>collect.database_states.log_reuse_wait_desc</c>) — rung registration,
-/// idempotent DDL, generated table and COPY command column order, and the database-state read SQL.
+/// the rung's name, and the generated table and COPY command column order. The read itself runs in
+/// <c>DatabaseStateExpectationsMcpLiveTests</c> (#10375).
 /// </summary>
 public sealed class DatabaseStateLogReuseWaitRungTests
 {
     [Fact]
-    public void MigrationRung_IsRegisteredAtV333_WithIdempotentAddColumnSql()
+    public void MigrationRung_IsRegisteredAtV333()
     {
         var rung = PgMigrations.Scripts.Single(m => m.Version == DatabaseStateLogReuseWait.Version);
         Assert.Equal("database-state-log-reuse-wait", rung.Name);
-        Assert.Contains("ALTER TABLE collect.database_states ADD COLUMN IF NOT EXISTS log_reuse_wait_desc text;", rung.Sql, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -36,12 +36,5 @@ public sealed class DatabaseStateLogReuseWaitRungTests
 
         var copy = PgCollectorRowWriter.CopyCommandFor(DatabaseStateCollector.Instance);
         Assert.EndsWith(", log_reuse_wait_desc) FROM STDIN (FORMAT BINARY)", copy, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DatabaseStateExpectedStore_ReadSql_SelectsLogReuseWaitDesc()
-    {
-        Assert.Contains("ds.log_reuse_wait_desc", DatabaseStateExpectedStore.ReadSql, StringComparison.Ordinal);
-        Assert.Contains("l.log_reuse_wait_desc", DatabaseStateExpectedStore.ReadSql, StringComparison.Ordinal);
     }
 }

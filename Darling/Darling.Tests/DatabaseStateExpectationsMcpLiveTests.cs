@@ -68,9 +68,10 @@ public sealed class DatabaseStateExpectationsMcpLiveTests
 
                 await using var seed = new NpgsqlCommand(
                     $"INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ({ServerId}, 'srv{ServerId}', 'srv{ServerId}', TRUE, 16, now(), now()); " +
-                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES " +
-                    $"(1, now() AT TIME ZONE 'UTC', {ServerId}, 'srv{ServerId}', 'Sales', 5, 'ONLINE', false), " +
-                    $"(2, now() AT TIME ZONE 'UTC', {ServerId}, 'srv{ServerId}', 'Archive', 6, 'OFFLINE', false)", owner);
+                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby, log_reuse_wait_desc) VALUES " +
+                    /* #10375: Sales carries a wait and Archive stores NULL (a row from before the column existed, or a collector that read none). */
+                    $"(1, now() AT TIME ZONE 'UTC', {ServerId}, 'srv{ServerId}', 'Sales', 5, 'ONLINE', false, 'LOG_BACKUP'), " +
+                    $"(2, now() AT TIME ZONE 'UTC', {ServerId}, 'srv{ServerId}', 'Archive', 6, 'OFFLINE', false, NULL)", owner);
                 await seed.ExecuteNonQueryAsync(ct);
             }
 
@@ -90,6 +91,11 @@ public sealed class DatabaseStateExpectationsMcpLiveTests
             Assert.Equal(new[] { "Archive", "Sales" }, databases.Select(d => (string)d!["database_name"]!).ToArray());
             Assert.All(databases, d => Assert.Equal("pending", (string)d!["status"]!));
             Assert.Contains("IGNORE", first["allowed_states"]!.AsArray().Select(v => (string)v!));
+
+            /* #10375: the log reuse wait the collector stored comes through the tool as text, and a stored NULL stays null (not "" and not a
+               placeholder). DatabaseStateExpectedStore.ReadAsync reads it from column 5 of the read, so a read that drops it fails here. */
+            Assert.Equal("LOG_BACKUP", (string)databases.Single(d => (string)d!["database_name"]! == "Sales")!["log_reuse_wait_desc"]!);
+            Assert.Null(databases.Single(d => (string)d!["database_name"]! == "Archive")!["log_reuse_wait_desc"]);
 
             /* #6545: a latest-snapshot read says when the snapshot was taken. The seed's collection_time is "now" in UTC, and the stamp
                is a UTC instant (trailing Z), not the host's local reading of a timestamp without a zone. */
