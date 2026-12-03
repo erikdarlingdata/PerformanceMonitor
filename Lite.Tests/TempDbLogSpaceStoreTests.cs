@@ -396,9 +396,10 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
             var peak = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
             var worst = await service.GetWorstTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
             Assert.NotNull(peak);
-            Assert.Equal(tA.Ticks, peak!.AsOfUtc.Ticks);
+            Assert.NotNull(worst);
+            Assert.Equal(tA.Ticks, peak.AsOfUtc.Ticks);
             Assert.Equal(97.0, peak.LogUsedPercent!.Value);
-            Assert.Equal(tB.Ticks, worst!.AsOfUtc.Ticks);
+            Assert.Equal(tB.Ticks, worst.AsOfUtc.Ticks);
             Assert.Equal(88, worst.SessionId);
             using (var doc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1)))
             {
@@ -417,21 +418,24 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
             Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now));
             await InsertPeakRowAsync(serverId, serverName, 9112, tA, 90.0, null, null, null, null);
             var nullWait = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
-            Assert.Equal(tA.Ticks, nullWait!.AsOfUtc.Ticks);
+            Assert.NotNull(nullWait);
+            Assert.Equal(tA.Ticks, nullWait.AsOfUtc.Ticks);
             Assert.Null(nullWait.LogReuseWaitDesc);
 
             /* A no-holder row at exactly the floor with a real wait is returned too. */
             await ClearPeakRowsAsync(serverId);
             await InsertPeakRowAsync(serverId, serverName, 9121, tB, TempDbLogHolderLine.MinLogUsedPercent, "ACTIVE_TRANSACTION", null, null, null);
             var floor = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
-            Assert.Equal(tB.Ticks, floor!.AsOfUtc.Ticks);
+            Assert.NotNull(floor);
+            Assert.Equal(tB.Ticks, floor.AsOfUtc.Ticks);
 
             /* A tie on percent with the newest holder: the older sample holds more log bytes and wins the peak's tie-break, but it is no worse, so no peak_log_holder. */
             await ClearPeakRowsAsync(serverId);
             await InsertPeakRowAsync(serverId, serverName, 9131, tB, 80.0, "ACTIVE_TRANSACTION", 70, "etl_login", 3_000_000_000L);
             await InsertPeakRowAsync(serverId, serverName, 9132, tNewest, 80.0, "ACTIVE_TRANSACTION", 88, "bulk_loader", 1_000_000_000L);
             var tiePeak = await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now);
-            Assert.Equal(tB.Ticks, tiePeak!.AsOfUtc.Ticks);
+            Assert.NotNull(tiePeak);
+            Assert.Equal(tB.Ticks, tiePeak.AsOfUtc.Ticks);
             using (var tieDoc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1)))
             {
                 var root = tieDoc.RootElement;
@@ -439,6 +443,64 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $7, $8, $9, $10, $11, $12)";
                 Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
                 Assert.False(root.TryGetProperty("peak_log_holder", out _));
             }
+        }
+        finally
+        {
+            try { Directory.Delete(configDir, recursive: true); } catch (IOException) { /* temp dir */ }
+        }
+    }
+
+    /* #10369: a newest holder (60 percent), a fuller peak with no holder columns (90 percent) and a worse older holder (80 percent): worst_log_holder names the older holder, and its login is masked at metadataOnly. */
+    [Fact]
+    public async Task AWorseOlderHolder_BehindAFullerNoHolderPeak_IsNamedByWorstLogHolder_AndItsLoginIsMasked()
+    {
+        const string loginB = "zzlogin-worst-q7c2";
+        const string loginA = "zzlogin-newest-q7c2";
+        var configDir = Path.Combine(Path.GetTempPath(), "pmlite-tempdb-worst-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(configDir);
+        try
+        {
+            const string serverName = "TempDbWorstSrv";
+            var serverManager = new ServerManager(configDir);
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = serverName, DisplayName = serverName, IsEnabled = true };
+            serverManager.AddServer(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+            using var seeder = new TestDataSeeder(_duckDb);
+            await seeder.ClearTestDataAsync();
+            var service = new LocalDataService(_duckDb);
+
+            var now = DateTime.UtcNow;
+            now = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+            var tPeak = now.AddMinutes(-30);
+            var tB = now.AddMinutes(-20);
+            var tNewest = now.AddMinutes(-5);
+            await InsertPeakRowAsync(serverId, serverName, 9201, tPeak, 90.0, "ACTIVE_TRANSACTION", null, null, null);
+            await InsertPeakRowAsync(serverId, serverName, 9202, tB, 80.0, "ACTIVE_TRANSACTION", 22, loginB, 2_000_000_000L);
+            await InsertPeakRowAsync(serverId, serverName, 9203, tNewest, 60.0, "ACTIVE_TRANSACTION", 11, loginA, 1_000_000_000L);
+
+            var reply = await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1);
+            using (var doc = JsonDocument.Parse(reply))
+            {
+                var root = doc.RootElement;
+                Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
+                Assert.Equal(11, root.GetProperty("log_holder_session_id").GetInt32());
+                Assert.Equal(Stamp(tPeak), root.GetProperty("peak_log_holder").GetProperty("captured_at").GetString());
+                var worst = root.GetProperty("worst_log_holder");
+                Assert.Equal(22, worst.GetProperty("session_id").GetInt32());
+                Assert.Equal(80.0, worst.GetProperty("log_used_percent").GetDouble());
+                Assert.Equal(Stamp(tB), worst.GetProperty("captured_at").GetString());
+                Assert.Equal(loginB, worst.GetProperty("login_name").GetString());
+                Assert.StartsWith("Worst tempdb log holder at", worst.GetProperty("note").GetString()!, StringComparison.Ordinal);
+                Assert.DoesNotContain(loginB, worst.GetProperty("note").GetString()!, StringComparison.Ordinal);
+            }
+
+            var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(reply);
+            Assert.DoesNotContain(loginB, masked, StringComparison.Ordinal);
+            Assert.DoesNotContain(loginA, masked, StringComparison.Ordinal);
+            using var maskedDoc = JsonDocument.Parse(masked);
+            Assert.Equal(22, maskedDoc.RootElement.GetProperty("worst_log_holder").GetProperty("session_id").GetInt32());
+            Assert.NotEqual(loginB, maskedDoc.RootElement.GetProperty("worst_log_holder").GetProperty("login_name").GetString());
         }
         finally
         {

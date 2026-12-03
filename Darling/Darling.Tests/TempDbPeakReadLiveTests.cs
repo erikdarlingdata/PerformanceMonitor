@@ -143,6 +143,54 @@ public sealed class TempDbPeakReadLiveTests
         Assert.False(root.TryGetProperty("peak_log_holder", out _));
     }
 
+    [Fact]
+    public async Task AWorseOlderHolder_BehindAFullerNoHolderPeak_IsNamedByWorstLogHolder_AndItsLoginIsMasked()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live #10369 peak read tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var tPeak = now.AddMinutes(-30);
+        var tB = now.AddMinutes(-20);
+        var tNewest = now.AddMinutes(-5);
+        const string loginB = "zzlogin-worst-q7c2";
+        const string loginA = "zzlogin-newest-q7c2";
+        /* The peak: 90 percent, no holder columns. B: 80 percent with a holder. Newest A: 60 percent with a holder. B is named by no other field. */
+        await InsertAsync(connection, tPeak, 90.0, "ACTIVE_TRANSACTION", null, null, null, ct);
+        await InsertAsync(connection, tB, 80.0, "ACTIVE_TRANSACTION", 22, loginB, 2_000_000_000L, ct);
+        await InsertAsync(connection, tNewest, 60.0, "ACTIVE_TRANSACTION", 11, loginA, 1_000_000_000L, ct);
+
+        var reply = await DarlingMcpDataTools.GetTempDbTrend(postgres, ServerName, hours_back: 1, cancellationToken: ct);
+        using (var doc = JsonDocument.Parse(reply))
+        {
+            var root = doc.RootElement;
+            Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
+            Assert.Equal(11, root.GetProperty("log_holder_session_id").GetInt32());
+            Assert.Equal(Stamp(tPeak), root.GetProperty("peak_log_holder").GetProperty("captured_at").GetString());
+            var worst = root.GetProperty("worst_log_holder");
+            Assert.Equal(22, worst.GetProperty("session_id").GetInt32());
+            Assert.Equal(80.0, worst.GetProperty("log_used_percent").GetDouble());
+            Assert.Equal(Stamp(tB), worst.GetProperty("captured_at").GetString());
+            Assert.Equal(loginB, worst.GetProperty("login_name").GetString());
+            Assert.StartsWith("Worst tempdb log holder at", worst.GetProperty("note").GetString()!, StringComparison.Ordinal);
+            Assert.DoesNotContain(loginB, worst.GetProperty("note").GetString()!, StringComparison.Ordinal);
+        }
+
+        /* At metadataOnly the worst holder's login is masked in its login_name field and appears nowhere else. */
+        var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(reply);
+        Assert.DoesNotContain(loginB, masked, StringComparison.Ordinal);
+        Assert.DoesNotContain(loginA, masked, StringComparison.Ordinal);
+        using var maskedDoc = JsonDocument.Parse(masked);
+        Assert.Equal(22, maskedDoc.RootElement.GetProperty("worst_log_holder").GetProperty("session_id").GetInt32());
+        Assert.NotEqual(loginB, maskedDoc.RootElement.GetProperty("worst_log_holder").GetProperty("login_name").GetString());
+    }
+
     private static async Task InsertAsync(
         NpgsqlConnection connection, DateTime collectionTimeUtc, double percent, string? reuseWait, int? sessionId, string? loginName, long? logBytesUsed, CancellationToken ct)
     {

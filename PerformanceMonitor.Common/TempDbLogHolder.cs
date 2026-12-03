@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Common;
 /// One tempdb collection in a chart window, as far as the tempdb log is concerned (#8881): who holds the oldest open
 /// tempdb transaction and why the log cannot clear. It is the window's newest collection for the chart caption, and for
 /// <c>get_tempdb_trend</c> either the newest collection or the window's peak log-pressure sample (#10350). Lite, the Darling viewer and the web page's read each fill one from their own
-/// store, so all three screens say the same thing through <see cref="TempDbLogHolderLine.Build"/>. <see cref="SessionId"/> is null
+/// store and word it through <see cref="TempDbLogHolderLine.Build"/>. The Lite and Viewer captions pass <c>includeLogin: true</c>, while the web page draws <c>log_holder_note</c>, which leaves the login out (#10369). <see cref="SessionId"/> is null
 /// when the collector captured no holder, which it does below <see cref="MinLogUsedPercent"/> percent of the log used and on an engine that cannot report one.
 /// <see cref="LogTotalMb"/> and <see cref="LogReuseWaitDesc"/> are read only by <c>get_tempdb_trend</c>, which states them once for the window instead of on every point.
 /// </summary>

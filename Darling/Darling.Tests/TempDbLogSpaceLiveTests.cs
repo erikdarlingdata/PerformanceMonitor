@@ -126,8 +126,10 @@ public sealed class TempDbLogSpaceLiveTests
             const string expected = "Oldest tempdb log transaction: session 57, login etl_login, program nightly load, open 14 minutes, 700 MB of log used. Log truncation is held up by ACTIVE_TRANSACTION.";
             var viewerHolder = await viewer.GetNewestTempDbLogHolderAsync(Charted, start, end, ct);
             var webHolder = await DarlingDataReader.GetNewestTempDbLogHolderAsync(dataSource, Charted, start, end, ct);
+            /* The Viewer caption names the login. The web page draws log_holder_note, which is Build(holder) with the login left out (#10369). */
+            const string expectedWeb = "Oldest tempdb log transaction: session 57, program nightly load, open 14 minutes, 700 MB of log used. Log truncation is held up by ACTIVE_TRANSACTION.";
             Assert.Equal(expected, TempDbLogHolderLine.Build(viewerHolder, includeLogin: true));
-            Assert.Equal(expected, TempDbLogHolderLine.Build(webHolder, includeLogin: true));
+            Assert.Equal(expectedWeb, TempDbLogHolderLine.Build(webHolder));
 
             /* A window that ends before the holder's collection has a newest collection with no holder, so no line. */
             var before = await DarlingDataReader.GetNewestTempDbLogHolderAsync(dataSource, Charted, start, middle.AddMinutes(1), ct);
