@@ -721,20 +721,21 @@ public static partial class DarlingWebEndpoints
                 catch (Exception ex) when (IsFeedbackPrivilegeRefusal(ex))
                 {
                     run.Complete(ReadOutcome.GateFailed);
+                    if (!TryTakeBackTheDownload(context))
+                    {
+                        return Results.Empty;
+                    }
+
                     return DarlingWebStatementSweep.JsonText(new JsonObject { ["error"] = InvestigationExportRefusedMessage(managedStore, adminWritesOff) }, "/api/investigation-export", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted, StatusCodes.Status403Forbidden);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     DarlingWebFailureLog.Report(logger, "/api/investigation-export", stopwatch.ElapsedMilliseconds, ex, context.RequestAborted);
-                    if (context.Response.HasStarted)
+                    if (!TryTakeBackTheDownload(context))
                     {
-                        /* Bytes of the download are already on the wire, so no status can follow them: the connection ends and the client sees the cut. */
-                        context.Abort();
                         return Results.Empty;
                     }
 
-                    /* The copy failed before its first byte: the answer is a plain 500, not a download. */
-                    ClearExportDownloadHeaders(context.Response);
                     return Results.Json(DarlingWebFailureLog.Body(ex), statusCode: DarlingWebFailureLog.StatusCode(ex));
                 }
             }
@@ -745,10 +746,26 @@ public static partial class DarlingWebEndpoints
         });
     }
 
-    /// <summary>Takes the headers a browser saves the export by (the attachment name, the export's own details and the length of the file)
-    /// off a response that is about to carry a JSON error instead.</summary>
-    private static void ClearExportDownloadHeaders(HttpResponse response)
+    /// <summary>What both failure arms of the export do before they answer with JSON. False when bytes of the download are already on the wire:
+    /// no status can follow them, so the connection ends and the client sees the cut. True when none has been sent: the headers a browser saves
+    /// the export by are off the response (<see cref="ClearExportDownloadHeaders"/>), and the answer is a plain JSON error, not a download.</summary>
+    private static bool TryTakeBackTheDownload(HttpContext context)
     {
+        if (context.Response.HasStarted)
+        {
+            context.Abort();
+            return false;
+        }
+
+        ClearExportDownloadHeaders(context.Response);
+        return true;
+    }
+
+    /// <summary>Takes the headers a browser saves the export by (the content type, the attachment name, the export's own details and the
+    /// length of the file) off a response that is about to carry a JSON error instead.</summary>
+    internal static void ClearExportDownloadHeaders(HttpResponse response)
+    {
+        response.ContentType = null;
         response.ContentLength = null;
         response.Headers.Remove("Content-Disposition");
         foreach (var name in new List<string>(response.Headers.Keys))

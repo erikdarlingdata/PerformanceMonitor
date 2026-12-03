@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
@@ -14,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http.Features;
+using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
@@ -32,8 +34,9 @@ namespace Darling.Tests;
 /// The investigation export's one-export gate (#6236) is given back on every path after it is taken (#10289): a caller that leaves the
 /// read-admission queue before its turn, an admission that refuses the export, and a step that fails before the first byte of the body.
 /// The answer to a failure before the body (a step before the copy, the copy's own first write, or the statement check's refusal) is a
-/// plain 500 that carries no download header, and no work file is left behind: the files the route opened are closed, on every OS. A held
-/// gate answers every later export 429 until the service restarts, so each test sends the next export once the gate is free and
+/// plain JSON answer that carries no download header, and no work file is left behind: the files the route opened are closed, on every OS.
+/// A body that fails after its first bytes are on the wire cannot take a status, so the route ends the connection and writes nothing more.
+/// A held gate answers every later export 429 until the service restarts, so each test sends the next export once the gate is free and
 /// expects it served.
 /// </summary>
 public sealed class InvestigationFeedbackExportGateLeakLiveTests
@@ -96,9 +99,103 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
         Assert.All(opened, file => Assert.False(file.CanWrite, "an export left its work file open"));
     }
 
-    /// <summary>The response body of the test server, except that its first write fails: the caller's connection went bad before the first
-    /// byte. Every later write goes through.</summary>
-    private sealed class FirstWriteFailsStream(Stream inner) : Stream
+    /// <summary>The request lifetime of the test server, except that it counts the times the route ends the connection.</summary>
+    private sealed class AbortCountingLifetime(IHttpRequestLifetimeFeature inner) : IHttpRequestLifetimeFeature
+    {
+        private int _aborts;
+
+        public int Aborts => Volatile.Read(ref _aborts);
+
+        public CancellationToken RequestAborted
+        {
+            get => inner.RequestAborted;
+            set => inner.RequestAborted = value;
+        }
+
+        public void Abort()
+        {
+            Interlocked.Increment(ref _aborts);
+            inner.Abort();
+        }
+    }
+
+    /// <summary>The response body of the test server, except that its first write puts only the front half of its bytes on the wire and then
+    /// fails: the connection went bad after the download had begun. It keeps the bytes that reached the wire and counts the writes asked of it,
+    /// the failed one included, so a write after the cut (an error body) shows.</summary>
+    private sealed class BodyCutMidwayStream(Stream inner) : Stream
+    {
+        private readonly ArrayBufferWriter<byte> _onTheWire = new();
+        private int _writes;
+        private bool _cut;
+
+        public int Writes => Volatile.Read(ref _writes);
+
+        public byte[] OnTheWire()
+        {
+            lock (_onTheWire)
+            {
+                return _onTheWire.WrittenSpan.ToArray();
+            }
+        }
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException("the test server answers asynchronously");
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _writes);
+            if (_cut)
+            {
+                await inner.WriteAsync(buffer, cancellationToken);
+                Record(buffer);
+                return;
+            }
+
+            _cut = true;
+            var front = buffer[..Math.Min(buffer.Length, Math.Max(1, buffer.Length / 2))];
+            await inner.WriteAsync(front, cancellationToken);
+            Record(front);
+            throw new IOException("the connection went bad after the download had begun");
+        }
+
+        private void Record(ReadOnlyMemory<byte> bytes)
+        {
+            lock (_onTheWire)
+            {
+                _onTheWire.Write(bytes.Span);
+            }
+        }
+    }
+
+    /// <summary>The response body of the test server, except that its first write fails with <paramref name="failure"/>: the caller's
+    /// connection went bad before the first byte. Every later write goes through.</summary>
+    private sealed class FirstWriteFailsStream(Stream inner, Func<Exception> failure) : Stream
     {
         private bool _failed;
 
@@ -149,7 +246,7 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
             if (_failed)
                 return;
             _failed = true;
-            throw new IOException("the connection went bad before the first byte");
+            throw failure();
         }
     }
 
@@ -269,11 +366,23 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                 await new InvestigationFeedbackStore(owner, 30).RecordAsync(
                     new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
-                /* A failure after the work file is written and before the first byte (the route's test seam for it). */
-                gate.BeforeSend = () => throw new IOException("the connection went bad");
+                /* A failure after the work file is written and before the first byte (the route's test seam for it). The seam notes the
+                   download headers the response carries at the moment it fails: none, because the route sets them only once nothing after
+                   them can fail before the body starts. The answer's own headers cannot show that, since the failure answer takes off any
+                   it finds. */
+                string[]? atTheSeam = null;
+                gate.BeforeSend = () =>
+                {
+                    atTheSeam = sent.TryPeek(out var inFlight) ? DownloadHeaders(inFlight) : null;
+                    throw new IOException("the connection went bad");
+                };
                 var failed = await Send("GET", withServer, null, null);
                 Assert.True(sent.TryDequeue(out var failedAnswer), "the harness did not hand over the request it sent");
                 Assert.Equal(500, failed.Status);
+                Assert.NotNull(atTheSeam);
+                Assert.True(
+                    atTheSeam!.Length == 0,
+                    "The response carries the download headers before the body can still fail (a failure after them answers a 500 under a download's name): " + string.Join(", ", atTheSeam));
                 var carried = DownloadHeaders(failedAnswer!);
                 Assert.True(
                     carried.Length == 0,
@@ -306,7 +415,19 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
     }
 
     [Fact]
-    public async Task AnExportWhoseBodyFailsOnItsFirstWrite_AnswersAPlain500WithNoDownloadHeader_AndGivesTheGateBack()
+    public Task AnExportWhoseBodyFailsOnItsFirstWrite_AnswersAPlain500WithNoDownloadHeader_AndGivesTheGateBack() =>
+        AnExportWhoseFirstWriteFailsAsync(() => new IOException("the connection went bad before the first byte"), 500);
+
+    /* The privilege-refusal arm takes the download back the way the 500 arm does. No step after the headers raises a store refusal today,
+       so the first write of the body raises it. */
+    [Fact]
+    public Task AnExportRefusedForPrivilegeAfterItsHeadersAreSet_AnswersAPlain403WithNoDownloadHeader_AndGivesTheGateBack() =>
+        AnExportWhoseFirstWriteFailsAsync(() => new PostgresException("permission denied", "ERROR", "ERROR", "42501"), 403);
+
+    /// <summary>An export whose body's first write fails with <paramref name="failure"/>, after the cases are written and the download headers
+    /// are set and before any byte of the body is out, answers <paramref name="status"/> as plain JSON: no download header and no declared
+    /// length but the answer's own. The gate comes back, the work file is closed and the next export is served as a download.</summary>
+    private static async Task AnExportWhoseFirstWriteFailsAsync(Func<Exception> failure, int status)
     {
         var folder = NewFolder();
         var gate = new InvestigationExportGate(folder);
@@ -327,15 +448,15 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                    download has reached the caller, so the answer is a plain 500 and not a download. */
                 var failed = await Send("GET", withServer, null, null);
                 Assert.True(sent.TryDequeue(out var failedAnswer), "the harness did not hand over the request it sent");
-                Assert.Equal(500, failed.Status);
+                Assert.Equal(status, failed.Status);
                 var carried = DownloadHeaders(failedAnswer!);
                 Assert.True(
                     carried.Length == 0,
-                    "A 500 answer carries the download headers a browser saves it by (it would be saved as the export): " + string.Join(", ", carried));
+                    $"A {status} answer carries the download headers a browser saves it by (it would be saved as the export): " + string.Join(", ", carried));
                 var declared = failedAnswer!.Response.ContentLength;
                 Assert.True(
                     declared is null || declared == failed.Raw.Length,
-                    $"The 500 declares a body of {declared} bytes and carries {failed.Raw.Length}: the length of the file it was going to send is still on it.");
+                    $"The {status} declares a body of {declared} bytes and carries {failed.Raw.Length}: the length of the file it was going to send is still on it.");
                 Assert.StartsWith("application/json", failedAnswer.Response.ContentType, StringComparison.Ordinal);
                 await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
                 Assert.Empty(Left(folder));
@@ -355,7 +476,7 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
             {
                 sent.Enqueue(http);
                 if (failTheBody)
-                    http.Response.Body = new FirstWriteFailsStream(http.Response.Body);
+                    http.Response.Body = new FirstWriteFailsStream(http.Response.Body, failure);
             });
         }
         finally
@@ -414,5 +535,99 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
             if (Directory.Exists(folder))
                 Directory.Delete(folder, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task AnExportWhoseBodyIsCutAfterItsFirstBytes_EndsTheConnectionWithNoErrorBody_AndGivesTheGateBack()
+    {
+        var folder = NewFolder();
+        var gate = new InvestigationExportGate(folder);
+        var sent = new ConcurrentQueue<HttpContext>();
+        var opened = new ConcurrentQueue<FileStream>();
+        gate.ScratchOpened = file => opened.Enqueue(file);
+        var cutTheBody = true;
+        AbortCountingLifetime? lifetime = null;
+        BodyCutMidwayStream? body = null;
+        var withServer = ExportPath + "?server=" + InvestigationFeedbackLiveTests.ServerName.ToLowerInvariant();
+
+        try
+        {
+            await InvestigationFeedbackLiveTests.WithRawWebRoutesAsync("admin", AdminSeat, McpDataDetail.Full, null, async (owner, request, Send, ct) =>
+            {
+                await new InvestigationFeedbackStore(owner, 30).RecordAsync(
+                    new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
+
+                /* The front half of the file reaches the wire, and then the connection goes bad. A status cannot follow bytes that are
+                   already out, so the route ends the connection and writes nothing more: the caller sees a download that stops short of
+                   the length it declared, not one that ends in an error body. The client's read of that cut fails, which is not what the
+                   test judges. */
+                await SendEndedAsync(Send("GET", withServer, null, null), ct);
+                Assert.True(sent.TryDequeue(out var cutAnswer), "the harness did not hand over the request it sent");
+                Assert.True(
+                    lifetime!.Aborts == 1,
+                    $"The route ended the connection {lifetime.Aborts} times after the download was cut: a response that has started takes no status, so it must end the connection once.");
+                var onTheWire = body!.OnTheWire();
+                Assert.NotEmpty(onTheWire);
+                Assert.Equal(200, cutAnswer!.Response.StatusCode);
+                var declared = cutAnswer.Response.ContentLength;
+                Assert.True(
+                    declared > onTheWire.Length,
+                    $"The download declares {declared} bytes and {onTheWire.Length} reached the wire: the declared length is not above what was received.");
+                Assert.True(
+                    body.Writes == 1,
+                    $"The body was written {body.Writes} times: a write after the cut is an answer put behind the bytes of a download.");
+                Assert.DoesNotContain(DarlingWebFailureLog.GenericMessage, Encoding.UTF8.GetString(onTheWire), StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+
+                /* The gate went back, so the next export is served whole. */
+                cutTheBody = false;
+                var served = await Send("GET", withServer, null, null);
+                Assert.Equal(200, served.Status);
+                Assert.Contains(request.ToString(), Encoding.UTF8.GetString(served.Raw), StringComparison.Ordinal);
+                await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
+                Assert.Empty(Left(folder));
+                AssertWorkFilesClosed(opened);
+            }, exportGate: gate, onRequest: http =>
+            {
+                sent.Enqueue(http);
+                if (!cutTheBody)
+                    return;
+                lifetime = new AbortCountingLifetime(http.Features.Get<IHttpRequestLifetimeFeature>()!);
+                http.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+                body = new BodyCutMidwayStream(http.Response.Body);
+                http.Response.Body = body;
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheClearOfTheDownloadHeaders_TakesEveryHeaderTheDownloadSets_AndKeepsTheRest()
+    {
+        var response = new Microsoft.AspNetCore.Http.DefaultHttpContext().Response;
+        response.ContentType = "application/x-ndjson; charset=utf-8";
+        response.Headers.ContentDisposition = "attachment; filename=\"investigation-cases.jsonl\"";
+        response.Headers["X-Export-Truncated"] = "2000";
+        response.Headers["x-export-held-back"] = "3";
+        response.Headers["X-Export-Server"] = "LcFeedbackSrv";
+        response.ContentLength = 1234;
+        response.Headers["Cache-Control"] = "no-store";
+        response.Headers["X-Exports"] = "kept";
+
+        DarlingWebEndpoints.ClearExportDownloadHeaders(response);
+
+        Assert.Null(response.ContentType);
+        Assert.Null(response.ContentLength);
+        Assert.False(response.Headers.ContainsKey("Content-Disposition"), "the attachment name is still on the response");
+        var exportHeaders = response.Headers.Keys.Where(name => name.StartsWith("X-Export-", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.True(exportHeaders.Length == 0, "the export's own headers are still on the response: " + string.Join(", ", exportHeaders));
+        Assert.Equal("no-store", response.Headers["Cache-Control"].ToString());
+        Assert.Equal("kept", response.Headers["X-Exports"].ToString());
     }
 }
