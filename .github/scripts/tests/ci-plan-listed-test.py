@@ -119,11 +119,12 @@ chosen = sorted(c for c in plan.get("darling_classes", "").split(",") if c)
 check("plan: the map picks classes", plan.get("areas"), "classes")
 check("plan: only the classes the test host lists", chosen, ["CensusTests", "DerivedTests", "NewRealTests"])
 
-# The same answer for a draft, which names the classes of its changed test files (draft_picks) and for a change that touches
+# The same answer for a draft, which plans as a ready pull request does (#10387), and for a change that touches
 # test files only (changed_test_classes): neither may name the fixture, the string class or the abstract base.
-draft = cp.plan("pull_request", "dev", "feature/x", [], [PRODUCT, CENSUS], rules, catalog, draft=True)
+draft = cp.plan("pull_request", "dev", "feature/x", [], [PRODUCT, CENSUS], rules, catalog, draft=True,
+                selection={"map": nightly, "error": "", "now": now, "shared_diff": "", "named": named})
 check("draft: only the classes the test host lists",
-      sorted(c for c in draft.get("darling_classes", "").split(",") if c), ["CensusTests", "NewRealTests"])
+      sorted(c for c in draft.get("darling_classes", "").split(",") if c), ["CensusTests", "DerivedTests", "NewRealTests"])
 only_tests = cp.plan("pull_request", "dev", "feature/x", [], [CENSUS], rules, catalog)
 check("test files only: only the classes the test host lists",
       sorted(c for c in only_tests.get("darling_classes", "").split(",") if c), ["CensusTests", "NewRealTests"])

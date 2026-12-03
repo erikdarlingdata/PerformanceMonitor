@@ -317,7 +317,7 @@ with tempfile.TemporaryDirectory() as hroot:
 
 # The real file table: a class file maps to its classes, a helper and a missing map do not narrow.
 real_cat = cp.load_catalog()
-# --- a draft narrows the scope (#7727) -------------------------------------------------------------------------
+# --- a draft plans as a ready pull request does (#10387, was: a draft narrows the scope, #7727) ----------------------------------------------------------------------
 def draft_run(files, draft=True, event="pull_request", base="dev", **kw):
     """The plan of a draft (or, with draft=False, of a pull request that is ready). A plan that has no draft input answers a draft
     with nothing, so its checks fail."""
@@ -328,51 +328,10 @@ def draft_run(files, draft=True, event="pull_request", base="dev", **kw):
 
 
 LITE_SRC = "Lite/Services/X.cs"
-r = draft_run([SERVICE, DT + "D3Tests.cs"])
-check("draft: product file + changed test file: areas", r.get("areas"), "classes")
-check("draft: product file + changed test file: scope", (r.get("darling_scope"), r.get("lite_scope")), ("classes", "none"))
-check("draft: product file + changed test file: the class and the Guard classes", r.get("darling_classes"), "D3,D4,D1")
-check("draft: product file + changed test file: minutes and legs", (r.get("test_minutes"), r.get("legs")), ("3.0", "1"))
-check("draft: the why line names the rule",
-      "a draft runs only its own test classes and the Stage=Guard classes of each suite in its scope" in r.get("why", ""), True)
-r = draft_run([SERVICE])
-check("draft: product file only: Guard classes only", (r.get("areas"), r.get("darling_scope"), r.get("darling_classes")), ("classes", "classes", "D1"))
-check("draft: product file only: no Lite", (r.get("lite_scope"), r.get("lite_classes"), r.get("build")), ("none", "", "true"))
-r = draft_run([SERVICE, DT + "D1Tests.cs"])
-check("draft: a changed Guard class is picked once", r.get("darling_classes"), "D1")
-r = draft_run([SERVICE, LITE_SRC, DT + "D3Tests.cs", LT + "L2Tests.cs"])
-check("draft: both suites: classes", (r.get("darling_classes"), r.get("lite_classes")), ("D3,D4,D1", "L2"))
-check("draft: both suites: scope", (r.get("areas"), r.get("darling_scope"), r.get("lite_scope")), ("classes", "classes", "classes"))
-r = draft_run([LITE_SRC])
-check("draft: a Lite-only product file: Darling Guard, no Lite", (r.get("areas"), r.get("darling_classes"), r.get("lite_scope")), ("classes", "D1", "none"))
-r = draft_run([LITE_SRC, LT + "L1Tests.cs"])
-check("draft: a Lite product file + Lite test: both", (r.get("darling_classes"), r.get("lite_classes")), ("D1", "L1"))
-# #8355: a draft runs the Lite Stage=Guard classes that hold a test whenever its Lite scope is not none, as it runs Darling's.
+# #8355: the Lite Stage=Guard classes join a narrow selection (a test-only change, below).
 # LG1 and LG2 are Lite Guard classes with tests; LGHelper carries the trait and holds no test, so it is never named.
 lg_cls = {"darling": d_cls, "lite": {**l_cls, "LG1": {"Stage=Guard"}, "LG2": {"Stage=Guard"}, "LGHelper": {"Stage=Guard", cs.NO_TESTS_TRAIT}}}
 lg_cat = {**cc_cat, "classes": lg_cls, "lite_weights": {**cc_cat["lite_weights"], "LG1": 60, "LG2": 60}}
-r = draft_run([LITE_SRC, LT + "L1Tests.cs"], cat=lg_cat)
-check("draft lite guard: a Lite product file + Lite test: its class, then every Lite Guard class that holds a test", r.get("lite_classes"), "L1,LG1,LG2")
-check("draft lite guard: the Darling side is as before", (r.get("darling_scope"), r.get("darling_classes")), ("classes", "D1"))
-r = draft_run([SERVICE, LITE_SRC, DT + "D3Tests.cs", LT + "L2Tests.cs"], cat=lg_cat)
-check("draft lite guard: both suites", (r.get("darling_classes"), r.get("lite_classes")), ("D3,D4,D1", "L2,LG1,LG2"))
-r = draft_run([LITE_SRC], cat=lg_cat)
-check("draft lite guard: a Lite product file with no changed test file runs the Guard classes of both suites",
-      (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "classes", "LG1,LG2"))
-r = draft_run([SERVICE], cat=lg_cat)
-check("draft lite guard: a Darling file that Lite classes read (Lite scope reads) runs the Lite Guard classes",
-      (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "classes", "LG1,LG2"))
-r = draft_run(["Darling/X.cs"], cat=lg_cat)
-check("draft lite guard: a Lite scope of none picks no Lite class", (r.get("darling_classes"), r.get("lite_scope"), r.get("lite_classes")), ("D1", "none", ""))
-check("draft lite guard: the why line names both suites' Guard classes",
-      "a draft runs only its own test classes and the Stage=Guard classes of each suite in its scope" in r.get("why", ""), True)
-lg_files = {**cc_files, LT + "LG1Tests.cs": {"suite": "lite", "classes": ["LG1"], "tests": ["LG1"], "safe": True}}
-r = draft_run([LITE_SRC, LT + "LG1Tests.cs"], cat={**lg_cat, "files": lg_files})
-check("draft lite guard: a changed Lite Guard class is picked once", r.get("lite_classes"), "LG1,LG2")
-# #7744: a Guard class the test host does not list never reaches a plan, in either suite.
-r = cp.plan("pull_request", "dev", "feature/x", [], [LITE_SRC, LT + "L1Tests.cs"], rules, {**lg_cat, "listed": lambda suite, name: name not in ("LG2", "D1")}, draft=True)
-check("draft lite guard: a Guard class the host does not list is dropped, in either suite",
-      (r.get("darling_scope"), r.get("darling_classes"), r.get("lite_classes")), ("none", "", "L1,LG1"))
 # #8355: a test-only change (rule 6) runs the changed classes with the Stage=Guard classes of each suite in its scope, on a draft and
 # on a ready pull request alike. Most Guard classes scan the test sources, so a change to a test file is one that can trip them.
 # Rule 6 is already narrow, so the Guard classes only add to it; documentation alone stays docs-only.
@@ -394,25 +353,9 @@ r = cp.plan("pull_request", "dev", "feature/x", [], [LT + "L1Tests.cs"], rules, 
 check("test-only guard: a Guard class the host does not list is dropped", r.get("lite_classes"), "L1,LG1")
 r = draft_run([LT + "L1Tests.cs", DT + "D1Tests.cs"], cat=lg_cat)
 check("test-only guard: a changed Guard class is listed once", (r.get("darling_classes"), r.get("lite_classes")), ("D1", "L1,LG1,LG2"))
-# The Lite Guard classes join a selection that is already narrow and never narrow a draft on their own: a draft that changes only a
-# Lite file no test class or Darling class answers for (a manifest, a config file the app reads at run time) runs the Lite suite in
-# full, as it does when it is ready for review.
-for lone in ("Lite/app.manifest", "Lite/config/collection_schedule.json"):
-    r = draft_run([lone], cat=lg_cat)
-    ready = draft_run([lone], draft=False, cat=lg_cat)
-    check(f"draft lite guard: {lone} alone runs the Lite suite in full",
-          (r.get("areas"), r.get("darling_scope"), r.get("lite_scope"), r.get("lite_classes")), ("lite", "none", "full", ""))
-    check(f"draft lite guard: {lone} alone: the areas, scopes and legs of a ready pull request",
-          (r.get("areas"), r.get("darling_scope"), r.get("lite_scope"), r.get("legs")),
-          (ready.get("areas"), ready.get("darling_scope"), ready.get("lite_scope"), ready.get("legs")))
-    check(f"draft lite guard: {lone} alone: the why line says no class is selected", "no class is selected" in r.get("why", ""), True)
-r = draft_run(["Lite/app.manifest", LT + "L1Tests.cs"], cat=lg_cat)
-check("draft lite guard: the same file with a changed Lite test file is narrow, and the Lite Guard classes join",
-      (r.get("areas"), r.get("darling_scope"), r.get("lite_classes")), ("classes", "none", "L1,LG1,LG2"))
-# A changed test file that is not safe: the whole pull request runs as it does today, and the why line says so.
+# A changed test file that is not safe: the whole pull request runs in full, as it does for a ready pull request.
 r = draft_run([SERVICE, DT + "Helpers.cs"])
 check("draft: an unsafe test file: full", (r.get("areas"), r.get("darling_scope")), ("darling", "full"))
-check("draft: an unsafe test file: the why line", "Helpers.cs is not a plain test class file" in r.get("why", ""), True)
 r = draft_run([SERVICE, DT + "NoSuchTests.cs"])
 check("draft: a test file the map does not know: full", r.get("darling_scope"), "full")
 r = draft_run([SERVICE, DT + "Probe.csproj"])
@@ -558,20 +501,6 @@ check("class lists: the Darling file holds one name a line", (len(written_names)
 check("class lists: an empty Lite list writes no file", os.path.exists(os.path.join(class_dir, "lite-classes.txt")), False)
 check("class lists: the output lines say so", lines, ["class_lists=true", "darling_class_count=1202", "lite_class_count=0"])
 check("class lists: nothing selected says false", cp.write_class_lists(os.path.join(tmp, "none"), {"darling_classes": "", "lite_classes": ""})[0], "class_lists=false")
-# --- a draft also runs the classes whose source names a changed product file (#7734) --------------------------------
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named={"darling": ["D3", "Gone"], "lite": ["L2"]})
-check("draft named: the named class joins the Guard class, a class the tree lacks is dropped", r.get("darling_classes"), "D1,D3")
-check("draft named: a named Lite class runs although no Lite file changed", (r.get("lite_scope"), r.get("lite_classes")), ("classes", "L2"))
-check("draft named: the why line counts the classes that run, not the ones dropped", "2 classes whose source names a changed file" in r.get("why", ""), True)
-# #7744: a named class the test host does not list (a private nested fixture) never reaches a plan, whatever the scope.
-listed_cat = {**cc_cat, "listed": lambda suite, name: name != "D3"}
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, listed_cat, draft=True, named={"darling": ["D3", "D2"], "lite": ["L2"]})
-check("draft named: a class in the tree that the host does not list is dropped", r.get("darling_classes"), "D1,D2")
-check("draft named: the why line counts only the listed ones", "2 classes whose source names a changed file" in r.get("why", ""), True)
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named=None)
-check("draft named: no named classes is the #7727 rule", (r.get("darling_classes"), "names a changed file" in r.get("why", "")), ("D1", False))
-r = cp.plan("pull_request", "dev", "feature/x", [], [SERVICE], rules, cc_cat, draft=True, named_error="the scan failed")
-check("draft named: a failed scan runs the pull request as a ready one", (r.get("areas"), r.get("darling_scope"), "the scan failed" in r.get("why", "")), ("darling", "full", True))
 # classes_naming_files over a small tree: a path built from literals names the file, a comment does not, and a file name that
 # too many classes name is matched by path only.
 tree = os.path.join(tmp, "namedtree")
@@ -600,10 +529,7 @@ check("shared: a const change in Collectors is FULL", "const" in (cs.shared_chan
 check("shared: a Collectors change with no diff is FULL", cs.shared_change_reason([COLL], None) is not None, True)
 check("shared: the Ui theme loader is a registration file",
       cs.shared_change_reason(["PerformanceMonitor.Ui/ThemeManager.cs"], plain) is not None, True)
-# A draft keeps the #7727 rule, a dev push and a base other than dev run everything, docs-only and test-only are as before.
-r = ready_run([SERVICE], draft=True)
-check("map: a draft keeps its rule", (r.get("areas"), r.get("darling_classes"), "a draft runs only" in r.get("why", "")), ("classes", "D1", True))
-check("map: a draft never uses the map", "nightly test map" in ready_run([SERVICE], draft=True).get("why", ""), False)
+# A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
 # #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
 # workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
 r = ready_run([SERVICE], event="push")
@@ -684,9 +610,7 @@ check("quiet: ready, a missing map: the product file's areas in full, the reader
 r = quiet_run([Q], selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW})
 check("quiet: ready, a missing map, only the file: the reader alone", (r["areas"], r["darling_classes"]), ("classes", "D3"))
 r = quiet_run([SERVICE, Q], draft=True)
-check("quiet: a draft with a product file: its Guard class plus the reader", (r["areas"], r["darling_classes"]), ("classes", "D1,D3"))
-r = quiet_run([SERVICE, Q], draft=True, named={"darling": ["D4"], "lite": []})
-check("quiet: a draft's named classes join through the draft rule, the quiet file's readers through the scan", r["darling_classes"], "D1,D4,D3")
+check("quiet: a draft with a product file and no map: the Darling suite in full holds the reader", (r["areas"], r["darling_scope"]), ("darling", "full"))
 r = quiet_run([Q], draft=True)
 check("quiet: a draft with only the file: the reader alone", (r["areas"], r["darling_classes"]), ("classes", "D3"))
 r = quiet_run([SERVICE, Q])
@@ -945,6 +869,67 @@ for wf in (".github/workflows/pr.yml", ".github/workflows/build.yml"):
           cp.classify(live, "pull_request", "dev", [".github/scripts/ci-plan.py", wf], sc_cat)["areas"], "all")
 check("real filters: a workflow file alone is every area",
       cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat)["areas"], "all")
+
+# --- a draft plans exactly as a ready pull request does (#10387) -------------------------------------------------------------
+# Marking a pull request ready starts no run, so the run on a draft's head commit is the one a merge relies on. Every field of the
+# plan is the same for the two, with the nightly map and without it. The draft flag is accepted and changes nothing.
+def plan_pair(files, selection, cat=cc_cat):
+    ready = cp.plan("pull_request", "dev", "feature/x", [], files, rules, cat, draft=False, selection=selection)
+    draft = cp.plan("pull_request", "dev", "feature/x", [], files, rules, cat, draft=True, selection=selection)
+    return draft, ready
+
+
+same_cases = {
+    "a product change": [SERVICE],
+    "a product change and a changed test file": [SERVICE, DT + "D3Tests.cs"],
+    "a Lite product change": [LITE_SRC],
+    "a test-only change": [DT + "D3Tests.cs"],
+    "a Lite test-only change": [LT + "L1Tests.cs"],
+    "a docs-only change": ["README.md"],
+    "a build input": ["global.json"],
+    "a build input beside a product file": [SERVICE, "Directory.Packages.props"],
+    "a project file": [SERVICE, "Darling/PerformanceMonitor.Darling.Service/X.csproj"],
+}
+for name, files in same_cases.items():
+    for label, selection in (("with the map", sel()), ("without the map", None), ("with a missing map", {"map": None, "error": "none", "now": NOW})):
+        d, rd = plan_pair(files, selection)
+        check(f"draft = ready: {name}, {label}: the plan", d, rd)
+        check(f"draft = ready: {name}, {label}: no draft rule in the why line", "a draft runs" in d["why"], False)
+
+# The three outcomes that matter, spelled out so a regression names itself.
+d, rd = plan_pair([SERVICE], sel())
+check("draft = ready: a product change selects the map's classes and the Guard class",
+      (d["areas"], d["darling_classes"], d["lite_scope"], d["full_suite"]), ("classes", "D1,D2", "none", "false"))
+d, rd = plan_pair([SERVICE], None)
+check("draft = ready: a product change with no map runs the Darling suite in full",
+      (d["areas"], d["darling_scope"], d["darling_classes"]), ("darling", "full", ""))
+d, rd = plan_pair([SERVICE, DT + "D3Tests.cs"], sel())
+check("draft = ready: a product change beside a test file takes the map's classes, not the changed file's alone",
+      d["darling_classes"], rd["darling_classes"])
+check("draft = ready: ... and that is the map's selection", "D2" in d["darling_classes"].split(","), True)
+d, rd = plan_pair([DT + "D3Tests.cs"], sel())
+check("draft = ready: a test-only change runs its classes and the Guard class", (d["areas"], d["darling_classes"]), ("classes", "D3,D4,D1"))
+d, rd = plan_pair(["README.md"], sel())
+check("draft = ready: a docs-only change builds nothing", (d["areas"], d["build"], d["legs"]), ("docs-only", "false", "0"))
+d, rd = plan_pair(["global.json"], sel())
+check("draft = ready: a build input runs the full suite", (d["areas"], d["full_suite"], d["darling_scope"], d["lite_scope"]), ("all", "true", "full", "full"))
+d, rd = plan_pair([SERVICE, "global.json"], sel())
+check("draft = ready: a build input beside a product file runs the full suite", (d["areas"], d["full_suite"]), ("all", "true"))
+# The command line takes --draft and ignores it: the two runs write the same outputs.
+cli_dir = tempfile.mkdtemp()
+cli_files = os.path.join(cli_dir, "files.txt")
+with open(cli_files, "w", encoding="utf-8") as fh:
+    fh.write("global.json\n")
+cli_out = {}
+for flag in ("true", "false"):
+    out_path = os.path.join(cli_dir, f"out-{flag}.txt")
+    with contextlib.redirect_stdout(io.StringIO()):
+        cp.main(["--event", "pull_request", "--base", "dev", "--draft", flag, "--files-file", cli_files, "--github-output", out_path,
+                 "--map", "", "--map-error", "no map in this test"])
+    with open(out_path, encoding="utf-8") as fh:
+        cli_out[flag] = fh.read()
+check("draft = ready: the command line's --draft changes no output", cli_out["true"], cli_out["false"])
+check("draft = ready: the command line plans a build input as the full suite", "full_suite=true" in cli_out["true"], True)
 
 # --- decide_only: the build jobs' early check (#10053) ---------------------------------------------------------------------------
 # The build jobs start with the plan job and ask only run and build, with no catalog and no map. Both must be the plan's own

@@ -8,11 +8,11 @@ name: PR CI
 # token, so fork-ci-result.yml writes its `CI result` from the verdict job's conclusion once the run completes (#8188).
 #
 # Every pull request runs, draft or ready for review (#7717; PR 2 of the rollout removed the `ci-next` label gate). Agent
-# pull requests open as drafts and need their first build and test run on CI, not on the laptop. The draft flag does not
-# gate the run, it narrows the scope (#7727): a draft that changes product files runs the build, the test classes of the test
-# files it changed and the Stage=Guard classes of each suite in its scope (#8355; the Lite Guard classes join only a selection
-# that is already narrow and never narrow a draft on their own), not the full suite. The full suite runs when the pull request
-# is marked ready for review (`ready_for_review` starts a run), so every merge has a full green run behind it.
+# pull requests open as drafts and need their first build and test run on CI, not on the laptop. The draft flag gates nothing
+# and narrows nothing (#10387): a draft plans as a ready pull request does (ci-plan.py rules 7 and 8: the classes the nightly test
+# map selects, or the full suite where rule 5 says). Drafts used to be narrowed (#7717, #7727) because agents iterated on CI.
+# Agents now run the pre-push gate before they push, and marking a pull request ready starts no run (`ready_for_review` is not a
+# trigger below), so the run on the head commit is the one a merge relies on and it is merge-grade from the first push.
 # Only a pull request carrying the `merge-train` label does not run; the verdict job fails its `CI result`.
 # No `labeled` trigger: an unrelated label would cancel and restart the run.
 #
@@ -29,7 +29,7 @@ on:
   push:
     branches: [dev]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: [dev, main]
   schedule:
     # Hourly, off the hour (GitHub's :00 queue is the crowded one). The scheduled run executes the default branch's copy of this
@@ -120,13 +120,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/ci-skip-check.sh
 
-      # #7728: a pull request that is ready for review picks its test classes from the newest nightly test map, and so does a dev
+      # #7728: a pull request picks its test classes from the newest nightly test map, and so does a dev
       # push (#7819). This step only fetches the map. It never fails the job: a download that fails leaves the file out and says
-      # why in map_error, and the plan then runs every class its areas select. A draft does not use the map, and the hourly
-      # workflow_dispatch run runs everything.
+      # why in map_error, and the plan then runs every class its areas select. A draft uses the map as a ready pull request does (#10387), and the
+      # hourly workflow_dispatch run runs everything.
       - name: Fetch the newest nightly test map
         id: map
-        if: steps.skip.outputs.skip != 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true) || github.event_name == 'push')
+        if: steps.skip.outputs.skip != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push')
         continue-on-error: true
         shell: bash
         env:
@@ -142,7 +142,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.ref_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -329,7 +328,7 @@ jobs:
           fetch-depth: 2
 
       # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
-      # same inputs (the same event, base, draft state, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # same inputs (the same event, base, labels and changed files), in its decide-only mode: ci-plan.py answers
       # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
       # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
       # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
@@ -352,7 +351,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.ref_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -523,7 +521,7 @@ jobs:
           fetch-depth: 2
 
       # #10053: this job starts with the plan job and does not wait for it. These steps run the plan job's own script on the
-      # same inputs (the same event, base, draft state, labels and changed files), in its decide-only mode: ci-plan.py answers
+      # same inputs (the same event, base, labels and changed files), in its decide-only mode: ci-plan.py answers
       # run and build from the gate and the docs-only rule, with no test catalog and no map. A run the plan answers run=false
       # or build=false (a docs-only change, a merge-train pull request, an hourly run that already ran) ends here with a success
       # and builds nothing. Documentation plus a file no area knows is the one change this mode builds and the plan may not
@@ -546,7 +544,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.ref_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}

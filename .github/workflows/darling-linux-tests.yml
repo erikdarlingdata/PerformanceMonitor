@@ -32,7 +32,7 @@ on:
         required: false
         default: ''
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     paths:
       - '.github/workflows/darling-linux-tests.yml'
       - '.github/scripts/darling-linux-systemd-leg.sh'
