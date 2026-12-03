@@ -762,15 +762,12 @@ public sealed partial class DarlingWorker
                it is: it detaches nothing and attaches nothing. The corrected daily copy runs first: the freeze attaches only once the
                copy's marker says the corrected daily reaches as far back as the legacy daily, and the copy heals any copied day the
                corrected daily has lost on every pass. */
-            /* #10227: the copy runs on its own child budget, as the seam repair below does. It starts no new batch once its batch cap
-               has gone, and when its budget runs out the batch under way rolls back and the step returns, so the freeze, the seam
-               repair, the coverage sweep and the purge trigger still run this pass. */
-            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
-            {
-                copyBudget.CancelAfter(TimescaleSupport.QueryStoreDailyCopyBudget);
-                await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
-                    connection, _logger, DateTime.UtcNow, copyBudget, TimescaleSupport.QueryStoreDailyCopyBatchCap, budget.Token);
-            }
+            /* #10227: the copy runs on its own child budget, as the seam repair below does: at most QueryStoreDailyCopyBudget, and no
+               more than the pass has left after keeping the seam repair's budget plus a minute for the coverage sweep and the purge
+               trigger. It starts no new batch once its batch cap has gone, and when its budget runs out the batch under way rolls back,
+               the pass counts as a failed copy pass and the step returns, so the steps after it still run this pass. */
+            await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
+                connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed, s_seamRepairBudget + TimeSpan.FromMinutes(1), budget.Token);
 
             await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
 
