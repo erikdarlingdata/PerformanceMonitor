@@ -7,11 +7,15 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -100,29 +104,116 @@ public sealed class ViewerStatusBarFitTests
         }
     }
 
+    /// <summary>A store nothing listens on. The collector health read is answered from the service's own memo, primed below, so no
+    /// read reaches it.</summary>
+    private const string ClosedStore = "Host=127.0.0.1;Port=1;Database=darling;Username=darling;Timeout=5";
+
+    private static readonly BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
     /// <summary>
-    /// #10317: the healthy collector count the status refresh paints shows its whole text as a tooltip while the bar trims it. The
-    /// refresh paints the healthy count without a tooltip of its own, so the part's style gives it the whole text while it is trimmed.
+    /// #10317: the healthy collector count the window's collector health refresh paints shows its whole text as a tooltip while the bar
+    /// trims it. The refresh runs on its own path: one enabled server in the fleet, the Overview selected (the fleet total), and the
+    /// service's fleet health read answered with twelve healthy collectors from its memo.
     /// </summary>
     [Fact]
     public void AHealthyCollectorCount_ThatTheBarTrims_HasItsWholeTextAsItsTooltip()
     {
-        var (text, tip, natural, actual) = InHostedWindow(900, 600, (w, host) =>
+        string text = "", tipText = "";
+        object? tip = null;
+        double natural = 0, actual = 0;
+        StaTestThread.Run(async () =>
         {
-            var status = (TextBlock)w.FindName("StatusText");
-            status.Text = "reporting-warehouse did not load: the store did not answer, and the next refresh tries again in thirty seconds";
-            Fill(w);
-            var health = (TextBlock)w.FindName("CollectorHealthText");
-            var now = DateTime.UtcNow;
-            MainWindow.PaintCollectorHealth(health, Enumerable.Range(1, 12)
-                .Select(i => new CollectorHealthRow { CollectorName = $"collector_{i}", TotalRuns = 10, SuccessCount = 10, LastRunTime = now, LastSuccessTime = now })
-                .ToList());
-            ClippedTextProbe.Settle(host);
-            return (health.Text, health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace, health.ActualWidth);
+            await WithThemeAsync(async () =>
+            {
+                var w = Shell();
+                var host = Host(w, 900, 600);
+                try
+                {
+                    ClippedTextProbe.Settle(host);
+                    var status = (TextBlock)w.FindName("StatusText");
+                    status.Text = "reporting-warehouse did not load: the store did not answer, and the next refresh tries again in thirty seconds";
+                    Fill(w);
+                    var health = (TextBlock)w.FindName("CollectorHealthText");
+                    health.Text = "";
+
+                    var server = new DarlingServer(7, "srv-g", "srv-g", true, null);
+                    ((FleetView)typeof(MainWindow).GetField("_fleet", Instance)!.GetValue(w)!).SetAll(new[] { server });
+                    var service = new ViewerDataService(ClosedStore);
+                    var now = DateTime.UtcNow;
+                    var rows = Enumerable.Range(1, 12)
+                        .Select(i => new CollectorHealthRow { CollectorName = $"collector_{i}", TotalRuns = 10, SuccessCount = 10, LastRunTime = now, LastSuccessTime = now })
+                        .ToList();
+                    var memo = (SingleFlightTtlCache<Dictionary<int, List<CollectorHealthRow>>>)typeof(ViewerDataService)
+                        .GetField("_fleetHealthByServerCache", Instance)!.GetValue(service)!;
+                    await memo.GetOrStartAsync(() => Task.FromResult(new Dictionary<int, List<CollectorHealthRow>> { [server.ServerId] = rows }));
+                    typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
+
+                    await (Task)typeof(MainWindow).GetMethod("UpdateCollectorHealthTextAsync", Instance)!.Invoke(w, null)!;
+                    ClippedTextProbe.Settle(host);
+                    text = health.Text;
+                    tip = health.ToolTip;
+                    tipText = tip?.ToString() ?? "";
+                    natural = Measure(health, health.Text).WidthIncludingTrailingWhitespace;
+                    actual = health.ActualWidth;
+                }
+                finally
+                {
+                    host.Close();
+                }
+            });
         });
 
+        Assert.StartsWith("Collectors: 12", text, StringComparison.Ordinal);
         Assert.True(natural > actual + 0.5, $"'{text}' needs {natural:F0} and has {actual:F0}, so the bar does not trim it and nothing is under test");
-        Assert.True(Equals(tip, text), $"the trimmed '{text}' has the tooltip '{tip}', not its whole text");
+        Assert.True(Equals(tip, text), $"the trimmed '{text}' has the tooltip '{tipText}', not its whole text");
+    }
+
+    /// <summary>The real main window, built on the STA thread. Its constructor seeds the process-wide display mode from the app
+    /// settings, which is put back.</summary>
+    private static MainWindow Shell()
+    {
+        var mode = ViewerTimeHelper.CurrentDisplayMode;
+        try
+        {
+            return new MainWindow();
+        }
+        finally
+        {
+            ViewerTimeHelper.CurrentDisplayMode = mode;
+        }
+    }
+
+    /// <summary>The main window's content moved into a shown host of the given size (a window that was never shown has no layout).</summary>
+    private static Window Host(MainWindow w, double width, double height)
+    {
+        var root = (UIElement)w.Content;
+        w.Content = null;
+        var host = new Window { Content = root, Width = width, Height = height, Left = 0, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false };
+        StaTestThread.ShowOffScreen(host);
+        return host;
+    }
+
+    private static async Task WithThemeAsync(Func<Task> body)
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("BackgroundLightBrush"))
+        {
+            added = new ResourceDictionary { Source = new Uri(ThemeUri) };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
     }
 
     /// <summary>Gives every fixed field a text the connect flow and the refreshes write, and returns the fields in order.</summary>

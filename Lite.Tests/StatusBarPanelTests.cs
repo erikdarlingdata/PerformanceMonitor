@@ -61,14 +61,16 @@ public sealed class StatusBarPanelTests
     }
 
     /// <summary>
-    /// A host that measures the bar without a width limit and then arranges it narrower. The arrange measures each part it trims at
-    /// the width it gives it, so the part ends in an ellipsis inside its slot, and that measure does not dirty the bar's own, so the
-    /// layout settles and a further layout pass arranges nothing again.
+    /// A bar measured at one width and arranged wider, with parts that do not all fit at either width. The arrange gives the parts
+    /// other widths than the measure did, so it measures each of them again at the width it gives it: a part it trims ends in an
+    /// ellipsis inside its slot, and a part it no longer trims is whole. That measure changes the parts' desired sizes and leaves the
+    /// bar's own measure valid, because a bar measured again would undo the arrange's measure, and the next arrange would repeat it
+    /// without end. WPF arranges an element at no less than its desired width, so an arrange is never narrower than the measure.
     /// </summary>
     [Fact]
-    public void ABarMeasuredWithoutAWidthLimit_AndArrangedNarrower_TrimsItsParts_AndSettles()
+    public void ABarArrangedWiderThanItWasMeasured_TrimsItsPartsToTheirNewSlots_AndKeepsItsOwnMeasure()
     {
-        var (spans, before, after) = StaTestThread.Run(() =>
+        var (spans, measured, valid) = StaTestThread.Run(() =>
         {
             var panel = new StatusBarPanel();
             panel.Children.Add(new TextBlock { Text = "Offline: SQL2022-REPORTING-EAST", TextTrimming = TextTrimming.CharacterEllipsis });
@@ -77,32 +79,24 @@ public sealed class StatusBarPanelTests
                 panel.Children.Add(new TextBlock { Text = text, Margin = new Thickness(12, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
             }
 
-            var host = new NarrowArrange { Child = panel, ArrangeWidth = 300 };
-            var window = new Window { Content = host, Width = 900, Height = 200, Left = 0, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false };
-            StaTestThread.ShowOffScreen(window);
-            try
-            {
-                ClippedTextProbe.Settle(window);
-                var arranges = host.Arranges;
-                window.UpdateLayout();
-                ClippedTextProbe.Settle(window);
-                return (panel.Children.Cast<TextBlock>()
-                    .Select(t => (t.Text, Slot: LayoutInformation.GetLayoutSlot(t).Width - t.Margin.Left - t.Margin.Right, t.ActualWidth, Trimmed: StatusBarPanel.GetIsTrimmed(t)))
-                    .ToArray(), arranges, host.Arranges);
-            }
-            finally
-            {
-                window.Close();
-            }
+            panel.Measure(new Size(300, 30));
+            var atMeasure = panel.Children.Cast<TextBlock>().Select(t => t.DesiredSize.Width).ToArray();
+            panel.Arrange(new Rect(0, 0, 400, 30));
+            return (panel.Children.Cast<TextBlock>()
+                .Select(t => (t.Text, Slot: LayoutInformation.GetLayoutSlot(t).Width - t.Margin.Left - t.Margin.Right, t.ActualWidth, t.DesiredSize.Width, Trimmed: StatusBarPanel.GetIsTrimmed(t)))
+                .ToArray(), atMeasure, panel.IsMeasureValid);
         });
 
-        Assert.Equal(before, after);
-        Assert.True(spans.Sum(s => s.Slot) <= 300.5, $"the bar's slots take {spans.Sum(s => s.Slot):F1} of the 300 it is arranged at");
+        var shown = string.Join("; ", spans.Select((s, i) => $"'{s.Text}' slot {s.Slot:F1}, desired {measured[i]:F1} then {s.Width:F1}, trimmed {s.Trimmed}"));
+        Assert.True(spans.Select((s, i) => Math.Abs(s.Width - measured[i]) > 0.5).Any(changed => changed), "the arrange gave every part the width the measure did, so nothing is under test: " + shown);
         Assert.Contains(spans, s => s.Trimmed);
+        Assert.True(Math.Abs(spans.Sum(s => s.Slot) + 48 - 400) < 0.5, $"the bar's slots take {spans.Sum(s => s.Slot) + 48:F1} of the 400 it is arranged at: " + shown);
         foreach (var s in spans)
         {
-            Assert.True(s.ActualWidth <= Math.Max(0, s.Slot) + 0.5, $"'{s.Text}' is {s.ActualWidth:F1} wide in a {s.Slot:F1} slot, so it is clipped rather than trimmed");
+            Assert.True(s.ActualWidth <= s.Slot + 0.5, $"'{s.Text}' is {s.ActualWidth:F1} wide in a {s.Slot:F1} slot, so it is clipped rather than trimmed: " + shown);
         }
+
+        Assert.True(valid, "the arrange's own measure of the parts made the bar's measure invalid, so the next layout pass measures the bar again and undoes it: " + shown);
     }
 
     private static void AssertWidths(double[] expected, double[] actual)
@@ -111,27 +105,6 @@ public sealed class StatusBarPanelTests
         for (var i = 0; i < expected.Length; i++)
         {
             Assert.True(Math.Abs(expected[i] - actual[i]) < 1e-9, $"child {i} is given {actual[i]}, not {expected[i]} ({string.Join(", ", actual)})");
-        }
-    }
-
-    /// <summary>Measures its child without a width limit and arranges it at <see cref="ArrangeWidth"/>, counting its arranges.</summary>
-    private sealed class NarrowArrange : Decorator
-    {
-        public double ArrangeWidth { get; init; }
-
-        public int Arranges { get; private set; }
-
-        protected override Size MeasureOverride(Size constraint)
-        {
-            Child.Measure(new Size(double.PositiveInfinity, constraint.Height));
-            return new Size(ArrangeWidth, Child.DesiredSize.Height);
-        }
-
-        protected override Size ArrangeOverride(Size arrangeSize)
-        {
-            Arranges++;
-            Child.Arrange(new Rect(0, 0, ArrangeWidth, arrangeSize.Height));
-            return arrangeSize;
         }
     }
 }
