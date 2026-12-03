@@ -2001,9 +2001,10 @@ public sealed partial class ViewerDataService
     /// <c>binned</c> and is read once, in <c>hourly</c>: its five sums and its distinct query count per hour come from one pass grouped on
     /// <c>hour_utc</c> itself, which <c>ux_query_store_slicer_hourly</c> leads with after <c>server_id</c>. In the stacked statement the
     /// rollup's rows were read twice (once for the sums, once for the (bin, query) pairs of the count) and the pairs of the whole run were
-    /// sorted together. The interval-table arms keep <c>sums</c> and <c>counts</c>. No bin holds rows of both sides: the run starts on a
-    /// whole hour at or after the read start and ends on a midnight, and the interval-table arms lie before and after it. So each bin's
-    /// totals and count come from one side, and they are the stacked statement's. The parameters are the same.
+    /// sorted together. The interval-table arms keep <c>sums</c> and <c>counts</c>. No bin holds rows of both sides: the run [$6, $7)
+    /// starts on a whole hour and ends on a midnight, and the interval-table arms read [$2, $6) and [$7, $3), outside it. A run that
+    /// starts at its first day's midnight before the read start leaves the first of them empty. So each bin's totals and count come from
+    /// one side, and they are the stacked statement's. The parameters are the same.
     /// </summary>
     internal static string QueryStoreSlicerHourBinSql(string rollupStatement)
     {
