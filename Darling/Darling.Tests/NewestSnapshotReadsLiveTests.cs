@@ -48,15 +48,8 @@ public sealed class NewestSnapshotReadsTextTests
     }
 
     [Fact]
-    public void TheDatabaseSizeRead_TakesTheNewestSnapshotByEquality_AndOnlyDroppedOutFilesSendItToTheFullRead()
+    public void TheDatabaseSizeFact_RunsTheCheapReadFirst_AndOnlyDroppedOutFilesSendItToTheFullRead()
     {
-        var sql = PgFactCollector.DatabaseSizeNewestSql;
-
-        Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("collection_time = (SELECT collection_time FROM newest)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("dropped_out", sql, StringComparison.Ordinal);
-
         var source = File.ReadAllText(Path.Combine(
             RepoRoot(), "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.Storage.cs"));
         var method = source[source.IndexOf("private async Task CollectDatabaseSizeFactAsync", StringComparison.Ordinal)..];

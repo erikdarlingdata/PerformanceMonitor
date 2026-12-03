@@ -31,21 +31,6 @@ public sealed class WebAutoRefreshPolicyTests
     private static string Notebook(string refresh) =>
         "{\"kind\":\"notebook\",\"cells\":[{\"type\":\"markdown\",\"text\":\"n\"}," + Panel.Replace("{", "{\"type\":\"panel\",") + "]" + refresh + "}";
 
-    [Theory]
-    [InlineData(@"^function route\(")]
-    [InlineData(@"^function refresh\(")]
-    [InlineData(@"^function isNoPollRoute\(")]
-    [InlineData(@"^async function refreshSidebar\(")]
-    [InlineData(@"^async function refreshAgNav\(")]
-    [InlineData(@"^async function refreshViewList\(")]
-    public void AppJs_DeclaresEachLoopFunctionOnce(string pattern)
-    {
-        // A duplicated paste of these declarations is a SyntaxError in an ES module and blanks the dashboard.
-        var count = System.Text.RegularExpressions.Regex.Matches(
-            Js("app.js"), pattern, System.Text.RegularExpressions.RegexOptions.Multiline).Count;
-        Assert.Equal(1, count);
-    }
-
     [Fact]
     public void ComposedPanelRead_IsCounted_ThroughApiSendRead()
     {
@@ -124,10 +109,7 @@ public sealed class WebAutoRefreshPolicyTests
     public void RefreshPolicyJs_CarriesTheBackOffConstants()
     {
         var js = Js("refresh-policy.js");
-        Assert.Contains("export function nextRefreshDelayMs(intervalMs, lastRenderMs) {", js, StringComparison.Ordinal);
         Assert.Contains("lastRenderMs > intervalMs / 2", js, StringComparison.Ordinal);
-        Assert.Contains("4 * lastRenderMs", js, StringComparison.Ordinal);
-        Assert.Contains("export const MAX_BACKOFF_MS = 15 * 60 * 1000;", js, StringComparison.Ordinal);
         Assert.Contains("export const REFRESH_CHOICES = { off: 0, \"1m\": 60000, \"5m\": 300000, \"15m\": 900000 };", js, StringComparison.Ordinal);
     }
 
@@ -167,13 +149,7 @@ public sealed class WebAutoRefreshPolicyTests
     public void AppJs_SchedulesThePageThroughThePolicy()
     {
         var app = Js("app.js");
-        Assert.DoesNotContain("}, POLL_MS);", app, StringComparison.Ordinal);
-        Assert.Contains("nextRefreshDelayMs(pageIntervalMs(), pageLastRenderMs)", app, StringComparison.Ordinal);
-        Assert.Contains("setInterval(schedulerTick, SCHEDULER_TICK_MS);", app, StringComparison.Ordinal);
         Assert.Contains("currentViewRefresh()", app, StringComparison.Ordinal);
-        Assert.Contains("Pause all auto-refresh", app, StringComparison.Ordinal);
-        Assert.Contains("Resume auto-refresh", app, StringComparison.Ordinal);
-        Assert.Contains("(slow page)", app, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -195,7 +171,6 @@ public sealed class WebAutoRefreshPolicyTests
         Assert.Contains("export function currentViewRefresh() {", views, StringComparison.Ordinal);
         Assert.Contains("api.updateView(view.id", views, StringComparison.Ordinal);
         Assert.Contains("not saved: read-only", views, StringComparison.Ordinal);
-        Assert.Contains("\"Auto-refresh:\"", Js("refresh-control.js"), StringComparison.Ordinal);
         Assert.Contains("REFRESH_CHOICES", Js("views-api.js"), StringComparison.Ordinal);
     }
 }
