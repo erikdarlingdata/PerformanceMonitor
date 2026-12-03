@@ -664,12 +664,13 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
     [Fact]
     public async Task ANullHashStatementBelowTheCut_OfAQueryWhoseHashedStatementIsReported_IsNotInTheDrillDown()
     {
-        /* #10262: 99 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
-           100th candidate and its NULL-hash statement, whose two plans were compiled for different values, is the 101st and falls to the
-           cost read's cut. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its hashed statement only,
-           and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
+        /* #10262: 49 recompiling queries outrank everything, so query ManifestsB's hashed statement (0xQHMIX, a real regression) is the
+           last candidate the cost read keeps (PlanRegressionCostCap, 50) and its NULL-hash statement, whose two plans were compiled for
+           different values, is the first it cuts. The input check never judges the NULL-hash pair, so the fact names ManifestsB by its
+           hashed statement only, and the drill-down lists that statement's plans and not the unjudged NULL-hash pair. */
+        const int Fillers = DuckDbFactCollector.PlanRegressionCostCap - 1;
         var source = new FixturePlanSource();
-        for (long q = 1000; q < 1099; q++)
+        for (long q = 1000; q < 1000 + Fillers; q++)
         {
             await SeedRegressionAsync(q, RecompileText, factor: q);
         }
@@ -685,7 +686,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
             .Single(f => f.Key == "PLAN_REGRESSION");
 
-        Assert.Equal(99, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal(Fillers, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal([$"{ManifestsB}|0xQHMIX"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
         var rows = (await DrillDownRowsAsync(pass))
             .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
