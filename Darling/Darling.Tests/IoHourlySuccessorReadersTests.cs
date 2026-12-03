@@ -317,11 +317,18 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
-    public void DailySummary_SingleRelation_KeepsTheLegacyFamily_WhereTheLegacyHourlyAloneServes()
+    public void DailySummary_SingleRelation_ReadsTheIoHourly_WhereTheIntervalHourlyHoldsNoRow_AndKeepsTheLegacyFamilyWithoutIt()
     {
-        /* No interval hourly materialized: the legacy hourly serves, with no interval daily, and the io hourly is not named. */
-        var legacyOnly = DailySummary(QueryCoverage(30, null, 30), 10);
+        /* No interval hourly row, the store that took the interval rollups and their freeze in one upgrade: the io hourly stands in for the empty
+           interval hourly (RollupCoverage.HourlyStitchSuccessorOf) and reaches the window start, so it serves alone. With no io hourly the legacy
+           hourly serves, with no interval daily, and the io hourly is not named. */
+        var jump = DailySummary(QueryCoverage(30, null, 30), 10);
+        var legacyOnly = DailySummary(QueryCoverage(30, null, 30, NoIo), 10);
 
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", jump, StringComparison.Ordinal);
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, jump, StringComparison.Ordinal);
+
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsHourlyView}", legacyOnly, StringComparison.Ordinal);
         Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, legacyOnly, StringComparison.Ordinal);
         Assert.DoesNotContain(TimescaleSupport.QueryStatsIntervalHourlyView, legacyOnly, StringComparison.Ordinal);
         Assert.Equal(DailySummary(QueryCoverage(30, null, null, NoIo), 10), legacyOnly);

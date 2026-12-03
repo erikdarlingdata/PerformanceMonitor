@@ -91,11 +91,11 @@ public sealed class IoHourlyTopReadersRelationTests
         var withCeilings = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddHours(-3), ioCeiling: Now.AddHours(-2));
         var relation = DarlingDataReader.TopQueriesHourlyRelation(withCeilings, io: false, DaysAgo(40));
         Assert.Equal(Now.AddHours(-2), withCeilings.HourlyEndCeiling(relation, DaysAgo(40)));
-        /* #10226: the window starts below the io floor, so the FROM item is the io hourly stitched to the interval hourly below that floor. */
+        /* #10226: the io hourly reaches back as far as the interval hourly, so it holds every row the interval hourly does and the FROM item is the
+           io hourly alone. A window below a later io floor reads the stitch (the late coverage above). */
         Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, relation);
         var stitched = withCeilings.StitchedRelationSql(relation, "f", DaysAgo(40), RollupCoverage.StitchTier.Hourly);
-        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", stitched, StringComparison.Ordinal);
-        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", stitched, StringComparison.Ordinal);
+        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", stitched);
     }
 
     [Fact]
