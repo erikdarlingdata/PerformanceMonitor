@@ -29,7 +29,7 @@ public sealed class TempDbLogHolderLineTests
     [Fact]
     public void AHolder_ReadsAsOneSentence_WithSessionLoginProgramAgeAndLogUsed()
     {
-        var line = TempDbLogHolderLine.Build(Holder(open: TimeSpan.FromMinutes(14)));
+        var line = TempDbLogHolderLine.Build(Holder(open: TimeSpan.FromMinutes(14)), includeLogin: true);
 
         Assert.Equal("Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used.", line);
     }
@@ -70,7 +70,7 @@ public sealed class TempDbLogHolderLineTests
     [Fact]
     public void MissingParts_AreLeftOutOrSaidUnknown_NeverInvented()
     {
-        var line = TempDbLogHolderLine.Build(Holder(login: null, program: " ", open: null, bytes: null));
+        var line = TempDbLogHolderLine.Build(Holder(login: null, program: " ", open: null, bytes: null), includeLogin: true);
 
         Assert.Equal("Oldest tempdb log transaction: session 87, login unknown, program unknown.", line);
     }
@@ -207,7 +207,7 @@ public sealed class TempDbLogHolderLineTests
             var note = root.GetProperty("log_holder_note").GetString()!;
             Assert.Equal(TempDbLogHolderLine.BuildHistorical(spikeHolder), note);
             Assert.Contains("Peak tempdb log holder at 2026-11-16 11:50:00 UTC: session 87", note, StringComparison.Ordinal);
-            Assert.EndsWith("(log reuse wait was ACTIVE_TRANSACTION).", note, StringComparison.Ordinal);
+            Assert.EndsWith("(log truncation holdup reason was ACTIVE_TRANSACTION).", note, StringComparison.Ordinal);
             Assert.DoesNotContain("is held up by", note, StringComparison.Ordinal);
             Assert.False(root.TryGetProperty("peak_log_holder", out _));
         }

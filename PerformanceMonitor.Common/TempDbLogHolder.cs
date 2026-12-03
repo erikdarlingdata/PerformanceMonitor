@@ -15,8 +15,9 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The newest tempdb collection in a chart window, as far as the tempdb log is concerned (#8881): who holds the oldest open
-/// tempdb transaction and why the log cannot clear. Lite, the Darling viewer and the web page's read each fill one from their own
+/// One tempdb collection in a chart window, as far as the tempdb log is concerned (#8881): who holds the oldest open
+/// tempdb transaction and why the log cannot clear. It is the window's newest collection for the chart caption, and for
+/// <c>get_tempdb_trend</c> either the newest collection or the window's peak log-pressure sample (#10350). Lite, the Darling viewer and the web page's read each fill one from their own
 /// store, so all three screens say the same thing through <see cref="TempDbLogHolderLine.Build"/>. <see cref="SessionId"/> is null
 /// when the collector captured no holder, which it does below <see cref="MinLogUsedPercent"/> percent of the log used and on an engine that cannot report one.
 /// <see cref="LogTotalMb"/> and <see cref="LogReuseWaitDesc"/> are read only by <c>get_tempdb_trend</c>, which states them once for the window instead of on every point.
@@ -53,8 +54,11 @@ internal static class TempDbLogHolderLine
     /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used." followed by the
     /// holdup reason when it is anything but NOTHING. Null when there is no holder, so the screen shows no line. The transaction's age
     /// is measured to the collection's own time, not the clock now, so a window ending in the past reads the same as it did then.
+    /// The login is named only when <paramref name="includeLogin"/> is true (the Lite and Viewer chart captions, which are not an MCP
+    /// answer). An MCP note leaves it out (#10369): the login is its own field in the answer, where <c>mcp.dataDetail</c> masks it,
+    /// and the note is free text that is kept at every detail level.
     /// </summary>
-    public static string? Build(TempDbLogHolder? holder)
+    public static string? Build(TempDbLogHolder? holder, bool includeLogin = false)
     {
         if (holder is null)
         {
@@ -66,7 +70,11 @@ internal static class TempDbLogHolderLine
         {
             sb.Append("Oldest tempdb log transaction: ");
             sb.Append(CultureInfo.InvariantCulture, $"session {session}");
-            sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            if (includeLogin)
+            {
+                sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            }
+
             sb.Append(", program ").Append(string.IsNullOrWhiteSpace(holder.ProgramName) ? "unknown" : holder.ProgramName);
         }
         else if (holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null)
@@ -103,9 +111,9 @@ internal static class TempDbLogHolderLine
     /// <summary>
     /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has already
     /// cleared by the newest collection, so neither MCP callers nor the web UI's caption contradicts a current
-    /// <c>log_reuse_wait_desc = NOTHING</c>.
+    /// <c>log_reuse_wait_desc = NOTHING</c>. The login is left out for the reason <see cref="Build"/> gives (#10369).
     /// </summary>
-    public static string? BuildHistorical(TempDbLogHolder? holder)
+    public static string? BuildHistorical(TempDbLogHolder? holder, bool includeLogin = false)
     {
         if (holder is null)
         {
@@ -117,7 +125,11 @@ internal static class TempDbLogHolderLine
         if (holder.SessionId is { } session)
         {
             sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: session {session}");
-            sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            if (includeLogin)
+            {
+                sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            }
+
             sb.Append(", program ").Append(string.IsNullOrWhiteSpace(holder.ProgramName) ? "unknown" : holder.ProgramName);
         }
         else if (holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null)
@@ -143,7 +155,7 @@ internal static class TempDbLogHolderLine
         var reason = holder.HoldupReason?.Trim();
         if (!string.IsNullOrEmpty(reason) && !string.Equals(reason, "NOTHING", StringComparison.OrdinalIgnoreCase))
         {
-            sb.Append(" (log reuse wait was ").Append(reason).Append(").");
+            sb.Append(" (log truncation holdup reason was ").Append(reason).Append(").");
         }
         else
         {
