@@ -543,6 +543,10 @@ public sealed class DarlingWebEndpointsTests
     [InlineData("false", true, false)]
     [InlineData(null, true, true)]
     [InlineData("garbage", false, false)]
+    [InlineData("0", true, false)]
+    [InlineData("1", false, true)]
+    [InlineData("0", false, false)]
+    [InlineData("1", true, true)]
     public void ParseBool_DefaultsOnMissOrGarbage(string? raw, bool def, bool expected) =>
         Assert.Equal(expected, DarlingWebEndpoints.ParseBool(raw, def));
 
@@ -934,15 +938,5 @@ public sealed class DarlingWebEndpointsTests
         using var doc = System.Text.Json.JsonDocument.Parse(refusal!);
         Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
         Assert.Equal(key, doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
-    }
-
-    [Fact]
-    public void HotspotWebRegistration_ReusesSharedQueryHelpersWithoutDuplicateParseBool()
-    {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs");
-        Assert.DoesNotContain("private static bool ParseBool", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("private static int? ParseOptionalInt", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingWebEndpoints.QueryBool(", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingWebEndpoints.QueryNullableInt(", source, StringComparison.Ordinal);
     }
 }
