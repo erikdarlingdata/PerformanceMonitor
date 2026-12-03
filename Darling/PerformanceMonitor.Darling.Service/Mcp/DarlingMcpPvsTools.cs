@@ -158,10 +158,18 @@ public sealed class DarlingMcpPvsTools
                     databaseFilter.Describe());
                 if (notCollected != null) return notCollected;
 
+                /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
+                var precondition = McpHelpers.WithDatabase(
+                    await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats", cancellationToken),
+                    databaseFilter.Describe());
+                if (precondition != null) return precondition;
+
+                /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. The read's own sentence
+                   ("its pvs_stats collector has not completed a cycle", #7699) is the better one, so the unavailable answer carries it. Lite's twin. */
+                var noRows = PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync());
                 return McpHelpers.WithSecondaryReplicaNote(
-                    McpHelpers.StatusForDatabase("empty",
-                        PerformanceMonitor.Collectors.PvsStatsCollector.NoRowsMessage(await TargetAsync()),
-                        databaseFilter.Describe()),
+                    await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "pvs_stats",
+                        McpHelpers.StatusForDatabase("empty", noRows, databaseFilter.Describe()), noRows, cancellationToken),
                     await SecondaryNoteAsync(null))!;
             }
 

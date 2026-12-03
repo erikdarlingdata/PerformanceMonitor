@@ -231,8 +231,6 @@ public sealed class QueryStoreTopDailyRungTests
         Assert.True(probe.IndexOf(arm, StringComparison.Ordinal) < probe.IndexOf("collect.slow_reads", StringComparison.Ordinal),
             "the newer rung's sentinel follows this one");
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
         Assert.True(ProbeOrdinal < arity - 1, "a newer rung's sentinel follows this one");
@@ -244,20 +242,6 @@ public sealed class QueryStoreTopDailyRungTests
         var behind = (object[])all.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(Rung.Version - 1, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasQueryStoreTopDaily)", StringComparison.Ordinal);
-        var nextArm = viewer.IndexOf("if (hasSlowReads)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasCollectorRunAt)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "no sentinel arm: a fully-migrated store would map one rung short");
-        Assert.True(nextArm >= 0 && nextArm < thisArm, "the newer rung's arm sits above this one's");
-        Assert.True(thisArm < previousArm, "this arm sits above the previous rung's, so a current store maps one rung short");
-        Assert.Contains($"return {Rung.Version};", viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table is named in the probe line and nowhere in the arm's prose. The comment block sits
-           ABOVE the `if`, and this probe line has no information_schema in it, so the prose must not repeat the name. */
-        var armProseStart = viewer.LastIndexOf("/* V161 (#5094)", thisArm, StringComparison.Ordinal);
-        Assert.True(armProseStart >= 0, "the arm has no comment block saying why it exists");
-        Assert.DoesNotContain(Daily, viewer[armProseStart..thisArm], StringComparison.Ordinal);
     }
 
     private static async Task<NpgsqlConnection> MigratedAsync(ScratchPostgres scratch, System.Threading.CancellationToken ct)

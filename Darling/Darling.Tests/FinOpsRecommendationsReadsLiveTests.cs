@@ -390,4 +390,40 @@ VALUES ($1, $2, $3, $4, $5,
         Assert.Contains($"P95 = {util.P95CpuPct:N1}%", cpuRow.Finding, StringComparison.Ordinal);
         Assert.Contains("16 logical CPUs", cpuRow.Finding + cpuRow.Detail, StringComparison.Ordinal);
     }
+
+    /* #10266: the VM right-sizing rule gives no advice for a window with no CPU sample (its P95 of 0 is not a measurement). Server A
+       gives the VM memory row while its CPU samples are there, and gives neither it nor a CPU row once they are gone. */
+    [Fact]
+    public async Task VmRightSizing_GivesNoAdvice_WhenTheWindowHoldsNoCpuSample()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+
+        var withCpu = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
+        Assert.Contains(withCpu, r => r.Finding.StartsWith("Memory: reduce from", StringComparison.Ordinal));
+
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await using var none = new NpgsqlCommand("DELETE FROM cpu_utilization_stats WHERE server_id = " + idA, connection);
+            await none.ExecuteNonQueryAsync(ct);
+        }
+
+        var withoutCpu = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct);
+        Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("Memory: reduce from", StringComparison.Ordinal));
+        Assert.DoesNotContain(withoutCpu, r => r.Finding.StartsWith("CPU", StringComparison.Ordinal));
+    }
 }

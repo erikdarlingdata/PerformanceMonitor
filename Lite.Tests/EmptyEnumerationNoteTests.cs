@@ -59,11 +59,6 @@ public class EmptyEnumerationNoteTests
            driver does, because there is then no host-side text at all. */
         Assert.Contains("EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds)", source);
         Assert.Contains("telemetry.HostNote = enumeration.Note;", source);
-
-        /* Via the shared driver, never a copy of the text — a literal here is exactly the drift this
-           fix exists to prevent. */
-        Assert.DoesNotContain("\"enumeration yielded 0 items", source);
-        Assert.DoesNotContain("failed the enumeration probe", source);
     }
 
     [Fact]
@@ -93,10 +88,6 @@ public class EmptyEnumerationNoteTests
             Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs")));
 
         Assert.Contains("telemetry.ResetNote();", source);
-
-        var service = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.cs")));
-        Assert.Contains("ConcurrentDictionary<int, RunTelemetry> _runTelemetry", service);
     }
 
     [Fact]

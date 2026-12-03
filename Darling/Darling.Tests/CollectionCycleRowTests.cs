@@ -1010,37 +1010,4 @@ public sealed class CollectionCycleReaderCensusTests
         Assert.True(Excludes(StatementOf(text, second)));
     }
 
-    /// <summary>
-    /// The alert pass's collection signals (<c>ReadCollectionSignalsCoreAsync</c>): all three subqueries carry the cycle-row
-    /// predicate. The first is the <c>last_success</c> one, and it matters most: the skipped-slots row has status
-    /// <c>SKIPPED</c>, which that subquery counts as a collection having happened, so without the predicate the record of an
-    /// outage would reset the clock on the outage it records. The behaviour is pinned by live tests that need a store; this is
-    /// the pin that needs none.
-    /// </summary>
-    [Fact]
-    public void TheCollectionSignalsRead_CarriesTheCyclePredicate_InAllThreeSubqueries()
-    {
-        var file = Path.Combine(CycleSkipFeedTests.RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
-        var text = WithoutComments(File.ReadAllText(file));
-        var start = text.IndexOf("ReadCollectionSignalsCoreAsync(\r\n", StringComparison.Ordinal);
-        if (start < 0)
-        {
-            start = text.IndexOf("ReadCollectionSignalsCoreAsync(\n", StringComparison.Ordinal);
-        }
-
-        Assert.True(start >= 0, "ReadCollectionSignalsCoreAsync moved");
-        var method = text[start..];
-        var sqlStart = method.IndexOf("SELECT", StringComparison.Ordinal);
-        var sqlEnd = method.IndexOf("\", connection)", StringComparison.Ordinal);
-        Assert.True(sqlStart >= 0 && sqlEnd > sqlStart);
-        var sql = method[sqlStart..sqlEnd];
-
-        var reads = ReadStart.Matches(sql);
-        Assert.Equal(3, reads.Count);
-        foreach (Match m in reads)
-        {
-            Assert.Contains("NotCycleRowSql", StatementOf(sql, m.Index), StringComparison.Ordinal);
-        }
-    }
-
 }

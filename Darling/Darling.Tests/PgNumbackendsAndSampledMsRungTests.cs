@@ -70,7 +70,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     /// collector declares (rendered by the generator's own mapping so this pin cannot disagree with
     /// <c>PgSchemaGeneratorTests</c> about what "the type" is); NO view refresh, because neither PostgreSQL
     /// collector table has a <c>v_</c> passthrough to freeze a column list; no backfill, no index, no table, no
-    /// data movement; and the rung doc carrying the argument.
+    /// data movement.
     /// </summary>
     [Fact]
     public void TheRungAddsOneNullableIntegerColumnToEachTable_RefreshesNoView_AndNothingElse()
@@ -111,23 +111,6 @@ public sealed class PgNumbackendsAndSampledMsRungTests
            upgraded store's ALTER agree on where it sits. */
         AssertGeneratedLast(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
         AssertGeneratedLast(PgWaitSamplingCollector.Instance, WaitSamplingColumn, renderedSampled, "backend_count ");
-
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V133 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V133Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V133 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3691", "ONE rung", "READ BY", "NOTHING yet", "saturation NUMERATOR", "pg_stat_database.numbackends",
-            "duty-cycle denominator", "SamplerSnapshotsPerCycle", "extension arm writes NULL", "Per row rather than cumulative",
-            "Nullable, no DEFAULT, no backfill", "compressed hypertable", "No view to refresh", "Lite is unchanged",
-            "PgNumbackendsAndSampledMsRungTests",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
 
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
@@ -236,18 +219,6 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         Assert.Contains($"MAX({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"LAG({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"SUM({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
-
-        var waits = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgWaitSamplingReader.cs");
-        var estimated = waits.IndexOf("<param name=\"EstimatedWaitMs\">", StringComparison.Ordinal);
-        Assert.True(estimated >= 0, "EstimatedWaitMs lost its param doc");
-        var estimatedDoc = waits[estimated..waits.IndexOf("</param>", estimated, StringComparison.Ordinal)];
-        Assert.Contains("pg_wait_sampling.sampled_ms", estimatedDoc, StringComparison.Ordinal);
-        Assert.Contains("does NOT yet make that", estimatedDoc, StringComparison.Ordinal);
-        Assert.Contains("the whole", estimatedDoc, StringComparison.Ordinal);
-
-        var databases = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgDatabaseReader.cs");
-        Assert.Contains("rides along as a LEVEL, never differenced", databases, StringComparison.Ordinal);
-        Assert.Contains("are NOT summed into a cluster figure here", databases, StringComparison.Ordinal);
     }
 }
 

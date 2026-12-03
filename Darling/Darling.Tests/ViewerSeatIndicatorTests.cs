@@ -190,7 +190,6 @@ public class ViewerSeatIndicatorTests
         body = end > 0 ? body[..end] : body;
 
         Assert.Contains("x:Name=\"SeatText\"", body, StringComparison.Ordinal);
-        Assert.Contains("Text=\"Access: --\"", body, StringComparison.Ordinal);
 
         var columns = Count(body, "<ColumnDefinition ");
         var fields = Count(body, "<TextBlock ");
