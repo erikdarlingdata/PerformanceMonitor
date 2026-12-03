@@ -1001,21 +1001,47 @@ ORDER BY collection_time DESC
         /* #9024: the baseline is a 7-day read, so during the store 277 copy it must see the rows still waiting in the legacy table. */
         var minutes = await AttentionReadRelation.ReadAsync(connection, async events =>
         {
-            await using var command = new NpgsqlCommand(AttentionWindowSql.BaselineMinutes("collection_log", events), connection)
+            /* #9881: the captured calls of the range are read first and bound to the minutes read as arrays, so the planner knows how many there
+               are. Both statements run in one REPEATABLE READ transaction, so a collection that commits between them cannot bring samples whose
+               calls the arrays do not hold. The transaction starts inside the relation read, so the second attempt AttentionReadRelation makes
+               after an undefined table runs in a transaction of its own: a failed statement leaves its transaction aborted. */
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+
+            var calls = new AttentionCallArrays();
+            await using var callsCommand = new NpgsqlCommand(AttentionWindowSql.BaselineCalls(events), connection, transaction)
+            {
+                CommandTimeout = AttentionBaselineCommandTimeoutSeconds,
+            };
+            callsCommand.Parameters.AddWithValue(serverId);
+            callsCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
+            callsCommand.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
+            await using (var callsReader = await callsCommand.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await callsReader.ReadAsync(cancellationToken))
+                {
+                    _ = calls.Add(callsReader);
+                }
+            }
+
+            await using var command = new NpgsqlCommand(AttentionWindowSql.BaselineMinutes("collection_log", events, callsAt: 4), connection, transaction)
             {
                 CommandTimeout = AttentionBaselineCommandTimeoutSeconds,
             };
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, from);
             command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, to);
+            calls.AddTo(command);
 
             var rows = new List<AttentionMinute>();
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
-                rows.Add(new AttentionMinute(reader.GetDateTime(0), reader.GetInt64(1)));
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    rows.Add(new AttentionMinute(reader.GetDateTime(0), reader.GetInt64(1)));
+                }
             }
 
+            await transaction.CommitAsync(cancellationToken);
             return rows;
         }, cancellationToken);
 
@@ -1165,7 +1191,12 @@ LIMIT $3";
     public const string SpServerDiagnosticsFilter =
         "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')\n    AND (r.query_text IS NULL OR r.query_text NOT ILIKE '%sp_server_diagnostics%')";
     public const string WaitForFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('WAITFOR', 'BROKER_RECEIVE_WAITFOR'))";
-    public const string BackupsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))";
+    /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits. A backup sample that is waiting on
+       something else (ASYNC_IO_COMPLETION, say) used to stay in the read, so a long backup still raised the alert and one that
+       alternated between waits left the read and came back. The statement test is anchored at the start of the text (leading
+       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept. */
+    public const string BackupsFilter =
+        "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')";
     public const string MiscWaitsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('XE_LIVE_TARGET_TVF'))";
     public const string CdcFilter = "AND COALESCE(r.is_cdc_capture, FALSE) = FALSE";
 
@@ -2597,6 +2628,81 @@ AND   qs.collection_time > $2";
         }
 
         return InstanceEventInfoMapper.ToInstanceEventInfo(state);
+    }
+
+    /// <summary>
+    /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector FIRST stored for one server at or after
+    /// <c>$2</c>, each stored event once. A collector run can store again an event the store already holds, up to
+    /// <see cref="CollectorContext.EventFallbackWindow"/> after it, so the read looks that far back (<c>$4</c>) for the first copy and drops an event whose first
+    /// copy is older than <c>$2</c>, the same rule as Lite's <c>StoredEventCopies.SystemHealthEvents</c>. A copy is the same event time and the same XML. The
+    /// event time is also held to at most the collector's skew allowance before <c>$2</c> (<c>$3</c>, <see cref="EventWindowFloor.SkewAllowance"/>), which lets
+    /// the read use the hypertable's time index. The shred and the filter are the shared <see cref="SevereErrorAlertRule.FromStoredEvents"/>.
+    /// </summary>
+    public const string SevereErrorEventsSql = @"
+SELECT
+    first_copy.event_xml,
+    first_copy.collection_time
+FROM
+(
+    SELECT DISTINCT ON (event_time, md5(event_xml))
+        event_xml,
+        collection_time
+    FROM v_system_health_events
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   event_time >= $3
+    AND   event_type = 'error_reported'
+    AND   event_xml IS NOT NULL
+    ORDER BY event_time, md5(event_xml), collection_time
+) AS first_copy
+WHERE first_copy.collection_time >= $2
+ORDER BY first_copy.collection_time";
+
+    /// <summary>The severe errors the store holds for the Severe Error alert (#8890), each event once, with its database named as it was at the error's
+    /// time. Lite's twin is <c>LocalDataService.GetSevereErrorAlertEventsAsync</c>.</summary>
+    public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWithOneRetryAsync(
+            ct => GetSevereErrorsCoreAsync(serverKey, collectedSinceUtc, ct),
+            serverKey,
+            "severe errors",
+            cancellationToken);
+    }
+
+    private async Task<List<SevereErrorEventInfo>> GetSevereErrorsCoreAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken)
+    {
+        var serverId = ParseServerKey(serverKey);
+        var stored = new List<(string EventXml, DateTime CollectedAtUtc)>();
+        await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
+        await using (var command = new NpgsqlCommand(SevereErrorEventsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
+        {
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - EventWindowFloor.SkewAllowance, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - CollectorContext.EventFallbackWindow, DateTimeKind.Unspecified) });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                stored.Add((reader.GetString(0), reader.GetDateTime(1)));
+            }
+        }
+
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored);
+        if (errors.Count == 0)
+        {
+            return errors;
+        }
+
+        /* #5373: each error is named by what its database id carried at the error's own time. */
+        var ids = stored
+            .Select(s => SystemHealthParser.ParseSevereError(s.EventXml))
+            .Where(r => r is not null && SevereErrorAlertRule.Qualifies(r))
+            .Select(r => (r!.DatabaseId, r.EventTime))
+            .ToList();
+        var names = await DatabaseNameHistoryReader.ReadAsync(_postgres, serverId, ids, AlertPassCommandTimeoutSeconds, cancellationToken);
+        return SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
     }
 
     public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(

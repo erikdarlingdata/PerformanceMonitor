@@ -233,7 +233,7 @@ GROUP BY f.queryid";
         "monitored server's queries. No server_name. Without query_id: top statements over hours_back by time " +
         "spent (or by blocks dirtied, blocks written or WAL bytes with order_by), each with calls, mean ms and the newest quarter of its hours vs the rest. With query_id: that " +
         "statement's hourly series, oldest first. Gated: status precondition before the first snapshot. " +
-        "<<GUIDE>> Reads collect.store_statement_history: once an hour the service records each statement's CHANGE in calls, total time, rows, blocks and write counters since the last snapshot (the 100 that spent the most time plus the 100 that dirtied the most shared blocks, so a quick statement that dirties many pages is kept), so a statement's mean ms per call can be read hour by hour across a store restart, a pg_stat_statements_reset() or the nightly upgrade. get_store_query_stats answers what is expensive since the counters were last reset; this answers what changed and when. Without query_id: statements ranks by total time over hours_back (order_by dirtied, written or wal ranks by shared blocks dirtied, shared blocks written or WAL bytes instead, which names the statements that made the pages a checkpoint writes, a read that only sets hint bits included; order_by echoes the order used), with calls, mean_ms (total/calls), the mean in the newest quarter of the hours the statement appears in (recent_mean_ms) against the earlier hours (earlier_mean_ms), and hours_present; truncated says more statements exist than top. With query_id (a string, as get_store_query_stats prints it): series, one row per hour, oldest first, with interval_seconds, calls, mean_ms, total_ms, rows, shared block hits and reads, temp blocks written, shared_blks_dirtied, shared_blks_written, wal_bytes and wal_fpi (full-page images), max_exec_ms and three flags: first_seen (the statement's first hour in the counters; can be an upper bound, so its figures may include earlier life), entry_restarted (the extension evicted and re-admitted the entry, so the hour is a lower bound) and reset_in_interval (the counters were reset inside the hour). max_exec_ms is the extension's cumulative maximum, not the hour's. captures says how many snapshots the window holds, how many were a fresh baseline (rebaselined: no history written for that hour), how many could not read the extension (precondition), the evictions in the window (dealloc_delta_total) and the hours whose cap hid statements (capped_hours): an hour with no row may be an hour not captured. role is owner, admin, viewer or mcp; the text is the live normalized text, or says it is gone. In ranked mode first_seen_hours, restarted_hours and reset_hours count the flagged hours behind each statement's figures (calls and total_ms include them; restarted hours are lower bounds); first_seen hours are left out of recent_mean_ms and earlier_mean_ms, which are null under 4 other hours. effective_start, window_truncated and truncation_note say where the history starts relative to hours_back. shared_blks_dirtied, shared_blks_written, wal_bytes and wal_fpi sum the window's hours that carry them; a row taken before the service recorded them holds null, so null means not measured, not zero, and in ranked mode write_counter_hours counts the hours that carried them against hours_present (a window that spans the upgrade sums only those). History is kept 90 days and taken hourly. Answers status precondition, with the remedy, when the store predates the history, holds no snapshot yet, or when every snapshot so far could not read the extension. When history exists but the reader is not usable now, the history is still answered and only the text is withheld: query reads 'text unavailable' and text_note says why. build_changes lists the points in the window where the service build changed (service_host, at, from_build, to_build, oldest first; get_service_starts has each start in full), so a statement that moved at an upgrade shows it. It is null, with build_changes_note saying why, when the store has no start history yet. No server_name: the store is the subject.")]
+        "<<GUIDE>> Reads collect.store_statement_history: once an hour the service records each statement's CHANGE in calls, total time, rows, blocks and write counters since the last snapshot (the 100 that spent the most time plus the 100 that dirtied the most shared blocks, so a quick statement that dirties many pages is kept), so a statement's mean ms per call can be read hour by hour across a store restart, a pg_stat_statements_reset() or the nightly upgrade. get_store_query_stats answers what is expensive since the counters were last reset; this answers what changed and when. Without query_id: statements ranks by total time over hours_back (order_by dirtied, written or wal ranks by shared blocks dirtied, shared blocks written or WAL bytes instead, which names the statements that made the pages a checkpoint writes, a read that only sets hint bits included; order_by echoes the order used), with calls, mean_ms (total/calls), the mean in the newest quarter of the hours the statement appears in (recent_mean_ms) against the earlier hours (earlier_mean_ms), and hours_present; truncated says more statements exist than top. With query_id (a string, as get_store_query_stats prints it): series, one row per hour, oldest first, with interval_seconds, calls, mean_ms, total_ms, rows, shared block hits and reads, temp blocks written, shared_blks_dirtied, shared_blks_written, wal_bytes and wal_fpi (full-page images), max_exec_ms and three flags: first_seen (the statement's first hour in the counters; can be an upper bound, so its figures may include earlier life), entry_restarted (the extension evicted and re-admitted the entry, so the hour is a lower bound) and reset_in_interval (the counters were reset inside the hour). max_exec_ms is the extension's cumulative maximum, not the hour's. captures says how many snapshots the window holds, how many were a fresh baseline (rebaselined: no history written for that hour), how many could not read the extension (precondition), the evictions in the window (dealloc_delta_total) and the hours whose cap hid statements (capped_hours): an hour with no row may be an hour not captured. role is owner, admin, viewer or mcp; the text is the live normalized text, or says it is gone. In ranked mode first_seen_hours, restarted_hours and reset_hours count the flagged hours behind each statement's figures (calls and total_ms include them; restarted hours are lower bounds); first_seen hours are left out of recent_mean_ms and earlier_mean_ms, which are null under 4 other hours. effective_start, window_truncated and truncation_note say where the history starts relative to hours_back. shared_blks_dirtied, shared_blks_written, wal_bytes and wal_fpi sum the window's hours that carry them; a row taken before the service recorded them holds null, so null means not measured, not zero, and in ranked mode write_counter_hours counts the hours that carried them against hours_present (a window that spans the upgrade sums only those). History is kept 90 days and taken hourly. Answers status precondition, with the remedy, when the store predates the history, holds no snapshot yet, or when every snapshot so far could not read the extension. When history exists but the reader is not usable now, the history is still answered and only the text is withheld: query reads 'text unavailable' and text_note says why. build_changes lists the points in the window where the service build changed (service_host, at, from_build, to_build, oldest first; get_service_starts has each start in full), so a statement that moved at an upgrade shows it. It is null, with build_changes_note saying why, when the store has no start history yet. The reply is held to the 32,768-byte response budget. With query_id the newest hours are kept, still oldest first: budget_truncated is true when older ones were left off, hours_returned counts the hours kept, and budget_note says how many of how many fit, the first hour returned and the narrower call (role, or a smaller hours_back, because this read has no window end). Ranked, the heaviest statements are kept, statements_returned counts them, and budget_note says how many of how many fit and how to see others. With nothing left off budget_truncated is false and budget_note is null. No server_name: the store is the subject.")]
     public static Task<string> GetStoreQueryHistory(
         NpgsqlDataSource postgres,
         [Description("One statement's id, as get_store_query_stats prints it. Omit to rank the statements.")] string? query_id = null,
@@ -243,15 +243,31 @@ GROUP BY f.queryid";
         [Description("Ranking order when ranking: time (total time spent, the default), dirtied (shared blocks dirtied), written (shared blocks written) or wal (WAL bytes). Ignored with query_id.")] string? order_by = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetStoreQueryHistoryCoreAsync(postgres, query_id, role, hours_back, top, order_by, uncutText: false, logger, cancellationToken);
+        GetStoreQueryHistoryCoreAsync(postgres, query_id, role, hours_back, top, order_by, uncutText: false, logger, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>
+    /// <see cref="GetStoreQueryHistory"/> with no byte budget, for the web dashboard's read (#10097), which draws every point it is given.
+    /// Not a tool: the MCP surface holds its reply to the response budget and this entry does not.
+    /// </summary>
+    internal static Task<string> GetStoreQueryHistoryUnbudgeted(
+        NpgsqlDataSource postgres, string? query_id, string? role, int hours_back, int top, string? order_by, ILogger? logger, CancellationToken cancellationToken) =>
+        GetStoreQueryHistoryCoreAsync(postgres, query_id, role, hours_back, top, order_by, uncutText: false, logger, responseByteBudget: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="GetStoreQueryHistory"/> held to an explicit <paramref name="responseByteBudget"/> (#10097), for a test that forces the cut
+    /// with a budget a small seeded store can exceed.
+    /// </summary>
+    internal static Task<string> GetStoreQueryHistoryWithBudget(
+        NpgsqlDataSource postgres, string? query_id, string? role, int hours_back, int top, string? order_by, int responseByteBudget, CancellationToken cancellationToken) =>
+        GetStoreQueryHistoryCoreAsync(postgres, query_id, role, hours_back, top, order_by, uncutText: false, logger: null, responseByteBudget, cancellationToken);
 
     /// <summary>
     /// The diagnostics bundle's read (#5097): the ranked answer, every statement's <c>query</c> whole. The bundle aliases the
     /// text first and cuts it afterwards, so a name that straddles the tool's own cut is never left as a prefix. Not a tool:
-    /// the MCP surface, its parameters and its output are the ones <see cref="GetStoreQueryHistory"/> has.
+    /// the MCP surface, its parameters and its output are the ones <see cref="GetStoreQueryHistory"/> has, without the byte budget.
     /// </summary>
     internal static Task<string> GetStoreQueryHistoryUncut(NpgsqlDataSource postgres, int hours_back, int top, CancellationToken cancellationToken) =>
-        GetStoreQueryHistoryCoreAsync(postgres, query_id: null, role: null, hours_back, top, order_by: null, uncutText: true, logger: null, cancellationToken);
+        GetStoreQueryHistoryCoreAsync(postgres, query_id: null, role: null, hours_back, top, order_by: null, uncutText: true, logger: null, responseByteBudget: null, cancellationToken);
 
     private static async Task<string> GetStoreQueryHistoryCoreAsync(
         NpgsqlDataSource postgres,
@@ -262,6 +278,7 @@ GROUP BY f.queryid";
         string? order_by,
         bool uncutText,
         ILogger? logger,
+        int? responseByteBudget,
         CancellationToken cancellationToken)
     {
         var invalidTop = McpHelpers.ValidateTop(top, "top");
@@ -373,7 +390,15 @@ GROUP BY f.queryid";
                     }),
                     note = Note,
                 }, McpHelpers.JsonOptions);
-                return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+                var seriesReply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+                /* #10097: the reply keeps the NEWEST hours that fit the response budget, still oldest first, and says so (budget_truncated,
+                   budget_note, hours_returned for the hours kept). A read with no budget (the web dashboard draws every hour) is held to a budget no reply
+                   exceeds, so it keeps every hour and carries the same keys, budget_truncated false and budget_note null. */
+                return McpResponseBudget.CapArrayInReply(
+                    seriesReply, "series", "newest points kept, oldest first", "points",
+                    kept => SeriesCutRemedy(nowUtc, series[series.Count - kept].CaptureTime), "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
+                    (node, kept) => node["hours_returned"] = kept, keepNewest: true);
             }
 
             var fetched = await ReadRankedAsync(postgres, windowStart, roleKey, top + 1, orderBy, cancellationToken);
@@ -429,12 +454,35 @@ GROUP BY f.queryid";
                 }),
                 note = Note,
             }, McpHelpers.JsonOptions);
-            return rankedNotice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(rankedJson) : rankedJson;
+            var rankedReply = rankedNotice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(rankedJson) : rankedJson;
+
+            /* #10097: a page of up to 1000 statements, each with its query preview, is far over the response budget. The reply keeps the
+               leading statements that fit, so the lightest ranked ones are left off, and says so. truncated stays the page cut (more statements
+               exist than top). A read with no budget (the diagnostics bundle) is held to a budget no reply exceeds, so it keeps every statement
+               and carries the same keys, budget_truncated false and budget_note null. */
+            return McpResponseBudget.CapArrayInReply(
+                rankedReply, "statements", "ranked order kept, heaviest first", "statements",
+                _ => "Lower top, pass role to read one role's statements, or set order_by to rank by blocks dirtied, blocks written or WAL bytes to see others.",
+                "budget_truncated", "budget_note", responseByteBudget ?? int.MaxValue,
+                (node, kept) => node["statements_returned"] = kept);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_store_query_history", ex);
         }
+    }
+
+    /// <summary>
+    /// The sentence a series budget cut ends its <c>budget_note</c> with (#10097): the first hour the reply starts at (the oldest hours are the
+    /// ones left off), then the two calls that narrow it. The read windows back from <paramref name="nowUtc"/> and takes no window end, so the
+    /// hours before the first one returned are read through <c>role</c>, and <c>hours_back</c> set to the span the reply covers reads the
+    /// same hours (rounded up to a whole hour, so the window still starts at or before the first point).
+    /// </summary>
+    internal static string SeriesCutRemedy(DateTime nowUtc, DateTime firstKept)
+    {
+        var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        var span = Math.Max(1, (int)Math.Ceiling((nowUtc - firstKept).TotalHours));
+        return $"The oldest points were left off and the first point returned is at {stamp}. The read windows back from now and takes no window end, so pass role to read one role's hours over the same hours_back, or set hours_back to {span.ToString(CultureInfo.InvariantCulture)} to read from that first point on.";
     }
 
     private const string Note =

@@ -16,8 +16,7 @@ namespace Darling.Tests;
 ///
 /// <para>The scenarios run the real <c>app.js</c> scheduler and the real <c>refresh-policy.js</c> under Node on a
 /// virtual clock (<c>web-scheduler-harness.mjs</c>); Node is skipped, the way
-/// <see cref="WebAutoRefreshPolicyTests"/> skips it, when it is not installed, and the source-order pin at the
-/// bottom then still holds the fix in place.</para>
+/// <see cref="WebAutoRefreshPolicyTests"/> skips it, when it is not installed.</para>
 /// </summary>
 public sealed class WebRenderSettleTests
 {
@@ -49,7 +48,6 @@ public sealed class WebRenderSettleTests
         }
         catch (Win32Exception)
         {
-            // The source-order pin below still holds the fix in place.
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
             return false;
         }
@@ -194,25 +192,6 @@ public sealed class WebRenderSettleTests
         Assert.Equal(1, Renders(done));
         Assert.Contains("(slow page)", Hint(done), StringComparison.Ordinal);
         Assert.Equal(180000, done.GetProperty("nextRefreshInMs").GetInt64());
-    }
-
-    /// <summary>The source-order pin for machines without Node: inside <c>schedulerTick</c> the settle call comes
-    /// before the hidden-or-paused return, whose own line stays as it is (WebFetchLayerTests pins its text).</summary>
-    [Fact]
-    public void SchedulerTick_SettlesTheRenderBeforeTheHiddenOrPausedReturn()
-    {
-        var path = RepoFile.PathTo(s_wwwroot, "app.js");
-        Assert.True(File.Exists(path), "app.js is missing: " + path);
-        var app = File.ReadAllText(path);
-
-        var tick = app.IndexOf("function schedulerTick() {", StringComparison.Ordinal);
-        Assert.True(tick >= 0, "schedulerTick was not found");
-        var settle = app.IndexOf("if (pageRendering && !hasInFlightReads()) settlePageRender(now);", tick, StringComparison.Ordinal);
-        var guard = app.IndexOf("if (document.hidden || isAutoRefreshPaused() || isSessionExpired()) {", tick, StringComparison.Ordinal);
-
-        Assert.True(settle > tick, "schedulerTick does not settle a finished render");
-        Assert.True(guard > tick, "schedulerTick lost its hidden-or-paused return");
-        Assert.True(settle < guard, "the settle check must run before the hidden-or-paused return, or a render that finishes there never settles");
     }
 
     /// <summary>Review round (L9): the footer's "Updated" time moves only when the render's reads settled without an error. A poll

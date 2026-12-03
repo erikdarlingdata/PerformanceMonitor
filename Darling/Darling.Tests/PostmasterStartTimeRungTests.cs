@@ -211,6 +211,8 @@ public sealed class PostmasterStartTimeLivePostgresTests
             /* A store that stopped one rung short: the column gone from both tables, the stamp gone. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.store_metrics DROP COLUMN IF EXISTS postmaster_start_time");
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS postmaster_start_time");
+            /* The climb runs V298 again, which validates the stamp tables' foreign key over the stamps this shared store holds. */
+            await RungRewindArtifacts.DeleteStampsWithNoDimensionRowAsync(connection, ct);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 139");
             /* Every rung from 139 up re-applies (V140-V143 are idempotent: ADD COLUMN IF NOT EXISTS or CREATE
                TABLE/INDEX IF NOT EXISTS), so the count is the distance to the top rung, not 1. */

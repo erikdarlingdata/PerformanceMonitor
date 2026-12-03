@@ -430,7 +430,7 @@ public sealed class InvestigationFeedbackExportLiveTests
             }
 
             var export = DarlingCliCommands.ExportInvestigationsAsync(owner, args!, McpDataDetail.Full, output, error, ct);
-            await WaitForAsync(() => PartialsBeside(file).Length == 1, ct);
+            await TestWait.UntilAsync(() => PartialsBeside(file).Length == 1, "the export to start writing its partial file", TimeSpan.FromSeconds(20), ct);
             await File.WriteAllTextAsync(file, "someone else's file", ct);
             await transaction.RollbackAsync(ct);
 
@@ -474,7 +474,7 @@ public sealed class InvestigationFeedbackExportLiveTests
             }
 
             var export = DarlingCliCommands.ExportInvestigationsAsync(owner, args!, McpDataDetail.Full, output, error, cancel.Token);
-            await WaitForAsync(() => PartialsBeside(file).Length == 1, ct);
+            await TestWait.UntilAsync(() => PartialsBeside(file).Length == 1, "the export to start writing its partial file", TimeSpan.FromSeconds(20), ct);
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => export);
             await transaction.RollbackAsync(ct);
@@ -485,16 +485,6 @@ public sealed class InvestigationFeedbackExportLiveTests
         finally
         {
             File.Delete(file);
-        }
-    }
-
-    private static async Task WaitForAsync(Func<bool> condition, CancellationToken ct)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the export did not start in time");
-            await Task.Delay(10, ct);
         }
     }
 

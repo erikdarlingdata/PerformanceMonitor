@@ -101,6 +101,8 @@ SELECT
         }
     }
 
+    private static bool IsQueryStoreStats(string table) => string.Equals(table, "query_store_stats", StringComparison.Ordinal);
+
     /// <summary>
     /// Publishes the staged batch: through the dimension in one transaction under the dimension locks, or inline in one statement.
     /// Throws on any failure after rolling the transaction back, so nothing of the batch is stored.
@@ -110,8 +112,28 @@ SELECT
         var stage = StageName(table);
         if (plan == WritePlan.Inline)
         {
-            /* One statement, so it is its own transaction, and no dimension row is involved. */
-            Execute(connection, $"INSERT INTO {table} BY NAME SELECT * FROM {stage}");
+            if (!IsQueryStoreStats(table))
+            {
+                /* One statement, so it is its own transaction, and no dimension row is involved. */
+                Execute(connection, $"INSERT INTO {table} BY NAME SELECT * FROM {stage}");
+                return;
+            }
+
+            /* #9994 part 2: query_store_stats also appends the batch's Regular rows to qs_interval_pending, in the same transaction. */
+            Execute(connection, "BEGIN TRANSACTION");
+            try
+            {
+                Execute(connection, $"INSERT INTO {table} BY NAME SELECT * FROM {stage}");
+                QueryStoreIntervalNewest.AppendPending(connection, stage);
+                Execute(connection, "COMMIT");
+            }
+            catch
+            {
+                try { Execute(connection, "ROLLBACK"); }
+                catch (DuckDBException) { /* no transaction left to roll back */ }
+                throw;
+            }
+
             return;
         }
 
@@ -148,6 +170,13 @@ WHERE NOT EXISTS (SELECT 1 FROM {d.DimTable} AS e WHERE e.digest = s.dg)");
                 var nulled = string.Join(", ", dims.Select(d => $"CAST(NULL AS VARCHAR) AS {d.TextColumn}"));
                 var digests = string.Join(", ", dims.Select(d => $"{LiteTextDimensions.DigestSql(d.TextColumn)} AS {d.DigestColumn}"));
                 Execute(connection, $"INSERT INTO {table} BY NAME SELECT * REPLACE ({nulled}), {digests} FROM {stage}");
+
+                /* #9994 part 2: the newest-row tables' pending append, atomic with the insert above, so a failure stores nothing of either. */
+                if (IsQueryStoreStats(table))
+                {
+                    QueryStoreIntervalNewest.AppendPending(connection, stage);
+                }
+
                 Execute(connection, "COMMIT");
             }
             catch

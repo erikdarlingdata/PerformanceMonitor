@@ -42,7 +42,9 @@ public sealed class McpIoTools
                 }
 
                 return McpHelpers.WithDatabase(
-                           await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "file_io_stats"),
+                           await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "file_io_stats")
+                           /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of "unavailable". */
+                           ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"),
                            echo)
                     ?? McpHelpers.StatusForDatabase("unavailable", "No file I/O stats available.", echo);
             }
@@ -133,6 +135,14 @@ public sealed class McpIoTools
                 if (gated != null)
                 {
                     return gated;
+                }
+
+                /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
+                var precondition = McpHelpers.WithDatabase(
+                    await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "file_io_stats"), scope);
+                if (precondition != null)
+                {
+                    return precondition;
                 }
 
                 var everCollected = await dataService.HasAnyFileIoStatAsync(resolved.ServerId);

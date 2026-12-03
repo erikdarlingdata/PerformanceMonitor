@@ -134,6 +134,7 @@ public static class AlertThresholdKeys
         [nameof(IAlertEngineSettings.ForcePlanFailureEnabled)] = "An enable flag, not a threshold.",
         [nameof(IAlertEngineSettings.InstanceRestartedEnabled)] = "An enable flag, not a threshold.",
         [nameof(IAlertEngineSettings.MemoryDumpsEnabled)] = "An enable flag, not a threshold.",
+        [nameof(IAlertEngineSettings.SevereErrorEnabled)] = "An enable flag, not a threshold.",
 
         /* Non-integer members. */
         [nameof(IAlertEngineSettings.LongRunningQueryExcludeSpServerDiagnostics)] = "Not an integer: a long-running query read filter.",

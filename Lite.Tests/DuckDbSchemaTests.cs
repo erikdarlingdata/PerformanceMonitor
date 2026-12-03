@@ -170,7 +170,8 @@ public class DuckDbSchemaTests : IDisposable
            control table, the fleet-tag tables server_tags + server_tag_map (#2020 2b-i), and
            config_alert_persistence_state (#3282's built-in persistence-gate state, the twin of
            Darling's config.alert_persistence_state), and the attention_events collector table (#5640, schema v68), and notification_routes (#5750, schema v69), and the six Level 1 investigation tables (#5820, schema v69), and the six query-tag tables (#5989, schema v70), and investigation_evidence (#6010, schema v72), and query_text_dim (#9241, schema v85), and the three object usage chain tables (#9596, schema v87). */
-        Assert.Equal(75, tableCount);
+        /* #9994 part 2 (v89): qs_interval_newest, qs_interval_pending and qs_interval_state make 78. */
+        Assert.Equal(78, tableCount);
     }
 
     [Fact]

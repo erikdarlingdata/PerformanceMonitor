@@ -268,6 +268,7 @@ FROM d";
                 var weekQueries = await ReadStatementsAsync(id, weekStart, weekEnd, PostgresComparisonRows, cancellationToken);
                 var missingBefore = 0;
                 var belowFloor = 0;
+                var belowAddedFloor = 0;
                 foreach (var (key, after) in afterQueries)
                 {
                     if (!beforeQueries.TryGetValue(key, out var before))
@@ -286,15 +287,25 @@ FROM d";
                     var beforeAvg = (double)before.TotalExecTimeMs / before.Calls;
                     var afterAvg = (double)after.TotalExecTimeMs / after.Calls;
                     double? weekAvg = weekQueries.TryGetValue(key, out var week) && week.Calls >= MinExecutions ? (double)week.TotalExecTimeMs / week.Calls : null;
-                    if (DurationMoved(beforeAvg, afterAvg) && (weekAvg is null || DurationMoved(weekAvg.Value, afterAvg)))
+                    /* #10246: the floor of the added elapsed time is in microseconds, and these averages are milliseconds. */
+                    var weekAvgUs = weekAvg * 1000;
+                    if (DurationMovedAgainstBoth(beforeAvg * 1000, weekAvgUs, afterAvg * 1000, after.Calls))
                     {
                         measures.Add(new ChangeWatchMeasure($"query_avg_duration_ms:{key.DatabaseId}:{key.QueryId}", "ms", beforeAvg, afterAvg, weekAvg, true,
                             $"read from pg_stat_statements: query id {key.QueryId} in database id {key.DatabaseId}; {before.Calls} -> {after.Calls} calls"));
+                    }
+                    else if (DoubledBelowFloor(beforeAvg * 1000, weekAvgUs, afterAvg * 1000, after.Calls))
+                    {
+                        belowAddedFloor++;
                     }
                 }
 
                 /* pg_stat_statements_reset() or a restart empties the before window's statements: every top query is then "new". */
                 AddQuerySkips(notMeasured, afterQueries.Count, missingBefore, belowFloor, "pg_stat_statements");
+                if (belowAddedFloor > 0)
+                {
+                    notes.Add(BelowFloorNote(belowAddedFloor));
+                }
             }
             else
             {

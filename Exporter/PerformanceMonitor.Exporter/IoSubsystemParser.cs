@@ -18,11 +18,7 @@ public sealed record IoSubsystemCounters
 /// </summary>
 public static class IoSubsystemParser
 {
-    private static readonly XmlReaderSettings ReaderSettings = new()
-    {
-        CheckCharacters = false,
-        DtdProcessing = DtdProcessing.Prohibit,
-    };
+    private static readonly XmlReaderSettings ReaderSettings = SystemHealthXml.CreateReaderSettings();
 
     /// <summary>Returns null for blank or unparseable XML, or an event with no <c>&lt;ioSubsystem&gt;</c> node.</summary>
     public static IoSubsystemCounters? Parse(string? eventXml)
@@ -49,7 +45,10 @@ public static class IoSubsystemParser
             return null;
         }
 
-        var state = root.Elements("data")
+        // Like the other two parsers: the event is the root itself or the first event element under it, so a wrapped
+        // event still yields its state (the wrapper's own <data> children are not the event's).
+        var ev = root.Name.LocalName == "event" ? root : root.DescendantsAndSelf("event").FirstOrDefault() ?? root;
+        var state = ev.Elements("data")
             .FirstOrDefault(d => string.Equals((string?)d.Attribute("name"), "state", StringComparison.Ordinal))
             ?.Element("text")?.Value;
         return new IoSubsystemCounters

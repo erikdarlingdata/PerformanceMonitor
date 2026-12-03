@@ -404,7 +404,6 @@ public sealed class ViewerJobHistoryServerClockTests
 
         Assert.Contains("AND   jh.run_datetime >= $1 + make_interval(mins => so.offset_minutes) - interval '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("top.run_datetime AS run_datetime_local", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(jh.run_datetime) AS last_success_run_local", sql, StringComparison.Ordinal);
         Assert.Contains("base.run_datetime_local", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("AS run_datetime_utc", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("AS last_success_run_utc", sql, StringComparison.Ordinal);

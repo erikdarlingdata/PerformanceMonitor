@@ -201,6 +201,8 @@ jobs:
           Add-Content -Path "$dataDir\postgresql.conf" -Value "log_timezone = 'UTC'"
           & "$bin\pg_ctl.exe" -D $dataDir -l $logFile -w start
           if ($LASTEXITCODE -ne 0) { if (Test-Path $logFile) { Get-Content $logFile -Tail 50 }; throw "pg_ctl start failed ($LASTEXITCODE)" }
+          # #10015: pg_ctl -w can return before the server accepts connections, so wait for it before createdb.
+          & "$env:GITHUB_WORKSPACE\.github\scripts\wait-pg-ready.ps1" -Bin $bin -Port 5541 -LogFile $logFile
           & "$bin\createdb.exe" -h 127.0.0.1 -p 5541 -U darling darling
           if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 

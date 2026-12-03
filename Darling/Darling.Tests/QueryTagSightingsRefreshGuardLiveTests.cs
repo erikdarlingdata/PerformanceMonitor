@@ -161,6 +161,7 @@ public sealed class QueryTagSightingsRefreshGuardLiveTests
         var ahead = await RowAsync(store, 3, ct);
         var threeHours = await RowAsync(store, 4, ct);
         var oldWidth = await RowAsync(store, 5, ct);
+        var due = await RowAsync(store, 2, ct);
 
         await WriteAsync(postgres, batch, ct);
 
@@ -169,16 +170,20 @@ public sealed class QueryTagSightingsRefreshGuardLiveTests
         Assert.Equal(ahead, await RowAsync(store, 3, ct));
         Assert.Equal(threeHours, await RowAsync(store, 4, ct));
         Assert.Equal(oldWidth, await RowAsync(store, 5, ct));
-        var moved = await RowAsync(store, 2, ct);
-        Assert.Equal(2, moved.Count);
+
+        /* #10099: the row past the width keeps its xmin, last_seen and count too. Its stamp moves in the stamp table, to the backdated
+           stamp, and it is the only key with a stamp row. */
+        Assert.Equal(due, await RowAsync(store, 2, ct));
         Assert.Equal(1, await CountAsync(
             store,
-            $"SELECT count(*) FROM collect.query_tag_sightings WHERE key = '{KeyOf(2)}' AND last_seen <= now() - {BackdateSql} AND last_seen > now() - {BackdateSql} - interval '1 minute'",
+            $"SELECT count(*) FROM collect.query_tag_sighting_stamps WHERE key = '{KeyOf(2)}' AND last_seen <= now() - {BackdateSql} AND last_seen > now() - {BackdateSql} - interval '1 minute'",
             ct));
+        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.query_tag_sighting_stamps", ct));
 
-        /* Moved once: the stamp is fresh now, so the same flush again writes nothing more for the row. */
-        var movedAgain = await RowAsync(store, 2, ct);
+        /* Moved once: the stamp is fresh now, so the same flush again writes nothing more for the key. */
+        long stampVersion = await CountAsync(store, "SELECT xmin::text::bigint FROM collect.query_tag_sighting_stamps", ct);
         await WriteAsync(postgres, batch, ct);
-        Assert.Equal(movedAgain, await RowAsync(store, 2, ct));
+        Assert.Equal(stampVersion, await CountAsync(store, "SELECT xmin::text::bigint FROM collect.query_tag_sighting_stamps", ct));
+        Assert.Equal(due, await RowAsync(store, 2, ct));
     }
 }

@@ -51,7 +51,8 @@ public sealed class StallWaitProbeQueryTextPinTests
 
         Assert.Equal(
             IgnoredWaitDefaults.All.OrderBy(n => n, StringComparer.Ordinal).ToList(),
-            Regex.Matches(list, "N'([^']*)'").Select(m => m.Groups[1].Value).ToList());
+            /* The one LIKE pattern beside the list (#10021) is a match, not a list entry. */
+            Regex.Matches(list, "N'([^']*)'").Select(m => m.Groups[1].Value).Where(n => !n.Contains('%', StringComparison.Ordinal)).ToList());
     }
 
     /// <summary>

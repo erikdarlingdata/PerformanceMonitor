@@ -27,19 +27,26 @@ public sealed partial class DarlingMcpFinOpsTools
         "high_impact: top query hashes on six measures, scored and banded.";
 
     internal const string HighImpactViewGuide =
-        "high_impact reads the query-stats window for the server, keeps the top limit query hashes on each of the six measures (CPU, duration, reads, writes, memory and executions), and ranks the union by impact_score 0-100 (the mean percent-rank across the six measures). impact_band is high at 80 and above, medium at 60 and above, else low. peak_memory_mb is the max_grant_kb reading of the hash's newest plan in the window (that plan's largest memory grant since it was cached, not a total and not necessarily a grant inside the window). The *_share_pct fields are each row's share of the kept set's total, rounded to 0.1. The figures are summed across every database that ran the hash: database_name is the one with the most CPU for it in the window and database_count is how many databases are in the total. sample_query_text is the first 200 characters of the hash's busiest statement; the full text and the plan are not returned, has_plan only says whether a plan was captured. No cost fields.";
+        "high_impact reads the query-stats window for the server, keeps the top limit query hashes on each of the six measures (CPU, duration, reads, writes, memory and executions), and ranks the union by impact_score 0-100 (the mean percent-rank across the six measures). impact_band is high at 80 and above, medium at 60 and above, else low. peak_memory_mb is the max_grant_kb reading of the hash's newest plan in the window (that plan's largest memory grant since it was cached, not a total and not necessarily a grant inside the window). On a store with the hourly query rollup the totals come from it, so the window can reach past the raw rows. There the memory measure ranks the hashes that ran in the newest 24 hours of the window. peak_memory_mb is null, which is not a grant of zero, when no grant was read: the sample it is read from carries none, or on such a store the hash last ran before the raw rows begin. When the rollup lacks an hour inside the raw rows, the whole window is read from the raw rows instead. Otherwise hours older than the raw rows are read from the rollup as it holds them. The *_share_pct fields are each row's share of the kept set's total, rounded to 0.1. The figures are summed across every database that ran the hash: database_name is the one with the most CPU for it in the window and database_count is how many databases are in the total. sample_query_text is the first 200 characters of the hash's busiest statement; the full text and the plan are not returned, has_plan only says whether a plan was captured. Both come from the hash's busiest sample in the newest 24 hours of the window. A hash with no sample there takes its newest sample in the window, and reads an empty text and has_plan false when that sample is older than the raw rows. No cost fields.";
 
     private static async Task<string> ReadHighImpactAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, int limit, CancellationToken ct, ILogger? logger = null)
     {
-        var rows = await DarlingFinOpsHighImpactReader.ReadAsync(
+        var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(
             postgres, resolved.ServerId, hoursBack, McpCommandDeadlines.ReadSeconds, ct, limit);
         /* #7010: the window-floor notice of query_stats, the table the ranking reads. The unmet-engine answer says its own cause and stays
-           bare; a failed probe costs the notice, never the rows. */
+           bare; a failed probe costs the notice, never the rows. #10095: on the hourly route the ranking also reads the hourly rollup, which
+           reaches further back than raw, so the notice names the earlier of the two starts. */
         var now = DateTime.UtcNow;
         var start = now.AddHours(-hoursBack);
+        var sources = new System.Collections.Generic.List<DataWindowFloor.Source> { DataWindowFloor.Source.ForCollectorTable("query_stats") };
+        if (route is not null && DataWindowFloor.Source.TryForRollup(TimescaleSupport.QueryStatsIoHourlyView, out var rollup))
+        {
+            sources.Add(rollup);
+        }
+
         Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
-            () => DarlingMcpWindowNotice.Probe(postgres, "query_stats", resolved.ServerName, start, now, ct),
+            () => DarlingMcpWindowNotice.Probe(postgres, sources, resolved.ServerName, start, now, ct),
             start, now, "query_stats", emptyAnswer: emptyAnswer, cancellationToken: ct);
 
         if (rows.Count == 0)

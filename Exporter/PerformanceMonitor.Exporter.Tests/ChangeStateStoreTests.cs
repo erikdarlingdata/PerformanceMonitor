@@ -153,6 +153,96 @@ public class ChangeStateStoreTests
     }
 
     [Fact]
+    public void Open_renames_the_wal_together_with_a_corrupt_file()
+    {
+        var dir = NewStateDir();
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "change_state.duckdb");
+        File.WriteAllBytes(path, [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        File.WriteAllBytes(path + ".wal", [0x09, 0x0A]);
+
+        using var store = ChangeStateStore.Open(dir);
+
+        Assert.True(store.WasRecreated);
+        var movedWal = Assert.Single(Directory.GetFiles(dir, "change_state.duckdb.corrupt-*.wal"));
+        Assert.Equal(new byte[] { 0x09, 0x0A }, File.ReadAllBytes(movedWal));
+    }
+
+    [Theory]
+    [InlineData("IO Error: The file \"/x/change_state.duckdb\" exists, but it is not a valid DuckDB database file!", true)]
+    [InlineData("IO Error: Corrupt database file: computed checksum 1 does not match stored checksum 2 in block at location 12288", true)]
+    [InlineData("IO Error: Could not read enough bytes from file \"/x/change_state.duckdb\": attempted to read 4096 bytes from location 4096", true)]
+    [InlineData("IO Error: Could not set lock on file \"/x/change_state.duckdb\": Conflicting lock is held in /usr/bin/darling-export (PID 1) by user u.", false)]
+    [InlineData("IO Error: Could not set lock on file \"/x/Corrupt database file/change_state.duckdb\": Conflicting lock is held in /usr/bin/x (PID 1)", false)]
+    [InlineData("IO Error: Cannot open file \"/x/change_state.duckdb\": Permission denied", false)]
+    [InlineData("IO Error: Could not write file \"/x/change_state.duckdb.wal\": No space left on device", false)]
+    public void IsCorruption_matches_only_damaged_file_errors(string message, bool expected)
+    {
+        Assert.Equal(expected, ChangeStateStore.IsCorruptionMessage(message));
+        Assert.False(ChangeStateStore.IsCorruption(new IOException(message)));
+    }
+
+    [Fact]
+    public void Open_rethrows_and_leaves_the_file_in_place_when_another_process_holds_the_lock()
+    {
+        // DuckDB shares one database instance per file inside a process, so a second Open in the same process
+        // succeeds and cannot show a lock conflict. The conflict needs a second process; python3 with the duckdb
+        // module is that process. Without it the test returns early and the IsCorruption cases above carry the check.
+        var dir = NewStateDir();
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "change_state.duckdb");
+        using (var seed = ChangeStateStore.Open(dir))
+        {
+            seed.Record("store_a", "server_config", [("a", "hash-a")], new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Utc));
+        }
+
+        var startInfo = new System.Diagnostics.ProcessStartInfo("python3")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("import duckdb,sys,time;c=duckdb.connect(sys.argv[1]);print('held',flush=True);time.sleep(60)");
+        startInfo.ArgumentList.Add(path);
+
+        System.Diagnostics.Process? holder;
+        try
+        {
+            holder = System.Diagnostics.Process.Start(startInfo);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return;
+        }
+
+        using (holder)
+        {
+            try
+            {
+                if (holder!.StandardOutput.ReadLine() != "held")
+                {
+                    return;
+                }
+
+                var before = new FileInfo(path).Length;
+                var ex = Assert.Throws<DuckDBException>(() => ChangeStateStore.Open(dir));
+                Assert.Contains("lock", ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.True(File.Exists(path));
+                Assert.Equal(before, new FileInfo(path).Length);
+                Assert.Empty(Directory.GetFiles(dir, "change_state.duckdb.corrupt-*"));
+            }
+            finally
+            {
+                holder!.Kill();
+                holder.WaitForExit();
+            }
+        }
+
+        using var reopened = ChangeStateStore.Open(dir);
+        Assert.False(reopened.WasRecreated);
+    }
+
+    [Fact]
     public void MinWindowTo_returns_the_earliest_recorded_window_and_null_when_nothing_is_recorded()
     {
         var dir = NewStateDir();

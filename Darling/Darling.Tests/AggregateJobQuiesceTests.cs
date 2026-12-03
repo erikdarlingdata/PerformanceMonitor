@@ -476,7 +476,7 @@ public sealed class AggregateJobQuiesceLiveTests
 
             await ExecuteAsync(gate, $"SELECT pg_advisory_unlock({GateKey})", ct);
             gateOpen = true;
-            Assert.True(await WaitForAsync(async () => await WorkerCountAsync(connection, jobIds, ct) == 0, TimeSpan.FromSeconds(60), ct), "the worker finishes once released");
+            await TestWait.UntilAsync(async () => await WorkerCountAsync(connection, jobIds, ct) == 0, "the worker to finish once released", TimeSpan.FromSeconds(60), ct);
 
             /* Only now are the counts final: a cancel the SWEEP sent (rather than the scheduler) is swallowed by the
                same trap, so the worker above would look untouched, but its handler counted it as foreign (it landed
@@ -805,13 +805,9 @@ $fn$", ct);
         await StartRefreshWorkerAsync(connection, refreshJob, ct);
 
         var pid = 0;
-        Assert.True(
-            await WaitForAsync(async () => (pid = await ScalarAsync<int>(connection, $"SELECT coalesce(max(pid), 0) FROM pg_stat_activity WHERE datname = current_database() AND backend_type LIKE '% [{refreshJob}]'", ct)) != 0, TimeSpan.FromSeconds(60), ct),
-            "the scheduler never started the refresh worker");
+        await TestWait.UntilAsync(async () => (pid = await ScalarAsync<int>(connection, $"SELECT coalesce(max(pid), 0) FROM pg_stat_activity WHERE datname = current_database() AND backend_type LIKE '% [{refreshJob}]'", ct)) != 0, "the scheduler to start the refresh worker", TimeSpan.FromSeconds(60), ct);
 
-        Assert.True(
-            await WaitForAsync(async () => await ScalarAsync<long>(connection, $"SELECT count(*) FROM pg_locks WHERE pid = {pid} AND locktype = 'advisory' AND NOT granted AND classid = {GateKey >> 32} AND objid = {GateKey & 0xFFFFFFFFL} AND objsubid = 1", ct) > 0, TimeSpan.FromSeconds(30), ct),
-            $"the refresh worker (pid {pid}) never blocked on the gate");
+        await TestWait.UntilAsync(async () => await ScalarAsync<long>(connection, $"SELECT count(*) FROM pg_locks WHERE pid = {pid} AND locktype = 'advisory' AND NOT granted AND classid = {GateKey >> 32} AND objid = {GateKey & 0xFFFFFFFFL} AND objsubid = 1", ct) > 0, $"the refresh worker (pid {pid}) to block on the gate", TimeSpan.FromSeconds(30), ct);
         return pid;
     }
 
@@ -951,6 +947,7 @@ $fn$", ct);
     private static async Task<bool> RelationExistsAsync(NpgsqlConnection connection, string view, CancellationToken ct)
         => await ScalarAsync<bool>(connection, $"SELECT to_regclass('collect.{view}') IS NOT NULL", ct);
 
+    /* Kept: it returns false instead of failing, so the one caller that puts the sweep log in its failure text can build it (#10075). */
     private static async Task<bool> WaitForAsync(Func<Task<bool>> condition, TimeSpan timeout, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + timeout;

@@ -928,6 +928,7 @@ AND   s.server_id <> 0";
         var blockingTiers = await BlockingBandStore.ReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var identityCapacity = await ReadIdentityCapacityAsync(postgres, now, cancellationToken, logger);
         var databaseStates = await ReadDatabaseStatesAsync(postgres, servers, now, cancellationToken);
+        var agReplicaProblems = await ReadAgReplicaProblemsAsync(postgres, now, cancellationToken);
 
         var cards = new List<FleetServerCard>(servers.Count);
         foreach (var server in servers)
@@ -964,11 +965,12 @@ AND   s.server_id <> 0";
 
             databaseProtection.TryGetValue(server.ServerId, out var serverDatabaseProtection);
             databaseStates.TryGetValue(server.ServerId, out var serverDatabaseStates);
+            agReplicaProblems.TryGetValue(server.ServerId, out var serverAgReplicaProblems);
 
             cards.Add(BuildCard(
                 server, c, pg, m, mp, t, b, deadlock, pgDeadlock, collected.LastCollection, collectors, serverTags, now,
                 windowEndUtc - windowStartUtc, deadlockTiers, collected.RegisteredAt, collected.OlderCollection, serverAgentAlertGaps, serverDatabaseProtection, serverIdentityCapacity, blockingTiers, serverPgBlocking, serverDatabaseStates,
-                attempted: collected.Attempted));
+                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems));
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
@@ -1090,6 +1092,10 @@ AND   c.column_name IS NOT NULL";
            tool, the alert and the Viewer leave it out (DarlingIdentityCapacityReader). A server with no current database list keeps every row. */
         rows = await CurrentDatabaseScope.OmitDroppedAsync(
             postgres, rows, r => r.ServerId, r => r.Column.DatabaseName, DatabaseFilter.All, r => r.ScannedAt, asOfUtc: nowUtc, logger: logger, cancellationToken: cancellationToken);
+        /* #10247: and a column on a database the newest state snapshot records as OFFLINE (set so after its last scan). The collector never
+           scans it again, so its last scan would otherwise keep the server banded for the whole window. */
+        rows = await CurrentDatabaseScope.OmitOfflineAsync(
+            postgres, rows, r => r.ServerId, r => r.Column.DatabaseName, DatabaseFilter.All, nowUtc, r => r.ScannedAt, logger, cancellationToken);
         foreach (var (serverId, percent, band, column, _) in rows)
         {
             counts.TryGetValue(serverId, out var seen);
@@ -1113,6 +1119,11 @@ AND   c.column_name IS NOT NULL";
     internal static Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<FleetServerRow> servers, DateTime nowUtc, CancellationToken cancellationToken) =>
         ReadDatabaseStatesAsync(postgres, servers.Where(s => !MonitoredEngineKind.IsPostgres(s.EngineKind)).Select(s => s.ServerId), nowUtc, cancellationToken);
+
+    /// <summary>#10161: each server's unhealthy AG replicas, by the one banding the AG health read and the Viewer share (<see cref="DarlingAgReplicaBands"/>). One fleet read of the fresh AG samples only.</summary>
+    internal static Task<Dictionary<int, FleetAgReplicaProblems>> ReadAgReplicaProblemsAsync(
+        NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken) =>
+        DarlingAgReplicaBands.ReadAsync(postgres, null, nowUtc, cancellationToken);
 
     /// <summary>The same read for a list of server ids (the sweep has no engine kind to hand). An id with no snapshot, a PostgreSQL target included, maps to "not collected".</summary>
     internal static async Task<Dictionary<int, FleetDatabaseStates>> ReadDatabaseStatesAsync(
@@ -1162,7 +1173,8 @@ AND   c.column_name IS NOT NULL";
         BlockingBandThresholds? blockingTiers = null,
         DarlingPgBlockingReader.PgBlockingCaptureCounts? pgBlocking = null,
         FleetDatabaseStates? databaseStates = null,
-        bool attempted = false)
+        bool attempted = false,
+        FleetAgReplicaProblems? agReplicaProblems = null)
     {
 
         /* #7028: the band and the card read ONE count, the blocking waits (#5644) of the source the alerts would
@@ -1279,6 +1291,8 @@ AND   c.column_name IS NOT NULL";
             IdentityCapacityCritical = FleetServerCard.IsIdentityCritical(identityCapacity),
             /* #7647: a database in a state the alert grades Critical bands the server Critical. Not collected leaves it false: no reading, and the card says so. */
             DatabaseStateCritical = databaseStates is { CriticalCount: > 0 },
+            /* #10161: an unhealthy replica under this primary bands the server at least Warning, never Critical. */
+            AgReplicaUnhealthy = agReplicaProblems is { Count: > 0 },
         };
 
         /* Freshness -> the card's collection state, through the SAME mapping the WPF card and the sidebar
@@ -1388,6 +1402,7 @@ AND   c.column_name IS NOT NULL";
                 identityCapacity?.ColumnsAtBar ?? 0, FleetServerCard.IsIdentityCritical(identityCapacity),
                 databaseStates?.DeviationCount ?? 0, databaseStates is { CriticalCount: > 0 }),
             DatabaseStates = databaseStates,
+            AgReplicaProblems = agReplicaProblems,
             DeadlockSeverity = ServerHealthClassifier.DeadlockSeverity(
                 deadlocksForBand, deadlockWindow, deadlockTiers),
             DeadlockCollectorBand = deadlockCollectorBand,
@@ -1674,6 +1689,11 @@ AND   c.column_name IS NOT NULL";
             parts.Add(databaseStates.Reason);
         }
 
+        if (c.AgReplicaProblems is { Count: > 0 } agProblems)
+        {
+            parts.Add(agProblems.Reason);
+        }
+
         if (c.AgentAlertGaps is { Count: > 0 } gaps)
         {
             parts.Add($"Agent alerts {gaps.Count} gap{(gaps.Count == 1 ? "" : "s")}");
@@ -1934,23 +1954,27 @@ AND   {SqlServerCollectedTargetSql}";
     /// capture rows, about 1.0 to 1.4 ms and 1,516 buffer hits. The time-only shape was 1.9 to 2.7 ms there, and only that fast because PostgreSQL 18
     /// skips ahead through the leading column. The <c>WHERE</c> after the lateral is the one the other per-server laterals carry
     /// (<see cref="SqlServerCollectedTargetSql"/>, #3895): it skips PostgreSQL and Aurora targets, which never write this SQL Server-only table,
-    /// and disabled servers, so neither pays a lateral probe on each fleet read. $1 is the window start.</summary>
+    /// and disabled servers, so neither pays a lateral probe on each fleet read. #10163: the window function takes the newest backup across the rows of one
+    /// group database id (the newest capture of each replica, so a replica older than $1 is not in it), see <see cref="DarlingDatabaseProtectionReader.RolledColumnsSql"/>;
+    /// a row with no group id gets NULL there and keeps its own times. $1 is the window start.</summary>
     internal const string FleetDatabaseProtectionSql = $@"
-SELECT d.server_id, d.collection_time, d.database_name, d.state_desc, d.recovery_model_desc, d.create_date, d.replica_role, d.platform,
-       d.last_good_checkdb_time, d.checkdb_state, d.last_full_backup_time, d.full_backup_state, d.last_log_backup_time, d.log_backup_state,
-       d.errorlog_state, d.errorlog_message, d.errorlog_grant, d.errorlog_backfill_complete, d.errorlog_skipped_archives, d.errorlog_unparsed_lines,
-       d.errorlog_checkdb_time, d.errorlog_checkdb_options, d.errorlog_checkdb_errors, d.replica_readable
-FROM servers AS s
-CROSS JOIN LATERAL
-(
-    SELECT MAX(x.collection_time) AS collection_time
-    FROM collect.database_protection AS x
-    WHERE x.server_id = s.server_id
-    AND   x.collection_time >= $1
-) AS n
-JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
-WHERE s.is_enabled
-AND   {SqlServerCollectedTargetSql}";
+SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledColumnsSql}
+FROM (
+    SELECT d.*,
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_full_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_full_time,
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time
+    FROM servers AS s
+    CROSS JOIN LATERAL
+    (
+        SELECT MAX(x.collection_time) AS collection_time
+        FROM collect.database_protection AS x
+        WHERE x.server_id = s.server_id
+        AND   x.collection_time >= $1
+    ) AS n
+    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
+    WHERE s.is_enabled
+    AND   {SqlServerCollectedTargetSql}
+) AS r";
 
     /// <summary>The overdue facts per server, for the servers that have any (#6873). The judgment is
     /// <see cref="DatabaseProtectionBands.OverdueFacts"/>, the one the alerts, the tool and the Viewer use; this only batches the read.
@@ -3001,6 +3025,10 @@ public sealed class FleetServerCard
     /// PostgreSQL target, which has no such snapshot.</summary>
     [JsonPropertyName("database_states")] public FleetDatabaseStates? DatabaseStates { get; init; }
 
+    /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse in its newest fresh sample.
+    /// Null when there are none, when the server has no AGs or when its AG sample is stale. When set, the Band is at least Warning (never Critical for this alone).</summary>
+    [JsonPropertyName("ag_replica_problems")] public FleetAgReplicaProblems? AgReplicaProblems { get; init; }
+
     [JsonPropertyName("server_id")] public int ServerId { get; init; }
     [JsonPropertyName("display_name")] public string DisplayName { get; init; } = "";
     [JsonPropertyName("server_name")] public string ServerName { get; init; } = "";
@@ -3426,6 +3454,7 @@ public sealed class FleetServerCard
         CollectorCount = CollectorCount,
         IdentityCapacityCritical = IsIdentityCritical(IdentityCapacity),
         DatabaseStateCritical = DatabaseStates is { CriticalCount: > 0 },
+        AgReplicaUnhealthy = AgReplicaProblems is { Count: > 0 },
     };
 
     internal static bool IsIdentityCritical(FleetIdentityCapacity? identityCapacity) =>

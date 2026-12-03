@@ -144,7 +144,8 @@ public static class QueryStoreSelfStatement
     /// </summary>
     public const string RankedDedupedSlot = "/*SELFKEY:deduped*/";
 
-    /// <summary>The slot of the daily read's <c>parts</c> source (see <see cref="RankedDedupedSlot"/>).</summary>
+    /// <summary>The slot of the daily read's <c>parts</c> source (see <see cref="RankedDedupedSlot"/>). It stands in that read's
+    /// <c>top_keys</c>, the step that applies its candidate limit.</summary>
     public const string RankedPartsSlot = "/*SELFKEY:parts*/";
 
     /// <summary>

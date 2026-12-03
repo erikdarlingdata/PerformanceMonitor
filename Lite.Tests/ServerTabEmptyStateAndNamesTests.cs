@@ -166,6 +166,18 @@ public class ServerTabEmptyStateAndNamesTests
         }
     }
 
+    /// <summary>
+    /// #10145: these elements are named without ever being shown, so they never load and never unload, and the text watcher <c>Name</c> put on each
+    /// stays on the shared STA thread for every test after. Raise what a closed window would, once the check is made.
+    /// </summary>
+    private static void Unload(params FrameworkElement[] elements)
+    {
+        foreach (var element in elements)
+        {
+            element.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+        }
+    }
+
     [Fact]
     public void AccessibleNames_RecomputeAnAutoName_WhenTheHeaderTextChanges_ButNeverReplaceAHandSetOne()
     {
@@ -175,10 +187,27 @@ public class ServerTabEmptyStateAndNamesTests
             var panel = new StackPanel();
             panel.Children.Add(text);
             var tab = new TabItem { Header = panel };
-            AccessibleNames.Name(tab, tab.Header);
-            var firstName = AutomationProperties.GetName(tab);
-            text.Text = "SQL2022 (renamed)";
-            var secondName = AutomationProperties.GetName(tab);
+
+            /* #10148: the text watcher attaches when the header loads, so the tab sits in a window. A header laid out and never loaded
+               is named but not watched, which keeps a dropped header from being held by its watcher. */
+            var tabs = new TabControl();
+            tabs.Items.Add(tab);
+            var window = new Window { Content = tabs, Width = 400, Height = 300 };
+            string firstName;
+            string secondName;
+
+            try
+            {
+                StaTestThread.Settle(window);
+                AccessibleNames.Name(tab, tab.Header);
+                firstName = AutomationProperties.GetName(tab);
+                text.Text = "SQL2022 (renamed)";
+                secondName = AutomationProperties.GetName(tab);
+            }
+            finally
+            {
+                window.Close();
+            }
 
             var other = new TextBlock { Text = "A" };
             var otherPanel = new StackPanel();
@@ -187,7 +216,9 @@ public class ServerTabEmptyStateAndNamesTests
             AutomationProperties.SetName(named, "Alerts");
             AccessibleNames.Name(named, named.Header);
             other.Text = "B";
-            return (firstName, secondName, AutomationProperties.GetName(named));
+            var handSetName = AutomationProperties.GetName(named);
+            Unload(tab, named);
+            return (firstName, secondName, handSetName);
         });
 
         Assert.Equal("SQL2022", first);
@@ -206,7 +237,9 @@ public class ServerTabEmptyStateAndNamesTests
             panel.Children.Add(new TextBlock { Text = "Duration (ms)" });
             var header = new System.Windows.Controls.Primitives.DataGridColumnHeader { Content = panel };
             AccessibleNames.Name(header, header.Content);
-            return AutomationProperties.GetName(button);
+            var name = AutomationProperties.GetName(button);
+            Unload(header);
+            return name;
         });
 
         Assert.Equal("Filter Duration (ms)", buttonName);
@@ -317,7 +350,9 @@ public class ServerTabEmptyStateAndNamesTests
             AutomationProperties.SetName(named, "Alerts");
             AccessibleNames.Name(named, named.Header);
 
-            return (AutomationProperties.GetName(tab), AutomationProperties.GetName(columnHeader), AutomationProperties.GetName(named));
+            var names = (AutomationProperties.GetName(tab), AutomationProperties.GetName(columnHeader), AutomationProperties.GetName(named));
+            Unload(columnHeader, tab, named);
+            return names;
         });
 
         Assert.Equal("SQL2022", tabName);

@@ -176,51 +176,90 @@ LIMIT $2;";
     /// dropped before collection; only the first names an object. A module already copied keeps the larger count and the newer execution
     /// time (PostgreSQL's GREATEST skips a NULL), and nothing is deleted, so a rebuild from a purged source cannot take evidence away.
     /// Returns the rows written.
+    ///
+    /// <para><b>The filter is before the insert.</b> A module the stored row already covers (the stored count is at least the summary's and
+    /// the stored execution time at least the summary's) is not selected, so it is neither locked nor written: a <c>WHERE</c> on the
+    /// <c>DO UPDATE</c> would still lock and log every conflicting row it skips. Each summary module is probed by the primary key
+    /// (<c>LEFT JOIN LATERAL ... OFFSET 0</c>) and passes when it has no stored row or when the merged values (the same <c>GREATEST</c> the
+    /// conflict arm applies) <c>IS DISTINCT FROM</c> the stored ones. The conflict arm stays as the safety net for a writer that inserts the
+    /// same module between the probe and the insert.</para>
     /// </summary>
     internal const string CopyDaySql = @"
 INSERT INTO collect.object_executions_daily (server_id, database_name, module_name, day, execution_count, last_execution_time)
-SELECT
-    t.server_id,
-    t.database_name,
-    t.module_name,
-    t.day,
-    COALESCE(sum(t.execution_count_sum), 0),
-    max(t.last_execution_time_max)
-FROM collect.query_store_top_daily AS t
-WHERE t.server_id = $1
-AND   t.day = $2
-AND   t.database_name IS NOT NULL
-AND   t.module_name IS NOT NULL
-AND   t.module_name NOT IN ('Adhoc', 'Unknown')
-GROUP BY
-    t.server_id,
-    t.database_name,
-    t.module_name,
-    t.day
+SELECT s.server_id, s.database_name, s.module_name, s.day, s.execution_count, s.last_execution_time
+FROM
+(
+    SELECT
+        t.server_id,
+        t.database_name,
+        t.module_name,
+        t.day,
+        COALESCE(sum(t.execution_count_sum), 0) AS execution_count,
+        max(t.last_execution_time_max) AS last_execution_time
+    FROM collect.query_store_top_daily AS t
+    WHERE t.server_id = $1
+    AND   t.day = $2
+    AND   t.database_name IS NOT NULL
+    AND   t.module_name IS NOT NULL
+    AND   t.module_name NOT IN ('Adhoc', 'Unknown')
+    GROUP BY
+        t.server_id,
+        t.database_name,
+        t.module_name,
+        t.day
+) AS s
+LEFT JOIN LATERAL
+(
+    SELECT x.execution_count, x.last_execution_time
+    FROM collect.object_executions_daily AS x
+    WHERE x.server_id = s.server_id
+    AND   x.database_name = s.database_name
+    AND   x.module_name = s.module_name
+    AND   x.day = s.day
+    OFFSET 0
+) AS o ON true
+WHERE o.execution_count IS NULL
+   OR (GREATEST(o.execution_count, s.execution_count), GREATEST(o.last_execution_time, s.last_execution_time))
+      IS DISTINCT FROM (o.execution_count, o.last_execution_time)
 ON CONFLICT (server_id, database_name, module_name, day) DO UPDATE
 SET execution_count = GREATEST(collect.object_executions_daily.execution_count, EXCLUDED.execution_count),
     last_execution_time = GREATEST(collect.object_executions_daily.last_execution_time, EXCLUDED.last_execution_time);";
 
     /// <summary>
     /// Records, for one (server, day), each database the summary held anything for, with the day's executions of every statement (a
-    /// statement outside a module included). $1 server_id, $2 day. Kept the same way as <see cref="CopyDaySql"/>: the larger count stays and
-    /// nothing is deleted.
+    /// statement outside a module included). $1 server_id, $2 day. Kept the same way as <see cref="CopyDaySql"/>, filter before the insert
+    /// included: the larger count stays, nothing is deleted, and a database whose stored count already covers the summary's is not written.
     /// </summary>
     internal const string CopyDatabaseDaysSql = @"
 INSERT INTO collect.object_executions_daily_databases (server_id, database_name, day, execution_count)
-SELECT
-    t.server_id,
-    t.database_name,
-    t.day,
-    COALESCE(sum(t.execution_count_sum), 0)
-FROM collect.query_store_top_daily AS t
-WHERE t.server_id = $1
-AND   t.day = $2
-AND   t.database_name IS NOT NULL
-GROUP BY
-    t.server_id,
-    t.database_name,
-    t.day
+SELECT s.server_id, s.database_name, s.day, s.execution_count
+FROM
+(
+    SELECT
+        t.server_id,
+        t.database_name,
+        t.day,
+        COALESCE(sum(t.execution_count_sum), 0) AS execution_count
+    FROM collect.query_store_top_daily AS t
+    WHERE t.server_id = $1
+    AND   t.day = $2
+    AND   t.database_name IS NOT NULL
+    GROUP BY
+        t.server_id,
+        t.database_name,
+        t.day
+) AS s
+LEFT JOIN LATERAL
+(
+    SELECT x.execution_count
+    FROM collect.object_executions_daily_databases AS x
+    WHERE x.server_id = s.server_id
+    AND   x.database_name = s.database_name
+    AND   x.day = s.day
+    OFFSET 0
+) AS o ON true
+WHERE o.execution_count IS NULL
+   OR GREATEST(o.execution_count, s.execution_count) IS DISTINCT FROM o.execution_count
 ON CONFLICT (server_id, database_name, day) DO UPDATE
 SET execution_count = GREATEST(collect.object_executions_daily_databases.execution_count, EXCLUDED.execution_count);";
 

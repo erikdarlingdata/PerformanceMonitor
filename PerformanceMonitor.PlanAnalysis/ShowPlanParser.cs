@@ -140,7 +140,18 @@ public static class ShowPlanParser
         XDocument doc;
         try
         {
-            doc = XDocument.Parse(xml);
+            // The same reader settings XDocument.Parse builds, except that a DOCTYPE is refused: XDocument.Parse allows
+            // internal entities, so a few hundred bytes of nested entity definitions expand to millions of characters
+            // before the parse is done. A showplan never has a DOCTYPE.
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreWhitespace = true,
+            };
+            using var stringReader = new System.IO.StringReader(xml);
+            using var reader = XmlReader.Create(stringReader, settings);
+            doc = XDocument.Load(reader);
         }
         catch (XmlException ex)
         {
@@ -890,6 +901,7 @@ public static class ShowPlanParser
             EstimateCPU = ParseDouble(relOpEl.Attribute("EstimateCPU")?.Value),
             EstimateRebinds = ParseDouble(relOpEl.Attribute("EstimateRebinds")?.Value),
             EstimateRewinds = ParseDouble(relOpEl.Attribute("EstimateRewinds")?.Value),
+            EstimateExecutions = ParseDouble(relOpEl.Attribute("EstimateExecutions")?.Value),
             EstimatedRowSize = (int)ParseDouble(relOpEl.Attribute("AvgRowSize")?.Value),
             Parallel = relOpEl.Attribute("Parallel")?.Value is "true" or "1",
             Partitioned = relOpEl.Attribute("Partitioned")?.Value is "true" or "1",
@@ -1898,7 +1910,7 @@ public static class ShowPlanParser
             result.Add(new PlanWarning
             {
                 WarningType = "Exchange Spill",
-                Message = $"Exchange spill: {CountText.Plural(writes, "write")} to TempDB. The parallel exchange operator ran out of memory buffers and spilled rows to disk. This typically means the memory grant was too small for the data volume flowing through this exchange.",
+                Message = $"{CountText.Plural(writes, "write")} to TempDB. The parallel exchange operator ran out of memory buffers and spilled rows to disk. This typically means the memory grant was too small for the data volume flowing through this exchange.",
                 Severity = PlanWarningSeverity.Warning,
                 SpillDetails = new SpillDetail
                 {
@@ -2018,8 +2030,32 @@ public static class ShowPlanParser
                 ? stmt.StatementSubTreeCost
                 : stmt.RootNode.EstimatedTotalSubtreeCost;
             if (totalCost <= 0) totalCost = 1;
+            MarkCappedCosts(stmt.RootNode, stmt.StatementSubTreeCost);
             ComputeNodeCosts(stmt.RootNode, totalCost);
         }
+    }
+
+    /// <summary>
+    /// SQL Server never shows an operator's EstimatedTotalSubtreeCost above the statement's
+    /// StatementSubTreeCost: it lowers a higher one to the statement cost. A node at the statement
+    /// cost that costs MORE than its parent was lowered, so its real cost is unknown and larger.
+    /// The parent test keeps the root out (the synthetic statement node has no parent, and the real
+    /// root equals its parent), and a node that merely equals its parent is not flagged.
+    /// Only StatementSubTreeCost counts: without it there is nothing to compare against.
+    /// </summary>
+    private static void MarkCappedCosts(PlanNode node, double statementCost)
+    {
+        var parent = node.Parent;
+        node.CostCapped = statementCost > 0
+            && parent != null
+            && OperatorCostNote.CostsMatch(node.EstimatedTotalSubtreeCost, statementCost)
+            && node.EstimatedTotalSubtreeCost > parent.EstimatedTotalSubtreeCost
+            && !OperatorCostNote.CostsMatch(node.EstimatedTotalSubtreeCost, parent.EstimatedTotalSubtreeCost);
+
+        foreach (var child in node.Children)
+            MarkCappedCosts(child, statementCost);
+
+        node.CappedChildNodeId = node.Children.FirstOrDefault(c => c.CostCapped)?.NodeId;
     }
 
     private static void ComputeNodeCosts(PlanNode node, double totalStatementCost)
@@ -2028,6 +2064,14 @@ public static class ShowPlanParser
         node.EstimatedOperatorCost = Math.Max(0, node.EstimatedTotalSubtreeCost - childrenSubtreeCost);
         node.CostPercent = (int)Math.Round((node.EstimatedOperatorCost / totalStatementCost) * 100);
         node.CostPercent = Math.Min(100, Math.Max(0, node.CostPercent));
+        if (node.OperatorCostUnknown)
+        {
+            // A capped subtree cost is the statement cost, not the operator's, and its parent
+            // subtracts it: neither number is a measurement. 0 keeps them out of IsExpensive,
+            // rankings and highlights.
+            node.EstimatedOperatorCost = 0;
+            node.CostPercent = 0;
+        }
 
         foreach (var child in node.Children)
             ComputeNodeCosts(child, totalStatementCost);

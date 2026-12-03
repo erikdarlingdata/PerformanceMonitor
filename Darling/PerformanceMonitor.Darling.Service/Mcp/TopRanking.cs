@@ -120,6 +120,13 @@ public static class TopRankings
         + "CAST(SUM(physical_reads_sum) AS bigint) AS total_physical_reads, "
         + "CAST(SUM(logical_writes_sum) AS bigint) AS total_logical_writes";
 
+    /// <summary>#10111: <see cref="HourlyIoSums"/> for the Top Queries hourly read, each column added up as double precision (see
+    /// <see cref="FloatSum"/>) and cast back to bigint, under the same names, so the page keeps its column types.</summary>
+    public const string HourlyIoFloatSums =
+        "CAST(SUM(CAST(logical_reads_sum AS double precision)) AS bigint) AS total_logical_reads, "
+        + "CAST(SUM(CAST(physical_reads_sum AS double precision)) AS bigint) AS total_physical_reads, "
+        + "CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes";
+
     /// <summary>The stitched shape's stand-in for <see cref="HourlyIoSums"/>: same names, no column to sum.</summary>
     public const string HourlyNoIoSums =
         "CAST(NULL AS bigint) AS total_logical_reads, "
@@ -168,15 +175,23 @@ public static class TopRankings
     /// anchor is absent or present more than once, and for a reads ranking on the hourly shape unless
     /// <paramref name="io"/> (#5329: only <c>query_stats_io_hourly</c> has the column).
     /// </summary>
-    public static string Apply(string statement, TopRanking ranking, bool hourly, bool io = false)
+    public static string Apply(string statement, TopRanking ranking, bool hourly, bool io = false, bool floatSums = false)
     {
         if (hourly && !HourlyCarries(ranking, io))
         {
             throw new InvalidOperationException($"The hourly rollups carry no column to rank by {WireName(ranking)}; the caller must read raw.");
         }
 
-        return ReplaceOnce(statement, RankAnchor, hourly ? HourlyMetric(ranking) : RawMetric(ranking));
+        var metric = hourly ? HourlyMetric(ranking) : RawMetric(ranking);
+        return ReplaceOnce(statement, RankAnchor, hourly && floatSums ? FloatSum(metric) : metric);
     }
+
+    /// <summary>
+    /// #10111: <paramref name="metric"/> (a <c>SUM(column)</c> from <see cref="HourlyMetric"/>) with its column added up as double precision,
+    /// the way the Viewer grid's hourly statement adds its sums, so the ranking pass keeps eight bytes of state per sum where a numeric sum
+    /// keeps an arbitrary-precision one. Exact up to 2^53 (see <c>ViewerDataService.BuildTopQueriesHourlySql</c>).
+    /// </summary>
+    private static string FloatSum(string metric) => "SUM(CAST(" + metric["SUM(".Length..^1] + " AS double precision))";
 
     /// <summary>
     /// #9164: <see cref="Apply"/> for the host-hourly top-queries statement, whose ranking pass sums the rollup-shaped unit columns

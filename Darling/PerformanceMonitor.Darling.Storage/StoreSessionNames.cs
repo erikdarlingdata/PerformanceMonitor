@@ -75,6 +75,7 @@ public static class StoreSessionNames
     public const string ComposeStuckCheck = Slash + "compose-stuck-check";
     public const string QueryStoreClosedDay = Slash + "qs-closed-day";
     public const string QueryStatsHostHourly = Slash + "qstats-host-hourly";
+    public const string QueryHeatmapHourly = Slash + "qheatmap-hourly";
     public const string StoreMetrics = Slash + "store-metrics";
     public const string StoreSettings = Slash + "store-settings";
     public const string StoreSize = Slash + "store-size";

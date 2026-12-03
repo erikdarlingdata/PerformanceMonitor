@@ -119,7 +119,7 @@ def run(files, event="pull_request", base="dev", head="feature/x", labels=(), ca
 # --- the gate -------------------------------------------------------------------------------------------------
 check("gate: a PR without labels runs", run(["README.md"], labels=())["outcome"], "run")
 check("gate: an unrelated label runs", run(["README.md"], labels=("bug",))["outcome"], "run")
-check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "2")
+check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "3")
 check("gate: draft runs", run(["Darling/X.cs"])["outcome"], "run")
 check("gate: draft is run", run(["Darling/X.cs"])["run"], "true")
 check("gate: train label", run(["Darling/X.cs"], labels=("merge-train",))["outcome"], "train-blocked")
@@ -141,13 +141,13 @@ check("darling: areas", r["areas"], "darling")
 check("darling: scopes", (r["darling_scope"], r["lite_scope"]), ("full", "reads"))
 check("darling: build", r["build"], "true")
 check("darling: minutes (4 darling + the 10 min Lite reads class)", r["test_minutes"], "14.0")
-check("darling: legs", (r["legs"], r["legs_json"]), ("2", "[1,2]"))
+check("darling: legs", (r["legs"], r["legs_json"]), ("3", "[1,2,3]"))
 
 r = run(["Lite/Services/X.cs"])
 check("lite: areas", r["areas"], "lite")
 check("lite: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
 check("lite: minutes (Guard + reads-lite Darling = 2, Lite 30)", r["test_minutes"], "32.0")
-check("lite: legs (32 minutes / 8.5)", r["legs"], "4")
+check("lite: legs (32 minutes / 5)", r["legs"], "7")
 
 r = run(["Lite/Controls/X.xaml", "README.md"])
 check("lite xaml with docs: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
@@ -187,23 +187,23 @@ check("legs: capped at the PR maximum", cp.leg_count(500), cp.MAX_LEGS)
 check("legs: the PR maximum is 16", cp.MAX_LEGS, 16)
 check("legs: a small push gets the floor of 6", cp.leg_count(0.02, "push"), 6)
 check("legs: a push just over the floor follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 7 - 0.1, "push"), 7)
-check("legs: a push of 131 minutes is 10", cp.leg_count(131, "push"), 10)
-check("legs: a push is capped at 10", cp.leg_count(500, "push"), cp.DEV_PUSH_MAX_LEGS)
-check("legs: the push maximum is 10", cp.DEV_PUSH_MAX_LEGS, 10)
+check("legs: a push of 131 minutes is 12", cp.leg_count(131, "push"), 12)
+check("legs: a push is capped at 12", cp.leg_count(500, "push"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: the push maximum is 12", cp.DEV_PUSH_MAX_LEGS, 12)
 check("legs: a push with no tests is 0", cp.leg_count(0, "push"), 0)
 check("legs: a narrowed push takes the PR count, no floor (#7819)", cp.leg_count(0.02, "push", narrowed=True), 1)
 check("legs: a narrowed push follows the estimate", cp.leg_count(cp.MINUTES_PER_LEG * 3 - 0.1, "push", narrowed=True), 3)
 check("legs: a narrowed push keeps the push cap", cp.leg_count(500, "push", narrowed=True), cp.DEV_PUSH_MAX_LEGS)
 check("legs: a dispatch gets the push floor", cp.leg_count(0.02, "workflow_dispatch"), cp.DEV_PUSH_MIN_LEGS)
-check("legs: a dispatch is capped at 10", cp.leg_count(500, "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
+check("legs: a dispatch is capped at 12", cp.leg_count(500, "workflow_dispatch"), cp.DEV_PUSH_MAX_LEGS)
 
 r = run(["Darling/X.cs"], cat=big)
 check("big suite: capped legs", (r["legs"], r["legs_json"]), ("16", json.dumps(list(range(1, 17)), separators=(",", ":"))))
 full = {"classes": {"darling": classes([f"F{i}" for i in range(131)]), "lite": l_cls},
         "darling_weights": {f"F{i}": 60 for i in range(131)}, "lite_weights": {"L1": 0, "L2": 0, "L3": 0}}
 check("full all-areas PR run: 16 legs", run(["unknown/odd.txt"], cat=full)["legs"], "16")
-check("same change as a dev push: 10 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "10")
-check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 11)), separators=(",", ":")))
+check("same change as a dev push: 12 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "12")
+check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 13)), separators=(",", ":")))
 
 # an unknown class weighs the mean; a missing Lite table falls back to the stand-in constants
 mean_cat = {"classes": {"darling": classes(["D1", "D2", "New"]), "lite": {}},
@@ -614,7 +614,7 @@ r = ready_run([SERVICE], event="push", selection={"map": None, "error": "no nigh
 check("map: a dev push without a readable map runs its areas in full, as rule 5 says", (r.get("areas"), r.get("darling_scope"), r.get("legs"), r.get("full_suite")), ("darling", "full", "6", "false"))
 check("map: a dev push without a readable map: the why line", "A dev push picks its classes from the nightly test map, but no nightly run has a test-map artifact" in r.get("why", ""), True)
 r = ready_run(["unknown/odd.txt"], event="push", selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW}, cat=full)
-check("map: a dev push of a path the workflow marked unknown, without a map, is the full suite", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "10", "true"))
+check("map: a dev push of a path the workflow marked unknown, without a map, is the full suite", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "12", "true"))
 r = ready_run([SERVICE, "global.json"], event="push")
 check("map: a dev push of a keep-full file is FULL", (r.get("areas"), r.get("full_suite")), ("all", "true"))
 check("map: a dev push of documentation only builds nothing", (ready_run(["README.md"], event="push").get("areas"), ready_run(["README.md"], event="push").get("build")), ("docs-only", "false"))
@@ -622,7 +622,7 @@ check("map: a dev push of a path the workflow marked unknown is FULL", ready_run
 check("map: a dev push with an empty file list is FULL", ready_run([], event="push").get("areas"), "all")
 check("map: a dev push without the map input is FULL", (run([SERVICE], event="push").get("areas"), run([SERVICE], event="push").get("full_suite")), ("all", "true"))
 r = run([SERVICE], event="workflow_dispatch", cat=full)
-check("map: the hourly dispatch runs every area", (r.get("outcome"), r.get("areas"), r.get("legs"), r.get("full_suite")), ("run", "all", "10", "true"))
+check("map: the hourly dispatch runs every area", (r.get("outcome"), r.get("areas"), r.get("legs"), r.get("full_suite")), ("run", "all", "12", "true"))
 check("map: a dispatch given the map still runs every area", ready_run([SERVICE], event="workflow_dispatch").get("areas"), "all")
 check("map: a pull request that runs every area says full_suite too", run(["unknown/odd.txt"]).get("full_suite"), "true")
 check("map: a mapped pull request is not the full suite", ready_run([SERVICE]).get("full_suite"), "false")
@@ -707,7 +707,7 @@ check("quiet: a failed scan is every area", (r["areas"], "scan for test classes 
 # What keeps the whole suite.
 for label, f in (("the workflow's unknown/ path", "unknown/forced"), ("a restore input", "Directory.Packages.props"), ("a lock file", "other/packages.lock.json"),
                  ("a project file outside tools/", "other/X.csproj"), ("a props file", "other/Y.props"), ("the CI workflow", ".github/workflows/pr.yml"),
-                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"), ("the test build project", ".github/ci-test-build.proj"),
+                 ("the test workflow", ".github/workflows/build.yml"), ("the compiler settings", ".editorconfig"),
                  ("the quarantine list", ".github/ci-quarantine.txt"), ("global.json beside nothing else", "global.json")):
     r = quiet_run([Q, f], readers=NO_READERS, selection=sel())
     check(f"keeps the whole suite: {label}", r["areas"], "all")
@@ -946,7 +946,44 @@ for wf in (".github/workflows/pr.yml", ".github/workflows/build.yml"):
 check("real filters: a workflow file alone is every area",
       cp.classify(live, "pull_request", "dev", [".github/workflows/pr.yml"], sc_cat)["areas"], "all")
 
+# --- decide_only: the build jobs' early check (#10053) ---------------------------------------------------------------------------
+# The build jobs start with the plan job and ask only run and build, with no catalog and no map. Both must be the plan's own
+# answers on every change, except documentation plus a file no area knows: decide_only builds that, the plan may not.
+NO_MAP = {"map": None, "error": "", "now": None, "shared_diff": None, "named": None}
+UNKNOWN = "decide-only-fixture/unknown-file.dat"
+decide_cases = {
+    "docs only": (["README.md", "docs/guide.md"], {}),
+    "a Darling file": (["Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "a Lite file": (["Lite/Services/X.cs"], {}),
+    "a workflow": ([".github/workflows/pr.yml"], {}),
+    "a CI script": ([".github/scripts/ci-plan.py"], {}),
+    "docs and a Darling file": (["README.md", "Darling/PerformanceMonitor.Darling.Service/X.cs"], {}),
+    "no files": ([], {}),
+    "a file list that cannot be trusted": (["unknown/changed-files-unavailable"], {}),
+    "docs, a draft": (["README.md"], {"draft": True}),
+    "a product file, a draft": (["Lite/Services/X.cs"], {"draft": True}),
+    "docs, base main": (["README.md"], {"base": "main"}),
+    "docs, a merge-train label": (["README.md"], {"labels": ["merge-train"]}),
+    "docs, a train branch": (["README.md"], {"head": "train/1"}),
+    "docs, a dev push": (["README.md"], {"event": "push"}),
+    "a product file, a dev push": (["Lite/Services/X.cs"], {"event": "push"}),
+    "the hourly dispatch": ([], {"event": "workflow_dispatch"}),
+}
+for name, (files, kw) in decide_cases.items():
+    event = kw.get("event", "pull_request")
+    shared = dict(draft=kw.get("draft", False), selection=NO_MAP if event == "push" else None)
+    args = (event, kw.get("base", "dev"), kw.get("head", "feature/x"), list(kw.get("labels", [])), files, live, sc_cat)
+    full = cp.plan(*args, **shared)
+    quick = cp.plan(*args, **shared, decide_only=True)
+    check(f"decide_only: {name}: run", quick["run"], full["run"])
+    check(f"decide_only: {name}: build", quick["build"], full["build"])
+check("decide_only: docs alone builds nothing", cp.plan("pull_request", "dev", "feature/x", [], ["README.md"], live, sc_cat, decide_only=True)["build"], "false")
+blocked = cp.plan("pull_request", "dev", "feature/x", ["merge-train"], ["README.md"], live, sc_cat, decide_only=True)
+check("decide_only: a train-blocked run neither runs nor builds", (blocked["run"], blocked["build"]), ("false", "false"))
+odd = cp.plan("pull_request", "dev", "feature/x", [], ["README.md", UNKNOWN], live, sc_cat, decide_only=True)
+check("decide_only: documentation plus a file no area knows builds (the plan may not)", odd["build"], "true")
+
 if failures:
-    print("\n".join(failures))
+    print("\\n".join(failures))
     sys.exit(1)
 print("ci-plan: all checks passed")

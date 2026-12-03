@@ -33,6 +33,56 @@ public sealed record ChangeWatchChange(string Key, string Kind, DateTime ChangeT
     /// change carries it with no column of its own, and a change recorded before this existed reads as <c>unknown</c>.
     /// </summary>
     public string? PlanForcingType => string.Equals(Kind, "plan_force", StringComparison.Ordinal) ? ChangeWatchPlanForcing.Parse(Description) : null;
+
+    /// <summary>
+    /// #10246: where a <c>query_store_hint</c> change came from, <c>CE feedback</c> (the engine's own cardinality estimation feedback) or <c>other</c>
+    /// (a person or tool), from the capture's <c>source_desc</c> (see <see cref="ChangeWatchHintSource"/>); <c>unknown</c> for a change recorded before this
+    /// existed, and null for any other kind.
+    /// </summary>
+    public string? HintSource => string.Equals(Kind, "query_store_hint", StringComparison.Ordinal) ? ChangeWatchHintSource.Parse(Description) : null;
+
+    /// <summary>#6550, #10246: a change the engine made itself, so a watch holding only these opens no request: a plan forced or unforced by automatic plan correction, or a Query Store hint CE feedback set, changed or cleared.</summary>
+    public bool IsAutomatic => string.Equals(PlanForcingType, ChangeWatchPlanForcing.Auto, StringComparison.Ordinal)
+                               || string.Equals(HintSource, ChangeWatchHintSource.CeFeedback, StringComparison.Ordinal);
+}
+
+/// <summary>#10246: writes and reads the source a <c>query_store_hint</c> change's description carries, as a trailing <c>[hint source X]</c>. Always written, so a person's hint text can never stand in for it.</summary>
+public static class ChangeWatchHintSource
+{
+    /// <summary>A hint the engine's cardinality estimation feedback set (<c>source_desc</c> is CE feedback).</summary>
+    public const string CeFeedback = "CE feedback";
+
+    /// <summary>A hint a person or tool set, or one whose source the engine did not name as CE feedback.</summary>
+    public const string Other = "other";
+
+    /// <summary>The change was recorded before the source was written into the description.</summary>
+    public const string Unknown = "unknown";
+
+    private const string Prefix = " [hint source ";
+
+    /// <summary>The collector's <c>source_desc</c> as <see cref="CeFeedback"/> or <see cref="Other"/>, matched on the source and never on the hint text, ignoring case.</summary>
+    public static string Normalize(string? raw) => string.Equals(raw?.Trim(), CeFeedback, StringComparison.OrdinalIgnoreCase) ? CeFeedback : Other;
+
+    /// <summary>The suffix a hint change description ends with.</summary>
+    public static string Suffix(string? raw) => Normalize(raw) == CeFeedback ? $"{Prefix}{CeFeedback}: set by the engine]" : $"{Prefix}{Other}]";
+
+    /// <summary>The source a description ends with; <see cref="Unknown"/> when it names none.</summary>
+    public static string Parse(string? description)
+    {
+        if (description is null || !description.EndsWith(']'))
+        {
+            return Unknown;
+        }
+
+        var start = description.LastIndexOf(Prefix, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return Unknown;
+        }
+
+        var tail = description[(start + Prefix.Length)..];
+        return tail.StartsWith(CeFeedback + ":", StringComparison.Ordinal) ? CeFeedback : tail == Other + "]" ? Other : Unknown;
+    }
 }
 
 /// <summary>#6550: writes and reads the forcing type a <c>plan_force</c> change's description carries, as a trailing <c>[forcing type X]</c>.</summary>
@@ -488,6 +538,25 @@ WHERE watch_id = $1 AND state = 'evaluating' AND attempts >= $4",
         await using var command = Command(connection, null,
             "SELECT request_id FROM config.investigation_requests WHERE trigger_kind = 'change_watch' AND first_dedup_key = $1", RequestKey(watchId));
         return await command.ExecuteScalarAsync(cancellationToken) is Guid id ? id : null;
+    }
+
+    /// <summary>
+    /// #10246: the change window (#9485) that covered EVERY change of the watch, or null. A watch is judged an hour after its last change, so its
+    /// request opens after a window's tail even when the work it names was done inside the window, and the hold that looks only at the open time
+    /// misses it. Each change is tested the way <see cref="InvestigationChangeWindows.HeldWindowIdSql"/> tests an open time (the window covers
+    /// the change's server, <c>starts_at &lt; change_time &lt;= ends_at + tail</c>, not cleared before the change). When every change has a window, the
+    /// answer is the window of the newest change; one change outside every window, or a watch with no change, answers null.
+    /// </summary>
+    public async Task<long?> WindowHoldingEveryChangeAsync(Guid watchId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
+        await using var command = Command(connection, null, @"
+SELECT CASE WHEN count(*) > 0 AND bool_and(h.window_id IS NOT NULL)
+            THEN (array_agg(h.window_id ORDER BY c.change_time DESC))[1] END
+FROM config.change_watch_changes AS c
+CROSS JOIN LATERAL (SELECT " + InvestigationChangeWindows.HeldWindowIdSql("c.change_time", "c.server_id") + @" AS window_id) AS h
+WHERE c.watch_id = $1", watchId);
+        return await command.ExecuteScalarAsync(cancellationToken) is long id ? id : null;
     }
 
     /// <summary>

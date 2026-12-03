@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -469,14 +470,15 @@ WHERE NOT b.rebuild_needed
 
     /// <summary>
     /// The days of <paramref name="writtenDays"/> that can already be built at <paramref name="nowUtc"/>: a day is built no sooner
-    /// than <see cref="CloseAfter"/> (more than a day) after it ends, so today and yesterday are never among them and an ordinary
-    /// batch marks nothing.
+    /// than a server's close time (<see cref="ServerCloseAfterAsync"/>, at most <see cref="CloseAfter"/>) after it ends. #10111: a day can
+    /// close a couple of hours after it ends, so every day before today is marked, and an ordinary batch marks nothing only while it writes
+    /// today.
     /// </summary>
     public static DateOnly[] LateDays(IEnumerable<DateOnly> writtenDays, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(writtenDays);
-        var yesterday = DateOnly.FromDateTime(nowUtc).AddDays(-1);
-        return writtenDays.Where(d => d < yesterday).Distinct().ToArray();
+        var today = DateOnly.FromDateTime(nowUtc);
+        return writtenDays.Where(d => d < today).Distinct().ToArray();
     }
 
     /// <summary>Runs <see cref="MarkLateDaysSql"/> for the late days of a batch, in the batch's own transaction.</summary>
@@ -570,7 +572,8 @@ WHERE NOT b.rebuild_needed
 
     /// <summary>
     /// The builds due now, newest day first, so the short windows are served within the first ticks after an upgrade and the older
-    /// days follow. $1 now, $2 retention days, $3 <see cref="CloseAfter"/>, $4 the cap. Servers are the
+    /// days follow. $1 now, $2 retention days, $3 <see cref="CloseAfter"/>, $4 the cap, $5 and $6 the servers that have a shorter close
+    /// time and their close times (#10111, <see cref="ServerCloseAfterAsync"/>), which a server without one takes $3 for. Servers are the
     /// enabled ones with an interval-table coverage claim, and a server's days start the day after its <c>filled_since</c>. Days run
     /// from the first day wholly inside retention (<see cref="FirstWholeDay"/>) through the newest closed day, above the server's newest removed day. A day is due when
     /// it has no built row or its row is marked, or (#9148) its clutter rows do not come from its newest build. <c>clutter_only</c> is true
@@ -580,15 +583,16 @@ WHERE NOT b.rebuild_needed
 SELECT s.server_id, d.day, (b.server_id IS NOT NULL AND NOT b.rebuild_needed) AS clutter_only
 FROM
 (
-    SELECT c.server_id, c.filled_since
+    SELECT c.server_id, c.filled_since, COALESCE(m.close_after, $3) AS close_after
     FROM collect.query_store_interval_wide_coverage AS c
     JOIN collect.servers AS sv ON sv.server_id = c.server_id
+    LEFT JOIN unnest($5::integer[], $6::interval[]) AS m(server_id, close_after) ON m.server_id = c.server_id
     WHERE sv.is_enabled
 ) AS s
 CROSS JOIN LATERAL
 (
     SELECT g::date AS day
-    FROM generate_series(({FirstWholeDaySql("$1", "$2")})::timestamp, (($1 - $3)::date - 1)::timestamp, interval '1 day') AS g
+    FROM generate_series(({FirstWholeDaySql("$1", "$2")})::timestamp, (($1 - s.close_after)::date - 1)::timestamp, interval '1 day') AS g
 ) AS d
 LEFT JOIN collect.query_store_closed_day_built AS b
   ON b.server_id = s.server_id AND b.day_utc = d.day
@@ -780,11 +784,14 @@ ORDER BY day_utc;";
     /// #9287: <see cref="ResolveServedDaysAsync"/> plus the reason no run was taken, so a slow read can say whether it read rollups. The
     /// run is the same one, and the reason is <see cref="SourceReason.Served"/> when there is one. #9363: <c>BuiltDays</c> is every day
     /// the one statement returned (built, current, inside retention), so a built day outside the longest run can be told from one that is
-    /// not built, without another read.
+    /// not built, without another read. #10111: <paramref name="includePartialFirstDay"/> lets the run start on the window's own first day when
+    /// the window starts inside it, for a read that takes that day's whole hours from an hourly rollup (the slicer): the run then starts at
+    /// that day's midnight, and the caller reads the hours before the first whole one from the interval table.
     /// </summary>
     public static Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays)> ResolveServedDaysWithReasonAsync(
-        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        ResolveAsync(ServedDaysSql, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken);
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        bool includePartialFirstDay = false) =>
+        ResolveAsync(ServedDaysSql, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken, includePartialFirstDay);
 
     /// <summary>
     /// #9148: <see cref="ResolveServedDaysAsync"/> for the clutter rollups (<see cref="ServedClutterDaysSql"/>), on a store at
@@ -797,12 +804,13 @@ ORDER BY day_utc;";
         (await ResolveAsync(foldedDays ? ServedClutterDaysWithFoldedSql : ServedClutterDaysSql, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken)).Served;
 
     private static async Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays)> ResolveAsync(
-        string servedSql, NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        string servedSql, NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        bool includePartialFirstDay = false)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
         var first = DateOnly.FromDateTime(readStart);
-        if (readStart.TimeOfDay > TimeSpan.Zero)
+        if (readStart.TimeOfDay > TimeSpan.Zero && !includePartialFirstDay)
         {
             first = first.AddDays(1);
         }
@@ -1015,7 +1023,7 @@ ORDER BY day_utc;";
             {
                 label = null;
             }
-            else if (midnight.AddDays(1) + CloseAfter > now)
+            else if (day >= DateOnly.FromDateTime(now))
             {
                 label = "not closed yet";
             }
@@ -1028,6 +1036,11 @@ ORDER BY day_utc;";
             else if (retentionDays is { } retention && MayBeThinned(day, now, retention))
             {
                 label = "never built at the retention edge";
+            }
+            else if (midnight.AddDays(1) + CloseAfter > now)
+            {
+                /* #10111: a day before today is closed (a trusted server closes it a couple of hours after midnight), so it is never called open. */
+                label = "not built yet";
             }
             else
             {
@@ -1155,6 +1168,69 @@ ORDER BY day_utc;";
         return marked;
     }
 
+    /// <summary>
+    /// #10111: how long after a day ends it closes, for each enabled server whose longest Query Store interval can be trusted over the last
+    /// three days (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>, the trust test the reads' bounds use): that
+    /// span plus <see cref="WatermarkPolicy.MaxCatchup"/>, the last moment an interval that started in the day can still be written. The
+    /// <see cref="CloseAfter"/> default assumes a day-long interval, so it kept yesterday's rollup out of a "past 30 days" read until 25
+    /// hours after midnight whatever the server's real interval was. A server that cannot be trusted, or whose look fails, keeps
+    /// <see cref="CloseAfter"/>. A row written into the day after it is built marks it for a rebuild (<see cref="MarkLateDaysSql"/>), so the
+    /// time only decides how often a day is built twice, never what a read returns.
+    /// </summary>
+    internal static async Task<(int[] ServerIds, TimeSpan[] CloseAfters)> ServerCloseAfterAsync(
+        NpgsqlConnection connection, DateTime nowUtc, CancellationToken cancellationToken)
+    {
+        var ids = new List<int>();
+        await using (var list = new NpgsqlCommand(HeartbeatServersSql, connection) { CommandTimeout = CommandTimeoutSeconds })
+        await using (var reader = await list.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetInt32(0));
+            }
+        }
+
+        var servers = new List<int>();
+        var closes = new List<TimeSpan>();
+        /* The trust statement names the interval table and the health view without a schema, as the Viewer's connections resolve them. */
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var path = new NpgsqlCommand("SET LOCAL search_path TO collect, public", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await path.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        foreach (var id in ids)
+        {
+            await using var save = new NpgsqlCommand("SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            await save.ExecuteNonQueryAsync(cancellationToken);
+            try
+            {
+                var (_, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, id, nowUtc.AddDays(-3), nowUtc, CommandTimeoutSeconds, cancellationToken);
+                /* A good look frees its savepoint, so they do not stack up one per server. */
+                await using (var release = new NpgsqlCommand("RELEASE SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+                {
+                    await release.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                var close = span + WatermarkPolicy.MaxCatchup;
+                if (close < CloseAfter)
+                {
+                    servers.Add(id);
+                    closes.Add(close);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* The look failed: this server keeps the day-long default, and the transaction goes on from before it. */
+                await using var back = new NpgsqlCommand("ROLLBACK TO SAVEPOINT close_after", connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+                await back.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return (servers.ToArray(), closes.ToArray());
+    }
+
     /// <summary>The builds due at <paramref name="nowUtc"/>, newest day first.</summary>
     public static async Task<IReadOnlyList<Build>> PlanBuildsAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, CancellationToken cancellationToken)
@@ -1168,6 +1244,9 @@ ORDER BY day_utc;";
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = retentionDays });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = CloseAfter });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = MaxBuildsPerTick });
+        var (closeServers, closeAfters) = await ServerCloseAfterAsync(connection, nowUtc, cancellationToken);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = closeServers });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Interval, Value = closeAfters });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

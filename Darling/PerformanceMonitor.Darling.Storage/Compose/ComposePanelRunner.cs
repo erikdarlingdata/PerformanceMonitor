@@ -74,6 +74,12 @@ internal enum ReadFallback
     /// <c>fallback_raw</c> in <c>get_read_latency</c>. Ranks below <see cref="GateFailed"/> and <see cref="FallbackRaw"/>,
     /// which are the bigger facts when noted in the same call.</summary>
     LedgerUncovered,
+
+    /// <summary>The hourly-edges count guard ran over a covered window and found at least one (server, hour) whose ledger count and rollup
+    /// count differ (#9883), so the route was not taken and raw answered. It is not a fault and logs nothing: it shows as
+    /// <c>fallback_raw</c> in <c>get_read_latency</c>, where it was invisible before. Ranks with <see cref="LedgerUncovered"/>, below
+    /// <see cref="GateFailed"/> and <see cref="FallbackRaw"/>.</summary>
+    LedgerMismatch,
 }
 
 /// <summary>The fixed vocabulary of <see cref="ComposeRunHost.NoteSource"/>.</summary>
@@ -542,7 +548,10 @@ internal static class ComposePanelRunner
            connection, in a REPEATABLE READ READ ONLY transaction the panel statement shares, so a collector batch that
            commits after the guard cannot add a row the guard never saw. Every other panel opens its own connection
            inside RunComposedQueryAsync, exactly as before. */
-        var hourlyEdgesCandidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, now, start, end, rollups, coverage);
+        /* #9883: the run's scope decides what an Auto bucket resolves to (hour for a fleet read of 12 hours or more), so the candidate
+           here and the compile below are given the same scope and resolve the same bucket. */
+        var fleetScope = ComposeSourceRouter.IsFleetScope(serverScope);
+        var hourlyEdgesCandidate = ComposeSourceRouter.HourlyRawEdgesCandidate(plan!, now, start, end, rollups, coverage, fleetScope, out var hourlyEdgesRefusal);
         /* The candidate path resolves the compose deadline FIRST, so the run never holds the snapshot's connection while it asks the
            pool for a second one (at the pool's size, every panel would hold one and wait for another). The same value is the panel's
            client deadline and bounds the guard. The other path resolves it inside the try below, as it always has. */
@@ -584,14 +593,15 @@ internal static class ComposePanelRunner
            route, so a panel the hourly-raw-edges route or a rollup serves is never counted. A panel whose hourly-edges guard did not pass
            holds the snapshot's connection, and the estimate reads there under a savepoint. Fails open, like the Query Store guard above. */
         if (QueryStoreWideReadGuard.RawCollectorFor(plan!.Measure.SourceTable, compiled!.Route) is { } rawCollector
-            && await QueryStoreWideReadGuard.CheckRawAsync(postgres, snapshot?.Connection, serverScope, rawCollector, start, end, logger, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, plan!.Filters) is { } rawTooBig)
+            && await QueryStoreWideReadGuard.CheckRawAsync(postgres, snapshot?.Connection, serverScope, rawCollector, start, end, logger, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, plan!.Filters,
+                /* #9883: a minute series the hourly-raw-edges route would serve at an hour bucket is told so in the refusal. */
+                ComposeSourceRouter.HourBucketWouldReadRollup(plan!, now, start, end, rollups, coverage, fleetScope)) is { } rawTooBig)
         {
             return ComposeRunOutcome.BadRequest(rawTooBig);
         }
 
-        ComposeReadNotes.NoteSource(
-            queryStoreWideEligible ? ComposeReadSources.IntervalTable : snapshot?.Verdict is not null ? ComposeReadSources.HourlyEdges : ComposeReadSources.Raw,
-            queryStoreWideEligible && rawServerIds is { Count: > 0 } ? "split_raw_servers" : null);
+        var readSource = queryStoreWideEligible ? ComposeReadSources.IntervalTable : snapshot?.Verdict is not null ? ComposeReadSources.HourlyEdges : ComposeReadSources.Raw;
+        ComposeReadNotes.NoteSource(readSource, ReadSourceReason(readSource, queryStoreWideEligible && rawServerIds is { Count: > 0 }, hourlyEdgesCandidate is not null, hourlyEdgesRefusal));
 
         try
         {
@@ -644,9 +654,12 @@ internal static class ComposePanelRunner
                 retentionNotice = dataStartNotice?.Text;
             }
 
+            /* #9883: a fleet time series whose Auto bucket resolved to hour says so, and how to get minute detail. It rides the same
+               notice the page, the Viewer and the MCP tool already show, after any partial-window sentence. */
             if (ComposeStoreAvailability.CombineNotices(
                     retentionNotice,
-                    ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null)) is string notice)
+                    ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
+                    ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;
 
@@ -730,6 +743,9 @@ internal static class ComposePanelRunner
     /// may span the WHOLE FLEET rather than one server, so this site keeps its own constant rather than
     /// sharing the grid's; it starts at the grid's own measured 12h pending a composer-specific measurement.</summary>
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
+
+    /// <summary>#9960: whether the relation named by <c>$1</c> exists, for the hour ledger guard's sample-count form.</summary>
+    internal const string SampleCountViewProbeSql = "SELECT to_regclass($1) IS NOT NULL";
 
     /// <summary>#4617: named so the MCP read census (<see cref="Darling.Tests.McpReadCommandTimeoutTests"/>)
     /// recognises the <c>NpgsqlCommand(string, connection)</c> construction below as a store read rather
@@ -1295,12 +1311,23 @@ internal static class ComposePanelRunner
                 return null;
             }
 
+            /* #9960: from V323 the guard reads the rollup's hourly sample-count child for the hours it holds current. The child exists only where
+               the rollup is a continuous aggregate and the ensure sweep has created it, so its presence is read in the same snapshot, and a store
+               without it compiles the plain form. */
+            var withSampleCounts = false;
+            if (schemaVersion >= IntervalHourlySampleCounts.Version)
+            {
+                await using var countProbe = new NpgsqlCommand(SampleCountViewProbeSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+                countProbe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = "collect." + IntervalRollupCountGuard.SampleCountViewFor(candidate.SourceTable) });
+                withSampleCounts = await countProbe.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             await ExecuteSnapshotStatementAsync(connection, HourlyEdgesGuardTimeoutSql(guardSeconds), StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
 
             long mismatches;
             /* Bound to a local so the construction reads `new NpgsqlCommand(<identifier>, connection)`, the shape McpReadCommandTimeoutTests'
                store-receiver census recognises; a method call as the first argument is an unclassifiable receiver there (#5525). */
-            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 });
+            var guardSql = IntervalRollupCountGuard.SqlFor(candidate.SourceTable, unregisteredServers is { Count: > 0 }, withSampleCounts);
             await using (var guard = new NpgsqlCommand(guardSql, connection) { CommandTimeout = guardSeconds + HourlyEdgesGuardClientHeadroomSeconds })
             {
                 guard.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(candidate.HourStartUtc, DateTimeKind.Unspecified) });
@@ -1334,6 +1361,12 @@ internal static class ComposePanelRunner
                 return null;
             }
 
+            /* #9883: a covered window whose ledger and rollup counts differ is noted, so the fallback to raw shows in get_read_latency. */
+            if (mismatches != 0)
+            {
+                ComposeReadNotes.Note(ReadFallback.LedgerMismatch);
+            }
+
             return mismatches == 0
                 ? new ComposeHourlyEdgesVerdict(candidate.SourceTable, candidate.HourStartUtc, candidate.HourEndUtc, scope)
                 : null;
@@ -1358,6 +1391,26 @@ internal static class ComposePanelRunner
 
             return null;
         }
+    }
+
+    /// <summary>#9883: the short reason noted with the read's source. A split Query Store read says <c>split_raw_servers</c>. A raw read of a
+    /// source the hourly-edges route serves says why that route was not taken: the router's first failed gate
+    /// (<paramref name="hourlyEdgesRefusal"/>), or <c>hourly_edges_guard_not_passed</c> when the cell was a candidate and its count guard did
+    /// not pass (the fallback note says whether the ledger did not cover the window, the counts differed or the guard faulted).
+    /// Null for a read that took the interval table or the hourly route and for a source the route does not serve.</summary>
+    internal static string? ReadSourceReason(string readSource, bool splitRawServers, bool hourlyEdgesCandidate, string? hourlyEdgesRefusal)
+    {
+        if (splitRawServers)
+        {
+            return "split_raw_servers";
+        }
+
+        if (readSource != ComposeReadSources.Raw)
+        {
+            return null;
+        }
+
+        return hourlyEdgesCandidate ? "hourly_edges_guard_not_passed" : hourlyEdgesRefusal;
     }
 
     /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written as <c>yyyy-MM-ddTHH:mm:ss</c> by <see cref="DbValueToJson"/>), or null when no row
@@ -1400,6 +1453,7 @@ internal static class ComposePanelRunner
         await using var ownedScope = ownedConnection;
         await using var ownedTransactionScope = ownedTransaction;
         var connection = sharedConnection ?? ownedConnection!;
+        var priorHashMemMultiplier = await RaiseModuleKeyHashLimitAsync(connection, compiled, cancellationToken);
         await using var command = new NpgsqlCommand(compiled.Sql, connection, ownedTransaction);
         command.CommandTimeout = clientDeadlineSeconds;
         foreach (var parameter in compiled.Parameters)
@@ -1427,7 +1481,68 @@ internal static class ComposePanelRunner
             throw new ComposeStatementClientTimeoutException(ex);
         }
 
+        /* An owned transaction ends here, and its SET LOCAL with it. A shared one belongs to the caller, who may run more
+           statements in it, so the multiplier the statement raised is put back. */
+        if (sharedConnection is not null && priorHashMemMultiplier is not null)
+        {
+            await RestoreHashMemMultiplierAsync(connection, priorHashMemMultiplier, cancellationToken);
+        }
+
         return rows;
+    }
+
+    /// <summary>#9960: the least hash limit (<c>work_mem</c> times <c>hash_mem_multiplier</c>), in bytes, that a statement folding its
+    /// ad hoc handles (<see cref="ComposeCompiled.FoldsAdHocHandles"/>) runs under.</summary>
+    internal const long ModuleKeyHashLimitBytes = 64L * 1024 * 1024;
+
+    /// <summary>#9960: PostgreSQL's ceiling on <c>hash_mem_multiplier</c>.</summary>
+    private const int HashMemMultiplierCeiling = 1000;
+
+    /// <summary>#9960: raises <c>hash_mem_multiplier</c>, transaction local, so <c>work_mem</c> times it is at least
+    /// <see cref="ModuleKeyHashLimitBytes"/> (held to the setting's ceiling), and never lowers it. The value is computed from the
+    /// session's own <c>work_mem</c>, in SQL, and the statement returns the multiplier in force before it. The prior value is read in a
+    /// materialized CTE, so it is read before <c>set_config</c> runs.</summary>
+    internal static readonly string RaiseModuleKeyHashLimitSql = string.Create(CultureInfo.InvariantCulture, $@"WITH prior AS MATERIALIZED (SELECT current_setting('hash_mem_multiplier') AS value)
+SELECT prior.value, set_config('hash_mem_multiplier',
+    GREATEST(prior.value::float8, LEAST({HashMemMultiplierCeiling}::float8, {ModuleKeyHashLimitBytes}::float8 / pg_size_bytes(current_setting('work_mem'))))::text,
+    true)
+FROM prior");
+
+    /// <summary>#9960: puts <c>hash_mem_multiplier</c> back to the value <see cref="RaiseModuleKeyHashLimitSql"/> returned, still transaction local.</summary>
+    private const string RestoreHashMemMultiplierSql = "SELECT set_config('hash_mem_multiplier', $1, true)";
+
+    /// <summary>
+    /// #9960: the hash limit guard of the ad hoc fold. A statement whose module pre-aggregate folds the ad hoc handles tests each fact
+    /// row's (server_name, sql_handle) with an uncorrelated IN over m's keys, which PostgreSQL hashes only when its estimate of the key
+    /// set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>, and otherwise scans the keys once per fact row. For such a statement
+    /// this raises the multiplier in the transaction the statement runs in (<see cref="RaiseModuleKeyHashLimitSql"/>) and returns the
+    /// multiplier in force before; a statement without the fold changes nothing and returns null. The multiplier sizes every hash node
+    /// of the statement (its hash aggregates and hash joins too), so each may use up to the raised limit; <c>work_mem</c>, which sizes
+    /// every sort, is unchanged.
+    /// </summary>
+    internal static async Task<string?> RaiseModuleKeyHashLimitAsync(
+        NpgsqlConnection connection, ComposeCompiled compiled, System.Threading.CancellationToken cancellationToken)
+    {
+        if (!compiled.FoldsAdHocHandles)
+        {
+            return null;
+        }
+
+        await using var command = new NpgsqlCommand(RaiseModuleKeyHashLimitSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("The hash limit statement returned no row.");
+        }
+
+        return reader.GetString(0);
+    }
+
+    private static async Task RestoreHashMemMultiplierAsync(NpgsqlConnection connection, string prior, System.Threading.CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(RestoreHashMemMultiplierSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+        command.Parameters.Add(new NpgsqlParameter { Value = prior, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Compiles + runs the panel's event-annotation overlays (design D5) on the viewer pool, returning

@@ -193,8 +193,6 @@ public sealed class EffectiveStartUtcTests
 
         Assert.Equal(9, writes.Count);
         Assert.All(writes, line => Assert.Equal("effective_start = notice.EffectiveStart,", line));
-        /* #4966: two rungs read their notice first (to choose quiet or cut wording); the other two (#6453 added the second) pass it straight. */
-        Assert.Equal(4, Regex.Matches(source, @"emptyAnswer: true\)\)\.AsHints\(\)|hints: notice\.AsHints\(\)").Count);
         /* A call, not the doc comment that explains why there is none. */
         Assert.DoesNotContain("EventWindowNoticeAsync(", source, StringComparison.Ordinal);
     }

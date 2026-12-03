@@ -13,7 +13,8 @@ namespace PerformanceMonitorLite.Analysis;
 /// log could only say the whole pass was slow (get_analysis_facts took 8.5 s), never which collectors the time went to.
 /// Each collector gets one Debug line with its own elapsed time, and a pass that takes longer than
 /// <see cref="SlowPassThreshold"/> gets one Info line naming its three slowest collectors, which is the line a default-level
-/// log carries. Nothing here runs collectors concurrently or touches what they read.
+/// log carries. Nothing here runs collectors concurrently or touches what they read. A compare runs one collector beside
+/// the others of its pass (#9994), so the timings are kept under a lock.
 /// </summary>
 internal sealed class CollectorPassTimer
 {
@@ -43,7 +44,7 @@ internal sealed class CollectorPassTimer
         await collect();
         var elapsed = Stopwatch.GetElapsedTime(started);
 
-        _timings.Add((collectorName, elapsed));
+        lock (_timings) _timings.Add((collectorName, elapsed));
         AppLogger.Debug(LogSource,
             $"{collectorName} took {FormatMs(elapsed)} ms for {_serverName} (server {_serverId})");
     }
@@ -57,12 +58,14 @@ internal sealed class CollectorPassTimer
             return;
         }
 
-        var slowest = string.Join(", ", _timings
+        List<(string Name, TimeSpan Elapsed)> timings;
+        lock (_timings) timings = [.. _timings];
+        var slowest = string.Join(", ", timings
             .OrderByDescending(t => t.Elapsed)
             .Take(SlowestShown)
             .Select(t => $"{t.Name} {FormatMs(t.Elapsed)} ms"));
         AppLogger.Info(LogSource,
-            $"Fact collection took {FormatMs(total)} ms for {_serverName} (server {_serverId}) across {_timings.Count} collectors, slowest: {slowest}");
+            $"Fact collection took {FormatMs(total)} ms for {_serverName} (server {_serverId}) across {timings.Count} collectors, slowest: {slowest}");
     }
 
     private static string FormatMs(TimeSpan elapsed) =>

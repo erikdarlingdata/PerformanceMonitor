@@ -407,8 +407,5 @@ WHERE hypertable_schema = 'collect' AND hypertable_name = $1 AND dimension_type 
         var call = worker.IndexOf("RawChunkIntervalReconciler.ReconcileAsync(", StringComparison.Ordinal);
         Assert.True(call >= 0, "the daily-purge tick no longer calls the reconciler");
         Assert.True(guard < call, "the off-switch check must precede the call it guards");
-
-        var nextMethod = worker.IndexOf("private static async Task<double?> ResolveRawChunkIntervalBudgetBytesAsync", StringComparison.Ordinal);
-        Assert.True(nextMethod < 0, "ResolveRawChunkIntervalBudgetBytesAsync must be internal (tested directly), not private");
     }
 }

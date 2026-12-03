@@ -71,8 +71,8 @@ RUN dotnet publish Darling/PerformanceMonitor.Darling.Service/PerformanceMonitor
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 # Microsoft.Data.SqlClient probes the Kerberos GSSAPI library at connect time on Linux — even for SQL
 # auth — and the aspnet base image does not carry it. Found the hard way in the #1804 container smoke.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends libgssapi-krb5-2 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/publish .

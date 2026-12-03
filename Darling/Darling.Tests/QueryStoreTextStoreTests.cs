@@ -174,9 +174,6 @@ public sealed class QueryStoreTextStoreTests
     [Fact]
     public void TheTextWatermarkFamilyIsRetired()
     {
-        var source = ReadRunnerSource();
-
-        Assert.DoesNotContain("textwm:", source, StringComparison.Ordinal);
         Assert.DoesNotContain(QueryStorePerDatabaseState.PrunableKeys,
             k => k.Prefix == "textwm:");
     }

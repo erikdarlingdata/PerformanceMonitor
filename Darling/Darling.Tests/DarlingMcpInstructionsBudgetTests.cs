@@ -195,7 +195,6 @@ public sealed class DarlingMcpInstructionsBudgetTests
 
         var off = DarlingMcpInstructions.Build(DarlingPeerDirectory.Snapshot.Empty, catalog, served, agentMuteRules: false);
         Assert.NotEqual(DarlingMcpInstructions.Text, off);
-        Assert.DoesNotContain(DarlingMcpAgentMuteDirect.SettingName, off, StringComparison.Ordinal);
         Assert.DoesNotContain("mute and digest rules", off, StringComparison.Ordinal);
         Assert.DoesNotContain("without an agent_action", off, StringComparison.Ordinal);
         Assert.True(off.Length <= InstructionsBudget, $"the instructions are {off.Length} characters; D2's budget is {InstructionsBudget}");

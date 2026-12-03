@@ -108,16 +108,6 @@ public sealed class ReadCacheWebEndToEndTests
         return (app, postgres);
     }
 
-    private static async Task WaitUntil(Func<bool> condition, string what)
-    {
-        for (var i = 0; i < 2_000 && !condition(); i++)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(condition(), what);
-    }
-
     /// <summary>#9433: a web read records the size of the reply it sent, in the hourly histogram and in the slow-read row, and both equal the bytes
     /// the client received. The answer holds multi-byte text, so a count of characters instead of bytes would not match.</summary>
     [Fact(Timeout = 60_000)]
@@ -236,11 +226,11 @@ public sealed class ReadCacheWebEndToEndTests
         try
         {
             /* Round 2, L9: the second caller has joined when the flight counts two waiters (no fixed delay). */
-            await WaitUntil(() => admission.Cache.WaitingCallers == 2, "the second caller never joined the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 2, "the second caller to join the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             await firstLeaves.CancelAsync();
 
             /* The first caller has left (one waiter) and the joined caller still waits: the shared read must not be cancelled. */
-            await WaitUntil(() => admission.Cache.WaitingCallers == 1, "the first caller never left the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 1, "the first caller to leave the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             Assert.NotNull(readContext);
             Assert.False(readContext!.RequestAborted.IsCancellationRequested, "the shared read was cancelled while a caller still waited for it");
             Assert.False(joinedCall.IsCompleted, "the joined caller was answered before the shared read ended");
@@ -298,7 +288,7 @@ public sealed class ReadCacheWebEndToEndTests
                 client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken),
                 client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken),
             ];
-            await WaitUntil(() => admission.Cache.WaitingCallers == 3, "the two callers never joined the shared read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 3, "the two callers to join the shared read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
         }
         finally
         {
@@ -347,9 +337,9 @@ public sealed class ReadCacheWebEndToEndTests
         try
         {
             var lead = client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken);
-            await WaitUntil(() => admission.Stats().Queued == 1, "the first caller never queued");
+            await TestWait.UntilAsync(() => admission.Stats().Queued == 1, "the first caller to queue", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
             var joined = client.GetAsync("/api/read/" + route, TestContext.Current.CancellationToken);
-            await WaitUntil(() => admission.Cache.WaitingCallers == 2, "the second caller never joined the queued read");
+            await TestWait.UntilAsync(() => admission.Cache.WaitingCallers == 2, "the second caller to join the queued read", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
             /* The cap passes while the first caller waits: it is refused, and the joined caller gets the same answer. */
             clock.Advance(ReadAdmission.DefaultWaitCap);
@@ -450,7 +440,7 @@ public sealed class ReadCacheWebEndToEndTests
                 DarlingWebEndpoints.RunComposedPanelAsync(postgres, body, TestContext.Current.CancellationToken, recorder,
                     remapClientTimeout: true, cacheHost: ReadSurface.Mcp),
             ];
-            await WaitUntil(() => cache.WaitingCallers == 3, "the two callers never joined the composed run");
+            await TestWait.UntilAsync(() => cache.WaitingCallers == 3, "the two callers to join the composed run", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
         }
         finally
         {

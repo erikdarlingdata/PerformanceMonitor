@@ -46,6 +46,7 @@ public sealed class CustomTabHeaderInkTests
     private static Color HeaderInk(TabItem tab) =>
         ((SolidColorBrush)((TextBlock)((StackPanel)tab.Header).Children[0]).Foreground).Color;
 
+    /* #10145: these hosts are laid out and never shown, so nothing in them unloads. Each test unloads its host after its checks (StaTestThread.UnloadTree). */
     private static void Layout(FrameworkElement e)
     {
         e.Measure(new Size(1200, 800));
@@ -78,6 +79,7 @@ public sealed class CustomTabHeaderInkTests
                only reaches a custom header through the shadow style, so the unselected header proves the shadow works. */
             Assert.Equal(Ink(dict, "ForegroundBrush"), HeaderInk(second));
             Assert.Equal(Ink(dict, "ForegroundDimBrush"), HeaderInk(first));
+            StaTestThread.UnloadTree(host);
         });
     }
 
@@ -101,6 +103,7 @@ public sealed class CustomTabHeaderInkTests
             var plus = tabs.Items.OfType<TabItem>().Single(t => t.Header is TextBlock);
             Assert.False(plus.IsSelected, "premise: the '+' tab is not the selected one.");
             Assert.Equal(Ink(dict, "ForegroundDimBrush"), ((SolidColorBrush)((TextBlock)plus.Header).Foreground).Color);
+            StaTestThread.UnloadTree(host);
         });
     }
 
@@ -127,6 +130,7 @@ public sealed class CustomTabHeaderInkTests
 
             Assert.False(tab.IsSelected);
             Assert.Equal(Ink(dict, "ForegroundBrush"), HeaderInk(tab));
+            StaTestThread.UnloadTree(host);
         });
     }
 

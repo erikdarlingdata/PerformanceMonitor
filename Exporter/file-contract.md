@@ -195,7 +195,7 @@ An optional table is exported the same way wherever it is named: `--also`, `opti
 | `trace_flags` | window | change | `capture_time` | change key: `server_name`, `trace_flag` | yes |
 | `analysis_findings` | window | event | `analysis_time` | none | yes |
 | `config_alert_log` | window | event | `alert_time` | none | yes |
-| `incident_occurrences` | window | event | `occurred_at` | none | blocked |
+| `incident_occurrences` | snapshot | event | `snapshot_time` | none | blocked |
 | `servers` | snapshot | event | `snapshot_time` | none | yes |
 | `attention_events` | window | event | `collection_time` | none | yes |
 | `column_stats` | snapshot | event | `snapshot_time` | none | blocked |
@@ -213,6 +213,15 @@ An optional table is exported the same way wherever it is named: `--also`, `opti
 | `query_tag_assignments` | snapshot | event | `snapshot_time` | none | yes |
 | `query_tag_rules` | snapshot | event | `snapshot_time` | none | yes |
 | `query_tag_map` | snapshot | event | `snapshot_time` | none | yes |
+| `long_query_completions` | window | event | `collection_time` | none | yes |
+| `agent_alerts` | window | event | `collection_time` | none | yes |
+| `schema_capture_passes` | window | event | `collection_time` | none | yes |
+| `schema_objects` | window | event | `valid_from` | none | blocked |
+| `schema_columns` | snapshot | event | `snapshot_time` | none | blocked |
+| `schema_indexes` | snapshot | event | `snapshot_time` | none | blocked |
+| `schema_constraints` | snapshot | event | `snapshot_time` | none | blocked |
+| `schema_triggers` | snapshot | event | `snapshot_time` | none | blocked |
+| `object_usage_runs` | window | event | `first_time` | none | blocked |
 | `query_snapshots` | window | event | `collection_time` | none | yes |
 | `pg_autovacuum_stats` | window | daily | `collection_time` | none | yes |
 | `pg_blocking_edges` | window | event | `collection_time` | none | yes |
@@ -239,15 +248,21 @@ An optional table is exported the same way wherever it is named: `--also`, `opti
 | `pg_wraparound_stats` | window | daily | `collection_time` | none | yes |
 | `pg_write_stats` | window | hourly | `hour` | none | yes |
 | `pg_xmin_horizon` | window | hourly | `hour` | none | yes |
+| `pg_wait_sampling` | window | event | `collection_time` | none | yes |
+| `pg_kernel_stats` | window | event | `collection_time` | none | yes |
+| `pg_predicate_stats` | window | event | `collection_time` | none | yes |
+| `pg_plan_capture` | window | event | `collection_time` | none | blocked |
 | `pg_statement_text` | dimension | event | none | `source_store`, `server_name`, `queryid` | yes |
 
 Some optional tables leave a column out, or add one the store table does not have:
 
 - `query_snapshots` leaves out `query_plan` and `live_query_plan`. The plan XML reaches the files through `plan_shape`, `plan_features`, `plan_warnings` and `plan_missing_indexes`.
 - `query_tag_sightings` leaves out `text_sample`, the query text sample kept with each sighting.
+- `long_query_completions` leaves out `nt_username`, `server_principal_name` and its own `long_query_completion_id`. It keeps `client_app_name`, `statement_text` and `result`.
+- `schema_objects` is blocked. Its column policy already leaves out `change_login` and `change_host`; `change_app` stays.
 - `object_usage_snapshots`, `object_usage_deltas`, `query_tag_sightings`, `query_tag_assignments`, `query_tag_rules` and `query_tag_map` have no `server_name` in the store, only a `server_id`. The export adds `server_name` as the first column, read from `collect.servers`. It is NULL when the server is no longer registered. In `query_tag_assignments` and `query_tag_rules` a NULL `server_name` also means the row applies to every server.
 - `query_tags`, `query_tag_assignments` and `query_tag_rules` keep their `id` column. Other tables name a row by it (`tag_id`, `rule_id`), so the `id` columns are the keys you join on. These ids belong to one store.
-- `query_tag_sightings` has no `collection_time`. It is a table of state that is updated in place, so it is read on `last_seen`: each window holds the rows touched in that window, with their `first_seen` and `seen_count` as they stood at the read. `first_seen` and `last_seen` are timestamps with a time zone, in UTC.
+- `query_tag_sightings` has no `collection_time`. It is a table of state that is updated in place, so it is read on `last_seen`: each window holds the rows touched in that window, with their `first_seen` and `seen_count` as they stood at the read. `first_seen` and `last_seen` are timestamps with a time zone, in UTC. From store schema V327 a sighting that is seen again with nothing new leaves its row untouched and keeps its newer last-seen time in `collect.query_tag_sighting_stamps`, which this read does not export. Such a row is in the window of its first sighting, of a filled object name or text sample, and of the retention pass that carries the newer time into it, and its `last_seen` here can be older than the last time it was seen.
 - `query_tags`, `query_tag_assignments`, `query_tag_rules` and `query_tag_map` are small and have no time column. They are read whole, once a day, like `servers`.
 
 A table with grain `hourly` writes its rollup to `<table>_hourly` and no raw rows. The tables that do this are: `ag_database_replica_states`, `cpu_scheduler_stats`, `memory_grant_stats`, `pg_cpu_utilization`, `pg_database_stats`, `pg_io_stats`, `pg_replication_slot_stats`, `pg_replication_stats`, `pg_statement_stats`, `pg_wait_stats`, `pg_write_stats`, `pg_xmin_horizon`, `session_summary_stats`.

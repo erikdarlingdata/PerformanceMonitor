@@ -47,7 +47,7 @@ public class FailedJobsQueryTests
 
         /* Bounded row count, newest failures first. */
         Assert.Contains("SELECT TOP (50)", sql);
-        Assert.Contains("run_datetime DESC", sql);
+        Assert.Contains("re.run_end DESC", sql);
         Assert.Contains("OPTION(RECOMPILE);", sql);
 
         /* The outcome-row filter: step_id = 0 is the per-run outcome row, run_status = 0 = FAILED. */
@@ -79,12 +79,12 @@ public class FailedJobsQueryTests
     {
         Assert.Equal("@lookback_minutes", FailedJobsQuery.LookbackMinutesParameter);
 
-        /* The lookback binds twice: the coarse run_date integer filter and the exact
-           server-local run_datetime filter. Both must survive — dropping the coarse one
-           makes the query scan all of sysjobhistory. */
+        /* The window binds twice: the coarse run_date integer filter (#10162: seven days wider, so a long run
+           that fails now is still read) and the exact server-local run END filter. Both must survive — dropping
+           the coarse one makes the query convert every row of sysjobhistory. */
         Assert.Equal(2, Regex.Matches(FailedJobsQuery.Sql, Regex.Escape(FailedJobsQuery.LookbackMinutesParameter)).Count);
-        Assert.Contains("jh.run_date >= CONVERT(integer, CONVERT(varchar(8), DATEADD(MINUTE, -@lookback_minutes, GETDATE()), 112))", FailedJobsQuery.Sql);
-        Assert.Contains(") >= DATEADD(MINUTE, -@lookback_minutes, GETDATE())", FailedJobsQuery.Sql);
+        Assert.Contains("jh.run_date >= CONVERT(integer, CONVERT(varchar(8), DATEADD(DAY, -7, DATEADD(MINUTE, -@lookback_minutes, GETDATE())), 112))", FailedJobsQuery.Sql);
+        Assert.Contains("re.run_end >= DATEADD(MINUTE, -@lookback_minutes, GETDATE())", FailedJobsQuery.Sql);
     }
 
     /* ---------------- the row mapping ---------------- */

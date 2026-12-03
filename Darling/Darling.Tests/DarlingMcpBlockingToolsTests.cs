@@ -688,6 +688,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
 
             /* Empty store → the "empty" miss. */
             await DeleteRowsAsync(connection, ct, keepServer: true);
+            /* #10250: with no run of the collector logged the miss is `unavailable` (StatusWordParityDarlingTests pins that); the true negative is a run that found nothing. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'deadlocks', $4, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)));
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(await DarlingMcpBlockingTools.GetDeadlocks(postgres, ServerName)));
 
             bodySucceeded = true;
@@ -780,6 +784,23 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                     break;
             }
         }
+    }
+
+    /// <summary>One SUCCESS run of the tool's collector at <paramref name="at"/> that stored nothing, for the tools whose miss depends on whether the collector ever ran (a no-op for the others).</summary>
+    private static async Task SeedRanOnceAsync(NpgsqlConnection connection, EventTool tool, string name, DateTime at, System.Threading.CancellationToken ct)
+    {
+        var collector = tool.Name switch
+        {
+            "get_long_query_completions" => "long_query_completions",
+            "get_deadlocks" or "get_deadlock_detail" => "deadlocks",
+            "get_blocked_process_xml" => "blocked_process_report",
+            _ => null,
+        };
+        if (collector is null) return;
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)",
+            CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at));
     }
 
     private static async Task DeleteEventServerAsync(NpgsqlConnection connection, string name, System.Threading.CancellationToken ct)
@@ -899,13 +920,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         {
             var added = end.AddDays(-2);
             await SeedEventServerAsync(connection, tool, name, added, null, ct);
-            if (tool.Name == "get_long_query_completions")
-            {
-                /* #8571: a long-query collector that never ran is not_collected; this server's collector ran once and stored nothing. */
-                await DarlingMcpTestData.ExecAsync(connection, ct,
-                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, 'long_query_completions', $4, 'SUCCESS', 0)",
-                    PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(end.AddDays(-5).AddMinutes(-30)));
-            }
+            /* #8571, #10250: a collector that never ran is not_collected (long queries) or unavailable (deadlocks, blocked process XML), not empty;
+               this server's collector ran once and stored nothing. */
+            await SeedRanOnceAsync(connection, tool, name, end.AddDays(-5).AddMinutes(-30), ct);
 
             var root = ParseEvent(await CallEventAsync(postgres, tool, name, 1, end.AddDays(-5)));
 
@@ -977,6 +994,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         await ForEachEventToolAsync("probefail", async (connection, postgres, tool, name, end) =>
         {
             await SeedEventServerAsync(connection, tool, name, end.AddDays(-2), end.AddDays(-1), ct);
+            /* #10250: the empty answer below is a collector that ran and found nothing; with no run logged it is `unavailable`. */
+            await SeedRanOnceAsync(connection, tool, name, end.AddDays(-5).AddMinutes(-30), ct);
 
             var bodySucceeded = false;
             DarlingMcpWindowNotice.TestOnlyProbe = () => throw new TimeoutException("the probe's deadline passed");

@@ -678,7 +678,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 87;
+    internal const int CurrentSchemaVersion = 89;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -1664,7 +1664,11 @@ public partial class DuckDbInitializer : IDisposable
 
         /* Open the database. Only a genuine storage-version mismatch triggers the
            destructive Parquet rebuild; transient lock contention is retried instead. */
+        Helpers.StartupTimeline.MarkPhase("store init before the first DuckDB open");
         DuckDBConnection connection = await OpenDatabaseAsync(archivePath);
+        /* #9853: the first open loads DuckDB's native library, so on a first start after Setup this phase is where a scan of that
+           DLL would show. A later InitializeAsync (a reset) finds no timeline and marks nothing. */
+        Helpers.StartupTimeline.MarkPhase("first DuckDB open (native library load)");
 
         using (connection)
         {
@@ -1702,6 +1706,7 @@ public partial class DuckDbInitializer : IDisposable
                expecting CREATE TABLE to follow, which is destructive on a blank DB.
                Just create tables with the current schema and stamp the version. */
             _versionHeldBackAt = null;
+            _newestTablesReadyAfterCreate = false;
             _startupSchemaBefore ??= existingVersion;
             if (existingVersion > 0 && existingVersion < CurrentSchemaVersion)
             {
@@ -1711,9 +1716,15 @@ public partial class DuckDbInitializer : IDisposable
                 _startupMigrationMs += migrationClock.ElapsedMilliseconds;
             }
 
+            /* #9994 part 2: the newest-row tables are created after the columns below are healed, not here: their statements copy the column
+               types of query_store_stats, so a file stamped without a column the later passes add would fail the whole start on them. */
+            var newestTableStatements = Schema.QueryStoreIntervalNewestTableStatements().ToHashSet(StringComparer.Ordinal);
             foreach (var tableStatement in Schema.GetAllTableStatements())
             {
-                await ExecuteNonQueryAsync(connection, tableStatement);
+                if (!newestTableStatements.Contains(tableStatement))
+                {
+                    await ExecuteNonQueryAsync(connection, tableStatement);
+                }
             }
 
             /* On an existing file, an index that cannot be created logs an Error and the start continues: the
@@ -1739,6 +1750,41 @@ public partial class DuckDbInitializer : IDisposable
                them, and they sit outside AddedColumns (the payload order shared with Darling). A fresh file and an upgraded one end
                with the same columns in the same order, the digest last. */
             await AddMissingColumnsAsync(connection, LiteTextDimensions.DigestColumns(85));
+
+            /* #9994 part 2: now that query_store_stats has its columns. A failure here is non-fatal on a store the v89 step has not stamped:
+               the stamp stays at v88, the tables stay absent or not ready, and the next start retries (a store at v89 or later, or a fresh
+               one, has no such state, so a failure there still stops the start). */
+            var newestTablesCreated = false;
+            try
+            {
+                foreach (var statement in newestTableStatements)
+                {
+                    await ExecuteNonQueryAsync(connection, statement);
+                }
+
+                newestTablesCreated = true;
+            }
+            catch (DuckDBException ex) when (existingVersion > 0 && existingVersion < 89)
+            {
+                _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 88, 88);
+                _logger?.LogWarning("Creating the Query Store newest-row tables failed (non-fatal; the version stays at v88 and the next start retries): {Error}", ex.Message);
+            }
+
+            /* A fresh or reset store has no query_store_stats rows, so the tables are exact from the start. A start that cannot say it
+               holds none, because the version read failed (it reads 0 on any failure) or a rebuild's IMPORT loaded only part of the old
+               file, marks the tables not ready, and the housekeeping refresh rebuilds them. An existing file is marked by the v89
+               migration's rebuild instead. */
+            if (newestTablesCreated)
+            {
+                if (RebuildOutcome is null && (existingVersion == 0 || _newestTablesReadyAfterCreate) && !await TableHasRowsAsync(connection, "query_store_stats"))
+                {
+                    QueryStoreIntervalNewest.MarkFreshStoreReady(connection);
+                }
+                else if (RebuildOutcome is not null || existingVersion == 0 || _newestTablesReadyAfterCreate)
+                {
+                    QueryStoreIntervalNewest.MarkNotReady(connection);
+                }
+            }
 
             if (existingVersion < CurrentSchemaVersion)
             {
@@ -3606,6 +3652,50 @@ public partial class DuckDbInitializer : IDisposable
                 _logger?.LogWarning("Migration to v87 encountered an error (non-fatal): {Error}", ex.Message);
             }
         }
+
+        if (fromVersion < 88)
+        {
+            /* v88 (#9885): mcp_slow_calls.answered_from and phase_split, so a slow get_object_usage row says whether the chain or the full fold
+               read the tables and where its time went. VARCHAR, nullable, the LAST columns (the shared added-columns list). NULL on a row stored
+               before v88 and on a tool that records neither. An older build refuses a file stamped v88 (SchemaVersionTooNewException). */
+            _logger?.LogInformation("Running migration to v88: adding mcp_slow_calls.answered_from and phase_split");
+            await AddMissingColumnsAsync(connection, AddedColumnsForVersion(88));
+        }
+
+        if (fromVersion < 89)
+        {
+            /* v89 (#9994 part 2): the hot newest-row-per-interval tables the compare_analysis cost read starts from. They are created here and
+               built once from the stored rows, under the write lock InitializeAsync holds (one aggregate over the hot Regular rows). A failed
+               step holds the stamp at v88, so the next start retries it, and until the build lands qs_interval_state names no ready row, so a
+               reader uses the raw rows. An older build refuses a file stamped v89 (SchemaVersionTooNewException). */
+            _logger?.LogInformation("Running migration to v89: building the Query Store newest-row-per-interval tables");
+            try
+            {
+                /* A file with no query_store_stats has nothing to build from: the table statements after the migrations create all four tables
+                   empty, and the start marks them ready then (the same as a fresh file). */
+                if (!await TableExistsAsync(connection, "query_store_stats"))
+                {
+                    _newestTablesReadyAfterCreate = true;
+                }
+                else
+                {
+                    foreach (var statement in Schema.QueryStoreIntervalNewestTableStatements())
+                    {
+                        await ExecuteNonQueryAsync(connection, statement);
+                    }
+
+                    BeforeV89RebuildForTests?.Invoke();
+                    var rebuildClock = System.Diagnostics.Stopwatch.StartNew();
+                    var keys = QueryStoreIntervalNewest.Rebuild(connection);
+                    _logger?.LogInformation("Migration to v89 built {Keys} newest rows in {Ms} ms", keys, rebuildClock.ElapsedMilliseconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                _versionHeldBackAt = Math.Min(_versionHeldBackAt ?? 88, 88);
+                _logger?.LogWarning("Migration to v89 newest-row tables encountered an error (non-fatal; the version stays at v88 and the step retries at the next start): {Error}", ex.Message);
+            }
+        }
     }
 
     /* #5990: set when a migration step failed in a way that must be retried at the next start; the stamp then stops at this
@@ -3614,6 +3704,27 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>True while the v71 sightings migration is held back: the table still has the old six-part key.</summary>
     internal bool QueryTagSchemaHeldBack => _versionHeldBackAt is not null;
+
+    /* #9994 part 2: set by the v89 step when the file holds no query_store_stats, so the start marks the new tables ready once it has created them. */
+    private bool _newestTablesReadyAfterCreate;
+
+    private static async Task<bool> TableHasRowsAsync(DuckDBConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT EXISTS (SELECT 1 FROM {table})";
+        return Convert.ToBoolean(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<bool> TableExistsAsync(DuckDBConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name = $1";
+        command.Parameters.Add(new DuckDBParameter { Value = table });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
+    /* Test seam (#9994 part 2): runs inside the v89 step before its rebuild; a test throws from it to fail the step. */
+    internal Action? BeforeV89RebuildForTests { get; set; }
 
     /* Test seams: run before the v71 DROP, and between it and the CREATE; a test throws from one to fail that statement. */
     internal Action? BeforeV71SightingsDropForTests { get; set; }
@@ -3694,6 +3805,9 @@ public partial class DuckDbInitializer : IDisposable
         (81, "memory_pressure_events", "memory_node_id", "INTEGER"),
         /* #8784: the @@SERVERNAME of the instance that answered the index and object stats collection (Darling's V268 column). NULL on a row stored before v82. */
         (82, "index_object_stats", "answering_server_name", "VARCHAR"),
+        /* #9885: which path answered a get_object_usage call and the call's phases in words, on the slow-call row. NULL on a row stored before v88 and on a tool that records neither. */
+        (88, "mcp_slow_calls", "answered_from", "VARCHAR"),
+        (88, "mcp_slow_calls", "phase_split", "VARCHAR"),
         /* #8784: a memory-optimized table, whose usage counters are always zero (the same V268 rung). NULL on a row stored before v82. */
         (82, "index_object_stats", "is_memory_optimized", "BOOLEAN"),
         /* #8881: the tempdb log's space and what holds it (Darling's V269 columns), in the collector's payload order. NULL on a row stored before v83. */

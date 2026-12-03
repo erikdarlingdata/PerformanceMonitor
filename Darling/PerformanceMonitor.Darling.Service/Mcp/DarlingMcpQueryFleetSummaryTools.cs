@@ -29,12 +29,30 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// each server". An agent used to call <c>get_query_trend</c> or <c>get_top_queries_by_cpu</c> once per server (40 calls on a
 /// 42-target store). The store answers it with one statement: the sums per server and database for one <c>query_hash</c>.
 ///
-/// <para><b>Source.</b> The plan-cache hourly tier, through the SAME relation <c>get_query_trend</c> reads
-/// (<see cref="RollupCoverage.StitchedRelationSql"/>: the legacy rollup stitched to its interval-honest successor) and the same
-/// tier decision (<see cref="DurationTrendRouting.ResolveTier"/>). The rollup lags the clock, so the hours at or after its
-/// measured materialization ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>) are summed from the raw
-/// <c>query_stats</c> rows instead, and an hour is never counted from both. A window the raw tier can hold on its own, or a
-/// store with no rollup, reads raw only.</para>
+/// <para><b>Source.</b> The plan-cache hourly rollup at every window age, through the SAME relation <c>get_query_trend</c> reads
+/// (<see cref="RollupCoverage.StitchedRelationSql"/>: the legacy rollup stitched to its interval-honest successor). The rollup lags
+/// the clock, so the hours at or after its measured materialization ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>) are summed
+/// from the raw <c>query_stats</c> rows instead, and an hour is never counted from both. A store with no rollup reads raw only.</para>
+///
+/// <para><b>By window age (#10084).</b> A window that starts before the raw tier (<see cref="DurationTrendRouting.ResolveTier"/> names the
+/// hourly tier) reads the rollup's buckets from its start, with whole closed days from the daily tier (<see cref="PlanDailyMid"/>), and the
+/// raw rows past the ceiling. A window that starts inside the raw tier (<see cref="DurationTrendRouting.ShouldUseRawTier"/>) reads the
+/// rollup for the whole hours it holds (<see cref="PlanRawTierHourly"/>, <see cref="BuildRawTierSql"/>) and raw rows for the rest: the
+/// part of a first hour after a start that is not on the hour, and the rows from the last whole hour the rollup serves to the window's
+/// end. On a compressed store the raw rows of one hash cost a decompression of every batch of every chunk in the window, and the rollup
+/// reads one index range, so raw is read only where the rollup cannot answer. With no measured floor or ceiling, a stitched relation, or
+/// no whole hour the rollup holds, that window reads raw only.</para>
+///
+/// <para><b>What the rollup's hours hold.</b> The interval-honest rollup leaves out the rows the collector writes with
+/// <c>sample_interval_seconds = 0</c> (a first sighting, a counter reset, a gap past the policy). Those rows carry zero deltas, so the
+/// sums are the raw rows' sums. A server and database pair seen only as such rows inside the rollup's hours is not listed, and
+/// first_hour and last_hour skip an hour that holds only such rows. The raw edges read every row. A row reaches the rollup at its
+/// hourly refresh, so a row written after its hour was built trails by up to the refresh interval.</para>
+///
+/// <para><b>Window edges inside the raw tier.</b> A raw-only read counts the rows in (start, end]. The hourly route counts the same
+/// rows, with one difference: when the start is on the hour and the rollup serves that hour, a row whose <c>collection_time</c> is
+/// exactly the start is counted, because it belongs to the bucket that begins there (buckets are [start, end)). A row exactly at the
+/// end is counted from the raw rows, on the hour or not.</para>
 ///
 /// <para><b>Measured</b> on a restored copy of a 42-target store, cold cache, the statement alone: 7 days 4.3 s, 28 days 5.8 s,
 /// 90 days 9.0 s with planning (0.12 s, 0.29 s and 0.31 s warm). All three meet the 10-second bar, so the window reaches 90 days.</para>
@@ -57,8 +75,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <summary>
     /// The fleet statement. <paramref name="hourlyRelation"/> is the hourly FROM item (aliased <c>f</c>) or null when raw serves
     /// the whole window; <paramref name="ceilingClause"/> bounds the hourly side below the rollup's materialization ceiling.
-    /// $1 query_hash, $2/$3 window (naive UTC, start inclusive, end exclusive for the rollup and inclusive for raw as
-    /// <c>get_query_trend</c> reads them), $4 the instant raw takes over from the rollup, $5 the row cap. Rows: server_name,
+    /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over from the rollup, $5 the row cap. The rollup is read for the
+    /// buckets in <c>[$2, $4)</c> below $3, raw for the rows in <c>[$4, $3]</c> after $2, so a raw row exactly at $4 is in the raw arm and
+    /// an hour is never counted from both. With no rollup, or with $4 equal to $2, raw reads <c>($2, $3]</c>. Rows: server_name,
     /// display_name, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, pairs (the count of server and
     /// database pairs in the window, before the cap).
     /// </summary>
@@ -90,9 +109,9 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                    MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
             FROM query_stats AS q
             WHERE q.query_hash = $1
-            AND   q.collection_time > $4
+            AND   q.collection_time >= $4
             AND   q.collection_time <= $3
-            AND   q.collection_time >= $2
+            AND   q.collection_time > $2
             GROUP BY q.server_id, q.database_name
         ),
         pairs AS
@@ -112,6 +131,134 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         LIMIT $5
         """;
     }
+
+    /// <summary>
+    /// #10084: the whole hours the hourly rollup serves in a window that starts inside the raw tier. <see cref="HourlyRelation"/> is the
+    /// one hourly FROM item (aliased <c>f</c>), <see cref="HoursFrom"/> the first hour boundary the rollup is read from and
+    /// <see cref="HoursTo"/> the hour boundary the raw rows take over at. Both are on the hour and <c>HoursFrom &lt; HoursTo</c>.
+    /// <see cref="HourlyView"/> is the continuous aggregate <see cref="HourlyRelation"/> reads, which the hole probe scans.
+    /// </summary>
+    internal sealed record RawTierHourlyPlan(string HourlyRelation, DateTime HoursFrom, DateTime HoursTo, string HourlyView);
+
+    /// <summary>
+    /// #10084: where the hourly rollup can stand in for the raw rows of a window that starts inside the raw tier. Null (read raw only)
+    /// unless every one holds:
+    /// <list type="number">
+    /// <item>ONE hourly relation serves the window. A stitched relation has an hour its two sides split, and one floor and one ceiling
+    /// do not describe it.</item>
+    /// <item>That relation has a measured floor and a measured ceiling. The rollup is read only for the hours from its floor up to its
+    /// ceiling, so a rollup that holds less than the window (a store younger than the window, a rollup not yet backfilled) leaves the
+    /// older hours to the raw rows, which still hold them.</item>
+    /// <item>At least one whole hour lies between the first hour boundary at or after the later of the window start and the floor, and
+    /// the last hour boundary at or before the earlier of the window end and the ceiling.</item>
+    /// </list>
+    /// </summary>
+    internal static RawTierHourlyPlan? PlanRawTierHourly(RollupCoverage coverage, DateTime start, DateTime windowEnd)
+    {
+        if (coverage.StitchFloor(TimescaleSupport.QueryStatsHourlyView, RollupCoverage.StitchTier.Hourly, start) is not null)
+        {
+            return null;
+        }
+
+        var relation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
+        if (relation.Contains("UNION", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var view = relation.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView + " ", StringComparison.Ordinal)
+            ? TimescaleSupport.QueryStatsIntervalHourlyView
+            : TimescaleSupport.QueryStatsHourlyView;
+        if (coverage.FloorOf(view) is not DateTime floor || coverage.CeilingOf(view) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var from = HourAtOrAfter(start > floor ? start : floor);
+        var to = HourAtOrBefore(windowEnd < ceiling ? windowEnd : ceiling);
+        return to > from ? new RawTierHourlyPlan(relation, from, to, view) : null;
+    }
+
+    /// <summary>
+    /// #10084: true when every hour in <c>[plan.HoursFrom, plan.HoursTo)</c> has a bucket in the hourly rollup, or the raw rows hold
+    /// nothing for it either: the repair pass's own hole scan (<see cref="TimescaleSupport.HoleFreeThroughAsync"/>), one range probe per
+    /// hour. A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage
+    /// inside the raw tier leaves hours the rollup lacks and the raw rows still hold. The plan is read only when this is true.
+    /// </summary>
+    internal static Task<bool> RawTierHourlyHasNoHoleAsync(NpgsqlDataSource postgres, RawTierHourlyPlan plan, CancellationToken cancellationToken) =>
+        TimescaleSupport.RollupHoleFreeAsync(postgres, plan.HourlyView, plan.HoursFrom, plan.HoursTo, fromRawFloor: false, cancellationToken);
+
+    /// <summary>The hour boundary at or before <paramref name="instant"/>, as a naive UTC value.</summary>
+    private static DateTime HourAtOrBefore(DateTime instant) =>
+        new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerHour), DateTimeKind.Unspecified);
+
+    /// <summary>The hour boundary at or after <paramref name="instant"/>, as a naive UTC value.</summary>
+    private static DateTime HourAtOrAfter(DateTime instant)
+    {
+        var floor = HourAtOrBefore(instant);
+        return floor.Ticks == instant.Ticks ? floor : floor.AddHours(1);
+    }
+
+    /// <summary>
+    /// #10084: the fleet statement for a window that starts inside the raw tier and has whole hours the rollup serves
+    /// (<see cref="PlanRawTierHourly"/>). Same rows as <see cref="BuildSql"/>. $1 query_hash, $2/$3 window (naive UTC), $4
+    /// <see cref="RawTierHourlyPlan.HoursTo"/>, $5 the row cap, $6 the server filter, $7 <see cref="RawTierHourlyPlan.HoursFrom"/>.
+    /// <c>head</c> is the raw rows in <c>($2, $7)</c>, <c>hourly</c> the rollup buckets in <c>[$7, $4)</c>, <c>tail</c> the raw rows in
+    /// <c>[$4, $3]</c>. The three ranges do not overlap and together are <c>($2, $3]</c>, the rows a raw-only read sums, plus the row
+    /// exactly at $2 when $2 is $7 (it is in the bucket that begins there). With $2 equal to $7 the head's range is empty, and its chunks
+    /// are excluded when the statement is planned.
+    /// </summary>
+    public static string BuildRawTierSql(string hourlyRelation)
+        => $"""
+        WITH hourly AS
+        (
+            SELECT f.server_id, f.database_name,
+                   SUM(f.execution_count_sum) AS executions, SUM(f.worker_time_sum) AS cpu_us, SUM(f.elapsed_time_sum) AS elapsed_us,
+                   MIN(f.bucket) AS first_hour, MAX(f.bucket) AS last_hour
+            FROM {hourlyRelation}
+            WHERE f.query_hash = $1
+            AND   f.bucket >= $7
+            AND   f.bucket < $4
+            GROUP BY f.server_id, f.database_name
+        ),
+        head AS
+        (
+            SELECT q.server_id, q.database_name,
+                   SUM(q.delta_execution_count) AS executions, SUM(q.delta_worker_time) AS cpu_us, SUM(q.delta_elapsed_time) AS elapsed_us,
+                   MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
+            FROM query_stats AS q
+            WHERE q.query_hash = $1
+            AND   q.collection_time > $2
+            AND   q.collection_time < $7
+            GROUP BY q.server_id, q.database_name
+        ),
+        tail AS
+        (
+            SELECT q.server_id, q.database_name,
+                   SUM(q.delta_execution_count) AS executions, SUM(q.delta_worker_time) AS cpu_us, SUM(q.delta_elapsed_time) AS elapsed_us,
+                   MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
+            FROM query_stats AS q
+            WHERE q.query_hash = $1
+            AND   q.collection_time >= $4
+            AND   q.collection_time <= $3
+            GROUP BY q.server_id, q.database_name
+        ),
+        pairs AS
+        (
+            SELECT server_id, database_name,
+                   COALESCE(SUM(executions), 0)::bigint AS executions, COALESCE(SUM(cpu_us), 0)::bigint AS cpu_us,
+                   COALESCE(SUM(elapsed_us), 0)::bigint AS elapsed_us, MIN(first_hour) AS first_hour, MAX(last_hour) AS last_hour
+            FROM (SELECT * FROM hourly UNION ALL SELECT * FROM head UNION ALL SELECT * FROM tail) AS u
+            GROUP BY server_id, database_name
+        )
+        SELECT s.server_name, s.display_name, p.database_name, p.executions, p.cpu_us, p.elapsed_us, p.first_hour, p.last_hour,
+               COUNT(*) OVER () AS pairs
+        FROM pairs AS p
+        JOIN servers AS s ON s.server_id = p.server_id
+        WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
+        ORDER BY p.cpu_us DESC, s.server_name, p.database_name
+        LIMIT $5
+        """;
 
     /// <summary>#8570: the fewest whole closed days the daily tier must hold before the mid route is worth its probes. Below it the
     /// two partial edge days are most of the window and the old statement is the same read.</summary>
@@ -194,9 +341,14 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// #8570: the fleet statement with the closed whole days read from the daily rollup. Same parameters and rows as
     /// <see cref="BuildSql"/> plus $7 (<see cref="DailyMidPlan.DStart"/>) and $8 (<see cref="DailyMidPlan.DEnd"/>):
     /// <c>edge_start</c> is the hourly rows in <c>[$2, $7)</c>, <c>mid</c> the daily rows in <c>[$7, $8)</c>, <c>edge_end</c> the hourly
-    /// rows in <c>[$8, $3)</c> below the ceiling $4. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
+    /// rows in <c>[$8, $3)</c> below the ceiling $4, and <c>tail</c> the raw rows in <c>[$4, $3]</c> after $2, so a raw row exactly at the
+    /// ceiling is counted once, from raw. A daily row carries no hour, so first_hour and last_hour of a pair that is only in
     /// the mid are two ordered LIMIT 1 probes of the hourly rollup inside its first and last daily day (one index step each). The pair's
     /// first_hour is then the least of its parts and last_hour the greatest, as the one-relation statement computes it.
+    /// <para>#10007: the sums, the server filter $6, the pair count, the order and the cap $5 need no hour, so the probes run after them, once
+    /// for each row the reply lists (the cap, the server filter and the edges cut the probe count), and never for a pair the cap drops. Each probe
+    /// is also bounded to <c>[$7, $8)</c>, where every daily day lies, so the planner prunes the hourly chunks outside the mid at plan time
+    /// instead of planning every hourly chunk for each probe and excluding them per row at run time.</para>
     /// </summary>
     public static string BuildMidSql(string hourlyRelation, string dailyRelation)
         => $"""
@@ -234,34 +386,6 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             AND   d.bucket < $8
             GROUP BY d.server_id, d.database_name
         ),
-        mid_edges AS
-        (
-            SELECT m.server_id, m.database_name, m.executions, m.cpu_us, m.elapsed_us, m.first_day, m.last_day,
-                   EXISTS (SELECT 1 FROM edge_start AS es WHERE es.server_id = m.server_id AND es.database_name IS NOT DISTINCT FROM m.database_name) AS in_start,
-                   EXISTS (SELECT 1 FROM edge_end AS ee WHERE ee.server_id = m.server_id AND ee.database_name IS NOT DISTINCT FROM m.database_name) AS in_end
-            FROM mid AS m
-        ),
-        probe AS
-        (
-            SELECT m.server_id, m.database_name, m.executions, m.cpu_us, m.elapsed_us, fh.bucket AS first_hour, lh.bucket AS last_hour
-            FROM mid_edges AS m
-            LEFT JOIN LATERAL
-            (
-                SELECT f.bucket FROM {hourlyRelation}
-                WHERE NOT m.in_start
-                AND   f.query_hash = $1 AND f.server_id = m.server_id AND f.database_name IS NOT DISTINCT FROM m.database_name
-                AND   f.bucket >= m.first_day AND f.bucket < m.first_day + interval '1 day'
-                ORDER BY f.bucket LIMIT 1
-            ) AS fh ON true
-            LEFT JOIN LATERAL
-            (
-                SELECT f.bucket FROM {hourlyRelation}
-                WHERE NOT m.in_end
-                AND   f.query_hash = $1 AND f.server_id = m.server_id AND f.database_name IS NOT DISTINCT FROM m.database_name
-                AND   f.bucket >= m.last_day AND f.bucket < m.last_day + interval '1 day'
-                ORDER BY f.bucket DESC LIMIT 1
-            ) AS lh ON true
-        ),
         tail AS
         (
             SELECT q.server_id, q.database_name,
@@ -269,26 +393,58 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                    MIN(date_trunc('hour', q.collection_time)) AS first_hour, MAX(date_trunc('hour', q.collection_time)) AS last_hour
             FROM query_stats AS q
             WHERE q.query_hash = $1
-            AND   q.collection_time > $4
+            AND   q.collection_time >= $4
             AND   q.collection_time <= $3
-            AND   q.collection_time >= $2
+            AND   q.collection_time > $2
             GROUP BY q.server_id, q.database_name
         ),
         pairs AS
         (
             SELECT server_id, database_name,
                    COALESCE(SUM(executions), 0)::bigint AS executions, COALESCE(SUM(cpu_us), 0)::bigint AS cpu_us,
-                   COALESCE(SUM(elapsed_us), 0)::bigint AS elapsed_us, MIN(first_hour) AS first_hour, MAX(last_hour) AS last_hour
-            FROM (SELECT * FROM edge_start UNION ALL SELECT * FROM probe UNION ALL SELECT * FROM edge_end UNION ALL SELECT * FROM tail) AS u
+                   COALESCE(SUM(elapsed_us), 0)::bigint AS elapsed_us, MIN(first_hour) AS first_hour, MAX(last_hour) AS last_hour,
+                   MIN(first_day) AS first_day, MAX(last_day) AS last_day, bool_or(part = 's') AS in_start, bool_or(part = 'e') AS in_end
+            FROM
+            (
+                SELECT 's' AS part, server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp AS first_day, NULL::timestamp AS last_day FROM edge_start
+                UNION ALL SELECT 'm', server_id, database_name, executions, cpu_us, elapsed_us, NULL::timestamp, NULL::timestamp, first_day, last_day FROM mid
+                UNION ALL SELECT 'e', server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp, NULL::timestamp FROM edge_end
+                UNION ALL SELECT 't', server_id, database_name, executions, cpu_us, elapsed_us, first_hour, last_hour, NULL::timestamp, NULL::timestamp FROM tail
+            ) AS u
             GROUP BY server_id, database_name
+        ),
+        listed AS
+        (
+            SELECT s.server_name, s.display_name, p.server_id, p.database_name, p.executions, p.cpu_us, p.elapsed_us, p.first_hour, p.last_hour,
+                   p.first_day, p.last_day, p.in_start, p.in_end, COUNT(*) OVER () AS pairs
+            FROM pairs AS p
+            JOIN servers AS s ON s.server_id = p.server_id
+            WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
+            ORDER BY p.cpu_us DESC, s.server_name, p.database_name
+            LIMIT $5
         )
-        SELECT s.server_name, s.display_name, p.database_name, p.executions, p.cpu_us, p.elapsed_us, p.first_hour, p.last_hour,
-               COUNT(*) OVER () AS pairs
-        FROM pairs AS p
-        JOIN servers AS s ON s.server_id = p.server_id
-        WHERE ($6::integer[] IS NULL OR p.server_id = ANY($6))
-        ORDER BY p.cpu_us DESC, s.server_name, p.database_name
-        LIMIT $5
+        SELECT l.server_name, l.display_name, l.database_name, l.executions, l.cpu_us, l.elapsed_us,
+               LEAST(l.first_hour, fh.bucket) AS first_hour, GREATEST(l.last_hour, lh.bucket) AS last_hour, l.pairs
+        FROM listed AS l
+        LEFT JOIN LATERAL
+        (
+            SELECT f.bucket FROM {hourlyRelation}
+            WHERE l.first_day IS NOT NULL AND NOT l.in_start
+            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
+            AND   f.bucket >= l.first_day AND f.bucket < l.first_day + interval '1 day'
+            AND   f.bucket >= $7 AND f.bucket < $8
+            ORDER BY f.bucket LIMIT 1
+        ) AS fh ON true
+        LEFT JOIN LATERAL
+        (
+            SELECT f.bucket FROM {hourlyRelation}
+            WHERE l.last_day IS NOT NULL AND NOT l.in_end
+            AND   f.query_hash = $1 AND f.server_id = l.server_id AND f.database_name IS NOT DISTINCT FROM l.database_name
+            AND   f.bucket >= l.last_day AND f.bucket < l.last_day + interval '1 day'
+            AND   f.bucket >= $7 AND f.bucket < $8
+            ORDER BY f.bucket DESC LIMIT 1
+        ) AS lh ON true
+        ORDER BY l.cpu_us DESC, l.server_name, l.database_name
         """;
 
     /// <summary>The label every row of the Query Store read carries.</summary>
@@ -535,16 +691,35 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// <summary>
     /// The plan-cache source: the hourly tier <paramref name="tier"/> names, with whole closed days from the daily tier when every guard
     /// holds (<see cref="PlanDailyMid"/>, <see cref="DailyHasNoHoleAsync"/>) and the newest hours the rollup has not built from the raw rows.
+    /// When <paramref name="tier"/> is raw because the window starts inside the raw tier, the whole hours the rollup holds are read from it
+    /// and the raw rows only around them (<see cref="PlanRawTierHourly"/>), unless the rollup lacks an hour in that range
+    /// (<see cref="RawTierHourlyHasNoHoleAsync"/>), when the raw rows are read alone. <c>ReadHourly</c> says whether the rollup was read.
     /// </summary>
-    private static async Task<(List<FleetRow> Rows, int Pairs)> ReadPlanCacheSourceAsync(
-        NpgsqlDataSource postgres, RollupCoverage coverage, RetentionTier tier, string hash, DateTime start, DateTime windowEnd, int limit,
+    private static async Task<(List<FleetRow> Rows, int Pairs, bool ReadHourly)> ReadPlanCacheSourceAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, RetentionTier tier, bool hourlyAvailable, string hash, DateTime start, DateTime windowEnd, int limit,
         CancellationToken cancellationToken)
     {
+        /* The age rule and the daily tier's re-read guard measure against the real clock, not the as_of window end: retention and the
+           refresh policies run on the real clock. */
+        var now = TimeProvider.System.GetUtcNow().UtcDateTime;
         string? hourlyRelation = null;
         var ceilingClause = "";
         DailyMidPlan? mid = null;
         var rawFrom = start;
-        if (tier != RetentionTier.Raw)
+        if (tier == RetentionTier.Raw)
+        {
+            /* #10084: raw by age, on a store that has the rollup. A raw tier that is the answer for another reason (no rollup, or a window
+               older than the raw tier that the rollup does not reach) keeps the raw-only read. */
+            var hours = hourlyAvailable && DurationTrendRouting.ShouldUseRawTier(start, now) ? PlanRawTierHourly(coverage, start, windowEnd) : null;
+            if (hours is not null && await RawTierHourlyHasNoHoleAsync(postgres, hours, cancellationToken))
+            {
+                var (hourRows, hourPairs) = await ReadFleetAsync(
+                    postgres, BuildRawTierSql(hours.HourlyRelation), PlanCacheSource, hash, start, windowEnd, hours.HoursTo, limit, cancellationToken,
+                    hoursFrom: hours.HoursFrom);
+                return (hourRows, hourPairs, true);
+            }
+        }
+        else
         {
             hourlyRelation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
             if (coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, start) is DateTime ceiling)
@@ -556,7 +731,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                    (and decompresses a day's batches on a compressed chunk), the daily rollup 24 times fewer rows. Any guard that
                    fails leaves the hourly read alone. The re-read guard measures against the real clock, not the as_of window end:
                    the daily refresh policy runs on the real clock, so a day is settled by when the policy last ran. */
-                mid = PlanDailyMid(coverage, hourlyRelation, start, windowEnd, ceiling, TimeProvider.System.GetUtcNow().UtcDateTime);
+                mid = PlanDailyMid(coverage, hourlyRelation, start, windowEnd, ceiling, now);
                 if (mid is not null && !await DailyHasNoHoleAsync(postgres, mid, cancellationToken))
                 {
                     mid = null;
@@ -569,9 +744,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             }
         }
 
-        return await ReadFleetAsync(
+        var (rows, pairs) = await ReadFleetAsync(
             postgres, mid is null ? BuildSql(hourlyRelation, ceilingClause) : BuildMidSql(hourlyRelation!, mid.DailyRelation),
             PlanCacheSource, hash, start, windowEnd, rawFrom, limit, cancellationToken, mid);
+        return (rows, pairs, hourlyRelation is not null);
     }
 
     /// <summary>
@@ -631,7 +807,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     private static async Task<(List<FleetRow> Rows, int Pairs)> ReadFleetAsync(
         NpgsqlDataSource postgres, string sql, string source, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
-        CancellationToken cancellationToken, DailyMidPlan? mid = null)
+        CancellationToken cancellationToken, DailyMidPlan? mid = null, DateTime? hoursFrom = null)
     {
         var rows = new List<FleetRow>();
         var pairs = 0;
@@ -647,6 +823,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         {
             DarlingMcpReadParameters.AddTimestamp(command, mid.DStart);
             DarlingMcpReadParameters.AddTimestamp(command, mid.DEnd);
+        }
+        else if (hoursFrom is DateTime firstHour)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, firstHour);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -688,7 +868,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly tier, the tier get_query_trend reads, with the newest hours the rollup has not built yet summed from the raw rows, so no hour is counted twice and none is left out. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty.")]
+    [McpServerTool(Name = "get_query_fleet_summary"), Description("Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. <<GUIDE>> Where one statement runs and what it costs on every monitored server, in one read: one entry per server, database and source (plan_cache or query_store) for a query_hash, ranked by CPU. Use it instead of calling get_query_trend or get_top_queries_by_cpu once per server. There is no server_name: it reads the whole fleet. Give a query_hash (from get_top_queries_by_cpu, get_query_store_top or a plan). Each entry has source, execution_count, cpu_ms, elapsed_ms, avg_cpu_ms, avg_elapsed_ms and the first and last hour the statement was seen. hours_back reaches 2160 (90 days), default 168; a 42-target store answered in 4.3 s (7 days), 5.8 s (28 days) and 9.0 s (90 days) with a cold cache. Reads the plan cache's hourly rollup at every window age, with raw rows only where the rollup cannot answer: the newest hours it has not built yet and, on a window that starts inside the raw tier, the part of a first hour after a start that is not on the hour, so no hour is counted twice and none is left out. Inside the rollup's hours a server and database pair seen only as restart rows (a first sighting or a counter reset, which carry no executions) is not listed, and rows reach the rollup on its hourly refresh, so a late row can trail by up to the refresh interval. A store with no hourly rollup reads the raw rows. It also reads Query Store (the corrected hourly rollup plus the raw tail) for up to 7 days: each row has a source of plan_cache or query_store, and a longer window answers the plan cache in full and says the Query Store part was cut to 7 days. limit defaults to 50 and reaches 200: server_database_pairs counts every server, database and source entry in the window (a server and database present in both sources counts once per source), and truncated is true when limit cut entries. The answer is held to the 32,768-byte response budget: when entries were left off the end (the lightest by CPU), budget_truncated is true, budget_note says how many fit, and rows_returned and servers_returned count what is listed. A statement that ran nowhere in the window answers status empty.")]
     public static Task<string> GetQueryFleetSummary(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu, get_query_store_top or a plan.")] string query_hash,
@@ -739,10 +919,10 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                failed read never leaves the other running past the call. */
             var qsHours = hours_back > QueryStoreMaxHours ? QueryStoreMaxHours : hours_back;
             var qsStart = windowEnd.AddHours(-qsHours);
-            var planRead = ReadPlanCacheSourceAsync(postgres, coverage, tier, hash, start, windowEnd, limit, cancellationToken);
+            var planRead = ReadPlanCacheSourceAsync(postgres, coverage, tier, rollups.QueryGrainHourly, hash, start, windowEnd, limit, cancellationToken);
             var qsRead = ReadQueryStoreSourceAsync(postgres, coverage, hash, qsStart, windowEnd, limit, cancellationToken);
             await AwaitBothReadsAsync(planRead, qsRead);
-            var (planRows, planPairs) = await planRead;
+            var (planRows, planPairs, planReadHourly) = await planRead;
             var (qsRoute, qsRows, qsPairs) = await qsRead;
             var qsCut = hours_back > QueryStoreMaxHours;
             var qsUnservedBefore = QueryStoreTrendRouting.UnservedBefore(qsRoute, qsStart);
@@ -751,7 +931,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 .ThenBy(r => r.Database, StringComparer.Ordinal).ThenBy(r => r.Source, StringComparer.Ordinal).Take(limit).ToList();
             var pairs = planPairs + qsPairs;
 
-            var sourceWord = tier == RetentionTier.Raw ? "raw" : "hourly";
+            /* The tier the plan-cache source read: hourly when the rollup served any hour of the window, with its raw edges. */
+            var sourceWord = planReadHourly ? "hourly" : "raw";
             var qsNote = qsCut
                 ? $"The Query Store source was cut to {QueryStoreMaxHours} hours (7 days), not the {hours_back} asked for. The plan-cache source covers the whole window."
                 : null;

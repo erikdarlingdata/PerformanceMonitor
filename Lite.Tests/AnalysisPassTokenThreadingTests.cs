@@ -222,8 +222,12 @@ public sealed class AnalysisPassTokenThreadingTests
            32 since #7675: the QUERY_STORE_ERROR read of the newest query_store_health capture is one more; it lets the
            abandonment through and reports any other fault as a collection failure, as the DB_CONFIG read beside it does.
            33 since #8883: the TEMPDB_FILE_SETUP read of the newest tempdb file list is one more; it lets the
-           abandonment through and reports any other fault as a collection failure. */
-        Assert.Equal(33, AnalysisSources()
+           abandonment through and reports any other fault as a collection failure.
+           34 since #9957: the plan regression cost window read is one more; it lets the abandonment through and
+           reports any other fault without marking the family unread, since the read keeps its exact window.
+           35 since #9994: a compare's two-window cost read is one more; it lets the abandonment through and reports any
+           other fault without marking the family unread, so each window's own read still runs. */
+        Assert.Equal(35, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));
@@ -261,17 +265,8 @@ public sealed class AnalysisPassTokenThreadingTests
            partial set rather than prevent it, which is why there is none. */
         Assert.DoesNotContain("ThrowIfCancellationRequested", insertBatch, StringComparison.Ordinal);
 
-        /* #2448: the batch is one transaction, and the rows are enlisted in it. Both halves are pinned
-           because either alone is silently useless — a transaction the rows do not join commits nothing
-           of theirs, and enlisting in a transaction nobody commits writes nothing at all. */
-        Assert.Contains("connection.BeginTransaction();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("transaction.Commit();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("cmd.Transaction = transaction;", store, StringComparison.Ordinal);
-
-        /* The row write states the decision where someone changing it will read it. */
-        Assert.Contains(ExemptionMarker,
-            Between(store, "/// Inserts one finding on an already-open connection", "private static async Task InsertFindingAsync("),
-            StringComparison.Ordinal);
+        /* #2448: the batch is one transaction and the rows join it. That is behaviour-tested by
+           FindingStoreTests.AFaultedBatch_PersistsNothing_RatherThanATruncatedSetThatReadsAsComplete. */
     }
 
     /// <summary>

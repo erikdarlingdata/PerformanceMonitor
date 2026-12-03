@@ -92,7 +92,13 @@ public sealed record ComposeRunContext(
 /// compiler actually took (<see cref="ComposeRoute.Raw"/> for annotation queries, whose event tables have no
 /// rollups) — the runner reads the route to tell the user when a raw/hourly fallback cannot retain the whole
 /// requested window on a retention-active store (#1665).</summary>
-public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> Parameters, ComposeRoute Route);
+public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> Parameters, ComposeRoute Route)
+{
+    /// <summary>#9960: the statement folds the ad hoc handles of its module pre-aggregate, an uncorrelated IN over m's keys that
+    /// PostgreSQL hashes only when it estimates the key set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>. The panel runner
+    /// raises that limit for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
+    public bool FoldsAdHocHandles { get; init; }
+}
 
 /// <summary>
 /// Compiles a validated <see cref="PanelPlan"/> into a parameterized Postgres query. IRON RULES, all
@@ -130,6 +136,9 @@ public static class ComposeCompiler
     private const char FactAlias = 'f';
 
     private const char ModuleAlias = 'm';
+
+    /// <summary>The alias of the module CTE where the pre-aggregate reads only its keys (#9960, the ad hoc fold).</summary>
+    private const string ModuleKeyAlias = "mk";
 
     /// <summary>The one source table whose RAW rows need a per-interval dedup before aggregation (#1841).</summary>
     private const string QueryStoreTable = "query_store_stats";
@@ -172,6 +181,15 @@ public static class ComposeCompiler
     /// was measured to dominate the cold read of this source: its restart rows sit on scattered heap pages, one random read each, so
     /// dropping it is the point of the route here. A line panel drops NULL points before it draws (charts.js), so a missing bucket and a NULL
     /// bucket draw the same line.</para>
+    ///
+    /// <para><b>The raw arms cast each SUM measure to numeric (#9960).</b> The rollup's <c>&lt;base&gt;_sum</c> is numeric (the sum of a
+    /// bigint), so UNION ALL coerces the raw arms' bigint deltas to numeric anyway. An implicit coercion inside a UNION arm stops the planner
+    /// from building a Partial Aggregate over the Append, and the panel's aggregate then runs serially in one HashAggregate. The same cast
+    /// written out in the arm leaves the union's column types as they were and lets the planner choose Partial HashAggregate under Gather
+    /// Merge. MAX and MIN of a bigint are bigint in the rollup, so those arms already match and carry no cast. The other way round, casting
+    /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.
+    /// A panel whose pre-join aggregate keys on the module CTE (the object_name group) stays serial, because a CTE scan is
+    /// parallel-restricted.</para>
     /// </summary>
     internal static string HourlyRawEdgesRelation(
         string sourceTable, string successorRelation, ComposeAggregate aggregate,
@@ -189,8 +207,11 @@ public static class ComposeCompiler
             + $", {mid}.bucket AS collection_time, "
             + string.Join(", ", ComposeHybridColumns.Measures.Select(kv => $"{mid}.{kv.Value}_{suffix} AS {kv.Key}"))
             + ", 1 AS sample_interval_seconds";
+        var rawMeasures = suffix == "sum"
+            ? ComposeHybridColumns.Measures.Keys.Select(c => $"CAST({c} AS numeric) AS {c}")
+            : ComposeHybridColumns.Measures.Keys;
         var rawCols = string.Join(", ", groups) + ", collection_time, "
-            + string.Join(", ", ComposeHybridColumns.Measures.Keys) + ", sample_interval_seconds";
+            + string.Join(", ", rawMeasures) + ", sample_interval_seconds";
         var restartArm = ComposeHybridColumns.ReadsRestartRows(sourceTable)
             ? $"UNION ALL SELECT {rawCols} FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
                 + $"WHERE collection_time >= {edgeStartParam} AND collection_time < {edgeEndParam} AND sample_interval_seconds = 0 "
@@ -593,10 +614,12 @@ public static class ComposeCompiler
     /// live exactness oracle in <c>ComposeQueryStoreRankedSingleScanLiveTests</c> and the plan test's two-scan baseline;
     /// no product path passes <c>false</c>. <paramref name="sharedQueryStoreDedupe"/> is the same kind of switch for #9151: <c>false</c>
     /// compiles the all-raw Query Store RankedTimeSeries statement that builds the deduped rows twice, the live oracle's baseline.
+    /// <paramref name="moduleJoinPreAggregate"/> is the switch for #9960: <c>false</c> compiles the module-join statement that joins
+    /// every fact row to the module rows before it aggregates, the live oracle's baseline in <c>ComposeModulePreAggregateLiveTests</c>.
     /// </summary>
     internal static (ComposeCompiled? Compiled, string? Error) CompileCore(
         PanelPlan plan, ComposeRunContext context, bool singleScanRankedTimeSeries, Func<string, string?>? stampColumns = null,
-        bool sharedQueryStoreDedupe = true)
+        bool sharedQueryStoreDedupe = true, bool moduleJoinPreAggregate = true)
     {
         if (plan is null)
         {
@@ -619,7 +642,7 @@ public static class ComposeCompiler
            hourly-raw-edges route. IsCagg stays false, so everything but the FROM item stays on its raw path. */
         if (context.HourlyEdges is { } verdict
             && route.Tier == ComposeSourceTier.Raw
-            && ComposeSourceRouter.HourlyRawEdgesCandidate(plan, context.NowUtc, context.StartUtc, context.EndUtc, context.Rollups, context.Coverage) is { } candidate
+            && ComposeSourceRouter.HourlyRawEdgesCandidate(plan, context.NowUtc, context.StartUtc, context.EndUtc, context.Rollups, context.Coverage, ComposeSourceRouter.IsFleetScope(context.Servers), out _) is { } candidate
             && string.Equals(verdict.SourceTable, candidate.SourceTable, StringComparison.Ordinal)
             && verdict.HourStartUtc == candidate.HourStartUtc
             && verdict.HourEndUtc == candidate.HourEndUtc
@@ -628,14 +651,16 @@ public static class ComposeCompiler
             route = new ComposeRoute(ComposeSourceTier.HourlyRawEdges, candidate.SuccessorView, null, null, candidate.HourStartUtc, candidate.HourEndUtc);
         }
 
-        /* Auto resolves to a concrete grain from the window before anything downstream (ceiling + date_trunc);
-           a non-Auto bucket passes through unchanged, so existing panels are byte-for-byte identical. */
+        /* Auto resolves to a concrete grain from the window and the run's scope before anything downstream (ceiling + date_trunc):
+           a fleet read of 12 hours or more on a source the hourly rollup serves is hour (#9883, ComposeSourceRouter.ResolvePanelBucket),
+           and the candidate above resolves the same way. A non-Auto bucket passes through unchanged, so a panel with an explicit
+           bucket compiles byte-for-byte the same. */
         var effectiveBucket = plan.TimeBucket;
         var windowBuckets = 0d;
         if (plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries)
         {
             var windowSeconds = (context.EndUtc - context.StartUtc).TotalSeconds;
-            effectiveBucket = MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds);
+            effectiveBucket = ComposeSourceRouter.ResolvePanelBucket(plan, windowSeconds, ComposeSourceRouter.IsFleetScope(context.Servers));
             /* A CAGG can't render finer than its own bucket — clamp the display grain up to the tier's grain
                (hourly -> at least hour, daily -> at least day) so date_trunc re-aggregates, never under-reads. */
             if (route.IsCagg)
@@ -720,11 +745,14 @@ public static class ComposeCompiler
         var filterClauses = new List<string>(plan.Filters.Count);
         var pushableFilterClauses = new List<string>();
         var partitionFilterClauses = new List<string>();
+        var factFilterClauses = new List<string>();
+        var moduleFilterClauses = new List<string>();
         var restrictDedupe = false;
         foreach (var filter in plan.Filters)
         {
             var clause = BuildFilterClause(filter, context, p);
             filterClauses.Add(clause);
+            (filter.Dimension.ViaModuleJoin ? moduleFilterClauses : factFilterClauses).Add(clause);
             if (!filter.Dimension.ViaModuleJoin
                 && string.Equals(filter.Dimension.SourceTable, QueryStoreTable, StringComparison.Ordinal))
             {
@@ -777,8 +805,69 @@ public static class ComposeCompiler
                 AndScope(hasServerScope ? ServerScope("b.", serverScopeParam!, null, authorizedParam) : null, splitRawParam is null ? null : $"b.server_id <> ALL({splitRawParam})"),
                 ReadsFleetRollup(plan, context, hasServerScope, splitRawParam is not null));
 
-        /* In stamp mode every value is the combine form over the relation's partial columns (single scan: over rank_base's). */
-        string PrimaryValue() => singleScan
+        /* #9960: the module pre-aggregate, on every raw route that joins modules (raw and hourly-raw-edges, with either module CTE).
+           m holds each (server_name, sql_handle) once, so every fact row of one pair joins the same module row (or none). The fact
+           rows are therefore aggregated first, to one row per (server_name, sql_handle, the other fact columns the statement names,
+           and the bucket of a series), holding the partials of the panel's aggregate (a handle with no row in m folds into one
+           NULL-handle row per remaining key, see AppendPreAggregatedFactBody); the join runs over those rows and the outer
+           aggregate combines the partials (TryBuildPartialValueExpr). On a field-size fleet the fact rows outnumber the module rows
+           by far, and joining them row by row sorts every fact row by the join key. An aggregate that does not decompose
+           (percentile_cont, the weighted and gauge ratios) compiles the join over the fact rows. The overlay shares the fact rows,
+           so both values decompose or neither is rewritten. Binds no parameter. */
+        PartialColumns? modulePartials = null;
+        string? modulePrimaryValue = null;
+        string? moduleOverlayValue = null;
+        if (moduleJoinPreAggregate && plan.UsesModuleJoin && !route.IsCagg && !singleScan && stampPlan is null)
+        {
+            var candidatePartials = new PartialColumns(FactAlias);
+            var primary = TryBuildPartialValueExprOver(plan.Measure, plan.Aggregate, plan.Unit, candidatePartials, beforeModuleJoin: true);
+            var second = plan.Overlay is ComposeOverlay moduleOverlay
+                ? TryBuildPartialValueExprOver(moduleOverlay.Measure, moduleOverlay.Aggregate, moduleOverlay.Unit, candidatePartials, beforeModuleJoin: true)
+                : null;
+            if (primary is not null && (plan.Overlay is null || second is not null))
+            {
+                modulePartials = candidatePartials;
+                modulePrimaryValue = primary;
+                moduleOverlayValue = second;
+            }
+        }
+
+        /* The fact columns the pre-aggregated rows keep for the statement outside the join: the join key, each group's fact column
+           (a module dimension's fallback column, when it has one), and the fallback column of a module filter. A filter on a fact
+           column runs inside the pre-aggregate and needs no column outside. */
+        var moduleKeyColumns = new List<string> { "server_name", "sql_handle" };
+        var handleReadOutsideJoin = false;
+        var adHocFold = false;
+        if (modulePartials is not null)
+        {
+            void Keep(string? column)
+            {
+                handleReadOutsideJoin |= string.Equals(column, "sql_handle", StringComparison.Ordinal);
+                if (column is not null && !moduleKeyColumns.Contains(column, StringComparer.Ordinal))
+                {
+                    moduleKeyColumns.Add(column);
+                }
+            }
+
+            foreach (var dim in plan.GroupBy)
+            {
+                Keep(dim.ViaModuleJoin ? dim.FallbackColumn : dim.Column);
+            }
+
+            foreach (var filter in plan.Filters)
+            {
+                if (filter.Dimension.ViaModuleJoin)
+                {
+                    Keep(filter.Dimension.FallbackColumn);
+                }
+            }
+        }
+
+        /* In stamp mode every value is the combine form over the relation's partial columns (single scan: over rank_base's);
+           a pre-aggregated module join combines its own partials. */
+        string PrimaryValue() => modulePrimaryValue is not null
+            ? modulePrimaryValue
+            : singleScan
             ? partialValue!
             : stampPlan is not null ? stampPlan.PrimaryValue : BuildValueExpr(plan.Measure, plan.Aggregate, plan.Unit, route);
 
@@ -788,8 +877,16 @@ public static class ComposeCompiler
            single-scan RankedTimeSeries calls it once, into the base CTE, and the rank and the series both read that
            CTE: they still aggregate the same fact rows, by construction. `indent` nests the text
            inside the CTE without changing the outer query's byte-for-byte shape. */
-        void AppendFactBody(string indent)
+        var factBodyHasWhere = true;
+        void AppendFactBody(string indent, bool bucketed = false)
         {
+            if (modulePartials is not null)
+            {
+                AppendPreAggregatedFactBody(indent, bucketed);
+                return;
+            }
+
+            factBodyHasWhere = true;
             sql.Append(indent).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
                 sharedQsDedupe ? QueryStoreSharedCte : null));
 
@@ -845,6 +942,83 @@ public static class ComposeCompiler
             }
         }
 
+        /* #9960: the same fact rows as AppendFactBody, aggregated before the module join. The inner query is the fact relation
+           under the fact alias with the window, the server scope and the fact-column filters, grouped by the kept columns (and
+           the bucket of a series, named as the time column so the outer date_trunc reads it unchanged: date_trunc of a truncated
+           value is that value). The outer alias is the fact alias too, so the join, the group references and the module filters
+           read it by the same names. A module filter stays outside the join: it compares the joined name, which is the same for
+           every fact row of one pre-aggregated row because the join key and the fallback column are both kept. */
+        void AppendPreAggregatedFactBody(string indent, bool bucketed)
+        {
+            var inner = indent + "    ";
+            var keys = moduleKeyColumns.Select(column => FactAlias + "." + column).ToList();
+            var selects = new List<string>(keys);
+            if (!handleReadOutsideJoin)
+            {
+                /* The ad hoc fold. A handle with no row in m joins nothing, so its rows need no group of their own: the handle key
+                   is the fact's handle only when m holds its (server_name, sql_handle), and NULL otherwise. The join then matches
+                   the kept handles exactly as before, and a NULL handle matches no m row, as an unmatched handle does, so every
+                   folded row reads the same '(ad hoc)' name and the same fallback columns (each is a kept column of its own). On a
+                   field-size fleet nearly every handle is ad hoc, so the pre-aggregated rows drop from one per handle to about one
+                   per module handle plus one per (server, other kept columns).
+
+                   The membership test is an uncorrelated IN over m's keys, which the planner runs as a hashed SubPlan (one hash
+                   probe per fact row) only when it estimates the key set fits its hash limit (work_mem times hash_mem_multiplier),
+                   and otherwise as a per-row scan of the materialized keys for every fact row. No statement shape makes the planner
+                   hash; only that size test decides. m holds one row per (server_name, module handle) with a procedure_stats row in
+                   the window: it grows with servers times stored modules, never with ad hoc traffic, and on a field-size fleet the
+                   key set can pass the limit of a small work_mem. The compiled statement says it carries the fold
+                   (ComposeCompiled.FoldsAdHocHandles), and the panel runner raises hash_mem_multiplier for that statement alone so
+                   the limit is at least 64 MB, never lowering it. m is read twice (here and by the join), so the planner
+                   materializes it and computes it once.
+
+                   A statement that reads the fact's handle outside the join (a group, a filter or a fallback column on
+                   sql_handle) keeps the raw handle; no catalog dimension does. */
+                var folded = $"CASE WHEN ({FactAlias}.server_name, {FactAlias}.sql_handle) IN (SELECT {ModuleKeyAlias}.server_name, {ModuleKeyAlias}.sql_handle FROM {ModuleAlias} AS {ModuleKeyAlias}) THEN {FactAlias}.sql_handle END";
+                keys[1] = folded;
+                selects[1] = folded + " AS sql_handle";
+                adHocFold = true;
+            }
+
+            if (bucketed)
+            {
+                keys.Add(BucketOfFact());
+                selects.Add(BucketOfFact() + " AS " + timeColumn);
+            }
+
+            selects.AddRange(modulePartials!.Columns.Select(column => column.Expression + " AS " + column.Name));
+            sql.Append(indent).Append("FROM (\n");
+            sql.Append(inner).Append("SELECT ").Append(string.Join(", ", selects)).Append('\n');
+            sql.Append(inner).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+                null)).Append(" AS ").Append(FactAlias).Append('\n');
+            sql.Append(inner).Append("WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam).Append('\n');
+            sql.Append(inner).Append("  AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(" <= ").Append(endParam).Append('\n');
+            if (hasServerScope)
+            {
+                sql.Append(inner).Append("  AND ").Append(FactScope()).Append('\n');
+            }
+            else if (route.Tier == ComposeSourceTier.Raw && s_noTimeOnlyIndexSources.Contains(plan.Measure.SourceTable))
+            {
+                sql.Append(inner).Append("  AND ").Append(FactAlias).Append(".server_id = ANY(").Append(DistinctServerIdsSql(plan.Measure.SourceTable, timeColumn, startParam, endParam)).Append(")\n");
+            }
+
+            foreach (var clause in factFilterClauses)
+            {
+                sql.Append(inner).Append("  AND ").Append(clause).Append('\n');
+            }
+
+            sql.Append(inner).Append("GROUP BY ").Append(string.Join(", ", keys)).Append('\n');
+            sql.Append(indent).Append(") AS ").Append(FactAlias).Append('\n');
+            sql.Append(indent).Append("LEFT JOIN ").Append(ModuleAlias).Append(" ON ").Append(ModuleAlias)
+                .Append(".sql_handle = ").Append(FactAlias).Append(".sql_handle AND ").Append(ModuleAlias)
+                .Append(".server_name = ").Append(FactAlias).Append(".server_name\n");
+            factBodyHasWhere = moduleFilterClauses.Count > 0;
+            for (var i = 0; i < moduleFilterClauses.Count; i++)
+            {
+                sql.Append(indent).Append(i == 0 ? "WHERE " : "  AND ").Append(moduleFilterClauses[i]).Append('\n');
+            }
+        }
+
         /* The #1568 module CTE (window-bounded from procedure_stats) — only on the RAW path. A CAGG route joins the
            retained module_map instead (procedure_stats raw is dropped at 4d, so the CTE can't cover old windows). */
         if (plan.UsesModuleJoin && !route.IsCagg)
@@ -858,8 +1032,8 @@ public static class ComposeCompiler
 
                Each (server_name, sql_handle) appears once in m: the overlay keeps one row per pair, the map's primary key is that pair,
                and the NOT EXISTS drops a map row the overlay already carries, so the outer LEFT JOIN and the group references are
-               unchanged. A map row with last_seen before the window start is skipped, so a handle with no procedure_stats row in the
-               window still reads '(ad hoc)'. The map is forward-only, so a handle renamed before the floor reads its newest name from the
+               unchanged. A map row with last_seen more than DarlingModuleMap.LastSeenWidth before the window start is skipped, so a handle
+               with no procedure_stats row in the window still reads '(ad hoc)'. The map is forward-only, so a handle renamed before the floor reads its newest name from the
                map and one renamed after it reads the overlay's. A rename inside the last minute (the gap between the window end and now)
                can show the newer name, and so can a handle whose only procedure_stats row is in that minute (it can show a name where
                the window-wide ranking shows (ad hoc)).
@@ -1011,7 +1185,7 @@ public static class ComposeCompiler
         {
             /* The second measure (#1606): one more select expression over the SAME fact rows — never a join,
                never a parameter, never a second query. Same route as the primary (the AND-gate above). */
-            selectExprs.Add((stampPlan is not null ? stampPlan.OverlayValue! : BuildValueExpr(overlay.Measure, overlay.Aggregate, overlay.Unit, route)) + " AS value2");
+            selectExprs.Add((moduleOverlayValue ?? (stampPlan is not null ? stampPlan.OverlayValue! : BuildValueExpr(overlay.Measure, overlay.Aggregate, overlay.Unit, route))) + " AS value2");
         }
 
         sql.Append("SELECT ").Append(string.Join(", ", selectExprs)).Append('\n');
@@ -1021,7 +1195,7 @@ public static class ComposeCompiler
         }
         else
         {
-            AppendFactBody(string.Empty);
+            AppendFactBody(string.Empty, bucketed: plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries);
         }
 
         if (plan.Mode == PanelMode.RankedTimeSeries && !plan.IncludeOther)
@@ -1029,7 +1203,7 @@ public static class ComposeCompiler
             /* No residual requested: non-top-N rows are filtered out entirely (the chart under-reports the
                window total by exactly what they did — the includeOther fold is the honest-total option). The
                single-scan statement has no WHERE of its own (the window, scope and filters are in the base CTE). */
-            sql.Append(singleScan ? "WHERE " : "  AND ").Append(memberOfTopN).Append('\n');
+            sql.Append(singleScan || !factBodyHasWhere ? "WHERE " : "  AND ").Append(memberOfTopN).Append('\n');
         }
 
         if (groupExprs.Count > 0)
@@ -1071,7 +1245,7 @@ public static class ComposeCompiler
                 break;
         }
 
-        return (new ComposeCompiled(sql.ToString(), p.Parameters, route), null);
+        return (new ComposeCompiled(sql.ToString(), p.Parameters, route) { FoldsAdHocHandles = adHocFold }, null);
     }
 
     /// <summary>
@@ -1138,8 +1312,11 @@ public static class ComposeCompiler
     /// the server's last collection when that is older, so a server that stopped collecting still reads the names it last had.
     /// The overlay is deduplicated per (server_name, sql_handle), newest row first, the map's primary key is that pair, and the NOT
     /// EXISTS drops a map row the overlay already carries, so each pair appears once and the outer LEFT JOIN and the group references are
-    /// unchanged. A map row with <c>last_seen</c> before the window start is skipped, so a handle with no procedure_stats row in the window
-    /// still reads '(ad hoc)'.</para>
+    /// unchanged. A map row with <c>last_seen</c> more than <see cref="DarlingModuleMap.LastSeenWidth"/> before the window start is skipped, so a handle
+    /// with no procedure_stats row in the window still reads '(ad hoc)'. The refresh stamps <c>last_seen</c> only when it is more than that width
+    /// behind the newest time seen for the handle, so a handle seen inside the window carries a stamp no earlier than the window start less that
+    /// width, and the bound keeps every such handle. A handle whose newest row is inside that width before the window start is kept too and reads
+    /// its module name where the window-wide ranking reads '(ad hoc)'.</para>
     ///
     /// <para>What can read differently from the window-wide ranking with a fresh map: a handle older than the overlay reads the map's
     /// name, its newest, which can be newer than the window's end (a rename the map has seen). The overlay is read per registered server,
@@ -1150,7 +1327,7 @@ public static class ComposeCompiler
     /// scope over a renamed server's current name reads its old-name handles from the overlay, but from the map only when the map row
     /// carries a scoped name.</para>
     /// </summary>
-    private static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
+    internal static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
         string? unregisteredParam)
     {
         var schema = PgSchemaGenerator.CollectSchema;
@@ -1161,7 +1338,13 @@ public static class ComposeCompiler
            m_last's rows only. Measured on the plant (10 servers, 2.88 million rows): flattened, the planner hash-joined a seq scan of the
            window's whole procedure_stats (0.9 s for 2.88 million rows when collect.servers had no statistics), and with the anti-join
            inlined it estimated that at one row and seq-scanned the window before joining (0.52 to 0.70 s). The window-start bound is
-           repeated beside the LEAST so the planner can exclude chunks before the window when it plans the read. */
+           repeated beside the LEAST so the planner can exclude chunks before the window when it plans the read.
+
+           #9960: the range read holds every collection of every handle in the overlay (on a large store about 27 rows per handle
+           over a 55-minute overlay), and one global DISTINCT ON over all of it sorted that whole set and spilled to disk. Each
+           server's read now keeps only its newest row per (server_name, sql_handle) before it joins the rest. The outer DISTINCT ON
+           stays over the much smaller result: two registry rows that share a historical server_name still collapse to one row per
+           pair, newest first, so m_last holds the same rows as before. */
         sql.Append("WITH m_last AS MATERIALIZED (\n");
         sql.Append("    SELECT DISTINCT ON (rows_ps.server_name, rows_ps.sql_handle)\n");
         sql.Append("           rows_ps.server_name, rows_ps.sql_handle, rows_ps.object_name, rows_ps.schema_name, rows_ps.database_name\n");
@@ -1176,7 +1359,8 @@ public static class ComposeCompiler
         sql.Append("        LIMIT 1\n");
         sql.Append("    ) AS last_ps\n");
         sql.Append("    CROSS JOIN LATERAL (\n");
-        sql.Append("        SELECT ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n");
+        sql.Append("        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n");
+        sql.Append("               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n");
         sql.Append("        FROM ").Append(schema).Append(".procedure_stats AS ps\n");
         sql.Append("        WHERE ps.server_id = srv.server_id\n");
         sql.Append("          AND ps.collection_time >= LEAST(last_ps.collection_time, ").Append(overlayFloorParam).Append(")\n");
@@ -1184,6 +1368,7 @@ public static class ComposeCompiler
         sql.Append("          AND ps.collection_time <= ").Append(endParam).Append('\n');
         sql.Append("          AND ps.sql_handle IS NOT NULL\n");
         sql.Append("          AND ps.sql_handle <> ''\n");
+        sql.Append("        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n");
         sql.Append("        OFFSET 0\n");
         sql.Append("    ) AS rows_ps\n");
         if (serverScopeParam is not null)
@@ -1227,7 +1412,7 @@ public static class ComposeCompiler
 
         sql.Append("    SELECT mm.server_name, mm.sql_handle, mm.object_name, mm.schema_name, mm.database_name\n");
         sql.Append("    FROM ").Append(schema).Append(".module_map AS mm\n");
-        sql.Append("    WHERE mm.last_seen >= ").Append(startParam).Append('\n');
+        sql.Append("    WHERE mm.last_seen >= ").Append(startParam).Append(" - ").Append(DarlingModuleMap.LastSeenWidthSql).Append('\n');
         if (serverScopeParam is not null)
         {
             sql.Append("      AND mm.server_name = ANY(").Append(serverScopeParam).Append(")\n");
@@ -1973,6 +2158,12 @@ public static class ComposeCompiler
             Alias = RankBaseAlias;
         }
 
+        /// <summary>Partials read through <paramref name="alias"/> (the pre-aggregated module join reads them through the fact alias, #9960).</summary>
+        public PartialColumns(char alias)
+        {
+            Alias = alias;
+        }
+
         public PartialColumns(Func<string, string?> stampColumns, bool direct)
         {
             _stampColumns = stampColumns;
@@ -1990,8 +2181,9 @@ public static class ComposeCompiler
 
         public bool Unmapped { get; private set; }
 
-        /// <summary>The name <paramref name="kind"/> over <paramref name="operand"/> is read under, registered on first use.</summary>
-        public string Add(PartialKind kind, Func<char, string>? operand)
+        /// <summary>The name <paramref name="kind"/> over <paramref name="operand"/> is read under, registered on first use.
+        /// <paramref name="filter"/> is the aggregate's own <c>FILTER (WHERE ...)</c> clause (with its leading space), or empty.</summary>
+        public string Add(PartialKind kind, Func<char, string>? operand, string filter = "")
         {
             var expression = kind switch
             {
@@ -2000,7 +2192,7 @@ public static class ComposeCompiler
                 PartialKind.Count => $"COUNT({operand!(FactAlias)})",
                 PartialKind.Min => $"MIN({operand!(FactAlias)})",
                 _ => $"MAX({operand!(FactAlias)})",
-            };
+            } + filter;
 
             if (_stampColumns is null)
             {
@@ -2111,6 +2303,8 @@ public static class ComposeCompiler
         }
 
         var windowSeconds = (endUtc - startUtc).TotalSeconds;
+        /* Auto resolves from the window alone here: this asks about a Query Store panel on the wide route, and the fleet rule
+           (#9883) covers only the sources the hourly rollup serves, which Query Store is not, so CompileCore resolves the same bucket. */
         var bucketSeconds = MeasureCatalog.BucketSeconds(MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds));
         var buckets = bucketSeconds > 0 ? Math.Ceiling(windowSeconds / bucketSeconds) : 0d;
         return !PlanTakesSingleScan(plan, buckets, groupMembers);
@@ -2135,12 +2329,37 @@ public static class ComposeCompiler
     /// <item><c>COUNT(*)</c> is summed. <c>percentile_cont</c> has no partial: null.</item>
     /// </list>
     /// </summary>
-    private static string? TryBuildPartialValueExpr(ComposeMeasure measure, ComposeAggregate aggregate, string unit, PartialColumns partials)
+    private static string? TryBuildPartialValueExpr(ComposeMeasure measure, ComposeAggregate aggregate, string unit, PartialColumns partials) =>
+        TryBuildPartialValueExprOver(measure, aggregate, unit, partials, beforeModuleJoin: false);
+
+    /// <summary>The body of <see cref="TryBuildPartialValueExpr"/>. With <paramref name="beforeModuleJoin"/> the partials are
+    /// computed over the fact rows of one (server_name, sql_handle) and its kept group columns, before the module join
+    /// (#9960): the measured-delta filter rides on each partial, a Sum-mode ratio combines two SUM partials, and
+    /// <c>COUNT(*)</c> combines to 0, not NULL, over no rows.</summary>
+    private static string? TryBuildPartialValueExprOver(ComposeMeasure measure, ComposeAggregate aggregate, string unit, PartialColumns partials, bool beforeModuleJoin)
     {
         string P(string name) => $"{partials.Alias}.{name}";
 
         if (measure.Kind == MeasureKind.Ratio)
         {
+            if (beforeModuleJoin)
+            {
+                /* The Sum-mode ratio of two delta columns: both sums are partials, summed again, and the cast and the division
+                   are where BuildValueExpr has them. The weighted and gauge ratios are not query_stats measures and keep the join
+                   over the fact rows. */
+                if (measure.RatioMode != MeasureRatioMode.Sum)
+                {
+                    return null;
+                }
+
+                var numeratorColumn = MeasureCatalog.Measure(measure.NumeratorKey)!.AggregationColumn;
+                var denominatorColumn = MeasureCatalog.Measure(measure.DenominatorKey)!.AggregationColumn;
+                var numerator = partials.Add(PartialKind.Sum, a => $"{a}.{numeratorColumn}");
+                var denominator = partials.Add(PartialKind.Sum, a => $"{a}.{denominatorColumn}");
+                return ApplyUnitConversion(
+                    $"(CAST(SUM({P(numerator)}) AS double precision) / NULLIF(SUM({P(denominator)}), 0))", measure.UnitFamily, measure.NativeUnit, unit);
+            }
+
             if (measure.RatioMode is not (MeasureRatioMode.Weighted or MeasureRatioMode.WeightedSum))
             {
                 return null;
@@ -2163,12 +2382,18 @@ public static class ComposeCompiler
 
         if (aggregate == ComposeAggregate.Count)
         {
-            return $"CAST(SUM({P(partials.Add(PartialKind.CountStar, null))}) AS double precision)";
+            /* Before the module join a statement with no group (Scalar) can combine zero pre-aggregated rows, where COUNT(*)
+               over the fact rows is 0 and a SUM is NULL, so the sum falls back to 0. A grouped row always has a partial.
+               No module-join source has a count measure today; the arm serves a future one. */
+            var counted = $"SUM({P(partials.Add(PartialKind.CountStar, null))})";
+            return beforeModuleJoin ? $"CAST(COALESCE({counted}, 0) AS double precision)" : $"CAST({counted} AS double precision)";
         }
 
-        /* A delta-family filter would have to ride on the partial; Query Store has none, so refuse the shape rather than
-           guess (MeasuredDeltaFilter is empty for it). */
-        if (MeasuredDeltaFilter(measure).Length > 0)
+        /* The measured-delta filter rides on each partial before the module join, so a partial holds measured rows only and the
+           combine needs none. The single-scan base CTE serves Query Store alone, which has no such filter (MeasuredDeltaFilter is
+           empty for it), so it refuses a filtered measure rather than guess. */
+        var measured = MeasuredDeltaFilter(measure);
+        if (measured.Length > 0 && !beforeModuleJoin)
         {
             return null;
         }
@@ -2179,21 +2404,21 @@ public static class ComposeCompiler
         switch (aggregate)
         {
             case ComposeAggregate.Sum:
-                native = $"CAST(SUM({P(partials.Add(PartialKind.Sum, Column))}) AS double precision)";
+                native = $"CAST(SUM({P(partials.Add(PartialKind.Sum, Column, measured))}) AS double precision)";
                 break;
             case ComposeAggregate.Avg:
                 {
-                    var sum = partials.Add(PartialKind.Sum, Column);
-                    var count = partials.Add(PartialKind.Count, Column);
+                    var sum = partials.Add(PartialKind.Sum, Column, measured);
+                    var count = partials.Add(PartialKind.Count, Column, measured);
                     native = $"CAST(SUM({P(sum)}) / NULLIF(SUM({P(count)}), 0) AS double precision)";
                     break;
                 }
 
             case ComposeAggregate.Min:
-                native = $"CAST(MIN({P(partials.Add(PartialKind.Min, Column))}) AS double precision)";
+                native = $"CAST(MIN({P(partials.Add(PartialKind.Min, Column, measured))}) AS double precision)";
                 break;
             case ComposeAggregate.Max:
-                native = $"CAST(MAX({P(partials.Add(PartialKind.Max, Column))}) AS double precision)";
+                native = $"CAST(MAX({P(partials.Add(PartialKind.Max, Column, measured))}) AS double precision)";
                 break;
             default:
                 return null;

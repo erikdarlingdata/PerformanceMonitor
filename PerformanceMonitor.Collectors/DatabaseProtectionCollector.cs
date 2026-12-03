@@ -102,7 +102,8 @@ public sealed class DatabaseProtectionCollector : CollectorDefinitionBase<Databa
         DateTime? ErrorLogCheckDbTime,
         string? ErrorLogCheckDbOptions,
         int? ErrorLogCheckDbErrors,
-        bool? ReplicaReadable);
+        bool? ReplicaReadable,
+        Guid? GroupDatabaseId = null);
 
     /* Result shape, both queries: name, state_desc, recovery_model_desc, create_date (UTC), replica_role, checkdb (raw datetime, local
        to the server), last_full (UTC), last_log (UTC), backups_readable (bit), instance_name (@@SERVERNAME, NULL on Azure SQL Database),
@@ -192,7 +193,10 @@ SELECT
     /* #8865: @@SERVERNAME is NULL on a renamed host with no sys.servers row; the fallback keeps the error-log read on rather than reading
        not_applicable. */
     instance_name = COALESCE(CONVERT(sysname, @@SERVERNAME), CONVERT(sysname, SERVERPROPERTY('ServerName'))),
-    replica_allow_connections = " + (platformManaged ? "CONVERT(nvarchar(60), NULL)" : "ar.secondary_role_allow_connections_desc") + @"
+    replica_allow_connections = " + (platformManaged ? "CONVERT(nvarchar(60), NULL)" : "ar.secondary_role_allow_connections_desc") + @",
+    /* #10163: the Availability Group database identity, the same on every replica of the group and NULL off a group. A platform-managed target
+       is never rolled up across replicas, so it reads NULL without touching the column. */
+    group_database_id = " + (platformManaged ? "CONVERT(uniqueidentifier, NULL)" : "CONVERT(uniqueidentifier, d.group_database_id)") + @"
 FROM sys.databases AS d
 LEFT JOIN backups AS b
   ON b.database_name = d.name
@@ -319,7 +323,8 @@ SELECT
     last_log = @last_log,
     backups_readable = @readable,
     instance_name = CONVERT(sysname, NULL),
-    replica_allow_connections = CONVERT(nvarchar(60), NULL)
+    replica_allow_connections = CONVERT(nvarchar(60), NULL),
+    group_database_id = CONVERT(uniqueidentifier, NULL)
 FROM sys.databases AS d
 WHERE d.name = DB_NAME()
 OPTION(RECOMPILE);";
@@ -382,6 +387,7 @@ OPTION(RECOMPILE);";
         new CollectorColumn("errorlog_checkdb_options", CollectorColumnType.Varchar),
         new CollectorColumn("errorlog_checkdb_errors", CollectorColumnType.Integer),
         new CollectorColumn("replica_readable", CollectorColumnType.Boolean),
+        new CollectorColumn("group_database_id", CollectorColumnType.Guid),
     };
 
     /// <summary>The platform label for a target: Azure SQL Database and Managed Instance are platform_managed, RDS native_only.</summary>
@@ -462,7 +468,8 @@ OPTION(RECOMPILE);";
                 null,
                 null,
                 null,
-                null));
+                null,
+                reader.IsDBNull(11) ? null : reader.GetGuid(11)));
         }
 
         if (platform != PlatformManaged && instance is not null)
@@ -1043,6 +1050,7 @@ OPTION(RECOMPILE);";
             .Value(row.ErrorLogCheckDbTime)    /* errorlog_checkdb_time TIMESTAMP */
             .Value(row.ErrorLogCheckDbOptions) /* errorlog_checkdb_options VARCHAR */
             .Value(row.ErrorLogCheckDbErrors)  /* errorlog_checkdb_errors INTEGER */
-            .Value(row.ReplicaReadable);       /* replica_readable BOOLEAN */
+            .Value(row.ReplicaReadable)        /* replica_readable BOOLEAN */
+            .Value(row.GroupDatabaseId);       /* group_database_id UUID */
     }
 }

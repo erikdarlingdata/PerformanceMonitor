@@ -493,8 +493,8 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
 
         var fact = (await pass).Single(f => f.Key == "PLAN_REGRESSION");
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
-        /* The first plan hung, so the second was never asked for. */
-        Assert.Single(source.Fetched);
+        /* The pair's two plans are asked for together (#9994) and both fetches are left at the timeout. Nothing else is asked for. */
+        Assert.Equal(2, source.Fetched.Count);
     }
 
     [Fact]
@@ -876,11 +876,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
         var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source, planInputCache: cache).CollectFactsAsync(pass))
             .Single(f => f.Key == "PLAN_REGRESSION");
 
-        /* The first fetch is cut at what the clock allows (400 ms here), not at the 5 s a fetch may otherwise take. Its pair fails, and
-           the pairs after it find the clock spent, so they never fetch. All three stay unverified. No assert is made on the read's own
-           time, so load cannot fail it. A fetch not cut to the clock would run its full 5 s, and the plan would then be set aside for
-           the hour as a fault of its own, which the last assert catches. */
-        Assert.Single(source.Fetched);
+        /* The first pair's fetches are cut at what the clock allows (400 ms here), not at the 5 s a fetch may otherwise take. Its pair
+           fails, and the pairs after it find the clock spent, so they never fetch. All three stay unverified. No assert is made on the
+           read's own time, so load cannot fail it. A fetch not cut to the clock would run its full 5 s, and the plan would then be set
+           aside for the hour as a fault of its own, which the last assert catches. The pair's two plans are asked for together (#9994):
+           the best plan's fetch takes its turn only while the clock still has a fetch's time on it, so one or both were asked for. */
+        Assert.InRange(source.Fetched.Count, 1, 2);
+        Assert.All(source.Fetched, plan => Assert.Contains(plan, new[] { CostlyPlanId(ValuesOnlyQuery), CheapPlanId(ValuesOnlyQuery) }));
         Assert.Equal(3, Convert.ToInt32(fact.Metadata["inputs_unverified_count"]));
         /* The clock cut that fetch, not a fault of the plan, so the plan is not set aside for the hour. */
         Assert.False(cache.IsSkipped(new PlanInputOutcomeCache.PlanKey(ServerId, Database, CostlyPlanId(ValuesOnlyQuery))));

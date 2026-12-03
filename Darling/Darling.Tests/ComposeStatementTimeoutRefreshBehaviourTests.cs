@@ -60,7 +60,7 @@ public sealed class ComposeStatementTimeoutRefreshBehaviourTests
         }
     }
 
-    /// <summary>The cells a render sent, by source, in a stable order (the page starts its reads two at a time).</summary>
+    /// <summary>The cells a render sent, by source, in a stable order (the page starts its reads three at a time).</summary>
     private static string Sent(JsonElement run, string name) =>
         string.Join(",", run.GetProperty(name).EnumerateArray().Select(e => e.GetString()!).OrderBy(s => s, StringComparer.Ordinal));
 

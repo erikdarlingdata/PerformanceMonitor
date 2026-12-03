@@ -80,11 +80,37 @@ public class ColumnPolicyTests
         var policy = ColumnPolicies.For("job_history");
 
         Assert.NotNull(policy);
-        Assert.Equal(1, policy!.Version);
-        var rule = Assert.Single(policy.Rules);
+        Assert.Equal(2, policy!.Version);
+        var rule = Assert.Single(policy.Rules, r => r.Action == ColumnAction.KeepWhen);
         Assert.Equal("message", rule.Column);
-        Assert.Equal(ColumnAction.KeepWhen, rule.Action);
         Assert.Equal(2000, rule.TruncateChars);
+    }
+
+    [Theory]
+    [InlineData("job_history", 2, new[] { "job_history_id" })]
+    [InlineData("query_snapshots", 2, new[] { "query_plan", "live_query_plan", "login_name", "host_name" })]
+    [InlineData("default_trace_events", 1, new[] { "default_trace_event_id", "login_name", "session_login_name", "host_name" })]
+    [InlineData("attention_events", 1, new[] { "attention_event_id" })]
+    [InlineData("long_query_completions", 1, new[] { "long_query_completion_id", "nt_username", "server_principal_name" })]
+    [InlineData("schema_objects", 1, new[] { "change_login", "change_host" })]
+    [InlineData("pg_server_config", 1, new[] { "role_name" })]
+    public void People_secret_and_surrogate_id_columns_are_dropped_with_the_policy_version_that_says_so(string table, int version, string[] dropped)
+    {
+        var policy = ColumnPolicies.For(table);
+
+        Assert.NotNull(policy);
+        Assert.Equal(version, policy!.Version);
+        Assert.Equal(dropped.OrderBy(c => c), ColumnPolicies.DroppedColumns(table).OrderBy(c => c));
+    }
+
+    [Theory]
+    [InlineData("servers")]
+    [InlineData("collection_log")]
+    public void The_error_text_tables_keep_their_columns_by_owner_decision(string table)
+    {
+        // servers.last_connect_error and collection_log.error_message are exported on purpose (2026-11-29).
+        Assert.Null(ColumnPolicies.For(table));
+        Assert.Empty(ColumnPolicies.DroppedColumns(table));
     }
 
     [Fact]
@@ -132,16 +158,17 @@ public class ColumnPolicyTests
     }
 
     [Fact]
-    public void Query_snapshots_policy_drops_both_plan_columns_and_nothing_else()
+    public void Query_snapshots_policy_drops_the_plan_columns_and_the_people_columns_and_nothing_else()
     {
         var policy = ColumnPolicies.For("query_snapshots");
 
         Assert.NotNull(policy);
-        Assert.Equal(1, policy!.Version);
+        Assert.Equal(2, policy!.Version);
         Assert.Null(policy.KeepOnly);
         Assert.All(policy.Rules, r => Assert.Equal(ColumnAction.Drop, r.Action));
-        Assert.Equal(["live_query_plan", "query_plan"], policy.Rules.Select(r => r.Column).OrderBy(c => c, StringComparer.Ordinal));
-        Assert.Equal(["live_query_plan", "query_plan"], ColumnPolicies.DroppedColumns("query_snapshots").OrderBy(c => c, StringComparer.Ordinal));
+        string[] expected = ["host_name", "live_query_plan", "login_name", "query_plan"];
+        Assert.Equal(expected, policy.Rules.Select(r => r.Column).OrderBy(c => c, StringComparer.Ordinal));
+        Assert.Equal(expected, ColumnPolicies.DroppedColumns("query_snapshots").OrderBy(c => c, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -162,7 +189,7 @@ public class ColumnPolicyTests
     {
         Assert.Empty(ColumnPolicies.DroppedColumns("perfmon_stats"));
         Assert.Empty(ColumnPolicies.DroppedColumns("pg_log_events"));
-        Assert.Empty(ColumnPolicies.DroppedColumns("job_history"));
+        Assert.Equal(["job_history_id"], ColumnPolicies.DroppedColumns("job_history"));
     }
 
     [Theory]

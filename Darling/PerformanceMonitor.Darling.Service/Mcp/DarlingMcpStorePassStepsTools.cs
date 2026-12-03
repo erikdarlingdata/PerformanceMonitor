@@ -42,11 +42,11 @@ public sealed class DarlingMcpStorePassStepsTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_store_pass_steps"), Description(
         "What the monitoring STORE's own background passes did, step by step, newest first: when each step of the hourly "
-        + "store-maintenance, 15-minute Query Store compose and hourly store self-metrics passes started, how long it took, "
+        + "store-maintenance, 15-minute Query Store compose, 15-minute module-map refresh and hourly store self-metrics passes started, how long it took, "
         + "whether it worked, and the counts it reported. Not a monitored server; no server_name. Filter with pass and step. "
         + "empty means no step started in the window. <<GUIDE>> "
         + "Reads collect.store_pass_steps, one row per step, written after the step finishes. pass is store_maintenance (hourly), "
-        + "query_store_compose (every 15 minutes) or store_self_metrics (hourly). outcome is ok (finished), failed (threw, or finished "
+        + "query_store_compose (every 15 minutes), module_map (every 15 minutes) or store_self_metrics (hourly). outcome is ok (finished), failed (threw, or finished "
         + "with builds it could not complete, with the reason in detail) or skipped (did not run, with the reason in detail). "
         + "A step's duration is finished_at minus started_at, given as duration_seconds. built is what the step made and removed is what "
         + "it deleted, in whatever unit that step's service log line counts (rows, hours, days or snapshots); null means the step counts "
@@ -57,7 +57,7 @@ public sealed class DarlingMcpStorePassStepsTools
     public static Task<string> GetStorePassSteps(
         NpgsqlDataSource postgres,
         [Description("Hours of history. Default 24; max 168.")] int hours_back = 24,
-        [Description("Only this pass: store_maintenance, query_store_compose or store_self_metrics. Omit for every pass.")] string? pass = null,
+        [Description("Only this pass: store_maintenance, query_store_compose, module_map or store_self_metrics. Omit for every pass.")] string? pass = null,
         [Description("Only this step, by the name the rows carry (for example module_map_refresh). Omit for every step.")] string? step = null,
         [Description("Maximum rows to return. Default 50.")] int limit = DefaultLimit,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
@@ -111,7 +111,7 @@ public sealed class DarlingMcpStorePassStepsTools
                 };
                 return McpHelpers.Status(
                     "empty",
-                    $"No pass step started {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{filters}. Passes are store_maintenance, query_store_compose and store_self_metrics. "
+                    $"No pass step started {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{filters}. Passes are store_maintenance, query_store_compose, module_map and store_self_metrics. "
                     + "A step the service could not record leaves no row, and a store migrated within the window has rows only from the migration on.");
             }
 
