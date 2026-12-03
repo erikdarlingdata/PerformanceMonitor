@@ -115,19 +115,37 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     {
         await RunAsync(async connection =>
         {
-            var now = await FillEveryRollupAsync(connection, hashes: 400);
+            var now = await FillEveryRollupAsync(connection, hashes: 2000);
             var floor = now.Date.AddDays(-FloorDaysBack);
             await FreezeAsync(connection, floor, now);
-            var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
-            using var backend = System.Diagnostics.Process.GetProcessById(pid);
+            var reaching = await MeasureAsync(connection);
+            await ExecuteAsync(connection, $"SELECT drop_chunks('collect.{Raw}', older_than => now() AT TIME ZONE 'UTC' - interval '{FloorDaysBack} days')");
+            var rawFloor = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            await ExecuteAsync(connection, "DELETE FROM collect.collector_state WHERE collector_name = '" + TimescaleSupport.QueryStoreDailyCopyOwner + "'");
+            await FreezeAsync(connection, rawFloor.Date, now);
+            var dflt = await MeasureAsync(connection);
+            Assert.Fail($"COST reaching: {reaching}  default: {dflt}");
+        });
+    }
+
+    private static async Task<string> MeasureAsync(NpgsqlConnection connection)
+    {
+        var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
+        using var backend = System.Diagnostics.Process.GetProcessById(pid);
+        var parts = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            backend.Refresh();
             var cpu0 = backend.TotalProcessorTime;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             await RebuildTheCorrectedDailyAsync(connection);
             clock.Stop();
             backend.Refresh();
             var rows = await ScalarAsync(connection, $"SELECT count(*) FROM collect.{CorrectedDaily}");
-            Assert.Fail($"COST rows={rows} wall_ms={clock.ElapsedMilliseconds} backend_cpu_ms={(backend.TotalProcessorTime - cpu0).TotalMilliseconds:F0}");
-        });
+            parts.Add($"rows={rows} wall_ms={clock.ElapsedMilliseconds} cpu_ms={(backend.TotalProcessorTime - cpu0).TotalMilliseconds:F0}");
+        }
+
+        return string.Join(" | ", parts);
     }
 
     /// <summary>The ensure sweep's rebuild of the corrected daily over a frozen store, then the refill passes and the copy's heal
