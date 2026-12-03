@@ -1422,6 +1422,49 @@ public sealed class ChangeWatchRestartLiveTests
     }
 
     /// <summary>
+    /// The same held setting with a run that started ten seconds after the window's end, the usual state on a one-minute schedule: the start time is read, so the
+    /// watch would be evaluated on the first pass after the end. It waits for the held setting instead (not claimed, no attempt counted), the setting joins it once
+    /// the hold ends, and no second watch opens after the hold.
+    /// </summary>
+    [Fact]
+    public async Task ASettingHeldAtTheWindowsEnd_WhenARunAlreadyStartedAfterTheEnd_KeepsTheWatchWaiting_AndJoinsIt()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await ChangeWatchDetectionLiveTests.AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var change = h.Now.AddMinutes(-58);
+            var windowEnd = change.AddHours(1);
+            var held = windowEnd.AddMinutes(-2);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-20), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-4), MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, held, MemorySetting, 8192, ct);
+            await h.Store.SetMarksAsync(ServerId, ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => h.Now.AddHours(-3), StringComparer.Ordinal), ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            var heldCount = "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(held).Key + "'";
+
+            clock = windowEnd.AddMinutes(-1);
+            h.SetStoreNow(clock);
+            await pass.RunOnceAsync(ct);
+
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddSeconds(10), null, ct);
+            for (var minute = 1; minute <= 10; minute++)
+            {
+                clock = windowEnd.AddMinutes(minute);
+                h.SetStoreNow(clock);
+                await pass.RunOnceAsync(ct);
+            }
+
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, heldCount, ct));
+            Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(DISTINCT watch_id) FROM config.change_watch_changes", ct));
+            Assert.Equal("open|0", await TextAsync(h.Connection, "SELECT state || '|' || attempts FROM config.change_watches", ct));
+        });
+    }
+
+    /// <summary>
     /// The read of the restarts fails once during a detect: nothing is recorded and every mark stays where it was, so the span is read again. The pass after the
     /// backoff finds the restart, records it dated at its start, and dates the setting first captured across it at the restart, as it would have without the fault.
     /// </summary>

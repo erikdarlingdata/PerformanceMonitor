@@ -246,14 +246,15 @@ WHERE after.hit IS NULL";
     /* #6234: when each target's last detect failed (the pass clock at its start), by server id. A failed target waits FailedDetectBackoff before it is tried again. */
     private readonly ConcurrentDictionary<int, DateTime> _lastFailed = new();
 
-    /* #10253: the servers whose due watch waited, on the last evaluation, for the instance's start time to be read. A change deferred behind such a watch is read
+    /* #10253: the servers whose due watch waited, on the last evaluation, for the instance's start time to be read or for a held setting. A change deferred behind such a watch is read
        again once the watch has been evaluated, not on every tick of the wait: the watch cannot be evaluated before then, so the read would defer again. Replaced as a whole. */
     private HashSet<int> _waitingServers = [];
 
-    /* #10253: the servers whose last detect held a setting captured in the last MarkSlack (HoldForRestartRowAsync). A held setting can sit inside the window of a watch
-       that waits, and it must join that watch before the watch is evaluated, so such a server is read on every detect while it holds one, waiting or not. A hold lasts
-       at most MarkSlack, as the setting is recorded once its capture is older than that. */
-    private readonly ConcurrentDictionary<int, bool> _heldServers = new();
+    /* #10253: the servers whose last detect held a setting captured in the last MarkSlack (HoldForRestartRowAsync), with the earliest capture it held. A held setting can
+       sit inside the window of a due watch, and it must join that watch before the watch is evaluated: such a server is read on every detect while it holds one, and its
+       due watch whose window ends at or after the held capture waits (EvaluateDueAsync). A hold lasts at most MarkSlack, as the setting is recorded once its capture is
+       older than that. Every detect of the server replaces or removes its entry, and a detect that fails removes it, so a wait never outlives the detect that saw the hold. */
+    private readonly ConcurrentDictionary<int, DateTime> _heldServers = new();
 
     /// <param name="readSource">The store's read connection (the collected tables and the registry).</param>
     /// <param name="store">The watch tables.</param>
@@ -454,7 +455,8 @@ WHERE after.hit IS NULL";
                     : await ReadChangesAsync(id, bounds, end, cancellationToken);
                 /* #10253: a setting captured in the last MarkSlack may be the first capture after a restart whose server_properties row has not landed yet. It waits
                    for the next tick, which reads it again (the marks stay) and dates it at the restart once the row is there; a capture older than that is recorded. */
-                var held = !postgres && await HoldForRestartRowAsync(id, changes, end, cancellationToken) > 0;
+                var heldFrom = postgres ? null : await HoldForRestartRowAsync(id, changes, end, cancellationToken);
+                var held = heldFrom is not null;
                 var deferred = false;
                 if (changes.Count > 0)
                 {
@@ -466,9 +468,9 @@ WHERE after.hit IS NULL";
                     }
                 }
 
-                if (held)
+                if (heldFrom is { } earliestHeld)
                 {
-                    _heldServers[id] = true;
+                    _heldServers[id] = earliestHeld;
                 }
                 else
                 {
@@ -499,6 +501,7 @@ WHERE after.hit IS NULL";
             catch (Exception ex)
             {
                 _lastFailed[id] = end;
+                _heldServers.TryRemove(id, out _);
                 _logger.LogWarning("Change detection failed for {Server}; it is tried again in {Minutes} minutes: {Message}", name, (int)FailedDetectBackoff.TotalMinutes, ex.Message);
             }
         }
@@ -696,20 +699,21 @@ WHERE after.hit IS NULL";
 
     /// <summary>
     /// #10253: takes out of <paramref name="changes"/> the snapshot settings captured within <see cref="MarkSlack"/> of <paramref name="end"/> on a server that has
-    /// <c>server_properties</c> snapshots, and returns how many. The collectors a restart re-arms (<c>server_properties</c>, <c>server_config</c>, <c>trace_flags</c>)
-    /// run in one pass, so a setting can be read before the restart's snapshot lands, and a setting recorded undated is never dated again. It is read again on the
-    /// next tick and recorded once its capture is older than the slack, with the restart found or not. A server with no snapshots has no restart to wait for.
+    /// <c>server_properties</c> snapshots, and returns the earliest capture it took out (null when it took none). The collectors a restart re-arms (<c>server_properties</c>,
+    /// <c>server_config</c>, <c>trace_flags</c>) run in one pass, so a setting can be read before the restart's snapshot lands, and a setting recorded undated is never dated
+    /// again. It is read again on the next tick and recorded once its capture is older than the slack, with the restart found or not. A server with no snapshots has no
+    /// restart to wait for.
     /// </summary>
-    private async Task<int> HoldForRestartRowAsync(int serverId, List<ChangeWatchChange> changes, DateTime end, CancellationToken cancellationToken)
+    private async Task<DateTime?> HoldForRestartRowAsync(int serverId, List<ChangeWatchChange> changes, DateTime end, CancellationToken cancellationToken)
     {
         var recent = changes.Where(c => IsSnapshotConfigKind(c.Kind) && c.ChangeTimeUtc > end - MarkSlack).ToList();
         if (recent.Count == 0 || !await ChangeWatchRestarts.HasSnapshotsAsync(_readSource, serverId, _commandTimeoutSeconds, cancellationToken))
         {
-            return 0;
+            return null;
         }
 
         changes.RemoveAll(recent.Contains);
-        return recent.Count;
+        return Utc(recent.Min(c => c.ChangeTimeUtc));
     }
 
     /// <summary>
@@ -770,6 +774,16 @@ WHERE after.hit IS NULL";
             int? attempt = null;
             try
             {
+                /* #10253: a setting the last detect of this server held, captured at or before the window's end, belongs in this watch. The watch waits for it the way it
+                   waits for the start time: not claimed, no attempt counted. The hold ends within MarkSlack of the capture, the detect then records the setting into the
+                   watch, and a detect that fails ends the wait (_heldServers). */
+                if (_heldServers.TryGetValue(watch.ServerId, out var heldFrom) && heldFrom <= watch.WindowEndsUtc)
+                {
+                    _logger.LogDebug("Change watch {WatchId} on {Server} waits: a setting captured at {Capture:u}, inside its window, is held for the restart row", watch.WatchId, watch.ServerName, heldFrom);
+                    waiting.Add(watch.ServerId);
+                    continue;
+                }
+
                 /* #10253: the check of the instance's start time runs BEFORE the claim, so a watch that waits is never claimed: a wait counts against no attempt,
                    the watch stays open and the next pass reads it again. A check that faults is claimed and its attempt counted (CheckFailedAsync). */
                 ChangeWatchEvaluator.StartTimeCheck startTime;
