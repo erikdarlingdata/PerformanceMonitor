@@ -936,7 +936,10 @@ public sealed class DarlingMcpTrendTools
             var route = await QueryStoreTrendRouting.ResolveAsync(coverage, postgres, cancellationToken);
             var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(
                 postgres, resolved.ServerId, startUtc, now, route, databases, cancellationToken);
-            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now);
+            /* #10320: a window reaching below the floor of a rollup the service is refilling from raw says so instead of naming the verb. */
+            var rebuilding = QueryStoreTrendRouting.UnservedBefore(route, startUtc) is not null
+                && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken);
+            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now, rebuilding);
 
             if (points.Count == 0)
             {
@@ -973,9 +976,13 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
                 {
+                    /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
+                    var remedy = rebuilding
+                        ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                        : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
@@ -1346,7 +1353,7 @@ public sealed class DarlingMcpTrendTools
     /// </summary>
     private static TrendDisclosure DescribeQueryStoreRoute(
         QueryStoreTrendRouting.QueryStoreTrendRoute route, List<DarlingTrendReader.QueryDurationTrendPoint> points,
-        DateTime windowStartUtc, DateTime windowEndUtc)
+        DateTime windowStartUtc, DateTime windowEndUtc, bool rebuilding)
     {
         /* Coverage from the first point; for an EMPTY rollup-routed answer whose head sits below the floor,
            from the floor — the instant the tier could first have answered, the same rule DescribeEmptyRoute
@@ -1372,8 +1379,9 @@ public sealed class DarlingMcpTrendTools
         if (QueryStoreTrendRouting.UnservedBefore(route, windowStartUtc) is DateTime floor)
         {
             routing["unserved_before"] = floor.ToString("o");
-            routing["unserved_note"] =
-                "The rollup has not materialized history before unserved_before, and this read no longer " +
+            routing["unserved_note"] = rebuilding
+                ? TimescaleSupport.RebuiltRollupRefillNote(floor)
+                : "The rollup has not materialized history before unserved_before, and this read no longer " +
                 "falls back to ranking the raw slab for it (that rank is what timed out): points " +
                 "before that instant are missing, not zero. Run --backfill-rollups to materialize deeper " +
                 "history.";

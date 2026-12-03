@@ -193,6 +193,66 @@ public sealed class QueryStoreTrendRoutingLiveTests
         Assert.Equal(3.0, payload.GetProperty("effective_hours_back").GetDouble());
         Assert.True(payload.GetProperty("window_truncated").GetBoolean());
 
+        /* ── #10320: while the service refills a rollup in the corrected hourly's source chain from raw (a refill marker on the interval
+              hourly), the same window's note says the rollup is being rebuilt and names its floor, instead of pointing at the verb. The
+              fleet summary's Query Store part, routed to the same rollup, says the same beside its unserved_before. ── */
+        var fleetBefore = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xROUTE", hours_back: 6, as_of: "2026-03-04T13:00:00Z");
+        Assert.DoesNotContain("being rebuilt", fleetBefore, StringComparison.Ordinal);
+
+        await using (var mark = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, 'rebuilt_rollup_refill', $1, '6', now() AT TIME ZONE 'UTC')",
+            connection))
+        {
+            mark.Parameters.AddWithValue(TimescaleSupport.QueryStoreStatsIntervalHourlyView);
+            await mark.ExecuteNonQueryAsync(ct);
+        }
+
+        var rebuilding = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
+            postgres, ServerName, hours_back: 6, as_of: "2026-03-04T13:00:00Z")).RootElement.GetProperty("routing");
+        var rebuildingNote = rebuilding.GetProperty("unserved_note").GetString()!;
+        Assert.StartsWith("2026-03-04T10:00:00", rebuilding.GetProperty("unserved_before").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("being rebuilt from raw", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", rebuildingNote, StringComparison.Ordinal);
+
+        /* The note is true where the refill is off too: it says when the service refills, and keeps the verb, which fills it now. */
+        Assert.Contains("where it can read the store's free space and the space is enough", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("--backfill-rollups fills it now", rebuildingNote, StringComparison.Ordinal);
+
+        /* A refused plan or a stalled slice stops the hourly refill short, so the note promises no refill down to raw's oldest row and
+           says the log tells when a pass cannot go on. */
+        Assert.DoesNotContain("refills it each hour", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("its log says when a pass cannot go on", rebuildingNote, StringComparison.Ordinal);
+
+        /* A window that ends before the floor, the marker standing: the empty answer carries the same note, not "an operator runs". */
+        var belowFloorRebuilding = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
+            postgres, ServerName, hours_back: 1, as_of: "2026-03-04T09:30:00Z")).RootElement;
+        Assert.Equal("empty", belowFloorRebuilding.GetProperty("status").GetString());
+        var belowFloorRebuildingMessage = belowFloorRebuilding.GetProperty("message").GetString()!;
+        Assert.Contains("being rebuilt from raw", belowFloorRebuildingMessage, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", belowFloorRebuildingMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("an operator runs", belowFloorRebuildingMessage, StringComparison.Ordinal);
+
+        /* The fleet summary answers with rows or with its empty message, and both carry its Query Store note. */
+        var fleetRebuilding = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xROUTE", hours_back: 6, as_of: "2026-03-04T13:00:00Z");
+        Assert.Contains("being rebuilt from raw", fleetRebuilding, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", fleetRebuilding.Split("being rebuilt from raw")[1], StringComparison.Ordinal);
+
+        /* The empty branch: a hash with no rows anywhere answers "empty" and carries the same note. */
+        var fleetEmpty = JsonDocument.Parse(await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xABSENT", hours_back: 6, as_of: "2026-03-04T13:00:00Z")).RootElement;
+        Assert.Equal("empty", fleetEmpty.GetProperty("status").GetString());
+        Assert.Contains("being rebuilt from raw", fleetEmpty.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("query_hash", fleetRebuilding, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"status\":\"empty\"", fleetRebuilding.Replace(" ", "", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        await using (var clear = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", connection))
+        {
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+
         /* ── a window ENTIRELY below the floor is a coverage gap, not a quiet server: the empty answer
               names the mechanism and the remedy instead of advising a wider window — and carries the same
               disclosure block the data envelope does, with the served span honestly zero. ── */
@@ -558,6 +618,12 @@ VALUES
                 $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)", connection);
             await remove.ExecuteNonQueryAsync(ct);
         }
+
+        /* The sweep creates these aggregates over raw rows the test already seeded, so it marks each for the service's refill (#10320).
+           No refill runs here, and a standing marker changes the unserved note, so the markers go too: a test that wants one writes it. */
+        await using var unmark = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", connection);
+        await unmark.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>

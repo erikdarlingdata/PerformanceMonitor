@@ -200,6 +200,14 @@ public sealed partial class DarlingWorker : BackgroundService
        picking the seam back up next hour repeats nothing that already closed. */
     private static readonly TimeSpan s_seamRepairBudget = TimeSpan.FromMinutes(2);
 
+    /* #10320: the rebuilt-rollup refill's own child budget, linked to the same pass budget. With the seam repair's two minutes it
+       leaves the coverage sweep, the purge trigger and the epoch relaunch at least two of the pass's five minutes. The refill also
+       stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
+    private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
+
+    /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
+    private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
+
     /* The whole-pass budget for the hourly TimescaleDB availability re-probe (#3815), the #2327 shape and a
        far tighter number than its neighbour above, from a different enclosing constraint. The probe is two
        statements — CREATE EXTENSION IF NOT EXISTS and a one-row pg_extension read — and both carry

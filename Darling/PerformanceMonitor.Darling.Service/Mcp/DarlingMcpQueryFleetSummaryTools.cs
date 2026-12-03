@@ -933,9 +933,16 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
             /* The tier the plan-cache source read: hourly when the rollup served any hour of the window, with its raw edges. */
             var sourceWord = planReadHourly ? "hourly" : "raw";
-            var qsNote = qsCut
+            var qsCutNote = qsCut
                 ? $"The Query Store source was cut to {QueryStoreMaxHours} hours (7 days), not the {hours_back} asked for. The plan-cache source covers the whole window."
                 : null;
+
+            /* #10320: a Query Store window reaching below the floor of a rollup the service is refilling from raw says so, beside unserved_before. */
+            var qsRebuildNote = qsUnservedBefore is DateTime qsFloor
+                && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken)
+                ? TimescaleSupport.RebuiltRollupRefillNote(qsFloor)
+                : null;
+            var qsNote = qsCutNote is null ? qsRebuildNote : qsRebuildNote is null ? qsCutNote : qsCutNote + " " + qsRebuildNote;
             if (rows.Count == 0)
             {
                 /* #8942: both sources read SQL Server tables. On a store with no SQL Server target the true negative would be false (a PostgreSQL

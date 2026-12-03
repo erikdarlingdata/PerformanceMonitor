@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -402,18 +403,27 @@ SELECT
     /// <para><paramref name="force"/> (#7981) runs the slice as a forced refresh from the start. The caller sets
     /// it for a slice the engine already counts as built (<see cref="CountedAsBuilt"/>): a plain refresh over
     /// such a slice does nothing, so running it plain only to escalate at the end wastes every slice.</para>
+    ///
+    /// <para><paramref name="budgetLeft"/>, when given, bounds the <see cref="ConcurrentRefreshSqlState"/> wait by what is left
+    /// of the caller's own time budget (#10320): a wait that would run past it is not started, and the 55P03 propagates, so a
+    /// caller with a short budget hears "the policy is refreshing this aggregate, not now" instead of being cut mid-wait.</para>
+    ///
+    /// <para><paramref name="concurrentWait"/>, when given, hears the time of each attempt that answered 55P03 plus the wait after it,
+    /// also when a cancellation ends that wait, so a caller timing the slice can tell its own run from the time it spent waiting
+    /// on another refresh (#10320).</para>
     /// </summary>
     public static async Task<DateTime?> RunSliceAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, bool force = false, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null)
     {
         if (connection is null)
         {
             throw new ArgumentNullException(nameof(connection));
         }
 
-        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+        await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
 
@@ -561,14 +571,15 @@ AND   ca.user_view_name = '{view}'";
     private static async Task RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts,
-        Func<CancellationToken, Task>? beforeCopyLock = null)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null)
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
-            await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+            await RefreshUnclampedAsync(
+                connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
             return;
         }
 
@@ -596,7 +607,8 @@ AND   ca.user_view_name = '{view}'";
 
             if (fromUtc < toUtc)
             {
-                await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+                await RefreshUnclampedAsync(
+                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
             }
         }
         finally
@@ -610,10 +622,12 @@ AND   ca.user_view_name = '{view}'";
     private static async Task RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts = ConcurrentRefreshAttempts)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
+        Action<TimeSpan>? concurrentWait = null)
     {
         for (var attempt = 1; ; attempt++)
         {
+            var attemptClock = Stopwatch.StartNew();
             try
             {
                 /* PreventInTransactionBlock: the CALL can never be wrapped in an explicit transaction. */
@@ -639,9 +653,17 @@ AND   ca.user_view_name = '{view}'";
                     "rather than on anything this tool asked for.");
             }
             catch (PostgresException ex)
-                when (attempt < concurrentRefreshAttempts && ex.SqlState == ConcurrentRefreshSqlState)
+                when (attempt < concurrentRefreshAttempts && ex.SqlState == ConcurrentRefreshSqlState
+                      && (budgetLeft is null || budgetLeft() > ConcurrentRefreshDelay))
             {
-                await Task.Delay(ConcurrentRefreshDelay, cancellationToken);
+                try
+                {
+                    await Task.Delay(ConcurrentRefreshDelay, cancellationToken);
+                }
+                finally
+                {
+                    concurrentWait?.Invoke(attemptClock.Elapsed);
+                }
             }
         }
     }

@@ -7462,9 +7462,37 @@ WITH NO DATA";
                     createsBlockedBaseline = await exists.ExecuteScalarAsync(cancellationToken) is false;
                 }
 
+                /* #10320: is a backfill target absent before this CREATE? The sweep then builds it WITH NO DATA, and a raw table that
+                   still holds rows gets a refill marker the housekeeping pass works off (RefillRebuiltRollupsAsync). */
+                var refillTarget = RebuiltRollupRefillTargetFor(view);
+                var createsRefillTarget = false;
+                if (refillTarget is not null)
+                {
+                    using var exists = new NpgsqlCommand(BaselineRelationExistsSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+                    createsRefillTarget = await exists.ExecuteScalarAsync(cancellationToken) is false;
+                }
+
                 using (var create = new NpgsqlCommand(createSql, connection) { CommandTimeout = SetupTimeoutSeconds })
                 {
                     await create.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
+                try
+                {
+                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken))
+                    {
+                        await MarkRebuiltRollupAsync(connection, view, cancellationToken);
+                        logger?.LogInformation(
+                            "TimescaleDB: {View} was built WITH NO DATA while {RawTable} holds rows; the housekeeping pass refills it from its source.",
+                            view, refillTarget.RawTable);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(
+                        "Could not write the refill marker for {View}; its older days wait for --backfill-rollups: {Message}",
+                        view, ex.Message);
                 }
 
                 /* #6705: the floor is written on the pass that CREATES the baseline, before its refresh policy can materialize
