@@ -64,8 +64,50 @@ public sealed class TempDbStatsCollectorDefinitionTests
         var queryText = TempDbStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text;
         Assert.Contains("tempdb.sys.dm_db_file_space_usage", queryText, System.StringComparison.Ordinal);
         Assert.Contains("sys.dm_db_session_space_usage", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("sys.dm_db_task_space_usage", queryText, System.StringComparison.Ordinal);
         Assert.Equal("tempdb_stats", TempDbStatsCollector.Instance.Name);
         Assert.Equal("tempdb_stats", TempDbStatsCollector.Instance.TargetTable);
+    }
+
+    /// <summary>
+    /// #10349: the top-session query subtracts <c>user_objects_deferred_dealloc_page_count</c> (with a TRY/CATCH
+    /// <c>sp_executesql</c> fallback to the non-deferred formula for older builds), combines
+    /// <c>sys.dm_db_task_space_usage</c> with <c>sys.dm_db_session_space_usage</c> per session, clamps negative
+    /// differences at zero, and keeps the <c>HAVING SUM(x.page_count) &gt; 0</c> filter so an idle server still
+    /// returns no row.
+    /// </summary>
+    [Fact]
+    public void Query_SubtractsDeferredDealloc_IncludesTaskSpace_AndKeepsVersionFallback()
+    {
+        var queryText = TempDbStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text;
+
+        Assert.Contains(
+            "ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count",
+            queryText,
+            System.StringComparison.Ordinal);
+        /* Fallback branch in BEGIN CATCH for SQL Server builds that lack user_objects_deferred_dealloc_page_count. */
+        Assert.Contains(
+            "(ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)",
+            queryText,
+            System.StringComparison.Ordinal);
+        Assert.Contains("FROM sys.dm_db_task_space_usage AS tsu", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("HAVING SUM(x.page_count) > 0", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("CASE WHEN h.page_count < 0 THEN 0.", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("total_sessions = COUNT_BIG(*) OVER ()", queryText, System.StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #10349: the tempdb log-holder query filters out transactions with <c>database_transaction_begin_lsn IS NULL</c>
+    /// and orders by <c>database_transaction_begin_lsn ASC, database_transaction_begin_time ASC</c> so 0-byte
+    /// transactions cannot shadow the real log-truncation blocker.
+    /// </summary>
+    [Fact]
+    public void Query_OrdersLogHolderByBeginLsn_AndFiltersNullBeginLsn()
+    {
+        var queryText = TempDbStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text;
+
+        Assert.Contains("AND   dt.database_transaction_begin_lsn IS NOT NULL", queryText, System.StringComparison.Ordinal);
+        Assert.Contains("ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC;", queryText, System.StringComparison.Ordinal);
     }
 
     /// <summary>

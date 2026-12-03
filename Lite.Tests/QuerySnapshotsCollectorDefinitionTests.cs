@@ -45,6 +45,80 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Equal(expected, QuerySnapshotsCollector.SupportsLiveQueryPlan(target));
     }
 
+    [Theory]
+    [InlineData(false, 16, false, true)]   /* modern boxed */
+    [InlineData(false, 13, false, true)]   /* 2016 */
+    [InlineData(false, 11, false, true)]   /* 2012 boundary where column was added */
+    [InlineData(false, 0, false, true)]    /* version unknown — optimistic */
+    [InlineData(false, 10, false, false)]  /* 2008 R2 boxed — lacks column */
+    [InlineData(false, 10, true, true)]    /* Managed Instance overrides version */
+    [InlineData(true, 10, false, true)]    /* Azure SQL DB always has the column */
+    public void SupportsDeferredDealloc_PinsVersionGate(bool isAzureSqlDb, int major, bool isManagedInstance, bool expected)
+    {
+        var target = new CollectorTargetInfo
+        {
+            IsAzureSqlDb = isAzureSqlDb,
+            IsAzureManagedInstance = isManagedInstance,
+            SqlMajorVersion = major,
+        };
+
+        Assert.Equal(expected, QuerySnapshotsCollector.SupportsDeferredDealloc(target));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void BuildSnapshotQuery_DeferredDealloc_CoversBothVariantsAndFallback(bool isAzureSqlDatabase, bool supportsDeferredDealloc)
+    {
+        var sql = QuerySnapshotsCollector.BuildSnapshotQuery(
+            supportsLiveQueryPlan: false,
+            isAzureSqlDatabase: isAzureSqlDatabase,
+            boundPlans: false,
+            supportsDeferredDealloc: supportsDeferredDealloc);
+
+        if (supportsDeferredDealloc)
+        {
+            Assert.Contains(
+                "dealloc = dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count + dssu.internal_objects_dealloc_page_count",
+                sql,
+                StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(
+                "dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count",
+                sql,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", sql, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void BuildQuery_UsesDeferredDeallocGateFromTargetVersion()
+    {
+        var modern = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 1,
+            ServerName = "modern",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = s_deltas,
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+        });
+        Assert.Contains("user_objects_deferred_dealloc_page_count", modern.Text, StringComparison.Ordinal);
+
+        var legacy = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 2,
+            ServerName = "legacy",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = s_deltas,
+            Target = new CollectorTargetInfo { SqlMajorVersion = 10 },
+        });
+        Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", legacy.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BuildSnapshotQuery_Standard_WithLivePlan_FillsBothHoles()
     {

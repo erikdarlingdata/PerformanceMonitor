@@ -172,32 +172,88 @@ SELECT /* PerformanceMonitorLite */
 FROM tempdb.sys.dm_db_file_space_usage AS dsu
 OPTION(RECOMPILE);
 
-/* #8080: sys.dm_db_session_space_usage counts for the life of the session. The *_alloc_page_count columns are every
-   page it has allocated since it connected and the *_dealloc_page_count columns every page it has released, so the
-   pages it holds now are the difference. The figure, the ranking and the sessions-using-tempdb count all take that
-   difference, so a long-lived session that churns temp tables is measured by its hold, not by everything it has
-   ever allocated. A session is a consumer only while that difference is above zero: the pick filters on it, so a
-   server where no session holds pages returns no row here and the reader stores the no-row shape (session 0,
-   0.00 MB, 0 sessions) rather than some session at 0.00 MB, and the count takes the same filter. The difference
-   can read below zero for a moment while a release lands, so the figure is clamped at 0 the way the active query
-   snapshot clamps it. */
-SELECT /* PerformanceMonitorLite */ TOP (1)
-    session_id = ssu.session_id,
-    tempdb_mb = CONVERT(decimal(18,2), CASE WHEN held.page_count < 0 THEN 0. ELSE held.page_count * 8 / 1024.0 END),
-    total_sessions =
-    (
-        SELECT COUNT_BIG(*)
-        FROM sys.dm_db_session_space_usage AS s
-        WHERE (s.user_objects_alloc_page_count - s.user_objects_dealloc_page_count) + (s.internal_objects_alloc_page_count - s.internal_objects_dealloc_page_count) > 0
-    )
-FROM sys.dm_db_session_space_usage AS ssu
-CROSS APPLY
-(
-    SELECT page_count = (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count) + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
-) AS held
-WHERE held.page_count > 0
-ORDER BY held.page_count DESC
-OPTION(RECOMPILE);
+/* #8080, #10349: sys.dm_db_session_space_usage counts for the life of the session, while sys.dm_db_task_space_usage
+   holds the active task's allocations until the task finishes and rolls them up into the session row. Combining both
+   per session_id attributes active-request tempdb holds (such as running queries, sorts, or temp tables created inside
+   an active batch) as well as completed-task session holds.
+   Subtracting user_objects_deferred_dealloc_page_count accounts for dropped > 8 MB temp tables whose deallocation was
+   deferred to a background task: SQL Server never folds those pages back into user_objects_dealloc_page_count, so
+   without subtracting it a session that dropped a large temp table would read as permanently holding those pages.
+   The TRY/CATCH + sp_executesql falls back to the non-deferred formula on older SQL Server builds that lack
+   user_objects_deferred_dealloc_page_count. A session is a consumer only while its held page count is above zero; an
+   idle server returns no row here and the reader stores the no-row shape (session 0, 0.00 MB, 0 sessions). */
+BEGIN TRY
+    EXECUTE sys.sp_executesql
+        N'WITH held AS
+          (
+              SELECT
+                  x.session_id,
+                  page_count = SUM(x.page_count)
+              FROM
+              (
+                  SELECT
+                      ssu.session_id,
+                      page_count =
+                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count)
+                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_session_space_usage AS ssu
+
+                  UNION ALL
+
+                  SELECT
+                      tsu.session_id,
+                      page_count =
+                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
+                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_task_space_usage AS tsu
+              ) AS x
+              GROUP BY x.session_id
+              HAVING SUM(x.page_count) > 0
+          )
+          SELECT /* PerformanceMonitorLite */ TOP (1)
+              session_id = h.session_id,
+              tempdb_mb = CONVERT(decimal(18,2), CASE WHEN h.page_count < 0 THEN 0. ELSE h.page_count * 8 / 1024.0 END),
+              total_sessions = COUNT_BIG(*) OVER ()
+          FROM held AS h
+          ORDER BY h.page_count DESC
+          OPTION(RECOMPILE);';
+END TRY
+BEGIN CATCH
+    EXECUTE sys.sp_executesql
+        N'WITH held AS
+          (
+              SELECT
+                  x.session_id,
+                  page_count = SUM(x.page_count)
+              FROM
+              (
+                  SELECT
+                      ssu.session_id,
+                      page_count =
+                          (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)
+                          + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_session_space_usage AS ssu
+
+                  UNION ALL
+
+                  SELECT
+                      tsu.session_id,
+                      page_count =
+                          (tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count)
+                          + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)
+                  FROM sys.dm_db_task_space_usage AS tsu
+              ) AS x
+              GROUP BY x.session_id
+              HAVING SUM(x.page_count) > 0
+          )
+          SELECT /* PerformanceMonitorLite */ TOP (1)
+              session_id = h.session_id,
+              tempdb_mb = CONVERT(decimal(18,2), CASE WHEN h.page_count < 0 THEN 0. ELSE h.page_count * 8 / 1024.0 END),
+              total_sessions = COUNT_BIG(*) OVER ()
+          FROM held AS h
+          ORDER BY h.page_count DESC
+          OPTION(RECOMPILE);';
+END CATCH;
 
 /* #8881: the tempdb LOG. Every read below runs in its own sp_executesql inside its own TRY/CATCH, so an engine
    that lacks a view or function (dm_db_log_stats needs 2016 SP2, dm_db_log_space_usage needs 2012), or refuses
@@ -250,9 +306,10 @@ END TRY
 BEGIN CATCH
 END CATCH;
 
-/* The holder: the oldest active tempdb transaction, read only while the log is at or above the bar. LEFT JOINs
-   keep a transaction that no session owns. The begin time is the server's local time, moved to UTC here so the
-   store holds one clock. */
+/* The holder: the oldest active tempdb log-writing transaction (by begin_lsn, so 0-byte transactions that have
+   written no tempdb log records cannot shadow the real log-truncation blocker; #10349), read only while the log is
+   at or above the bar. LEFT JOINs keep a transaction that no session owns. The begin time is the server's local
+   time, moved to UTC here so the store holds one clock. */
 IF @log_used_percent >= __LOG_HOLDER_MIN_USED_PERCENT__
 BEGIN
     BEGIN TRY
@@ -271,7 +328,8 @@ BEGIN
                 ON es.session_id = st.session_id
               WHERE dt.database_id = 2
               AND   dt.database_transaction_begin_time IS NOT NULL
-              ORDER BY dt.database_transaction_begin_time ASC;',
+              AND   dt.database_transaction_begin_lsn IS NOT NULL
+              ORDER BY dt.database_transaction_begin_lsn ASC, dt.database_transaction_begin_time ASC;',
             N'@session_id int OUTPUT, @login_name nvarchar(128) OUTPUT, @program_name nvarchar(128) OUTPUT, @begin_time_utc datetime OUTPUT, @log_bytes_used bigint OUTPUT, @log_bytes_reserved bigint OUTPUT',
             @session_id = @holder_session_id OUTPUT,
             @login_name = @holder_login_name OUTPUT,
