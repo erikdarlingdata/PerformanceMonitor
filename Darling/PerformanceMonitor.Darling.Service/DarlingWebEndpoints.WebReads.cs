@@ -1281,8 +1281,15 @@ public static partial class DarlingWebEndpoints
     internal static int ParseInt(string? raw, int def) =>
         int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : def;
 
-    internal static bool ParseBool(string? raw, bool def) =>
-        bool.TryParse(raw, out var value) ? value : def;
+    /// <summary>
+    /// Reads a boolean query value: <c>true</c> and <c>false</c> in any case, plus <c>1</c> and <c>0</c> (#10373: <c>?auto_analyze_single=0</c>
+    /// used to read as the default true). Anything else, or a missing value, is <paramref name="def"/>.
+    /// </summary>
+    internal static bool ParseBool(string? raw, bool def)
+    {
+        if (bool.TryParse(raw, out var value)) return value;
+        return raw switch { "1" => true, "0" => false, _ => def };
+    }
 
     internal static double ParseDouble(string? raw, double def) =>
         double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : def;

@@ -126,7 +126,7 @@ public sealed class McpHotspotTools
     /* ───────────────────────── analyze_window ───────────────────────── */
 
     [McpServerTool(Name = "analyze_window"), Description(
-        "Drills into a specific UTC window [start_utc, end_utc] for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
+        "Drills into a specific UTC window (start_utc exclusive, end_utc inclusive, so a sample exactly on start_utc is not included) for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
         "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events. " +
         "When session_id is provided, summary and capacity_timeline remain server-wide while attribution sections filter to that session. Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> AnalyzeWindow(

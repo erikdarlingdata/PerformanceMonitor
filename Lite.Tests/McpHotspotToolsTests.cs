@@ -277,6 +277,26 @@ VALUES ($1, $2, $3, 'HotspotServer', $2, $4, 'tempdb')";
         Assert.True(doc.RootElement.TryGetProperty("window_analysis", out _));
     }
 
+    /// <summary>
+    /// #10373 item 7: an analyze_window over a window with no tempdb, query snapshot or trace rows answers a status word
+    /// (<c>empty</c>, <c>precondition</c> or <c>not_collected</c>), never a payload of zeros and never an error.
+    /// </summary>
+    [Fact]
+    public async Task AnalyzeWindow_EmptyWindow_AnswersAStatusWord()
+    {
+        var anchor = Naive(DateTime.UtcNow.AddMinutes(-2));
+
+        var json = await McpHotspotTools.AnalyzeWindow(
+            _data, _serverManager, area: "tempdb",
+            start_utc: HotspotPayloads.FormatUtc(anchor.AddMinutes(-15)),
+            end_utc: HotspotPayloads.FormatUtc(anchor),
+            server_name: "HotspotServer");
+
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("status", out var status), $"an empty window must answer a status word: {json}");
+        Assert.Contains(status.GetString()!, new[] { "empty", "precondition", "not_collected" });
+    }
+
     /// <summary>#10373 item 3: 21 quiet snapshots of 1000 sessions (more rows than the 20,000-row cap), then one newest snapshot holding the peak.</summary>
     [Fact]
     public async Task QuerySnapshotCap_KeepsThePeakSnapshotThatIsNewest_InTheReaderAndInAnalyzeWindow()
