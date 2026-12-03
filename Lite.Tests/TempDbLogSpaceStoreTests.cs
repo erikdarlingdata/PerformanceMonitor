@@ -130,7 +130,7 @@ public sealed class TempDbLogSpaceStoreTests : IClassFixture<SharedDuckDbFixture
 
         Assert.Equal(
             "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used. Log truncation is held up by ACTIVE_TRANSACTION.",
-            TempDbLogHolderLine.Build(holder));
+            TempDbLogHolderLine.Build(holder, includeLogin: true));
     }
 
     [Fact]
@@ -247,6 +247,76 @@ VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
 
             /* (d) Empty window -> null peak holder. */
             Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, fromDate: now.AddDays(-30), toDate: now.AddDays(-29)));
+        }
+        finally
+        {
+            try { Directory.Delete(configDir, recursive: true); } catch (IOException) { /* temp dir */ }
+        }
+    }
+
+    /// <summary>#10369 part 1: at metadataOnly neither holder login (the newest sample's, nor the window peak's) is in the reply, in a field or a note.</summary>
+    [Fact]
+    public async Task GetTempDbTrend_AtMetadataOnly_NamesNeitherHolderLogin()
+    {
+        const string newestLogin = "zzlogin-newest-q7c1";
+        const string peakLogin = "zzlogin-peak-q7c1";
+        var configDir = Path.Combine(Path.GetTempPath(), "pmlite-tempdb-mask-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(configDir);
+        try
+        {
+            const string serverName = "TempDbMaskSrv";
+            var serverManager = new ServerManager(configDir);
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = serverName, DisplayName = serverName, IsEnabled = true };
+            serverManager.AddServer(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+            using var seeder = new TestDataSeeder(_duckDb);
+            await seeder.ClearTestDataAsync();
+            var service = new LocalDataService(_duckDb);
+            var now = DateTime.UtcNow;
+            now = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+
+            async Task InsertRowAsync(long id, DateTime utc, double percent, int session, string login, long bytesUsed)
+            {
+                using var conn = _duckDb.CreateConnection();
+                await conn.OpenAsync();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = @"INSERT INTO tempdb_stats (
+    collection_id, collection_time, server_id, server_name, total_reserved_mb, unallocated_mb, log_total_mb, log_used_mb, log_used_percent,
+    log_reuse_wait_desc, log_truncation_holdup_reason, holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, 'ACTIVE_TRANSACTION', 'ACTIVE_TRANSACTION', $7, $8, 'MaskApp', $9, $10)";
+                var stamp = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+                cmd.Parameters.Add(new DuckDBParameter { Value = id });
+                cmd.Parameters.Add(new DuckDBParameter { Value = stamp });
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverName });
+                cmd.Parameters.Add(new DuckDBParameter { Value = 2048 * percent / 100.0 });
+                cmd.Parameters.Add(new DuckDBParameter { Value = percent });
+                cmd.Parameters.Add(new DuckDBParameter { Value = session });
+                cmd.Parameters.Add(new DuckDBParameter { Value = login });
+                cmd.Parameters.Add(new DuckDBParameter { Value = stamp.AddMinutes(-10) });
+                cmd.Parameters.Add(new DuckDBParameter { Value = bytesUsed });
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await InsertRowAsync(9101, now.AddMinutes(-20), 96.0, 88, peakLogin, 1_500_000_000L);
+            await InsertRowAsync(9102, now.AddMinutes(-1), 72.0, 99, newestLogin, 1_000_000_000L);
+
+            var reply = await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1);
+
+            /* Control: the seed reached the answer, as fields, at full detail. */
+            using (var full = JsonDocument.Parse(McpDataDetailMasker.MaskJson(reply, McpDataDetail.Full)))
+            {
+                Assert.Equal(newestLogin, full.RootElement.GetProperty("log_holder_login_name").GetString());
+                Assert.Equal(peakLogin, full.RootElement.GetProperty("peak_log_holder").GetProperty("login_name").GetString());
+                Assert.DoesNotContain(newestLogin, full.RootElement.GetProperty("log_holder_note").GetString()!, StringComparison.Ordinal);
+                Assert.DoesNotContain(peakLogin, full.RootElement.GetProperty("peak_log_holder").GetProperty("note").GetString()!, StringComparison.Ordinal);
+            }
+
+            var masked = McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(reply);
+            Assert.DoesNotContain(newestLogin, masked, StringComparison.Ordinal);
+            Assert.DoesNotContain(peakLogin, masked, StringComparison.Ordinal);
+            Assert.Contains("log_holder_login_name", masked, StringComparison.Ordinal);
         }
         finally
         {
