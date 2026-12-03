@@ -1085,6 +1085,10 @@ END $$;"),
         // V330 (#10262): the query_hash column on collect.plan_regression_daily and collect.plan_regression_block. The daily table's column is the probe's newest sentinel.
         // The rewind drops both, so a re-run of V330 adds them back, NULL.
         new(330, "hasPlanRegressionDailyQueryHash", "ALTER TABLE IF EXISTS collect.plan_regression_daily DROP COLUMN IF EXISTS query_hash; ALTER TABLE IF EXISTS collect.plan_regression_block DROP COLUMN IF EXISTS query_hash;"),
+        // V331 (#10226): the hourly sample-count children of the two io hourlies. The sentinel is each child present or its parent absent, so the rewind drops the children,
+        // and the probe reads the rung below on a store whose parents exist. A store with no parent rollup keeps the sentinel, and the earlier rung's rewind removes the marks the arm also needs.
+        // The query io hourly's covering hash index stays: a re-run of V331 finds it covering and builds nothing.
+        new(331, "hasIoHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_io_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_io_hour_counts;"),
         // V332 (#10245): the report corrections table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V332 makes it again, empty.
         new(332, "hasInvestigationReportCorrections", "DROP TABLE IF EXISTS config.investigation_report_corrections;"),
     ];

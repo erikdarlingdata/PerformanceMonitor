@@ -721,7 +721,8 @@ ORDER BY c.bucket";
 
                 /* #4186 seam fix, lowered by #4301's ruling ("fill the successor CONTIGUOUSLY DOWNWARD"):
                    a successor whose legacy is frozen (LegacyOf, non-null only for the three
-                   SupersededHourlyRollups successors) can hold an un-materialized span BELOW its own floor —
+                   SupersededHourlyRollups successors and the two io hourlies, whose legacy is their frozen
+                   interval hourly, #10226) can hold an un-materialized span BELOW its own floor —
                    not only the seam an outage opens between the legacy's last bucket and the successor's
                    first refresh, but any hole INSIDE the legacy's own frozen span from an outage that predates
                    this store's freeze (see this class's doc, and RetentionArmSafetySql's, for the full shape).
@@ -1420,6 +1421,7 @@ ORDER BY c.bucket";
     /// <c>query_store_stats_interval_hourly</c> has two (corrected and interval); a daily's own dependents chain
     /// on (<c>query_store_stats_interval_daily</c> feeds <c>query_store_stats_daygrain_daily</c>); an hourly
     /// that reads another hourly (<c>query_store_stats_corrected_hourly</c>) is excluded by its width.
+    /// #10226: the io dailies are <see cref="DailyAggregates"/> members, so each one is its io hourly's dependent.
     /// </summary>
     public static IReadOnlyList<string> DependentDailiesOf(string view) =>
         RollupViews

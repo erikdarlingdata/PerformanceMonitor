@@ -989,7 +989,7 @@ internal static class DarlingTrendReader
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
         bool RawRetentionApplies, DateTime ResolvedAtUtc, string? HourlyFromClause = null,
-        string? ProbeHourlyView = null)
+        string? ProbeHourlyView = null, string? ProbeIoHourlyView = null)
     {
         /// <summary>The payload's <c>source</c> word: <c>raw</c> or <c>hourly</c>, get_query_trend's vocabulary
         /// — <see cref="DurationTrendRouting.SourceWord"/>, the one spelling the viewer's chart title also
@@ -1077,23 +1077,42 @@ internal static class DarlingTrendReader
            leaves ProbeHourlyView null, so ProbeHourlyViewOrDefault falls back to the legacy — today's
            behaviour, unchanged. */
         var successor = TimescaleSupport.SuccessorOf(hourlyView);
-        var successorFloor = successor is null ? null : coverage.FloorOf(successor);
+
+        /* #10226: the io hourly holds the interval hourly's buckets and columns, so where the interval hourly alone serves the window and the io
+           view reaches as far back into it, the io hourly is the relation the read walks, the one the probe names and the one whose floor decides
+           whether the stitch applies. The tier is still decided over the legacy pair below, so the answer's tier, floor and notice are the interval
+           hourly's. */
+        var served = coverage.IoServedHourlyFor(hourlyView, startUtc);
+        var ioServes = !string.Equals(served, hourlyView, StringComparison.Ordinal);
+        var probed = ioServes ? served : successor;
+        var successorFloor = probed is null ? null : coverage.FloorOf(probed);
         var probeHourlyView = windowEndUtc is DateTime end && successorFloor is DateTime floor && floor <= end
-            ? successor
+            ? probed
+            : null;
+
+        /* #10226: the interval hourly is frozen behind the io hourly, so a server first seen after the freeze holds rows in the io hourly only. Where the
+           coverage has the interval hourly's io hourly with a measured floor, and the probe does not name it already, the "has any sample" fallback reads
+           the io hourly too. That holds when the interval hourly never filled (the probe then names the legacy hourly). The fallback asks whether the
+           server was ever sampled, not whether it was sampled in the window, so an io floor after the window's end still answers it. */
+        var probeIoHourlyView = windowEndUtc is not null && successor is not null && TimescaleSupport.IoSuccessorOf(successor) is string probeIo
+            && coverage.Has(probeIo) && coverage.FloorOf(probeIo) is DateTime
+            && !string.Equals(probeHourlyView, probeIo, StringComparison.Ordinal)
+            ? probeIo
             : null;
 
         return new DurationTrendRoute(
             ResolveTier(startUtc, nowUtc, hourlyAvailable, tierCoverage),
             /* Tier over the legacy pair's coverage; relation by the supply rule (#3653, Q12) — see the record. */
-            rawTable, coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
+            rawTable, ioServes ? served : coverage.HourlyRelationNameFor(hourlyView, startUtc), hourlyAvailable, tierCoverage,
             /* Grain-scoped, not rollups != None — see the record's remarks: the arming gate is per table. */
             RawRetentionApplies: hourlyAvailable,
             ResolvedAtUtc: nowUtc,
             /* #3653 A6: the FROM-clause item for the bucketed/keyed builders — decision 1 keeps HourlyView a
                bare name for probes/logs, and this is StitchedRelationSql's splice-ready answer for the same
                window the tier above was decided over. */
-            HourlyFromClause: coverage.StitchedRelationSql(hourlyView, "h", startUtc, RollupCoverage.StitchTier.Hourly),
-            ProbeHourlyView: probeHourlyView);
+            HourlyFromClause: coverage.StitchedRelationSql(served, "h", startUtc, RollupCoverage.StitchTier.Hourly),
+            ProbeHourlyView: probeHourlyView,
+            ProbeIoHourlyView: probeIoHourlyView);
     }
 
     /// <summary>
@@ -2002,9 +2021,20 @@ internal static class DarlingTrendReader
             return true;
         }
 
-        return route.HourlyAvailable
-            && await HasAnySampleAsync(
-                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
+        if (!route.HourlyAvailable)
+        {
+            return false;
+        }
+
+        if (await HasAnySampleAsync(
+                postgres, $"SELECT 1 FROM {route.ProbeHourlyViewOrDefault} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken))
+        {
+            return true;
+        }
+
+        /* #10226: a server first seen after the interval hourly's freeze holds rows in its io hourly only (DurationTrendRoute.ProbeIoHourlyView). */
+        return route.ProbeIoHourlyView is string io
+            && await HasAnySampleAsync(postgres, $"SELECT 1 FROM {io} WHERE server_id = $1 LIMIT 1", serverId, cancellationToken);
     }
 
     /// <summary>

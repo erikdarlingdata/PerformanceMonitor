@@ -26,30 +26,23 @@ public sealed class IntervalHourlySampleCountsTests
         { TimescaleSupport.ProcedureStatsIntervalHourlyView, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.ProcedureStatsRefreshMinute },
     };
 
+    /// <summary>
+    /// #10226: each child is frozen with its parent (<see cref="TimescaleSupport.FrozenRollupAggregates"/>): the io hourly's own child
+    /// (<see cref="IoHourlySampleCounts"/>) serves the hour ledger guard, so neither the parent nor the child keeps a grid slot or a refresh
+    /// policy, and the ensure sweep detaches the policy an existing store still has on either.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Children))]
-    public void EachChildStartsAfterItsParentsRun_OnAMinuteNoRefreshOrCompressionTakes(string parent, string child, int minute)
+    public void EachChildIsFrozenWithItsParent_AndHoldsNoGridSlotOrRefreshPolicy(string parent, string child, int minute)
     {
+        _ = minute;
         Assert.Equal(child, IntervalHourlySampleCounts.ChildOf(parent));
-
-        var parentMinute = TimescaleSupport.RefreshPhaseMinutesFor(parent);
-        var parentRunEnd = parentMinute + (int)Math.Ceiling(TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds / 60.0);
-        Assert.True(minute >= parentRunEnd, $"{child} starts at :{minute}, before its parent's run at :{parentMinute} can end by its recorded ceiling");
-        Assert.True(minute < TimescaleSupport.HeaviestRefreshStartMinute, $"{child} starts at :{minute}, at or after the heaviest refresh");
-
-        var gridMinutes = TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)).ToArray();
-        Assert.DoesNotContain(minute, gridMinutes);
-        Assert.DoesNotContain(minute, TimescaleSupport.CompressionPhaseMinutes);
-        Assert.Equal(1, new[] { IntervalHourlySampleCounts.QueryStatsRefreshMinute, IntervalHourlySampleCounts.ProcedureStatsRefreshMinute }.Count(m => m == minute));
-
-        /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. */
-        for (var earlier = parentRunEnd; earlier < minute; earlier++)
-        {
-            var taken = gridMinutes.Contains(earlier)
-                || TimescaleSupport.CompressionPhaseMinutes.Contains(earlier)
-                || (earlier == IntervalHourlySampleCounts.QueryStatsRefreshMinute && child != IntervalHourlySampleCounts.QueryStatsView);
-            Assert.True(taken, $":{earlier} is free and earlier than {child}'s :{minute}");
-        }
+        Assert.True(TimescaleSupport.IsFrozenRollupAggregate(parent), parent);
+        Assert.True(TimescaleSupport.IsFrozenRollupAggregate(child), child);
+        Assert.DoesNotContain(parent, TimescaleSupport.HourlyRefreshPhaseOrder);
+        Assert.DoesNotContain(child, TimescaleSupport.HourlyRefreshPhaseOrder);
+        Assert.DoesNotContain(TimescaleSupport.OffGridAggregates, a => a.View == child);
+        Assert.NotNull(IoHourlySampleCounts.ChildOf(TimescaleSupport.IoSuccessorOf(parent)!));
     }
 
     [Theory]
@@ -63,10 +56,11 @@ public sealed class IntervalHourlySampleCountsTests
         Assert.Equal(new[] { child }, childPolicy.Coverage);
         Assert.DoesNotContain(child, parentPolicy.Coverage);
 
-        /* The ensure sweep creates the hourly tier before the off-grid list, and the child is on the off-grid list only. */
-        Assert.Contains(TimescaleSupport.HourlyAggregates, a => a.View == parent);
-        Assert.Single(TimescaleSupport.OffGridAggregates, a => a.View == child);
+        /* The ensure sweep creates each frozen member in list order, so the parent precedes the child it is built from (#10226). */
+        var frozen = TimescaleSupport.FrozenRollupAggregates.Select(a => a.View).ToList();
+        Assert.True(frozen.IndexOf(parent) >= 0 && frozen.IndexOf(parent) < frozen.IndexOf(child), $"{parent} must precede {child} in FrozenRollupAggregates");
+        Assert.Single(TimescaleSupport.FrozenRollupAggregates, a => a.View == child);
         Assert.DoesNotContain(child, TimescaleSupport.HourlyRefreshPhaseOrder);
-        Assert.Equal(parent, TimescaleSupport.RefreshSourceRelationFor(TimescaleSupport.OffGridAggregates.Single(a => a.View == child).CreateSql));
+        Assert.Equal(parent, TimescaleSupport.RefreshSourceRelationFor(TimescaleSupport.FrozenRollupAggregates.Single(a => a.View == child).CreateSql));
     }
 }

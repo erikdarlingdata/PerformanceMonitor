@@ -85,10 +85,10 @@ public sealed class IntervalHourlySampleCountsLiveTests
 
             Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
 
-            /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
+            /* The ensure sweep gives neither child a refresh policy: both are frozen with their parents (#10226, FrozenRollupAggregates). */
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            Assert.Equal((long)IntervalHourlySampleCounts.QueryStatsRefreshMinute, await PolicyMinuteAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
-            Assert.Equal((long)IntervalHourlySampleCounts.ProcedureStatsRefreshMinute, await PolicyMinuteAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
+            Assert.Equal(0L, await RefreshPolicyCountAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
+            Assert.Equal(0L, await RefreshPolicyCountAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
 
             await RefreshAsync(connection, IntervalHourlySampleCounts.QueryStatsView, H1, H2, ct);
 
@@ -430,10 +430,10 @@ WHERE p.user_view_schema = 'collect' AND p.user_view_name = '{TimescaleSupport.Q
         return (string)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    private static async Task<long> PolicyMinuteAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    private static async Task<long> RefreshPolicyCountAsync(NpgsqlConnection connection, string view, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(@"
-SELECT extract(minute FROM j.initial_start AT TIME ZONE 'UTC')::bigint
+SELECT count(*)
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS a
   ON (a.view_schema = j.hypertable_schema AND a.view_name = j.hypertable_name)

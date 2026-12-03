@@ -107,6 +107,73 @@ public sealed class TopProceduresHourlyMidLiveTests
             }
         }, SeedShape.Bounds);
 
+    /* #10226: the io hourly holds the interval view's rows and columns, so the mid reads it where it reaches the mid as far back as the interval
+       view does. The page it returns is the page the interval view returns: the same rows, totals and detail fields for each ranking. */
+    [Fact]
+    public Task MidRoute_ReadsTheIoHourly_AndReturnsThePageTheIntervalViewReturns() =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            var rankings = new[] { TopRanking.Cpu, TopRanking.Duration, TopRanking.Executions };
+            var io = new System.Collections.Generic.Dictionary<TopRanking, Page>();
+            foreach (var ranking in rankings)
+            {
+                await using (var source = NpgsqlDataSource.Create(scratch.ConnectionString))
+                {
+                    var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+                    var plan = DarlingDataReader.PlanProceduresHourlyMid(rollups, coverage, ranking, start, end);
+                    Assert.NotNull(plan);
+                    Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, plan!.View);
+                    Assert.Equal($"collect.{TimescaleSupport.ProcedureStatsIoHourlyView} AS f", plan.Relation);
+                }
+
+                io[ranking] = await ReadAsync(scratch, ranking, start, end, ct);
+                Assert.True(io[ranking].ServedByHourlyMid, $"{ranking}: the page was not served by the hourly mid statement");
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIoHourlyView} CASCADE");
+            foreach (var ranking in rankings)
+            {
+                await using (var source = NpgsqlDataSource.Create(scratch.ConnectionString))
+                {
+                    var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+                    var plan = DarlingDataReader.PlanProceduresHourlyMid(rollups, coverage, ranking, start, end);
+                    Assert.NotNull(plan);
+                    Assert.Equal(TimescaleSupport.ProcedureStatsIntervalHourlyView, plan!.View);
+                }
+
+                var interval = await ReadAsync(scratch, ranking, start, end, ct);
+                Assert.True(interval.ServedByHourlyMid, $"{ranking}: the page was not served by the hourly mid statement");
+                Assert.Equal(interval.Json, io[ranking].Json);
+                Assert.NotEqual("[]", interval.Json);
+            }
+        }, ioRefreshFromHours: -3);
+
+    /* #10226: a window older than the io hourly's floor still reads what it reads today. The io hourly starts after the mid's first hour here, so
+       the mid stays on the interval view, and its page is the raw page. */
+    [Fact]
+    public Task MidRoute_ReadsTheIntervalView_WhenTheIoHourlyStartsAfterTheMid() =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            await using (var source = NpgsqlDataSource.Create(scratch.ConnectionString))
+            {
+                var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(source, ct);
+                Assert.NotNull(coverage.FloorOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+                var plan = DarlingDataReader.PlanProceduresHourlyMid(rollups, coverage, TopRanking.Cpu, start, end);
+                Assert.NotNull(plan);
+                Assert.Equal(TimescaleSupport.ProcedureStatsIntervalHourlyView, plan!.View);
+            }
+
+            var mid = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.True(mid.ServedByHourlyMid);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}");
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DROP MATERIALIZED VIEW collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} CASCADE");
+            var raw = await ReadAsync(scratch, TopRanking.Cpu, start, end, ct);
+            Assert.False(raw.ServedByHourlyMid);
+            Assert.Equal(raw.Json, mid.Json);
+            Assert.NotEqual("[]", raw.Json);
+        }, ioRefreshFromHours: 10);
+
     [Fact]
     public Task MidRoute_ReadsFewerPagesThanTheRawStatement() =>
         WithStoreAsync(async (scratch, connection, start, end, ct) =>
@@ -335,7 +402,7 @@ public sealed class TopProceduresHourlyMidLiveTests
     /// plus the edge rows, refreshes the interval-honest hourly rollup over all of it, and runs the body. The window ends 20 minutes
     /// past an hour of the previous UTC day, so it is inside raw retention and its last part is an edge.
     /// </summary>
-    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, DateTime, CancellationToken, Task> body, SeedShape shape = SeedShape.Plain)
+    private static async Task WithStoreAsync(Func<ScratchPostgres, NpgsqlConnection, DateTime, DateTime, CancellationToken, Task> body, SeedShape shape = SeedShape.Plain, int? ioRefreshFromHours = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -468,6 +535,16 @@ public sealed class TopProceduresHourlyMidLiveTests
             refresh.Parameters.AddWithValue(lo);
             refresh.Parameters.AddWithValue(hi);
             await refresh.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The io hourly (#10226) is refreshed only when a test asks, from the given hour offset to the end: the plain tests keep it empty. */
+        if (ioRefreshFromHours is int ioFrom)
+        {
+            await using var ioRefresh = new NpgsqlCommand(
+                $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.ProcedureStatsIoHourlyView}'::regclass, $1::timestamp, $2::timestamp)", connection);
+            ioRefresh.Parameters.AddWithValue(start.AddHours(ioFrom));
+            ioRefresh.Parameters.AddWithValue(hour);
+            await ioRefresh.ExecuteNonQueryAsync(ct);
         }
 
         var bodySucceeded = false;

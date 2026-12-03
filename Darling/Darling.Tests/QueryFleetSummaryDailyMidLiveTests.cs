@@ -230,8 +230,9 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
     {
         var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(pg, ct);
         var start = t.Start;
-        var hourlyRelation = coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", start, RollupCoverage.StitchTier.Hourly);
-        var ceiling = coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, start);
+        var served = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, start);
+        var hourlyRelation = coverage.StitchedRelationSql(served, "f", start, RollupCoverage.StitchTier.Hourly);
+        var ceiling = coverage.HourlyEndCeiling(served, start);
         Assert.NotNull(ceiling);
         var rawFrom = ceiling!.Value > start ? ceiling.Value : start;
         var plan = DarlingMcpQueryFleetSummaryTools.PlanDailyMid(coverage, hourlyRelation, start, t.End, ceiling, LiveClock.Now());
@@ -328,6 +329,42 @@ public sealed class QueryFleetSummaryDailyMidLiveTests
             await RefreshDailyAsync(connection, ct, t, t.DEnd);
             await InsertTailAsync(connection, ct, t);
             await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var plan = await AssertSameAsOldAsync(pg, t, ct);
+            Assert.NotNull(plan);
+            Assert.Equal(t.DStart, plan!.DStart);
+            Assert.Equal(t.MidEnd, plan.DEnd);
+            Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, plan.DailyView);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10226: with the io hourly materialized beside the interval hourly the hourly half is the io hourly, and the mid route still plans the interval daily
+    /// and answers what the old statement answers over that relation.</summary>
+    [Fact]
+    public async Task MidRoute_WithTheHourlyHalfOnTheIoHourly_PlansTheIntervalDaily_AndAnswersWhatTheOldStatementAnswers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(connection, ct, t);
+            await RefreshHourlyAsync(connection, ct, t);
+            await Refresh(connection, TimescaleSupport.QueryStatsIoHourlyView, t.Start.Date.AddDays(-1), t.End, ct);
+            await RefreshDailyAsync(connection, ct, t, t.DEnd);
+            await InsertTailAsync(connection, ct, t);
+            await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var (_, hourlyRelation, _, _) = await PlanAsync(pg, t, ct);
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView} ", hourlyRelation, StringComparison.Ordinal);
 
             var plan = await AssertSameAsOldAsync(pg, t, ct);
             Assert.NotNull(plan);

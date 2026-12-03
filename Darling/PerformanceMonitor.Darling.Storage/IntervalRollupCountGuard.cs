@@ -77,6 +77,32 @@ public static class IntervalRollupCountGuard
     /// <summary>The hourly sample-count child (<see cref="IntervalHourlySampleCounts"/>) of the source's rollup, without its schema, which the runner probes for before it compiles the form that reads it. Throws for a source the guard does not serve.</summary>
     public static string SampleCountViewFor(string source) => Tables(source).CountView;
 
+    /// <summary>
+    /// The hourly sample-count child of <paramref name="rollupView"/>, the source's interval hourly (<see cref="IntervalHourlySampleCounts"/>, V323) or its
+    /// io hourly (<see cref="IoHourlySampleCounts"/>, V331), without its schema. Throws for a source the guard does not serve and for any other relation.
+    /// </summary>
+    public static string SampleCountViewFor(string source, string rollupView)
+    {
+        var tables = Tables(source);
+        if (string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            return tables.CountView;
+        }
+
+        if (string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+        {
+            return IoHourlySampleCounts.ChildOf(rollupView)!;
+        }
+
+        throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+    }
+
+    /// <summary>The store schema version of the rung that creates the sample-count child of <paramref name="rollupView"/>: V323 for the interval hourly, V331 for its io hourly. The runner reads the child only on a store at or above it. Throws for a relation the guard does not prove.</summary>
+    public static int SampleCountRungVersionFor(string source, string rollupView) =>
+        string.Equals(SampleCountViewFor(source, rollupView), Tables(source).CountView, StringComparison.Ordinal)
+            ? IntervalHourlySampleCounts.Version
+            : IoHourlySampleCounts.Version;
+
     private readonly record struct GuardTables(string Ledger, string State, string Rollup, int RungVersion, string RollupView, string CountView);
 
     private static GuardTables Tables(string source) => source switch
@@ -92,10 +118,41 @@ public static class IntervalRollupCountGuard
     /// <summary><see cref="SqlFor(bool)"/> for the named source (<c>query_stats</c> or <c>procedure_stats</c>): that source's ledger, state table and hourly interval rollup, and the same statement otherwise.</summary>
     public static string SqlFor(string source, bool withUnregisteredServers) => SqlFor(source, withUnregisteredServers, withSampleCounts: false);
 
+    /// <summary>The interval hourly rollup (<c>query_stats_interval_hourly</c> or <c>procedure_stats_interval_hourly</c>) the source's guard proves when no relation is named, without its schema. Throws for a source the guard does not serve.</summary>
+    public static string IntervalViewFor(string source) => Tables(source).RollupView;
+
+    /// <summary>The io hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) of <see cref="IntervalViewFor"/>, which the guard also proves when the router names it. Throws for a source the guard does not serve.</summary>
+    public static string IoViewFor(string source) => TimescaleSupport.IoSuccessorOf(Tables(source).RollupView)!;
+
+    /// <summary><see cref="SqlFor(string, bool, bool, string, bool)"/> over the source's interval hourly, scoped by names.</summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds: false);
+
     /// <summary>
-    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the source's hourly
-    /// sample-count child (<see cref="IntervalHourlySampleCounts"/>, V323) for the hours it has materialized and the rollup itself for the rest.
-    /// The caller passes true only on a store at V323 or later where the child exists.
+    /// <see cref="SqlFor(string, bool, bool)"/>, and when <paramref name="byResolvedIds"/> is true <c>$3</c> is an <c>int[]</c> of registry
+    /// <c>server_id</c>s (NULL for every server) instead of a <c>text[]</c> of names, and every scope in the statement is
+    /// <see cref="ServerScopeSql.ResolvedPredicate"/>. The run resolves the names once, in the snapshot's transaction
+    /// (<see cref="ServerScopeSql.ResolveIdsSql"/>), and binds the same array to the guard and to the panel statement it vouches for, so the
+    /// guard counts exactly the rows the read takes. An empty array scopes no registered row, and <c>$4</c> (the unregistered names) still
+    /// matches on the stored name. Nothing else in the statement differs.
+    /// </summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, bool byResolvedIds) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds);
+
+    /// <summary><see cref="SqlFor(string, bool, bool, string, bool)"/> over <paramref name="rollupView"/>, scoped by names.</summary>
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView) =>
+        SqlFor(source, withUnregisteredServers, withSampleCounts, rollupView, byResolvedIds: false);
+
+    /// <summary>
+    /// The guard over <paramref name="rollupView"/>, the relation the panel's middle hours read: the source's interval hourly
+    /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). The io hourly holds the interval
+    /// hourly's rows and sample counts, but it is a separate materialization, so a count proven for one says nothing about the other: the
+    /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>, and its sample-count child is the named relation's own
+    /// (the interval hourly's V323 child, the io hourly's V331 child), so the child form of one never proves the other.
+    /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the named relation's hourly
+    /// sample-count child (<see cref="SampleCountViewFor(string, string)"/>) for the hours it has materialized and the rollup itself for the rest.
+    /// The caller passes true only on a store at the child's rung (<see cref="SampleCountRungVersionFor"/>) where the child exists.
+    /// <paramref name="byResolvedIds"/> scopes both sides by registry ids, as <see cref="SqlFor(string, bool, bool, bool)"/> says.
     /// <para><b>Which hours read the child.</b> An hour reads the child when it lies below the mark and no pending invalidation reaches it. The
     /// mark is the lower of the child's watermark (<c>cagg_watermark</c>, with the finite-sentinel guard of
     /// <see cref="RollupMaterializationWatermark.WatermarkSql"/>) and the invalidation threshold TimescaleDB keeps on the parent's
@@ -114,20 +171,20 @@ public static class IntervalRollupCountGuard
     /// truncated) keeps the child's count until the child is rebuilt. Only the parent's retention drops its chunks, after
     /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's retention, which is shorter.</para>
     /// </summary>
-    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts) =>
-        SqlFor(source, withUnregisteredServers, withSampleCounts, byResolvedIds: false);
-
-    /// <summary>
-    /// <see cref="SqlFor(string, bool, bool)"/>, and when <paramref name="byResolvedIds"/> is true <c>$3</c> is an <c>int[]</c> of registry
-    /// <c>server_id</c>s (NULL for every server) instead of a <c>text[]</c> of names, and every scope in the statement is
-    /// <see cref="ServerScopeSql.ResolvedPredicate"/>. The run resolves the names once, in the snapshot's transaction
-    /// (<see cref="ServerScopeSql.ResolveIdsSql"/>), and binds the same array to the guard and to the panel statement it vouches for, so the
-    /// guard counts exactly the rows the read takes. An empty array scopes no registered row, and <c>$4</c> (the unregistered names) still
-    /// matches on the stored name. Nothing else in the statement differs.
-    /// </summary>
-    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, bool byResolvedIds)
+    public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView, bool byResolvedIds)
     {
         var tables = Tables(source);
+        if (!string.Equals(rollupView, tables.RollupView, StringComparison.Ordinal))
+        {
+            if (!string.Equals(rollupView, TimescaleSupport.IoSuccessorOf(tables.RollupView), StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
+            }
+
+            /* The interval hourly's child says nothing about the io hourly, which is a separate materialization: the io hourly reads its own child (V331). */
+            tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView, CountView = IoHourlySampleCounts.ChildOf(rollupView)! };
+        }
+
         var unregistered = withUnregisteredServers ? "$4" : null;
         var scope = byResolvedIds
             ? "$3::int[] IS NULL OR " + ServerScopeSql.ResolvedPredicate(string.Empty, "$3", unregistered)
