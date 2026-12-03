@@ -45,8 +45,11 @@ public sealed class TempDbStatsTopSessionHoldLiveSqlTests
     private const int ChurnPages = 960;
     private const int ChurnFills = 24;
 
-    private const string FillAndKeepSql = @"
-SELECT TOP (@pages) pad = CONVERT(char(8000), N'h')
+    /* Interpolate HoldPages rather than passing @pages as a SqlParameter: SqlClient executes
+       parameterized commands via sp_executesql, which drops #held as soon as the batch returns
+       (the pre-fix collector masked this because deferred-drop pages were not subtracted). */
+    private static readonly string FillAndKeepSql = $@"
+SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'h')
 INTO #held
 FROM sys.all_objects AS a
 CROSS JOIN sys.all_objects AS b;
@@ -192,7 +195,6 @@ FROM
         int holderSpid;
         await using (var fill = new SqlCommand(FillAndKeepSql, holder) { CommandTimeout = 120 })
         {
-            fill.Parameters.AddWithValue("@pages", HoldPages);
             holderSpid = Convert.ToInt32(await fill.ExecuteScalarAsync(ct));
         }
 
@@ -238,15 +240,16 @@ FROM
         await locker.OpenAsync(ct);
         await collector.OpenAsync(ct);
 
+        /* Interpolate HoldPages rather than passing @pages as a SqlParameter: SqlClient executes
+           parameterized commands via sp_executesql, which drops #big_deferred on return before DROP TABLE runs. */
         int dropperSpid;
-        await using (var cmd = new SqlCommand(@"
-SELECT TOP (@pages) pad = CONVERT(char(8000), N'd')
+        await using (var cmd = new SqlCommand($@"
+SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'd')
 INTO #big_deferred
 FROM sys.all_objects AS a
 CROSS JOIN sys.all_objects AS b;
 SELECT @@SPID;", dropper) { CommandTimeout = 120 })
         {
-            cmd.Parameters.AddWithValue("@pages", HoldPages);
             dropperSpid = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         }
 
