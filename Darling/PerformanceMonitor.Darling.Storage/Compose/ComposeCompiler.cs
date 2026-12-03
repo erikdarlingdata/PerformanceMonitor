@@ -877,49 +877,6 @@ public static class ComposeCompiler
            single-scan RankedTimeSeries calls it once, into the base CTE, and the rank and the series both read that
            CTE: they still aggregate the same fact rows, by construction. `indent` nests the text
            inside the CTE without changing the outer query's byte-for-byte shape. */
-        /* #10227: a stitched rollup route (the legacy rollup below its boundary, the interval-honest successor from it) reads each half
-           grouped, so each half aggregates inside its own hypertable, where its chunks partially aggregate, and the statement's
-           own aggregate combines only the grouped rows. The grouped halves keep every column the statement reads above them: the
-           bucket of a time series (TimeSeries and RankedTimeSeries group by it), the group and filter columns (the server's id or
-           name when the statement groups or filters by it), and each rollup column under its own name, summed, minimized or
-           maximized the way the statement's expression combines it, so the unchanged outer expression (a sum of sums, a min of
-           mins, a max of maxes, a ratio of two sums) is exact over them. The bucket, the id and the name stay out of every half
-           whose statement does not read them: a key the statement does not read is one more column each chunk's partial aggregate
-           hashes and each half hands up, and the window and the scope that bound the rows run inside the half. That holds for a
-           scope that matches an unregistered server by its stored name too: `server_name = ANY(...)` is a predicate in each half's
-           WHERE over the relation's own column, and nothing above the halves reads the name. A statement with no key at all (a
-           single value) gets halves of one row each. The window, the server scope and the filters run inside each half and
-           nowhere else (AppendFactBody writes no WHERE for a halved fact body): a copy outside is pushed into both halves, and a
-           second bound on the bucket, or a second copy of the scope, there changes the chunk scans the planner picks (see
-           RollupCoverage.StitchHalves.HalfAggregateSql). A group or filter column the pair does not carry as a key, a module join,
-           or a stamp route reads the one stitched relation the router built. */
-        string? HalfAggregatedFromItem()
-        {
-            if (route.Halves is not { } halves || !route.IsCagg || route.CaggFromClause is null || plan.UsesModuleJoin || stampPlan is not null
-                || plan.GroupBy.Any(dimension => dimension.ViaModuleJoin) || plan.Filters.Any(filter => filter.Dimension.ViaModuleJoin))
-            {
-                return null;
-            }
-
-            var named = plan.GroupBy.Select(dimension => dimension.Column).Concat(plan.Filters.Select(filter => filter.Dimension.Column));
-            var keys = halves.KeysFor(named, readsBucket: plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries);
-            if (keys is null)
-            {
-                return null;
-            }
-
-            var predicates = new List<string>();
-            if (hasServerScope)
-            {
-                predicates.Add(FactScope());
-            }
-
-            predicates.AddRange(filterClauses);
-            var where = string.Join(" AND ", predicates);
-            return "(" + halves.HalfAggregateSql(true, ComposeRoute.FactAlias, keys, startParam, endParam, where)
-                + " UNION ALL " + halves.HalfAggregateSql(false, ComposeRoute.FactAlias, keys, startParam, endParam, where) + ") AS " + ComposeRoute.FactAlias;
-        }
-
         var factBodyHasWhere = true;
         void AppendFactBody(string indent, bool bucketed = false)
         {
@@ -930,8 +887,7 @@ public static class ComposeCompiler
             }
 
             factBodyHasWhere = true;
-            var halfAggregated = HalfAggregatedFromItem();
-            sql.Append(indent).Append("FROM ").Append(halfAggregated ?? BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+            sql.Append(indent).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
                 sharedQsDedupe ? QueryStoreSharedCte : null));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
@@ -944,14 +900,6 @@ public static class ComposeCompiler
             }
 
             sql.Append('\n');
-
-            if (halfAggregated is not null)
-            {
-                /* The halves carry the window, the server scope and the filters, each half under one lower and one upper bound on the
-                   bucket. The statement repeats none of them (see HalfAggregatedFromItem). */
-                factBodyHasWhere = false;
-                return;
-            }
 
             if (plan.UsesModuleJoin)
             {

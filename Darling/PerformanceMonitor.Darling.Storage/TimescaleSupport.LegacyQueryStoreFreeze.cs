@@ -54,15 +54,13 @@ public enum LegacyQueryStoreFreeze
 /// successors use). From then on every window the hourly tier takes starts inside the corrected hourly, so the router
 /// never reads the legacy hourly.</para>
 ///
-/// <para><b>The daily tier is not a condition of the freeze.</b> The legacy daily is hierarchical from the legacy hourly, so
-/// a frozen parent leaves it with no new day. A window past the hourly tier that starts before the corrected daily's first day
-/// reads the legacy daily below the stitch boundary and the corrected daily from it (<see cref="DailyStitchPairFor"/>,
-/// <see cref="RollupCoverage.DailyStitchBoundary"/>, read through <see cref="RollupCoverage.StitchedRelationSql"/>), so no day the
-/// legacy daily held before the freeze is lost and no day after it is missed. The boundary is the rule the interval-honest trio
-/// uses: the corrected daily's first day stays on the legacy side while the legacy daily holds it, because that day is built from
-/// the corrected hourly's first partial day and stays partial after the hourly ages out. The legacy daily keeps its refresh policy: its first refreshes
-/// after the freeze take in the last days of the frozen parent (the legacy hourly's retention waits for the daily to cover them,
-/// <see cref="RetentionPolicies"/>), and a refresh of an unchanged parent writes nothing after that.</para>
+/// <para><b>The freeze waits for the corrected daily copy.</b> The legacy daily is hierarchical from the legacy hourly, so a frozen
+/// parent leaves it with no new day, and the router reads the legacy daily alone for a window that starts before the corrected
+/// daily's first day. So the first detach waits until the legacy daily's older days are copied into the corrected daily
+/// (<see cref="TimescaleSupport.CopyLegacyQueryStoreDailyAsync"/>, whose marker says when the copy is whole). From then on the corrected
+/// daily reaches as far back as the legacy daily and the router reads it alone for every window. A store whose policy is detached and
+/// that is at the milestone stays <see cref="LegacyQueryStoreFreeze.Frozen"/> whatever the marker says, so a lost marker never
+/// re-attaches the policy; a marker that cannot be read is <see cref="LegacyQueryStoreFreeze.Unknown"/>.</para>
 ///
 /// <para><b>What the freeze changes, and where.</b> The refresh policy is detached through the same call the
 /// <see cref="FrozenRollupAggregates"/> use (<see cref="RemoveFrozenRollupRefreshPolicySql"/>), by the ensure sweep on
@@ -127,7 +125,9 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
 
     /// <summary>
     /// Has this store reached the freeze point (<see cref="LegacyQueryStoreHourlyFreezes"/>)? Reads the corrected hourly's oldest
-    /// bucket, the same <c>min(bucket)</c> the superseded-rollup coverage line reads (<see cref="BaselineCoverageOldestSql"/>).
+    /// bucket, the same <c>min(bucket)</c> the superseded-rollup coverage line reads (<see cref="BaselineCoverageOldestSql"/>). At the
+    /// milestone the store is <see cref="LegacyQueryStoreFreeze.Frozen"/> when the legacy hourly's policy is already detached or the
+    /// corrected daily copy's marker is done, and <see cref="LegacyQueryStoreFreeze.NotReached"/> while the copy is not whole.
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/> when the store has no TimescaleDB or lacks any of the four views (nothing
     /// to freeze, or nothing to stitch to). <see cref="LegacyQueryStoreFreeze.Unknown"/> when a read fails: an answer that cannot
     /// be measured is not an answer, and no consumer acts on it. A cancelled read throws.
@@ -153,7 +153,19 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
             }
 
             var correctedHourly = await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken);
-            return LegacyQueryStoreHourlyFreezes(correctedHourly, utcNow)
+            if (!LegacyQueryStoreHourlyFreezes(correctedHourly, utcNow))
+            {
+                return LegacyQueryStoreFreeze.NotReached;
+            }
+
+            /* The marker gates only the first detach: a detached policy at the milestone stays Frozen, so losing the marker never
+               re-attaches it. Before the detach the copy must be whole, so the router never reads a legacy daily that stopped. */
+            if (await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false)
+            {
+                return LegacyQueryStoreFreeze.Frozen;
+            }
+
+            return (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.IsDone == true
                 ? LegacyQueryStoreFreeze.Frozen
                 : LegacyQueryStoreFreeze.NotReached;
         }
@@ -257,37 +269,4 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/>: a frozen store gets none, and a store that could not be measured keeps the
     /// policy state it has, so one failed read neither re-attaches a detached policy nor detaches an attached one.</summary>
     internal static bool AttachesLegacyQueryStoreHourlyPolicy(LegacyQueryStoreFreeze freeze) => freeze == LegacyQueryStoreFreeze.NotReached;
-
-    /// <summary>
-    /// The Query Store pair whose daily tier is read stitched (#10227): the legacy daily, the corrected daily that replaces it from
-    /// the stitch boundary on, and the corrected hourly the corrected daily is built from. It is a separate pair from
-    /// <see cref="SupersededDailyRollups"/> on purpose: that registry is the interval-honest trio's, which also drives their freeze,
-    /// the hole walk's ordering and the daily summary's per-pair reads, and the Query Store legacy daily is not frozen with them.
-    /// </summary>
-    public static readonly (string LegacyDaily, string SuccessorDaily, string SuccessorHourly) SupersededQueryStoreDaily =
-        (QueryStoreStatsDailyView, QueryStoreStatsCorrectedDailyView, QueryStoreStatsCorrectedHourlyView);
-
-    /// <summary>The daily pair a stitched read of <paramref name="legacyDaily"/> takes its successor from: the interval-honest trio's
-    /// (<see cref="SupersededDailyRollups"/>) or the Query Store pair (<see cref="SupersededQueryStoreDaily"/>). Null members for a
-    /// daily that is superseded by neither.</summary>
-    internal static (string? LegacyDaily, string? SuccessorDaily, string? SuccessorHourly) DailyStitchPairFor(string legacyDaily)
-    {
-        if (string.Equals(SupersededQueryStoreDaily.LegacyDaily, legacyDaily, StringComparison.Ordinal))
-        {
-            return SupersededQueryStoreDaily;
-        }
-
-        return SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal));
-    }
-
-    /// <summary>Is <paramref name="successorDaily"/> the daily that replaces <paramref name="legacyDaily"/> in a stitched read
-    /// (<see cref="DailyStitchPairFor"/>)? The data-start probe bounds the successor's half by it.</summary>
-    internal static bool IsDailyStitchPair(string legacyDaily, string successorDaily)
-        => string.Equals(DailyStitchPairFor(legacyDaily).SuccessorDaily, successorDaily, StringComparison.Ordinal);
-
-    /// <summary>Every daily pair a stitched read splits: the interval-honest trio's (<see cref="SupersededDailyRollups"/>) and the Query
-    /// Store pair (<see cref="SupersededQueryStoreDaily"/>). The coverage probe measures the legacy daily's newest bucket of each, because
-    /// <see cref="RollupCoverage.DailyStitchBoundary"/> reads it for every one of them.</summary>
-    internal static IEnumerable<(string LegacyDaily, string SuccessorDaily, string SuccessorHourly)> StitchedDailyPairs
-        => SupersededDailyRollups.Append(SupersededQueryStoreDaily);
 }

@@ -860,66 +860,37 @@ public sealed class ComposeSourceRouterTests
     }
 
     /// <summary>
-    /// Past the hourly tier the router reads the LEGACY daily whenever that reaches strictly further back than the corrected daily, and
-    /// the legacy daily is hierarchical from the legacy hourly, which freezes at the milestone. The route for such a window is the
-    /// legacy daily below the stitch boundary and the corrected daily from it, as one FROM clause that carries the boundary, so
-    /// the freeze loses no day the legacy daily holds and no day is read twice. Where the legacy daily is no deeper the corrected daily
-    /// reads alone. The stores below differ only in the legacy daily's floor, and every one of them is at the milestone.
+    /// Past the hourly tier the router reads the legacy daily alone where it reaches strictly further back than the corrected daily
+    /// (dev's rule, unchanged), and the corrected daily alone otherwise. The corrected daily copy (#10227) makes the two floors equal:
+    /// before it the legacy daily reads alone, as on dev, and the legacy hourly is not frozen yet, so the legacy daily is complete;
+    /// after it every window reads the corrected daily alone and no clause is a union. A mid-copy store (newest days first) has a
+    /// corrected floor between the two, and the legacy daily still reaches further back, so it still reads the legacy daily alone.
     /// </summary>
     [Fact]
-    public void QueryStore_AWindowOnlyTheLegacyDailyReaches_ReadsItBelowTheCorrectedDailyAndTheCorrectedDailyFromIt()
+    public void QueryStore_TheDailyTier_ReadsOneRelation_TheLegacyDailyBeforeTheCopyAndTheCorrectedDailyAfterIt()
     {
-        foreach (var (legacyDailyDays, stitches) in new[] { (300, false), (301, true), (400, true) })
+        foreach (var (correctedDailyDays, legacyDailyDays, expected) in new[]
         {
-            var coverage = QueryStoreFloors(correctedHourly: 91, correctedDaily: 300, legacyHourly: 96, legacyDaily: legacyDailyDays);
-            Assert.True(TimescaleSupport.LegacyQueryStoreHourlyFreezes(Now.AddDays(-91), Now), "the fixture is a store at the freeze point");
+            (300, 400, TimescaleSupport.QueryStoreStatsDailyView),
+            (350, 400, TimescaleSupport.QueryStoreStatsDailyView),
+            (400, 400, TimescaleSupport.QueryStoreStatsCorrectedDailyView),
+        })
+        {
+            var coverage = QueryStoreFloors(correctedHourly: 91, correctedDaily: correctedDailyDays, legacyHourly: 96, legacyDaily: legacyDailyDays);
 
-            /* A window that starts at the legacy daily's own floor: no deeper than the corrected daily's where they are equal. */
-            var deep = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-legacyDailyDays), RollupAvailability.All, coverage);
-            Assert.Equal(ComposeSourceTier.Daily, deep.Tier);
-
-            if (!stitches)
+            foreach (var startDays in new[] { 400, 380, 301 })
             {
-                Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedDailyView, deep.CaggRelation);
+                var deep = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-startDays), RollupAvailability.All, coverage);
+                Assert.Equal(ComposeSourceTier.Daily, deep.Tier);
+                Assert.Equal(startDays > correctedDailyDays ? expected : TimescaleSupport.QueryStoreStatsCorrectedDailyView, deep.CaggRelation);
                 Assert.Null(deep.StitchBoundaryUtc);
                 Assert.DoesNotContain("UNION ALL", deep.CaggFromClause, StringComparison.Ordinal);
             }
-            else
-            {
-                /* The route names the legacy daily (the by-name answer) and its clause reads both sides. The boundary is the end of the
-                   corrected daily's first day: the corrected hourly starts long after that day, which marks it as a day the hourly
-                   aged past, and the legacy daily holds it. */
-                Assert.Equal(TimescaleSupport.QueryStoreStatsDailyView, deep.CaggRelation);
-                Assert.Equal(Now.AddDays(-299), deep.StitchBoundaryUtc);
-                Assert.Contains(
-                    $"FROM collect.{TimescaleSupport.QueryStoreStatsDailyView} WHERE bucket < TIMESTAMP '", deep.CaggFromClause, StringComparison.Ordinal);
-                Assert.Contains(
-                    $"FROM collect.{TimescaleSupport.QueryStoreStatsCorrectedDailyView} WHERE bucket >= TIMESTAMP '", deep.CaggFromClause, StringComparison.Ordinal);
-            }
 
-            /* Inside the corrected daily's own reach the corrected daily reads alone, frozen or not. */
             var inside = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-120), RollupAvailability.All, coverage);
             Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedDailyView, inside.CaggRelation);
             Assert.Null(inside.StitchBoundaryUtc);
         }
-    }
-
-    /// <summary>
-    /// The data-start probe reads the relations a panel read off the route's clause. For the stitched Query Store daily that is both
-    /// halves: the legacy daily whole, and the corrected daily from the boundary the route carries, so a corrected-daily bucket below
-    /// the boundary cannot move the start earlier than the stitched read starts.
-    /// </summary>
-    [Fact]
-    public void QueryStore_AStitchedDailyRoute_ProbesBothHalves_AndBoundsTheCorrectedDailyByTheBoundary()
-    {
-        var coverage = QueryStoreFloors(correctedHourly: 91, correctedDaily: 300, legacyHourly: 96, legacyDaily: 400);
-        var route = ComposeSourceRouter.Resolve(Plan("qs_executions"), Now, Now.AddDays(-380), RollupAvailability.All, coverage);
-        Assert.Equal(Now.AddDays(-299), route.StitchBoundaryUtc);
-
-        var sources = ComposeStoreAvailability.DataStartSources("query_store_stats", route).ToDictionary(s => s.Relation, StringComparer.Ordinal);
-        Assert.Equal(2, sources.Count);
-        Assert.Null(sources[TimescaleSupport.QueryStoreStatsDailyView].LowerBoundUtc);
-        Assert.Equal(route.StitchBoundaryUtc, sources[TimescaleSupport.QueryStoreStatsCorrectedDailyView].LowerBoundUtc);
     }
 
     /// <summary>

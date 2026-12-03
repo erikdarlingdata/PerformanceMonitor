@@ -525,6 +525,13 @@ AND   ca.user_view_name = '{view}'";
 
     private static readonly TimeSpan ConcurrentRefreshDelay = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
+    /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync"/>): the days below it are copied from the
+    /// legacy daily and have no source rows, so any refresh over them deletes them. A range wholly below the floor is refused (nothing
+    /// runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
+    /// when the copy holds it.
+    /// </summary>
     private static async Task RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
@@ -532,6 +539,49 @@ AND   ca.user_view_name = '{view}'";
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
+        if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
+        {
+            await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+            return;
+        }
+
+        if (await TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync(connection, cancellationToken) is DateTime floor && fromUtc < floor)
+        {
+            fromUtc = floor;
+        }
+
+        if (fromUtc >= toUtc)
+        {
+            return;
+        }
+
+        using (var take = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds })
+        {
+            take.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+            if (await take.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                throw new InvalidOperationException(
+                    $"The Query Store corrected daily copy (#10227) holds its lock, so {view} is not refreshed now. Run it again after the copy finishes.");
+            }
+        }
+
+        try
+        {
+            await RefreshUnclampedAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts);
+        }
+        finally
+        {
+            using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds };
+            release.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+            await release.ExecuteScalarAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task RefreshUnclampedAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
+        RefreshDisclosure disclosure, CancellationToken cancellationToken,
+        int concurrentRefreshAttempts)
+    {
         for (var attempt = 1; ; attempt++)
         {
             try

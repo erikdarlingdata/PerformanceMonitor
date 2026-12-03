@@ -45,7 +45,7 @@ public enum ComposeSourceTier
 /// the data-start probe reads the successor over the same range the panel does.</para>
 /// </summary>
 public sealed record ComposeRoute(ComposeSourceTier Tier, string? CaggRelation, string? CaggFromClause = null, DateTime? StitchBoundaryUtc = null,
-    DateTime? EdgeStartUtc = null, DateTime? EdgeEndUtc = null, RollupCoverage.StitchHalves? Halves = null)
+    DateTime? EdgeStartUtc = null, DateTime? EdgeEndUtc = null)
 {
     /// <summary>The raw route — the compiler's unchanged behaviour.</summary>
     public static readonly ComposeRoute Raw = new(ComposeSourceTier.Raw, null);
@@ -427,8 +427,7 @@ public static class ComposeSourceRouter
                 ComposeSourceTier.Hourly,
                 coverage.HourlyRelationNameFor(hourlyView, windowStartUtc),
                 coverage.StitchedRelationSql(hourlyView, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
-                coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc),
-                Halves: coverage.StitchHalvesFor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
+                coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
                floor and its successor hourly's ceiling-of-day decide F_d (RollupCoverage.StitchedRelationSql).
@@ -437,8 +436,7 @@ public static class ComposeSourceRouter
                 ComposeSourceTier.Daily,
                 dailyView!,
                 coverage.StitchedRelationSql(dailyView!, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
-                coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc),
-                Halves: coverage.StitchHalvesFor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
+                coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
                 tierCoverage.DailyFloorUtc),
         };
     }

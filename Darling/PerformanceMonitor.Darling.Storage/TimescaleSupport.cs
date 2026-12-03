@@ -13145,13 +13145,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #10239: the newest bucket each legacy daily of <see cref="StitchedDailyPairs"/> (the trio's <see cref="SupersededDailyRollups"/>
-    /// and the Query Store pair, #10227) holds a row for, one <c>max(bucket)</c> per view, for the daily stitch boundary
-    /// (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not hand a day to a legacy that ends before it. Only a legacy
-    /// that has a floor beside a successor daily that exists is read, because only that pair is stitched. The trio's legacy stopped
-    /// taking new days at the #3653 freeze and the Query Store legacy daily stops a refresh or two after the legacy hourly freezes
-    /// (#10227), so the answer is cached per store with the identity the floors use (materialization hypertable and database) and the
-    /// view's materialization ceiling, which a refresh that takes a new day moves:
+    /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
+    /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
+    /// hand a day to a legacy that ends before it. Only a legacy that has a floor beside a successor daily that exists is read,
+    /// because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
+    /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
     /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
     /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
     /// <see cref="RollupFloorRetryDelay"/> of one failure. A caller that reads the floors of <paramref name="inlineViews"/> only
@@ -13171,7 +13169,7 @@ LEFT JOIN LATERAL (
         CancellationToken cancellationToken)
     {
         var lastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        foreach (var (legacyDaily, successorDaily, _) in StitchedDailyPairs)
+        foreach (var (legacyDaily, successorDaily, _) in SupersededDailyRollups)
         {
             if (!availability.Has(legacyDaily) || !availability.Has(successorDaily) || !floors.ContainsKey(legacyDaily))
             {
@@ -19987,13 +19985,6 @@ public sealed class RollupCoverage
             "worker_time_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
-        /* #10227: the Query Store pair. The legacy and corrected dailies carry the same twelve columns. */
-        [TimescaleSupport.QueryStoreStatsDailyView] = new[]
-        {
-            "server_id", "server_name", "database_name", "module_name", "query_hash", "bucket",
-            "execution_count_sum", "duration_us_weighted_sum", "cpu_us_weighted_sum",
-            "max_duration_us_max", "max_cpu_time_us_max", "sample_count",
-        },
     };
 
     /// <summary>
@@ -20023,10 +20014,7 @@ public sealed class RollupCoverage
     /// the successor hourly's retention drops its oldest buckets, <c>E</c> moves with it, and a boundary that followed <c>E</c> past the
     /// frozen legacy's last day would read days from the side that lacks them (#10239). If the successor daily
     /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
-    /// inert until both exist, which is exactly LB's job. The Query Store pair
-    /// (<see cref="TimescaleSupport.SupersededQueryStoreDaily"/>, #10227) splits at the same boundary: the corrected daily's first
-    /// day is partial when the corrected hourly's first bucket sat mid-day and stays partial after that hourly ages out, so it is read
-    /// from the legacy daily for as long as the legacy daily holds it.</para>
+    /// inert until both exist, which is exactly LB's job.</para>
     ///
     /// <para><b>Column lists.</b> Each pair's explicit list omits <c>sample_interval_seconds_sum</c>: no reader
     /// selects it, and it exists only on the successor side.</para>
@@ -20070,7 +20058,7 @@ public sealed class RollupCoverage
                for it (a store whose probe ran before the successor daily was created, then the successor
                daily's name got reused — belt and suspenders, since Has() is the authoritative "does this store
                have the relation" answer, not the floor dictionary). */
-            var pair = TimescaleSupport.DailyStitchPairFor(legacy);
+            var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal));
             successor = pair.SuccessorDaily;
             successorHourly = pair.SuccessorHourly;
 
@@ -20164,7 +20152,7 @@ public sealed class RollupCoverage
         }
         else
         {
-            var pair = TimescaleSupport.DailyStitchPairFor(legacy);
+            var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal));
             successor = pair.SuccessorDaily;
             successorHourly = pair.SuccessorHourly;
             if (successor is null || !_availability.Has(successor))
@@ -20203,131 +20191,6 @@ public sealed class RollupCoverage
         }
 
         return boundary <= windowStartUtc ? null : boundary;
-    }
-
-    /// <summary>
-    /// The two halves of a stitched read, for a reader that aggregates each half on its own (#10227). A stitched
-    /// <see cref="StitchedRelationSql"/> hands the outer aggregate every row of both relations, and TimescaleDB's chunk-wise
-    /// partial aggregation applies only when the aggregate's direct source is one hypertable. A reader that wraps
-    /// <see cref="HalfAggregateSql"/> in its own aggregate over the same columns gets that partial aggregation in each half and
-    /// combines only the grouped rows.
-    ///
-    /// <para>The combine is exact because every column a stitched pair carries is either a key or one of four decomposable
-    /// aggregates: a <c>_sum</c> column and <c>sample_count</c> combine as a sum of sums, a <c>_min</c> column as a min of mins and
-    /// a <c>_max</c> column as a max of maxes. A reader's ratio (a weighted mean, an average per sample) is the quotient of two
-    /// such combined sums, computed once above the halves, never an average of averages. Each half holds the rows of its side of
-    /// <see cref="BoundaryUtc"/> (<c>bucket &lt; boundary</c> below it, <c>bucket &gt;= boundary</c> from it), so no bucket is read
-    /// twice or missed.</para>
-    /// </summary>
-    public sealed record StitchHalves(
-        string LegacyRelation, string SuccessorRelation, DateTime BoundaryUtc,
-        IReadOnlyList<string> KeyColumns, IReadOnlyList<(string Column, string Function)> Aggregates)
-    {
-        private static readonly HashSet<string> s_rowLevelKeys = new(StringComparer.Ordinal) { "query_hash", "sql_handle", "object_name", "schema_name" };
-
-        /// <summary>One half's select: the key columns a reader names (see <see cref="KeysFor"/>), then every aggregated column
-        /// under its own name, grouped by the keys, or one row of the aggregates when the reader names no key (a single
-        /// value). <paramref name="startBound"/> and
-        /// <paramref name="endBound"/> are the reader's window (an inclusive start and an exclusive end, as parameters or
-        /// literals) and <paramref name="where"/> its scope and filter predicates over <paramref name="alias"/>, or empty.
-        ///
-        /// <para>The half carries its window and its side of the boundary as ONE lower and ONE upper bound on the bucket: the
-        /// legacy half reads <c>bucket &gt;= start AND bucket &lt; LEAST(end, boundary)</c> and the successor half
-        /// <c>bucket &gt;= GREATEST(start, boundary) AND bucket &lt; end</c>. Both bounds fold to constants of the bucket's
-        /// type when the statement is planned. The reader's statement repeats neither the window nor the scope outside the
-        /// halves (a copy there is pushed into both halves, and every chunk then carries it as a condition), so each chunk
-        /// the window covers whole is scanned with no bucket condition, as a read of one relation scans it.</para></summary>
-        public string HalfAggregateSql(bool legacySide, string alias, IReadOnlyList<string> keys, string startBound, string endBound, string where)
-        {
-            var relation = legacySide ? LegacyRelation : SuccessorRelation;
-            var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{BoundaryUtc:yyyy-MM-dd HH:mm:ss.ffffff}'");
-            var keyList = string.Join(", ", keys.Select(k => alias + "." + k));
-            var aggregates = string.Join(", ", Aggregates.Select(a => a.Function + "(" + alias + "." + a.Column + ") AS " + a.Column));
-            var lower = legacySide ? startBound : "GREATEST(" + startBound + ", " + literal + ")";
-            var upper = legacySide ? "LEAST(" + endBound + ", " + literal + ")" : endBound;
-            return "SELECT " + (keys.Count == 0 ? aggregates : keyList + ", " + aggregates) + " FROM collect." + relation + " AS " + alias
-                + " WHERE " + alias + ".bucket >= " + lower + " AND " + alias + ".bucket < " + upper
-                + (string.IsNullOrEmpty(where) ? string.Empty : " AND " + where)
-                + (keys.Count == 0 ? string.Empty : " GROUP BY " + keyList);
-        }
-
-        /// <summary>The key columns a half must carry for a reader that reads <paramref name="columns"/>: the bucket when
-        /// <paramref name="readsBucket"/> (the reader is a time series, which groups by the bucket it reads above the halves), then
-        /// each column the reader names once, or null when grouping the halves would not pay: a column that is not a key of this
-        /// pair, or a row-level key (<c>query_hash</c>, <c>sql_handle</c>, <c>object_name</c>, <c>schema_name</c>), whose group per
-        /// bucket is the row itself, so the half would hash every row once more and hand the statement the same rows. The reader
-        /// then reads the one stitched relation. Only a column the reader reads above the halves is a key: the window and the
-        /// scope run inside each half's WHERE, and the combine above the halves (a sum of sums, a min of mins, a max of maxes per
-        /// the reader's own group) holds whichever buckets and servers the rows came from, so a bucket, a server id or a server name
-        /// the reader does not read is one more column every chunk's partial aggregate hashes and every half hands the statement
-        /// for nothing. A reader that names no key at all (a single value) gets an empty list, and its halves are one row each.</summary>
-        public IReadOnlyList<string>? KeysFor(IEnumerable<string> columns, bool readsBucket = true)
-        {
-            var keys = new List<string>();
-            if (readsBucket)
-            {
-                keys.Add("bucket");
-            }
-
-            foreach (var column in columns)
-            {
-                if (!KeyColumns.Contains(column, StringComparer.Ordinal) || s_rowLevelKeys.Contains(column))
-                {
-                    return null;
-                }
-
-                if (!keys.Contains(column, StringComparer.Ordinal))
-                {
-                    keys.Add(column);
-                }
-            }
-
-            return keys;
-        }
-    }
-
-    /// <summary>The halves of the stitch <see cref="StitchedRelationSql"/> would emit for this window, or null when that call
-    /// would name one relation. It decides through <see cref="StitchFloor"/>, which answers non-null exactly when
-    /// <see cref="StitchedRelationSql"/> emits a union, so the two agree by construction.</summary>
-    public StitchHalves? StitchHalvesFor(string legacy, StitchTier tier, DateTime windowStartUtc)
-    {
-        if (StitchFloor(legacy, tier, windowStartUtc) is not { } boundary
-            || !s_stitchColumnsByLegacy.TryGetValue(legacy, out var columns))
-        {
-            return null;
-        }
-
-        var successor = tier == StitchTier.Hourly
-            ? TimescaleSupport.SuccessorOf(legacy)
-            : TimescaleSupport.DailyStitchPairFor(legacy).SuccessorDaily;
-        if (successor is null)
-        {
-            return null;
-        }
-
-        var keys = new List<string>();
-        var aggregates = new List<(string Column, string Function)>();
-        foreach (var column in columns)
-        {
-            if (column.EndsWith("_sum", StringComparison.Ordinal) || string.Equals(column, "sample_count", StringComparison.Ordinal))
-            {
-                aggregates.Add((column, "sum"));
-            }
-            else if (column.EndsWith("_min", StringComparison.Ordinal))
-            {
-                aggregates.Add((column, "min"));
-            }
-            else if (column.EndsWith("_max", StringComparison.Ordinal))
-            {
-                aggregates.Add((column, "max"));
-            }
-            else
-            {
-                keys.Add(column);
-            }
-        }
-
-        return new StitchHalves(legacy, successor, boundary, keys, aggregates);
     }
 
     /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside

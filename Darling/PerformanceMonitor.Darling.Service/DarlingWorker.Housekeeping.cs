@@ -759,7 +759,10 @@ public sealed partial class DarlingWorker
             /* #10227: a store whose corrected Query Store hourly reaches the hourly tier's horizon freezes the legacy hourly on
                this pass rather than at its next start. First, so the seam repair, the coverage sweep and the purge trigger below
                already see the legacy hourly as frozen. The call handles its own failures and leaves a store it cannot measure as
-               it is: it detaches nothing and attaches nothing. */
+               it is: it detaches nothing and attaches nothing. The corrected daily copy runs first: the freeze attaches only once the
+               copy's marker says the corrected daily reaches as far back as the legacy daily, and the copy heals any copied day the
+               corrected daily has lost on every pass. */
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
             await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, _logger, DateTime.UtcNow, budget.Token);
 
             /* #4300: the seam-only repair runs BEFORE the coverage sweep below, on the SAME connection, so a
