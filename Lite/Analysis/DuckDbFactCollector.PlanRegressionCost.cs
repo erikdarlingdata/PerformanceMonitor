@@ -629,7 +629,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
 
     /// <summary>
     /// The least share of a hold's whole time per row that its statement's time per row is taken at (#10330): a quarter. The fixed cost
-    /// a hold is a constant, measured on one host and rounded, so a hold that took little more than it says almost nothing of a row's
+    /// of a hold is a constant, measured on one host and rounded, so a hold that took little more than it says almost nothing of a row's
     /// time: on a host whose fixed cost is lower, the hold less the constant leaves a rate near zero, which would size the next hold, and
     /// estimate the rest, as if rows cost nothing. The floor makes the rate err high there. It binds only when the fixed cost is more than
     /// three quarters of the hold, so a hold at the target, whose rows take 1,050 of its 1,300 ms on the derived path and 350 on the raw

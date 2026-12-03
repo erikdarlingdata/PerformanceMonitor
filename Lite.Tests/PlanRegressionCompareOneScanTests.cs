@@ -527,10 +527,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     [Fact]
     public async Task APairReadOnAHostWhoseFixedCostIsUnderTheConstant_TakesNoHoldPastTheParkTail()
     {
-        /* #10330: eighty databases on a host whose fixed cost a hold is 200 ms, under the derived path's 250 ms, and whose rows cost 2 us
-           each, 55 ms a database. The first hold reads one database in 255 ms, 5 ms past the constant, which as the statement's rate would
-           price the 79 left at under 1 s and read them in one hold of about 4.5 s. Priced at no less than a quarter of the whole hold's
-           rate they are estimated past the tail, so the read splits, and no hold it takes is past the tail. */
+        /* #10330: eighty databases on a host whose fixed cost of a hold is 200 ms, under the derived path's 250 ms, and whose rows cost
+           2 us each, 55 ms a database. The first hold reads one database in 255 ms, 5 ms past the constant, which as the statement's rate
+           would price the 79 left at under 1 s and read them in one hold of about 4.5 s. Priced at no less than a quarter of the whole
+           hold's rate they are estimated past the 4 s cap on the tail, so the read splits, and no hold it takes is past that cap. */
         Seed(Regresses.InBoth, queries: 80, databases: 80);
         var hostFixedCost = TimeSpan.FromMilliseconds(200);
         var longest = TimeSpan.Zero;
