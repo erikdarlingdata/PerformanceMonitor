@@ -1159,7 +1159,9 @@ SELECT
     c.best_rows,
     -- #10260: appended for the same reason. The two hash groups the compare named, which the input check reads each plan's own hash against.
     c.latest_hash,
-    c.best_hash
+    c.best_hash,
+    -- #10262: appended for the same reason. The row's statement, which keys the input check's exclusion and the offender.
+    c.query_hash
 FROM candidates AS c
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
@@ -1455,7 +1457,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
                             BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
                             LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
-                            BestHash: reader.IsDBNull(16) ? null : reader.GetString(16)));
+                            BestHash: reader.IsDBNull(16) ? null : reader.GetString(16),
+                            QueryHash: reader.IsDBNull(17) ? null : reader.GetString(17)));
                     }
                 }
 
@@ -1492,7 +1495,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                (database, query_id) and not by replica, so a query one replica's row excludes is out for every replica
                (an excluded query must not reach a force): a query is judged whole, every replica row of it, the first
                time its key comes up, so the exclusion is known before any row of it is kept and the cut to 20 counts
-               only rows that stay. */
+               only rows that stay. #10262: the key holds the statement (query_hash) too, as the offender and the
+               drill-down's statement filter do, so a verdict on one statement of a renumbered query_id leaves the
+               other statement's rows to be judged on their own. */
             var kept = new List<PlanRegressionCandidate>();
             var excludedKeys = new HashSet<PlanRegressionOffender>();
             var judgedKeys = new HashSet<PlanRegressionOffender>();
@@ -1506,12 +1511,13 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     break;
 
                 var candidate = candidates[i];
-                var queryKey = new PlanRegressionOffender(candidate.DatabaseName, candidate.QueryId);
+                var queryKey = new PlanRegressionOffender(candidate.DatabaseName, candidate.QueryId, candidate.QueryHash);
                 if (judgedKeys.Add(queryKey))
                 {
                     for (var j = i; j < candidates.Count; j++)
                     {
-                        if (candidates[j].DatabaseName != queryKey.DatabaseName || candidates[j].QueryId != queryKey.QueryId)
+                        if (candidates[j].DatabaseName != queryKey.DatabaseName || candidates[j].QueryId != queryKey.QueryId
+                            || !string.Equals(candidates[j].QueryHash, queryKey.QueryHash, StringComparison.Ordinal))
                             continue;
 
                         var verdict = await JudgePlanRegressionInputsAsync(connection, context, candidates[j], planReads, planOutcomes);
@@ -1566,8 +1572,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 }
 
                 /* #3902: both keys are join keys of the comparison above, so neither is ever NULL here. Two
-                   replicas of one query are two rows and one offender. */
-                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId);
+                   replicas of one query are two rows and one offender. #10262: two statements of one query are two. */
+                var offender = new PlanRegressionOffender(row.DatabaseName, row.QueryId, row.QueryHash);
                 if (!offenders.Contains(offender))
                     offenders.Add(offender);
             }
@@ -1688,7 +1694,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         bool Unverified = false,
         int InputBasis = 0,
         string? LatestHash = null,
-        string? BestHash = null);
+        string? BestHash = null,
+        string? QueryHash = null);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures

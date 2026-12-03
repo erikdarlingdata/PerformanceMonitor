@@ -166,7 +166,7 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.NotNull(pass.PlanRegressionOffenders);
             Assert.Equal(
                 expected.Select(q => new PlanRegressionOffender(Db, q)),
-                pass.PlanRegressionOffenders!);
+                pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
             Assert.Equal(5, fact.Metadata["offender_count"]);
             Assert.Equal(Withheld, fact.Metadata["worst_query_id"]);
             Assert.Equal(4, fact.Metadata["cross_input_excluded_count"]);
@@ -381,6 +381,89 @@ public sealed class PlanRegressionInputsLiveTests
             Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
             Assert.Equal(20, pass.PlanRegressionOffenders!.Count);
             Assert.DoesNotContain(pass.PlanRegressionOffenders, o => o.QueryId == Split);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>
+    /// #10262: query 399 was renumbered, so it holds two statements. Statement 0xQHOLD's two plans were compiled for different values
+    /// over unchanged statistics (a change of input, left out), and statement 0xQHNEW's two plans for the same value (a real
+    /// regression). The verdict on the older statement leaves the newer one reported, and the drill-down lists only the newer one.
+    /// </summary>
+    [Fact]
+    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 statement test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Renumbered = 399;
+            const long Control = 300;
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                /* A control query that stays, so the fact is raised whatever query 399's verdict is. */
+                await InsertPlanAsync(connection, 5001, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5002, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
+
+                /* The older statement ranks first (it lost more CPU) and is a change of input; the newer one is a real regression. */
+                await InsertPlanAsync(connection, 5013, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5014, PlanFor(Text, "(1)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5011, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5012, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5013, "0xS1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5014, "0xS2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHOLD");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5011, "0xP1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: "0xQHNEW");
+                await InsertStatsAsync(connection, ReplicaServerId, Renumbered, 5012, "0xP2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: "0xQHNEW");
+                await InsertTextAsync(connection, ReplicaServerId, Renumbered, Text, periodEnd, ct);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal(
+                [$"{Renumbered}|0xQHNEW", $"{Control}|0xQH{Control}"],
+                pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
+
+            /* The drill-down over the fact's offenders: query 399 is listed once, by the newer statement's two plans. */
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var renumberedRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Renumbered)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.Equal(["0xP1|0xP2"], renumberedRows);
 
             bodySucceeded = true;
         }
@@ -708,8 +791,10 @@ public sealed class PlanRegressionInputsLiveTests
 
     private static async Task InsertStatsAsync(
         NpgsqlConnection connection, int serverId, long queryId, long planId, string planHash, long cpuUs, DateTime lastExec,
-        DateTime periodStart, DateTime periodEnd, bool intervalTable, CancellationToken ct, string? replicaRole = null, long? avgRowcount = null)
+        DateTime periodStart, DateTime periodEnd, bool intervalTable, CancellationToken ct, string? replicaRole = null, long? avgRowcount = null,
+        string? queryHash = null)
     {
+        var statementHash = queryHash ?? "0xQH" + queryId.ToString(CultureInfo.InvariantCulture);
         var firstExec = lastExec.AddHours(-1);
         if (intervalTable)
         {
@@ -729,7 +814,7 @@ VALUES ($1, $2, $3, $4, NULL, $4, $5, $6, $7, $8, 50, $9, $10, $11, false, 0, $1
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, firstExec);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, periodEnd.AddMinutes(-5));
             cmd.Parameters.AddWithValue(planHash);
-            cmd.Parameters.AddWithValue("0xQH" + queryId.ToString(CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue(statementHash);
             cmd.Parameters.AddWithValue(cpuUs);
             cmd.Parameters.AddWithValue(cpuUs + 20_000);
             cmd.Parameters.AddWithValue(NpgsqlDbType.Timestamp, lastExec);
@@ -758,7 +843,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(lastExec);
-        raw.Parameters.AddWithValue("0xQH" + queryId.ToString(CultureInfo.InvariantCulture));
+        raw.Parameters.AddWithValue(statementHash);
         raw.Parameters.AddWithValue(planHash);
         raw.Parameters.AddWithValue(cpuUs);
         raw.Parameters.AddWithValue(cpuUs + 20_000);

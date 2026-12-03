@@ -245,7 +245,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         /* Reader two: the offenders the drill-down follows. */
         Assert.Equal(
             [new PlanRegressionOffender(Database, StatisticsFlipQuery), new PlanRegressionOffender(Database, SameValuesQuery)],
-            pass.PlanRegressionOffenders);
+            pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
 
         /* Reader three: the regressed-queries drill-down, which also feeds the force-plan targets. */
         var rows = await DrillDownRowsAsync(pass);
@@ -443,7 +443,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
         Assert.Equal(0, fact.Metadata["worst_input_basis"]);
-        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
     }
 
     [Fact]
@@ -560,7 +560,7 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, fact.Metadata["offender_count"]);
         Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
         Assert.Equal(1, fact.Metadata["inputs_unverified_count"]);
-        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, ManifestsB)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
     }
 
     [Fact]
@@ -586,9 +586,41 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, fact.Metadata["offender_count"]);
         Assert.Equal(RealRegression, (long)fact.Metadata["worst_query_id"]);
         Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
-        Assert.Equal([new PlanRegressionOffender(Database, RealRegression)], pass.PlanRegressionOffenders);
+        Assert.Equal([new PlanRegressionOffender(Database, RealRegression)], pass.PlanRegressionOffenders!.Select(o => o with { QueryHash = null }));
         var rows = await DrillDownRowsAsync(pass);
         Assert.Equal([RealRegression], rows.Select(r => r.GetProperty("query_id").GetInt64()).Distinct());
+    }
+
+    [Fact]
+    public async Task AChangeOfInputOnOneStatement_UnderARenumberedQueryId_LeavesTheOtherStatementsRealRegression()
+    {
+        /* #10262: query ManifestsB was renumbered, so it holds two statements. The older one (0xQHOLD, the dearer) had its two plans
+           compiled for different values, a change of input; the newer one (0xQHNEW) for the same value, a real regression. The verdict
+           on the older statement leaves the newer one reported, and the drill-down lists only the newer one. */
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 81, costlyPlanId: 82, queryHash: "0xQHOLD");
+        source.Add(81, "7");
+        source.Add(82, "1");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 83, costlyPlanId: 84, queryHash: "0xQHNEW");
+        source.Add(83, "7");
+        source.Add(84, "7");
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal(
+            [$"{ManifestsB}|0xQHNEW", $"{RealRegression}|0xQH{RealRegression}"],
+            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = await DrillDownRowsAsync(pass);
+        Assert.Equal(
+            ["0xCHEAP83|0xCOSTLY84"],
+            rows.Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString()));
     }
 
     [Fact]
@@ -705,19 +737,19 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
     /// <summary>A cheap plan that ran five days back and a costlier one still running at the window's end.</summary>
     private async Task SeedRegressionAsync(
         long queryId, string? text, double factor, string? replicaRole = null, long? cheapPlanId = null, long? costlyPlanId = null,
-        long?[]? cheapRows = null, long?[]? costlyRows = null)
+        long?[]? cheapRows = null, long?[]? costlyRows = null, string? queryHash = null)
     {
         var cheap = cheapPlanId ?? CheapPlanId(queryId);
         var costly = costlyPlanId ?? CostlyPlanId(queryId);
         await SeedPlanAsync(queryId, cheap, "0xCHEAP" + cheap, text, cpuUs: 100_000,
-            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows);
+            firstIntervalId: 1, lastExec: PeriodStart.AddDays(-5), replicaRole, rowsByInterval: cheapRows, queryHash: queryHash);
         await SeedPlanAsync(queryId, costly, "0xCOSTLY" + costly, text, cpuUs: 100_000 * factor,
-            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows);
+            firstIntervalId: 11, lastExec: PeriodEnd, replicaRole, rowsByInterval: costlyRows, queryHash: queryHash);
     }
 
     private async Task SeedPlanAsync(
         long queryId, long planId, string planHash, string? text, double cpuUs, long firstIntervalId, DateTime lastExec,
-        string? replicaRole = null, long?[]? rowsByInterval = null)
+        string? replicaRole = null, long?[]? rowsByInterval = null, string? queryHash = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         if (_seedConn is null)
@@ -749,7 +781,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
                 cmd.Parameters.Add(new DuckDBParameter { Value = planId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = firstExec });
                 cmd.Parameters.Add(new DuckDBParameter { Value = lastExec.AddHours(-(1 - interval)) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = "0xQH" + queryId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = queryHash ?? "0xQH" + queryId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = 50L * collection });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs + 20_000 });

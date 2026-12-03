@@ -408,7 +408,9 @@ SELECT
     c.replica_role,
     -- #10260: appended, the two groups' plan hashes.
     c.latest_plan_hash,
-    c.best_plan_hash" + Pair(@",
+    c.best_plan_hash,
+    -- #10262: appended, the row's statement, which keys the input check's exclusion and the offender.
+    c.query_hash" + Pair(@",
     -- #9994: appended, the window the row belongs to.
     c.win") + @"
 FROM candidates AS c
@@ -487,7 +489,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
             /* #10260: the two groups' hashes, the compiled-inputs check's key beside the plan ids. */
             LatestHash: reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
-            BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null);
+            BestHash: reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : null,
+            /* #10262: the row's statement. Column 19 is the statement hash in both statements (the two-window one appends its window after it). */
+            QueryHash: reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : null);
         /* NULL sorts last in the statement's ORDER BY, so a row with no lost CPU ranks below every other. */
         var lostCpu = reader.FieldCount > 15 && !reader.IsDBNull(15) ? Convert.ToDouble(reader.GetValue(15)) : double.NegativeInfinity;
         return new RankedPlanRegression(candidate, lostCpu, reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null);

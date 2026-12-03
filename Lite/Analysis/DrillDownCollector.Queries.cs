@@ -822,6 +822,13 @@ top_rows AS
     AND   latest_total_cpu_us >= 10000000
     -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #10262: the fact's statements only ($8/$9, PlanRegressionOffender.StatementFilter's two key lists), before the LIMIT. A row of a
+    -- query every offender of names a known statement is kept only when its own statement is one of them, so a statement the input
+    -- check left out never reaches the list or a force. A row with a NULL hash, or of a query not in $8, is kept as before.
+    AND   (query_hash IS NULL
+           OR $8::VARCHAR[] IS NULL
+           OR NOT list_contains($8::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR))
+           OR list_contains($9::VARCHAR[], database_name || chr(1) || CAST(query_id AS VARCHAR) || chr(1) || query_hash))
     -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
     AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
     -- #9353: then the row's own key (one row per database, query, statement and replica), so ties come out in the same order every time and
@@ -920,9 +927,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         /* $7 (#4821): the psp_signature filter's first-pass bound, opened by an hour. The exact
            compiled-before-the-window test for the co-fired flag is made below, per row. */
         cmd.Parameters.Add(new DuckDBParameter { Value = PlanCreationClock.RoughBound(context.TimeRangeStart) });
-        /* $8 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
+        /* $8/$9 (#10262): the statement filter's two key lists, NULL when the fact named no offenders. */
+        string[]? statementQueries = null, statements = null;
+        if (offenders is not null) (statementQueries, statements) = PlanRegressionOffender.StatementFilter(offenders);
+        cmd.Parameters.Add(new DuckDBParameter { Value = statementQueries is null ? DBNull.Value : statementQueries.ToList() });
+        cmd.Parameters.Add(new DuckDBParameter { Value = statements is null ? DBNull.Value : statements.ToList() });
+        /* $10 and up (#5558): the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not
            run and the offender list above is NULL. */
-        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 8);
+        cmd.CommandText = SecondaryReplicaScope.Apply(cmd.CommandText, cmd, context, "PLAN_REGRESSION", "database_name", 10);
 
         var items = new List<RegressedQueryRow>();
         cmd.CommandText = plan.Apply(cmd.CommandText).Replace("/*DB*/", DuckDbFactCollector.DatabaseFilter(databases), StringComparison.Ordinal);

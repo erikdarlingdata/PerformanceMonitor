@@ -1034,6 +1034,8 @@ WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000
 -- #7417: the fact's lost-CPU floor on the CPU path, and its order. The first row is the fact's lead offender.
 AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+-- #10262: the fact's statements only (RegressedQueriesStatementFilterSql, bound by the reader), before the LIMIT.
+AND   " + StatementFilterPlaceholder + @"
 -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
 AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
                       WHERE x.server_id = $1
@@ -1348,6 +1350,8 @@ top_five AS
     AND   latest_total_cpu_us >= 10000000
     -- #7417: as in the table read above.
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
+    -- #10262: as in the table read above.
+    AND   " + StatementFilterPlaceholder + @"
     -- #6548: as in the table read above.
     AND   NOT EXISTS (SELECT 1 FROM query_store_text AS x
                           WHERE x.server_id = $1
@@ -1437,6 +1441,23 @@ LEFT JOIN query_store_text AS x
   AND x.query_id = t.query_id
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
+
+    /// <summary>
+    /// #10262: where each regressed-queries statement keeps only the fact's statements. A bare TRUE, so the statement runs as written
+    /// until the reader binds the filter in its place.
+    /// </summary>
+    internal const string StatementFilterPlaceholder = "TRUE /*STMT*/";
+
+    /// <summary>
+    /// #10262: the fact's statements only, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists at
+    /// <paramref name="queriesParameter"/> and the one after it. A row whose query every offender of names a known statement is kept
+    /// only when its own statement is one of them, so a statement the input check left out never reaches the list or a force. A
+    /// row with a NULL hash, or of a query not in the list, is kept as before.
+    /// </summary>
+    internal static string RegressedQueriesStatementFilterSql(int queriesParameter) =>
+        "(query_hash IS NULL OR $" + queriesParameter + "::text[] IS NULL"
+        + " OR NOT ((database_name || chr(1) || query_id::text) = ANY($" + queriesParameter + "::text[]))"
+        + " OR (database_name || chr(1) || query_id::text || chr(1) || query_hash) = ANY($" + (queriesParameter + 1) + "::text[]))";
 
     /// <summary>
     /// Top regressed queries behind a PLAN_REGRESSION finding.
@@ -1573,6 +1594,23 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 Value = builtDays.Select(b => b.ThroughOrDayEnd).ToArray()
             });
         }
+
+        /* #10262: the statement filter's two key lists, bound after the route's own parameters (so their numbers are the next
+           free ones on every route), NULL when the fact named no offenders. */
+        string[]? statementQueries = null, statements = null;
+        if (offenders is not null) (statementQueries, statements) = PlanRegressionOffender.StatementFilter(offenders);
+        cmd.CommandText = cmd.CommandText.Replace(
+            StatementFilterPlaceholder, RegressedQueriesStatementFilterSql(cmd.Parameters.Count + 1), StringComparison.Ordinal);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+            Value = (object?)statementQueries ?? DBNull.Value
+        });
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+            Value = (object?)statements ?? DBNull.Value
+        });
 
         /* #5558: the same databases the PLAN_REGRESSION fact skipped, for the pass where the fact did not run and the
            offender list above is NULL. The predicate sits in the source CTE, ahead of the LIMIT 5, so the five rows are
