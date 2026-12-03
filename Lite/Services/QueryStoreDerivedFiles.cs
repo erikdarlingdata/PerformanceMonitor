@@ -298,6 +298,7 @@ internal static class QueryStoreDerivedFiles
         ("last_execution_time", "TIMESTAMP"),
         ("is_forced_plan", "BOOLEAN"),
         ("force_failure_count", "BIGINT"),
+        ("query_hash", "VARCHAR"),
     ];
 
     /// <summary>
