@@ -1216,6 +1216,43 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>#10347: in the persistent Unknown state the backfill verb's refresh of the two legacy views (it keeps both on Unknown,
+    /// <see cref="RollupBackfill.TargetsFor"/>) neither reads nor deletes a refill marker, so the next pass still defers both views, keeps
+    /// both markers and warns naming each view, and the warning says the marker stays until a pass reads the freeze.</summary>
+    [Fact]
+    public async Task AfterTheBackfillVerbRefreshesTheLegacyViews_TheUnknownStateStillHoldsBothMarkers_AndTheWarningNamesTheView()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, default);
+            await MakeTheFreezeReadUnknownAsync(connection, now);
+
+            var views = new[] { LegacyQueryStoreHourly, TimescaleSupport.QueryStoreStatsDailyView };
+            var verbViews = DarlingCliCommands.BackfillRollupsTargets(LegacyQueryStoreFreeze.Unknown).Select(t => t.View).ToHashSet(StringComparer.Ordinal);
+            Assert.True(views.All(verbViews.Contains), "the backfill verb must keep both legacy views on an Unknown freeze");
+
+            /* The verb's refresh of the hourly, then the daily built on it, through its own slice runner. */
+            var disclosure = new RefreshDisclosure(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
+            await RollupBackfill.RunSliceAsync(connection, LegacyQueryStoreHourly, now.AddHours(-3), now.AddHours(-1), disclosure, default, force: true);
+            await RollupBackfill.RunSliceAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, now.Date.AddDays(-1), now.Date.AddDays(1), disclosure, default, force: true);
+            Assert.True(await ScalarAsync(connection, $"SELECT count(*) FROM collect.{LegacyQueryStoreHourly}") is long refreshed && refreshed > 0,
+                "the verb's refresh must have materialized rows in the legacy hourly");
+
+            var logger = new ListLogger();
+            var summary = await UnknownPassAsync(connection, logger, new RebuiltRollupRefillWarnings(() => now), now);
+
+            Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 2, 0, 2), summary);
+            Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(views),
+                "the verb's refresh must leave both markers, and the pass must keep them");
+            foreach (var view in views)
+            {
+                Assert.True(UnknownFreezeWarnings(logger, view) == 1,
+                    $"{view} must still warn once after the verb's refresh; warned: {string.Join(" | ", logger.Warnings)}");
+            }
+        });
+    }
+
     /// <summary>The store the issue describes: the latch written, the legacy hourly's policy detached, the daily copy's marker standing
     /// but not done, and the corrected hourly short of the milestone. The freeze reads Unknown at any instant.</summary>
     private static async Task MakeTheFreezeReadUnknownAsync(NpgsqlConnection connection, DateTime now)
@@ -1246,10 +1283,11 @@ public sealed class RebuiltRollupRefillLiveTests
         => TimescaleSupport.RefillRebuiltRollupsAsync(
             connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings, utcNow: now);
 
-    /// <summary>The Warning lines of a pass that name <paramref name="view"/> as deferred on an Unknown freeze and point at --backfill-rollups.</summary>
+    /// <summary>The Warning lines of a pass that name <paramref name="view"/> as deferred on an Unknown freeze, say the marker stays, and name --backfill-rollups.</summary>
     private static int UnknownFreezeWarnings(ListLogger logger, string view)
         => logger.Warnings.Count(w => w.Contains($" {view} ", StringComparison.Ordinal)
-            && w.Contains("Unknown", StringComparison.Ordinal) && w.Contains("--backfill-rollups", StringComparison.Ordinal));
+            && w.Contains("Unknown", StringComparison.Ordinal) && w.Contains("marker stays", StringComparison.Ordinal)
+            && w.Contains("--backfill-rollups", StringComparison.Ordinal));
 
     /// <summary>#10335: on a store that froze the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds rows
     /// writes it no marker, and the pass after it runs no slice on it.</summary>
