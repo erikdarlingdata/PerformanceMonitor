@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// <summary>
 /// #5329 lane A: the two hourly rollups that keep logical reads (<c>query_stats_io_hourly</c> and
 /// <c>procedure_stats_io_hourly</c>), pinned without a database. The text is the interval sibling's plus three
-/// sums; the registrations follow the ruling (leaf retention rule, NOT in the raw purge gate, NOT in the
+/// sums; the registrations follow the ruling (retention waits for the io daily built from each, NOT in the
 /// stitch list).
 /// </summary>
 public sealed class IoHourlyRollupRegistrationTests
@@ -81,11 +81,14 @@ public sealed class IoHourlyRollupRegistrationTests
             Assert.Equal(TimescaleSupport.HourlyBucket, row.BucketWidth);
             Assert.False(RollupBackfill.Targets.Single(t => t.View == view).IsHierarchical);
 
-            /* THE LEAF RULE: 90 days, Coverage is itself; named in its raw table's purge gate, not stitched. */
+            /* 90 days, Coverage is the io daily built from it (#10226); named in its raw table's purge gate, not stitched. */
             var policy = TimescaleSupport.RetentionPolicies.Single(p => p.Relation == view);
             Assert.Equal(TimescaleSupport.HourlyRetentionInterval, policy.DropAfter);
             Assert.Equal("bucket", policy.TimeColumn);
-            Assert.Equal(new[] { view }, policy.Coverage);
+            var ioDaily = view == TimescaleSupport.QueryStatsIoHourlyView
+                ? TimescaleSupport.QueryStatsIoDailyView
+                : TimescaleSupport.ProcedureStatsIoDailyView;
+            Assert.Equal(new[] { ioDaily }, policy.Coverage);
             Assert.Contains(view, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == row.Source).Coverage);
             Assert.All(
                 TimescaleSupport.RawTierCoverage.Where(t => t.Relation != row.Source),
