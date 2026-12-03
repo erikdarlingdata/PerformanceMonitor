@@ -317,7 +317,7 @@ public sealed class IoHourlySuccessorReadersLiveTests
         });
 
     [Fact]
-    public Task DailySummary_StitchedHourlyTier_ReadsTheIoHourlyAboveTheBoundary_AndEqualsTheIntervalHourlysAnswer() =>
+    public Task DailySummary_StitchedHourlyTier_KeepsTheIntervalHourlyToItsCeilingHour_AndEqualsTheIntervalHourlysAnswer() =>
         WithStoreAsync(async (scratch, connection, ct) =>
         {
             /* The legacy hourly holds the first day and the interval pair and the io hourly the second, so the window that starts on the first day stitches at the second's midnight. */
@@ -332,9 +332,10 @@ public sealed class IoHourlySuccessorReadersLiveTests
         });
 
     /// <summary>
-    /// The statement the Daily Summary routes with the io hourly present names it where the interval hourly alone (or the interval hourly above the stitch boundary) serves the
-    /// window, and its answer over [start, end) equals the statement routed without the io hourly, row for row, EXCEPT both ways. The plan reads the io hourly's chunks and none of
-    /// the interval hourly's.
+    /// The statement the Daily Summary routes with the io hourly present names it, and its answer over [start, end) equals the statement routed without the io hourly, row for row,
+    /// EXCEPT both ways. Where the interval hourly alone serves the window, the plan reads the io hourly's chunks and none of the interval hourly's. Where the window starts below
+    /// both floors and the io hourly reaches as far back as the interval hourly, the statement reads the legacy hourly, the interval hourly to its ceiling's hour and the io hourly
+    /// from it, as the grid does, so the plan reads the interval hourly's chunks.
     /// </summary>
     private static async Task AssertDailySummaryReadsIoAsync(
         ScratchPostgres scratch, NpgsqlConnection connection, DateTime start, DateTime end, bool stitched, CancellationToken ct)
@@ -349,7 +350,14 @@ public sealed class IoHourlySuccessorReadersLiveTests
         var ioSql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, withIo, start);
         var intervalSql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, withoutIo, start);
         Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", ioSql, StringComparison.Ordinal);
-        Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", ioSql, StringComparison.Ordinal);
+        if (stitched)
+        {
+            Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", ioSql, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", ioSql, StringComparison.Ordinal);
+        }
         Assert.DoesNotContain($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", intervalSql, StringComparison.Ordinal);
         Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", intervalSql, StringComparison.Ordinal);
 
@@ -361,6 +369,11 @@ public sealed class IoHourlySuccessorReadersLiveTests
         Assert.NotEmpty(ioChunks);
         Assert.NotEmpty(intervalChunks);
         var plan = await ExplainAsync(connection, ioSql, start, end, ct);
+        if (stitched)
+        {
+            Assert.True(ExplainBuffers.RowsReadAtLeast(plan, intervalChunks) > 0, "the statement reads the interval hourly's chunks below its ceiling hour");
+            return;
+        }
         Assert.True(ExplainBuffers.RowsReadAtLeast(plan, ioChunks) > 0, "the statement reads the io hourly's chunks");
         Assert.Equal(0L, ExplainBuffers.RowsReadAtMost(plan, intervalChunks));
     }
