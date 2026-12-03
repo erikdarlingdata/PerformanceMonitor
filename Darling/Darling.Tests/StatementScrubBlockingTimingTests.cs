@@ -182,11 +182,14 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>Awaits <paramref name="work"/> for no longer than <paramref name="backstop"/>. The delay is cancelled the
     /// moment the work ends, so no timer outlives its run. Work that has not ended by then is abandoned: <paramref name="abandon"/>
     /// is cancelled (the collectors' reads and writes stop at the next row) and the call fails with <paramref name="label"/>.
-    /// Work that takes no token (the statement filter warm-up) keeps running on the thread pool until it ends on its own.</summary>
-    private static async Task WithinBackstopAsync(Task work, string label, TimeSpan backstop, CancellationTokenSource? abandon = null)
+    /// Work that takes no token (the statement filter warm-up) keeps running on the thread pool until it ends on its own.
+    /// <paramref name="delay"/> starts the delay (<see cref="Task.Delay(TimeSpan, CancellationToken)"/> by default), so a test can see its token.</summary>
+    private static async Task WithinBackstopAsync(
+        Task work, string label, TimeSpan backstop, CancellationTokenSource? abandon = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         using var delayCancel = new CancellationTokenSource();
-        var finished = await Task.WhenAny(work, Task.Delay(backstop, delayCancel.Token));
+        var delayed = delay is null ? Task.Delay(backstop, delayCancel.Token) : delay(backstop, delayCancel.Token);
+        var finished = await Task.WhenAny(work, delayed);
         if (!ReferenceEquals(finished, work))
         {
             abandon?.Cancel();
@@ -608,6 +611,24 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.Contains("pair 1", failure.Message, StringComparison.Ordinal);
         Assert.Contains("4.00 MB run did not return within the 3.0 s hang backstop", failure.Message, StringComparison.Ordinal);
         Assert.True(neverReturnedToken.IsCancellationRequested, "the run that never returned was not cancelled");
+    }
+
+    /// <summary>The delay that bounds a run is cancelled the moment the run ends, so no timer outlives its run: a run that
+    /// has already ended leaves a delay whose token is cancelled.</summary>
+    [Fact]
+    public async Task TheBackstopDelayIsCancelledTheMomentItsRunEnds()
+    {
+        var delayToken = CancellationToken.None;
+        Task Delay(TimeSpan span, CancellationToken token)
+        {
+            delayToken = token;
+            return Task.Delay(span, token);
+        }
+
+        await WithinBackstopAsync(Task.CompletedTask, "an instant run", TimeSpan.FromMinutes(5), delay: Delay);
+
+        Assert.True(delayToken.CanBeCanceled, "the backstop did not start its delay with a token");
+        Assert.True(delayToken.IsCancellationRequested, "the backstop's delay was still live after its run ended");
     }
 
     /// <summary>The load the load test sizes from an unloaded run is three times that run's rate per megabyte, the floor when
