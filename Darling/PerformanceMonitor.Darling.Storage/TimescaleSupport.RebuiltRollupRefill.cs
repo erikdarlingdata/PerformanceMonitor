@@ -449,6 +449,27 @@ SELECT
                         /* A budget already spent between slices is not a slice the width can be blamed for. */
                         cancellationToken.ThrowIfCancellationRequested();
 
+                        /* The next slice starts at the bucket of the source's newest row below it: a stretch the source holds no row in has
+                           nothing to materialize, and walking it slice by slice would spend every pass's slice cap on it. */
+                        if (await NewestSourceBelowAsync(connection, target, end, cancellationToken) is not DateTime below)
+                        {
+                            break;
+                        }
+
+                        var top = AlignDown(below, target.BucketWidth) + target.BucketWidth;
+                        if (top < end)
+                        {
+                            if (end - top >= RollupBackfill.SliceWidth * RebuiltRollupRefillSlicesPerPass)
+                            {
+                                logger?.Log(
+                                    Daily(target.View, "gap"),
+                                    "Rebuilt rollup refill: {View}'s source holds no row from {Top} to {End}; the refill steps over that stretch.",
+                                    target.View, top, end);
+                            }
+
+                            end = top;
+                        }
+
                         var start = end - TimeSpan.FromTicks(target.BucketWidth.Ticks * width);
                         if (start < plan.FromUtc)
                         {
@@ -579,6 +600,20 @@ SELECT
             /* The short timeout's own cancellation lands here too: the caller rethrows the pass's cut either way. */
             logger?.LogDebug("Rebuilt rollup refill: the width of {View} was not kept after a cut: {Message}", view, ex.Message);
         }
+    }
+
+    /// <summary>The newest instant <paramref name="target"/>'s source holds below <paramref name="end"/>, or null when it holds none: one
+    /// index lookup.</summary>
+    private static async Task<DateTime?> NewestSourceBelowAsync(
+        NpgsqlConnection connection, RollupBackfillTarget target, DateTime end, CancellationToken cancellationToken)
+    {
+        using var read = new NpgsqlCommand(
+            $"SELECT max({target.SourceTimeColumn}) FROM collect.{target.Source} WHERE {target.SourceTimeColumn} < $1", connection)
+        {
+            CommandTimeout = SetupTimeoutSeconds,
+        };
+        read.Parameters.AddWithValue(end);
+        return await read.ExecuteScalarAsync(cancellationToken) is DateTime newest ? newest : null;
     }
 
     /// <summary>Keeps the width a pass learned for a rollup it defers on a 55P03, under the short after-cut timeout. A failure is

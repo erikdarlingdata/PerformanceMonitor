@@ -481,6 +481,38 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>A day of raw seventy days back, sixty days below the rest: wider than a pass's slice cap of day-wide slices. The refill
+    /// steps over the stretch raw holds no row in, says so, and every rollup reaches the old day.</summary>
+    [Fact]
+    public async Task ARawGapWiderThanAPassOfSlices_IsSteppedOver_AndTheOldDayIsRefilled()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await SeedRawHoursAsync(connection, now, 70 * 24, 24);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            for (var pass = 1; pass <= MaxPasses; pass++)
+            {
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
+                if (summary.MarkersLeft == 0)
+                {
+                    break;
+                }
+            }
+
+            var left = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default);
+            Assert.True(left.Count == 0, $"the refill must step over the gap and finish inside {MaxPasses} passes; markers left: {string.Join(", ", left)}");
+            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default);
+            Assert.True(floor is DateTime reached && reached <= now.AddHours(-70 * 24), $"the hourly must reach the day seventy days back; its floor is {floor:O}");
+            Assert.True(logger.Warnings.Any(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("steps over", StringComparison.Ordinal)),
+                $"the step over the gap must be said; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
     [Fact]
     public async Task BucketsBuiltThenDroppedBelowTheFloor_AreRebuiltByAForcedSlice()
     {
@@ -961,6 +993,13 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
     private static async Task<DateTime> SeedRawAsync(NpgsqlConnection connection)
     {
         var now = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+        await SeedRawHoursAsync(connection, now, 1, RawHours);
+        return now;
+    }
+
+    /// <summary>One raw row an hour, <paramref name="hours"/> of them, the newest <paramref name="firstHour"/> hours before <paramref name="now"/>.</summary>
+    private static async Task SeedRawHoursAsync(NpgsqlConnection connection, DateTime now, int firstHour, int hours)
+    {
         await using var seed = new NpgsqlCommand($@"
 INSERT INTO collect.{Raw}
     (collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash,
@@ -972,11 +1011,11 @@ SELECT
     7, 9, 'Regular', 'PRIMARY',
     100000 - n, $1::timestamp - (n * INTERVAL '1 hour'), $1::timestamp - (n * INTERVAL '1 hour'),
     10, 1000, 500, 900, 400
-FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSeconds };
+FROM generate_series($3, $3 + $2 - 1) AS n", connection) { CommandTimeout = SetupTimeoutSeconds };
         seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
-        seed.Parameters.AddWithValue(RawHours);
+        seed.Parameters.AddWithValue(hours);
+        seed.Parameters.AddWithValue(firstHour);
         await seed.ExecuteNonQueryAsync();
-        return now;
     }
 
     private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
