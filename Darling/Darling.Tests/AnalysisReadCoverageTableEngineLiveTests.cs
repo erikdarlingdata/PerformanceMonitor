@@ -106,7 +106,7 @@ public sealed class AnalysisReadCoverageTableEngineLiveTests
            rows, no wait_stats row anywhere) used to read as "no collection of wait_stats, collection may have stopped". */
         await RunAsync(async (postgres, analysisService, ct) =>
         {
-            var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
+            var json = await FleetAlertHistoryAsync(postgres, ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
             Assert.False(HintsOf(doc.RootElement, json).GetProperty("window_truncated").GetBoolean(), json);
@@ -134,7 +134,7 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
                 await insert.ExecuteNonQueryAsync(ct);
             }
 
-            var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
+            var json = await FleetAlertHistoryAsync(postgres, ct);
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
             Assert.False(HintsOf(doc.RootElement, json).GetProperty("window_truncated").GetBoolean(), json);
@@ -149,7 +149,7 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
             await using var connection = await postgres.OpenConnectionAsync(ct);
             await DeleteStatsAsync(connection, ct);
 
-            var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, cancellationToken: ct);
+            var json = await FleetAlertHistoryAsync(postgres, ct);
             using var doc = JsonDocument.Parse(json);
             var hints = HintsOf(doc.RootElement, json);
             Assert.True(hints.GetProperty("window_truncated").GetBoolean(), json);
@@ -170,6 +170,48 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
         root.TryGetProperty("hints", out var hints)
             ? hints
             : throw new Xunit.Sdk.XunitException("The answer carries no hints object: " + answer);
+
+    /// <summary>
+    /// The fleet-wide get_alert_history answer, read with a logger so a coverage probe that fails reaches the failure message (#10363): a probe
+    /// that throws costs the answer its hints (McpWindowNotice.Unavailable), and the three tests below read hints and nothing else.
+    /// </summary>
+    private static async Task<string> FleetAlertHistoryAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        var probeLog = new ProbeLog();
+        var json = await DarlingMcpAlertTools.GetAlertHistory(postgres, null, 24, 50, logger: probeLog, cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("hints", out _))
+        {
+            throw new Xunit.Sdk.XunitException(
+                "The answer carries no hints object: " + json
+                + " Web scope set on this flow: " + (DarlingServerResolver.WebAllowedServerIds is not null)
+                + ". The coverage probe logged: " + (probeLog.Text.Length == 0 ? "nothing" : probeLog.Text));
+        }
+
+        return json;
+    }
+
+    private sealed class ProbeLog : Microsoft.Extensions.Logging.ILogger
+    {
+        private readonly System.Text.StringBuilder _text = new();
+
+        public string Text => _text.ToString();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            _text.Append('[').Append(logLevel).Append("] ").Append(formatter(state, exception));
+            if (exception is not null)
+            {
+                _text.Append(' ').Append(exception);
+            }
+        }
+    }
 
     private static async Task RunAsync(Func<NpgsqlDataSource, DarlingAnalysisService, CancellationToken, Task> body)
     {
