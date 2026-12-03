@@ -104,6 +104,53 @@ public sealed class ViewerStatusBarFitTests
         }
     }
 
+    /// <summary>
+    /// #10317: a bar that holds the message and every field whole shows each of them whole at a display scale other than 1. The main
+    /// window's content is laid out in a root the test gives that scale, with the window's own layout options (the Viewer sets neither
+    /// layout rounding nor Display text formatting).
+    /// </summary>
+    [Theory]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    public void TheMessageAndEveryField_ShowWhole_WhenTheBarHoldsThemAll_AtAScaleOtherThanOne(double scale)
+    {
+        var (blocks, needed, bar, dpi) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var mode = ViewerTimeHelper.CurrentDisplayMode;
+            MainWindow w;
+            try
+            {
+                w = new MainWindow();
+            }
+            finally
+            {
+                ViewerTimeHelper.CurrentDisplayMode = mode;
+            }
+
+            var content = (UIElement)w.Content;
+            w.Content = null;
+            var root = new Border { Child = content, Width = 1200, Height = 700 };
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+            ((TextBlock)w.FindName("StatusText")).Text = "overview: refreshed 18:33:05 UTC";
+            Fill(w);
+            root.Measure(new Size(1200, 700));
+            root.Arrange(new Rect(0, 0, 1200, 700));
+            root.UpdateLayout();
+            var all = new[] { "StatusText" }.Concat(Fields).Select(n => (TextBlock)w.FindName(n)).ToArray();
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(all[0]);
+            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
+                all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth,
+                VisualTreeHelper.GetDpi(all[0]).DpiScaleX);
+        }));
+
+        var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}"));
+        Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
+        Assert.True(needed + blocks.Length < bar, $"the message and the fields need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
+        Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every field whole: " + widths);
+    }
+
     /// <summary>A store nothing listens on. The collector health read is answered from the service's own memo, primed below, so no
     /// read reaches it.</summary>
     private const string ClosedStore = "Host=127.0.0.1;Port=1;Database=darling;Username=darling;Timeout=5";

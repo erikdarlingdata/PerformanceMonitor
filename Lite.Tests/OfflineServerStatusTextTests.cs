@@ -161,6 +161,78 @@ public sealed class OfflineServerStatusTextTests
     }
 
     /// <summary>
+    /// #10317: the same bar at a display scale other than 1, where a device pixel is a fraction of a unit, so layout rounding and the
+    /// window's Display text formatting snap each width to a fraction. The window's content is laid out in a root the test gives that
+    /// scale, with the window's own text formatting and layout rounding.
+    /// </summary>
+    [Theory]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll_AtAScaleOtherThanOne(double scale)
+    {
+        var (blocks, needed, bar, dpi) = RunAtScale(scale, 1200, 700, w =>
+        {
+            ((TextBlock)w.FindName("StatusText")).Text = "Connected to SQL2022";
+            FillParts(w);
+        }, w =>
+        {
+            var all = new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).ToArray();
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(all[0]);
+            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
+                all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth,
+                VisualTreeHelper.GetDpi(all[0]).DpiScaleX);
+        });
+
+        var widths = string.Join("; ", blocks.Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F3}, has {b.ActualWidth:F3}"));
+        Assert.True(Math.Abs(dpi - scale) < 1e-6, $"the bar lays out at scale {dpi}, not {scale}");
+        Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).ToList();
+        Assert.True(trimmed.Count == 0, $"at scale {scale} trimmed although the bar holds every part whole: " + widths);
+    }
+
+    /// <summary>
+    /// The window built as <see cref="Run"/> builds it, its content laid out in a root of the given size at the given display scale
+    /// (<see cref="VisualTreeHelper.SetRootDpi"/>), with the window's text formatting and layout rounding. <paramref name="fill"/> runs
+    /// before the layout and <paramref name="read"/> after it.
+    /// </summary>
+    private static T RunAtScale<T>(double scale, double width, double height, Action<MainWindow> fill, Func<MainWindow, T> read) =>
+        StaTestThread.Run(() =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var saved = app.Resources.MergedDictionaries.ToList();
+            app.Resources.MergedDictionaries.Clear();
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") });
+            var dir = Path.Combine(Path.GetTempPath(), "OfflineStatusScale_" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                using var paths = new AppPathsScope(dir);
+                var w = new MainWindow();
+                var content = (UIElement)w.Content;
+                w.Content = null;
+                var root = new Border { Child = content, Width = width, Height = height, UseLayoutRounding = true };
+                TextOptions.SetTextFormattingMode(root, TextFormattingMode.Display);
+                VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+                fill(w);
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+                return read(w);
+            }
+            finally
+            {
+                app.Resources.MergedDictionaries.Clear();
+                foreach (var d in saved)
+                {
+                    app.Resources.MergedDictionaries.Add(d);
+                }
+
+                try { Directory.Delete(dir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        });
+
+    /// <summary>
     /// #10317: a part's whole text is its tooltip only while the bar trims it, so a bar that holds every part whole opens no tooltip on
     /// them. A tooltip the code sets (the collector health's list of failing collectors) stays whether the part is trimmed or not.
     /// </summary>
