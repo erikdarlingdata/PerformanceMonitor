@@ -1030,12 +1030,12 @@ public sealed class ChangeWatchRestartLiveTests
     }
 
     /// <summary>
-    /// The check of the instance's start time fails closed too: a read of it that fails (here the snapshots' table is out of reach) leaves the watch open and unclaimed,
-    /// where reading it as checked would evaluate the watch with the restart just before its window's end unseen and open a request. Once the table is back the next
-    /// pass finds the restart and gives it as the reason.
+    /// The check of the instance's start time fails closed too: a read of it that fails (here the snapshots' table is out of reach) claims the watch and counts the
+    /// attempt, where reading it as checked would evaluate the watch with the restart just before its window's end unseen and open a request. Once the table is back
+    /// and the claim is stale the next pass finds the restart and gives it as the reason, as the second attempt.
     /// </summary>
     [Fact]
-    public async Task AStartTimeCheckThatFails_LeavesTheWatchOpen_AndTheRestartIsTheReasonOnceTheReadWorks()
+    public async Task AStartTimeCheckThatFails_IsAnAttempt_AndTheRestartIsTheReasonOnceTheReadWorks()
     {
         await RunAsync(true, async (h, ct) =>
         {
@@ -1053,17 +1053,20 @@ public sealed class ChangeWatchRestartLiveTests
             pass.RestartReader = (_, _, _, _) => Task.FromResult<(List<ChangeWatchRestart>, List<ChangeWatchResize>)>(([], []));
             await pass.EvaluateDueAsync(ct);
 
-            Assert.Equal(("open", "0"), await WatchStateAsync(h, ct));
+            Assert.Equal(("evaluating", "1"), await WatchStateAsync(h, ct));
             Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
 
             await ExecuteAsync(h.Connection, "ALTER TABLE server_properties_out_of_reach RENAME TO server_properties", ct);
+            h.SetStoreNow(h.Now.AddMinutes(11));
             await h.NewPass().EvaluateDueAsync(ct);
 
             var (result, requests, json) = await ClosedWatchAsync(h, ct);
             Assert.Equal("no_data", result);
             Assert.Equal(0, requests);
+            Assert.Equal(3, json.GetProperty("not_measured").GetArrayLength());
             Assert.All(json.GetProperty("not_measured").EnumerateArray(),
                 n => Assert.Contains("restarted at " + ChangeWatchRestart.Minute(restart) + " UTC", n.GetProperty("reason").GetString(), StringComparison.Ordinal));
+            Assert.Equal("2", await TextAsync(h.Connection, "SELECT attempts::text FROM config.change_watches", ct));
         });
     }
 
@@ -1071,6 +1074,83 @@ public sealed class ChangeWatchRestartLiveTests
     {
         await using var command = new NpgsqlCommand(sql, c);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// A check of the instance's start time that never works. Its read of the schedules or of the runs fails on every tick (the schedule read fails closed, so a failed
+    /// one is a fault and not the shipped schedules), and the check runs before the watch is claimed. The fault claims the watch and counts the attempt, so it is tried
+    /// again at each stale claim and closes as failed at the cap (about 40 minutes of the 3 hours); an open watch would instead hold every later change of its server
+    /// behind it until the change aged out of the detect look-back. The change made after the window is recorded, under the watch that follows.
+    /// </summary>
+    [Theory]
+    [InlineData("collect.collection_log")]
+    [InlineData("config.config_collector_schedules")]
+    public async Task AStartTimeCheckThatNeverWorks_ClosesTheWatchFailedAtTheCap_AndTheChangeAfterTheWindowIsRecorded(string table)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await ChangeWatchDetectionLiveTests.AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var change = h.Now.AddMinutes(-70);
+            var later = h.Now.AddMinutes(-6);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-20), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-4), MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, later, MemorySetting, 8192, ct);
+            await h.Store.SetMarksAsync(ServerId, ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => h.Now.AddHours(-3), StringComparer.Ordinal), ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await ExecuteAsync(h.Connection, "ALTER TABLE " + table + " RENAME TO " + table.Split('.')[1] + "_out_of_reach", ct);
+
+            for (var tick = 0; tick < 50; tick++)
+            {
+                clock = h.Now.AddMinutes(tick * 3.6);
+                h.SetStoreNow(clock);
+                await pass.RunOnceAsync(ct);
+            }
+
+            Assert.Equal("failed:5", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches ORDER BY first_change_at LIMIT 1", ct));
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches WHERE state IN ('open', 'evaluating')", ct));
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(later).Key + "'", ct));
+        });
+    }
+
+    /// <summary>
+    /// Both collectors that read the start time run every 12 hours, and nothing has read it since the window ended. A change made 5 minutes after the window's end is held
+    /// back behind the open watch, and detect reads no further back than its look-back. The watch waits at most <see cref="ChangeWatchPass.StartTimeMaxWait"/> (the
+    /// look-back less the mark slack) and closes as not checked while the change is still readable, so the change is recorded; a wait of a day would let it age out unread.
+    /// </summary>
+    [Fact]
+    public async Task ASlowSchedule_ClosesTheWatchInsideTheDetectLookback_SoAChangeAfterTheWindowIsRecorded()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await ChangeWatchDetectionLiveTests.AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var change = h.Now.AddMinutes(-70);
+            var windowEnd = change.AddHours(1);
+            var later = windowEnd.AddMinutes(5);
+            await SeedScheduleAsync(h.Connection, "wait_stats", 720, true, ct);
+            await SeedScheduleAsync(h.Connection, "cpu_utilization", 720, true, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-20), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-4), MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, later, MemorySetting, 8192, ct);
+            await h.Store.SetMarksAsync(ServerId, ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => h.Now.AddHours(-3), StringComparer.Ordinal), ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+
+            for (var tick = 0; tick < 50; tick++)
+            {
+                clock = h.Now.AddMinutes(tick * 3.6);
+                h.SetStoreNow(clock);
+                await pass.RunOnceAsync(ct);
+            }
+
+            Assert.Equal("closed:no_data", await TextAsync(h.Connection, "SELECT state || ':' || result FROM config.change_watches ORDER BY first_change_at LIMIT 1", ct));
+            Assert.Contains("start time was not checked after the window ended",
+                await TextAsync(h.Connection, "SELECT result_json::text FROM config.change_watches ORDER BY first_change_at LIMIT 1", ct), StringComparison.Ordinal);
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(later).Key + "'", ct));
+        });
     }
 
     /// <summary>
@@ -1690,23 +1770,25 @@ public sealed class ChangeWatchRestartLiveTests
 
     /// <summary>
     /// How long a watch waits for the start time to be read follows the slower of the two collectors that read it, from the server's own schedule rows as the worker
-    /// resolves them, and never passes a day (<see cref="ChangeWatchEvaluator.StartTimeMaxWait"/>): a schedule of 0 (on-load only, read as a day) or a year-long
-    /// interval would otherwise hold the watch for days. wait_stats is a delta collector, so an interval of its own past the delta cap is not honoured (the row of 525,600
-    /// minutes keeps the shipped one-minute schedule). A collector the server has switched off never runs, so its schedule is left out, and with both off the bound is the
-    /// 30-minute floor.
+    /// resolves them, and never passes <see cref="ChangeWatchPass.StartTimeMaxWait"/> (115 minutes: the detect look-back less the mark slack): a schedule of 0 (on-load only,
+    /// read as a day) or a slow interval would otherwise hold the watch past the point where a change made just after its window ages out of the detect look-back.
+    /// wait_stats is a delta collector, so an interval of its own past the delta cap is not honoured (the row of 525,600 minutes keeps the shipped one-minute schedule). A
+    /// collector the server has switched off never runs, so its schedule is left out, and with both off the bound is the 30-minute floor. The rows at 40 and 60 minutes
+    /// are the two sides of the cap (the capture gap limit of 40 is 85 minutes and is kept, that of 60 is 125 and is held to 115).
     /// </summary>
     [Theory]
     [InlineData(null, null, true, true, 30)]
-    [InlineData(0, 1, true, true, 1440)]
-    [InlineData(1, 525_600, true, true, 1440)]
+    [InlineData(0, 1, true, true, 115)]
+    [InlineData(1, 525_600, true, true, 115)]
     [InlineData(525_600, 1, true, true, 30)]
     [InlineData(0, 1, false, true, 30)]
     [InlineData(1, 525_600, true, false, 30)]
     [InlineData(0, 525_600, false, false, 30)]
     [InlineData(20, 10, true, true, 45)]
-    [InlineData(1, 60, true, true, 125)]
-    [InlineData(1, 720, true, true, 1440)]
-    public async Task TheStartTimeBound_FollowsTheEnabledSchedules_AndNeverPassesADay(int? waitMinutes, int? cpuMinutes, bool waitEnabled, bool cpuEnabled, int expectedMinutes)
+    [InlineData(1, 40, true, true, 85)]
+    [InlineData(1, 60, true, true, 115)]
+    [InlineData(1, 720, true, true, 115)]
+    public async Task TheStartTimeBound_FollowsTheEnabledSchedules_AndNeverPassesTheDetectLookbackLessTheSlack(int? waitMinutes, int? cpuMinutes, bool waitEnabled, bool cpuEnabled, int expectedMinutes)
     {
         await RunAsync(true, async (h, ct) =>
         {
@@ -1719,19 +1801,45 @@ public sealed class ChangeWatchRestartLiveTests
         });
     }
 
-    /// <summary>A schedule read that fails reads as the shipped schedules (<c>ReadScheduleOverridesAsync</c> logs it and returns no rows), so the bound is the 30 minutes of the one-minute schedule and not an error and not the rows the failed read could not reach.</summary>
-    [Fact]
-    public async Task AFailedScheduleRead_GivesTheShippedSchedulesBound()
+    /// <summary>
+    /// A fleet-wide schedule row (no server id) is layered in for a server that has no row of its own, and the server's own row wins over it: the fleet row holds
+    /// cpu_utilization at 720 minutes, which gives the cap for a server with no row and the 30-minute floor for one whose own row is the shipped one minute.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 115)]
+    [InlineData(1, 30)]
+    public async Task TheStartTimeBound_TakesTheFleetWideRow_UnlessTheServerHasItsOwn(int? ownCpuMinutes, int expectedMinutes)
     {
         await RunAsync(true, async (h, ct) =>
         {
-            await SeedScheduleAsync(h.Connection, "cpu_utilization", 600, true, ct);
+            await using (var fleet = new NpgsqlCommand(
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) VALUES (NULL, 'cpu_utilization', 720, true)", h.Connection))
+            {
+                await fleet.ExecuteNonQueryAsync(ct);
+            }
+
+            await SeedScheduleAsync(h.Connection, "cpu_utilization", ownCpuMinutes, true, ct);
+
+            Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), await new ChangeWatchEvaluator(h.Source, 30).StartTimeBoundAsync(ServerId, ct));
+        });
+    }
+
+    /// <summary>
+    /// A schedule read that fails fails the bound: it is not read as the shipped schedules, which would close a watch on a slow schedule as not checked after 30 minutes on a
+    /// fault that says nothing about the server. The pass counts the fault as an attempt (<see cref="AStartTimeCheckThatNeverWorks_ClosesTheWatchFailedAtTheCap_AndTheChangeAfterTheWindowIsRecorded"/>).
+    /// </summary>
+    [Fact]
+    public async Task AFailedScheduleRead_FailsTheBound_AndIsNotReadAsTheShippedSchedules()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await SeedScheduleAsync(h.Connection, "cpu_utilization", 20, true, ct);
             var evaluator = new ChangeWatchEvaluator(h.Source, 30);
-            Assert.Equal(TimeSpan.FromMinutes(1205), await evaluator.StartTimeBoundAsync(ServerId, ct));
+            Assert.Equal(TimeSpan.FromMinutes(45), await evaluator.StartTimeBoundAsync(ServerId, ct));
 
             await ExecuteAsync(h.Connection, "ALTER TABLE config.config_collector_schedules RENAME TO config_collector_schedules_out_of_reach", ct);
 
-            Assert.Equal(ChangeWatchPass.MinimumCaptureGap, await evaluator.StartTimeBoundAsync(ServerId, ct));
+            await Assert.ThrowsAnyAsync<PostgresException>(() => evaluator.StartTimeBoundAsync(ServerId, ct));
         });
     }
 
@@ -1799,5 +1907,111 @@ public sealed class ChangeWatchRestartLiveTests
         var skewed = new[] { Snap(T0, start), Snap(T0.AddHours(1), T0.AddHours(1).AddMinutes(2)) };
         var skew = Assert.Single(ChangeWatchRestarts.Diff(skewed));
         Assert.Equal(T0.AddHours(1), skew.DatedUtc);
+    }
+
+    /// <summary>
+    /// The future-start rule reads the start time through the offset of its own capture (a server ten hours ahead of UTC here), in the diff and in the SQL read alike: a start
+    /// 4 minutes 59 seconds ahead of the capture is skew and counts as a start, one 5 minutes 1 second ahead is a wrong clock and is left out.
+    /// </summary>
+    [Theory]
+    [InlineData(299, 1)]
+    [InlineData(301, 0)]
+    public async Task TheFutureStartRule_ReadsTheOffsetOfTheCapture_InTheDiffAndInTheSqlRead(int secondsAhead, int expectedRestarts)
+    {
+        const int offsetMinutes = 600;
+        var second = T0.AddHours(1);
+        var oldStart = T0.AddDays(-3).AddMinutes(offsetMinutes);
+        var newStart = second.AddMinutes(offsetMinutes).AddSeconds(secondsAhead);
+        var snapshots = new[]
+        {
+            new ChangeWatchRestarts.Snapshot(T0, oldStart, 65_536, 8, offsetMinutes, null),
+            new ChangeWatchRestarts.Snapshot(second, newStart, 65_536, 8, offsetMinutes, null),
+        };
+
+        Assert.Equal(expectedRestarts, ChangeWatchRestarts.Diff(snapshots).Count);
+
+        await RunAsync(true, async (h, ct) =>
+        {
+            await PropertiesAsync(h.Connection, T0, oldStart, 65_536, 8, offsetMinutes, ct);
+            await PropertiesAsync(h.Connection, second, newStart, 65_536, 8, offsetMinutes, ct);
+
+            var read = await ChangeWatchRestarts.ReadAsync(h.Connection, ServerId, T0, second.AddMinutes(1), 30, ct);
+
+            Assert.Equal(expectedRestarts, read.Count);
+        });
+    }
+
+    /// <summary>
+    /// A resize across a snapshot from a wrong clock is not lost: that snapshot is neither end of a pair (the rule <see cref="ChangeWatchRestarts.Diff"/> keeps), so the pair is
+    /// the snapshots on each side of it, which hold the same start time and different memory and cores.
+    /// </summary>
+    [Fact]
+    public void AResizeAcrossAWrongClockSnapshot_IsStillOneResize_AndNoRestart()
+    {
+        var start = T0.AddDays(-3);
+        var snapshots = new[] { Snap(T0, start), Snap(T0.AddHours(1), T0.AddDays(3)), Snap(T0.AddHours(2), start, 131_072, 16) };
+
+        var resize = Assert.Single(ChangeWatchRestarts.DiffResizes(snapshots));
+        Assert.Equal(T0.AddHours(2), resize.SeenUtc);
+        Assert.Empty(ChangeWatchRestarts.Diff(snapshots));
+    }
+
+    /// <summary>
+    /// A snapshot from a wrong clock is never the baseline or the seed of the restart read. A start time days ahead of its capture landed (W) before the mark, and the
+    /// instance restarted after it (R2): the read from the mark begins at the newest snapshot that shows a start (the restart R1 that came before W), not at W, so R2 has
+    /// a snapshot to differ from and is found, once.
+    /// </summary>
+    [Fact]
+    public async Task AWrongClockSnapshotBeforeTheMark_IsNeitherTheBaselineNorTheSeed_AndTheRestartAfterItIsFound()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var firstStart = h.Now.AddDays(-10);
+            var r1Start = h.Now.AddHours(-9).AddMinutes(-2);
+            var r2Start = h.Now.AddHours(-2).AddMinutes(-3);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-10), firstStart, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-9), r1Start, 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-6), h.Now.AddHours(-6).AddDays(3), 65_536, 8, 0, ct);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-2), r2Start, 65_536, 8, 0, ct);
+            var mark = h.Now.AddHours(-5);
+
+            var restart = Assert.Single(await ChangeWatchRestarts.ReadAsync(h.Connection, ServerId, mark, h.Now, 30, ct));
+
+            Assert.Equal(r2Start, restart.StartUtc);
+            Assert.Equal(r2Start, restart.DatedUtc);
+
+            var found = await h.NewPass().ReadChangesAsync(ServerId, mark, h.Now, ct);
+            Assert.Single(found, c => c.Kind == ChangeWatchRestarts.Kind);
+        });
+    }
+
+    /// <summary>
+    /// The check that the start time was read after the window ended leaves out a snapshot from a wrong clock, as every read of the snapshots does: the restart reads drop
+    /// such a snapshot, so it is no evidence the start time was read, and a restart whose first snapshot it is would be judged across unseen. Here the first snapshot after a
+    /// restart is stamped by a host clock more than five minutes behind the server's, so the check waits (nothing else was read since the window ended); a snapshot that
+    /// follows with a plausible start time is the evidence.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "Waiting")]
+    [InlineData(true, "Checked")]
+    public async Task ASnapshotFromAWrongClockAfterTheWindow_IsNoEvidenceTheStartTimeWasRead(bool aPlausibleSnapshotFollows, string expected)
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var change = h.Now.AddMinutes(-65);
+            var windowEnd = change.AddHours(1);
+            await PropertiesAsync(h.Connection, windowEnd.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await PropertiesAsync(h.Connection, windowEnd.AddMinutes(1), windowEnd.AddMinutes(7), 65_536, 8, 0, ct);
+            if (aPlausibleSnapshotFollows)
+            {
+                await PropertiesAsync(h.Connection, windowEnd.AddMinutes(8), windowEnd.AddMinutes(-2), 65_536, 8, 0, ct);
+            }
+
+            var watch = (await h.Store.DueAsync(ct)).Single();
+            var check = await new ChangeWatchEvaluator(h.Source, 30).CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(windowEnd.AddMinutes(10), DateTimeKind.Utc), ct);
+
+            Assert.Equal(expected, check.Readiness.ToString());
+        });
     }
 }

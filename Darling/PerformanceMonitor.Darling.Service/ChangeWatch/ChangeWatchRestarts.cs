@@ -127,21 +127,39 @@ internal static class ChangeWatchRestarts
     /// <summary>A kind that records the instance itself changing (a restart or a resize), which opens no request alone.</summary>
     internal static bool IsInstanceEvent(string kind) => kind is Kind or ResizeKind;
 
+    /// <summary>
+    /// How far after its own capture a snapshot's start time may be (as UTC, through the clock of that snapshot) and still be read as a start. The SQL Server host and the
+    /// service that stamps the capture keep two clocks, so a start seconds ahead of the capture is skew; a start further ahead than this is a wrong clock, and every read of
+    /// the snapshots leaves that snapshot out (<see cref="StartsAfterCapture"/>, <see cref="PlausibleStartSql"/>).
+    /// </summary>
+    internal static readonly TimeSpan FutureStartTolerance = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The one rule that leaves out a snapshot from a wrong clock, as a SQL condition over the <c>server_properties</c> row named <paramref name="alias"/>: its start time,
+    /// taken to UTC through the offset of its own capture, is no later than the capture by more than <see cref="FutureStartTolerance"/>. The SQL reads use it to choose the
+    /// baseline, the high-water seed and the newest snapshot among rows that pass it, and <see cref="StartsAfterCapture"/> is the same rule through the snapshot's zone, which
+    /// <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check (the two differ only for a start within an hour of a clock change).
+    /// </summary>
+    internal static string PlausibleStartSql(string alias) =>
+        alias + ".sqlserver_start_time - make_interval(mins => coalesce(" + alias + ".utc_offset_minutes, 0)) <= " + alias + ".collection_time + make_interval(secs => "
+        + ((int)FutureStartTolerance.TotalSeconds).ToString(CultureInfo.InvariantCulture) + ")";
+
     /* $1 server_id, $2 the baseline bound and $3 the upper bound, both naive UTC. The read starts at the newest snapshot at or before $2, so the first
        snapshot after it has a previous one to differ from, and a snapshot without a start time is left out (nothing to compare). It also holds the snapshot at
        or before $2 with the newest start time (the latest of them), so the high-water mark of Diff is the history's and not the read's: a read that begins on
-       the older node of an alternating target does not meet the newer node's start time as new. sqlserver_start_time is the server's own wall clock, so each
+       the older node of an alternating target does not meet the newer node's start time as new. A snapshot from a wrong clock (PlausibleStartSql) is none of these:
+       it is never the baseline, never the seed and never read, so it cannot hide the restart after it. sqlserver_start_time is the server's own wall clock, so each
        row carries the offset and the zone of its own capture. */
-    private const string SnapshotsSql = @"
-SELECT collection_time, sqlserver_start_time, physical_memory_mb, cpu_count, utc_offset_minutes, time_zone_id
-FROM server_properties
-WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL AND collection_time <= $3
-  AND (collection_time >= coalesce((SELECT max(b.collection_time) FROM server_properties AS b
-                                    WHERE b.server_id = $1 AND b.sqlserver_start_time IS NOT NULL AND b.collection_time <= $2), '-infinity'::timestamp)
-       OR collection_time = (SELECT h.collection_time FROM server_properties AS h
-                             WHERE h.server_id = $1 AND h.sqlserver_start_time IS NOT NULL AND h.collection_time <= $2
-                             ORDER BY h.sqlserver_start_time DESC, h.collection_time DESC LIMIT 1))
-ORDER BY collection_time";
+    private static readonly string SnapshotsSql = @"
+SELECT p.collection_time, p.sqlserver_start_time, p.physical_memory_mb, p.cpu_count, p.utc_offset_minutes, p.time_zone_id
+FROM server_properties AS p
+WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND p.collection_time <= $3 AND " + PlausibleStartSql("p") + @"
+  AND (p.collection_time >= coalesce((SELECT max(b.collection_time) FROM server_properties AS b
+                                      WHERE b.server_id = $1 AND b.sqlserver_start_time IS NOT NULL AND b.collection_time <= $2 AND " + PlausibleStartSql("b") + @"), '-infinity'::timestamp)
+       OR p.collection_time = (SELECT h.collection_time FROM server_properties AS h
+                               WHERE h.server_id = $1 AND h.sqlserver_start_time IS NOT NULL AND h.collection_time <= $2 AND " + PlausibleStartSql("h") + @"
+                               ORDER BY h.sqlserver_start_time DESC, h.collection_time DESC LIMIT 1))
+ORDER BY p.collection_time";
 
     /// <summary>One <c>server_properties</c> snapshot that holds a start time.</summary>
     internal sealed record Snapshot(
@@ -155,12 +173,16 @@ ORDER BY collection_time";
     internal static bool SameInstance(Snapshot previous, Snapshot current) =>
         (current.StartLocal - previous.StartLocal).Duration() <= ObjectUsageWindow.StartTimeTolerance;
 
+    /// <summary>The start time of a snapshot as UTC, through the clock that snapshot was captured on (its zone, else its offset).</summary>
+    internal static DateTime StartUtc(Snapshot snapshot) =>
+        ServerClock.Resolve(snapshot.TimeZoneId, snapshot.UtcOffsetMinutes).ToUtc(snapshot.StartLocal);
+
     /// <summary>
-    /// How far after its own capture a snapshot's start time may be (as UTC, through the clock of that snapshot) and still be read as a start. The SQL Server host and the
-    /// service that stamps the capture keep two clocks, so a start seconds ahead of the capture is skew; a start further ahead than this is a wrong clock, and
-    /// <see cref="Diff"/> leaves that snapshot out.
+    /// Whether the snapshot's start time is later than its own capture by more than <see cref="FutureStartTolerance"/> (as UTC, through the clock of that snapshot): an
+    /// instance cannot have started after the capture that shows it, so the start time comes from a wrong clock. <see cref="Diff"/> and <see cref="DiffResizes"/> leave
+    /// such a snapshot out, and <see cref="PlausibleStartSql"/> is the same rule in the SQL reads.
     /// </summary>
-    internal static readonly TimeSpan FutureStartTolerance = TimeSpan.FromMinutes(5);
+    internal static bool StartsAfterCapture(Snapshot snapshot) => StartUtc(snapshot) - snapshot.CollectionTime > FutureStartTolerance;
 
     /// <summary>
     /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time is later than the newest start time any
@@ -183,14 +205,14 @@ ORDER BY collection_time";
         DateTime? newestStartLocal = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
-            var start = ServerClock.Resolve(current.TimeZoneId, current.UtcOffsetMinutes).ToUtc(current.StartLocal);
-            if (start - current.CollectionTime > FutureStartTolerance)
+            if (StartsAfterCapture(current))
             {
                 /* An instance cannot have started after the capture that shows it: this start time comes from a wrong clock. It is left out of the restarts and out of
                    the high-water mark, which it would otherwise raise past every later real restart until the wrong clock's time came. */
                 continue;
             }
 
+            var start = StartUtc(current);
             if (previous is not null && newestStartLocal is { } newest && current.StartLocal - newest > ObjectUsageWindow.StartTimeTolerance)
             {
                 var dated = start > previous.CollectionTime && start <= current.CollectionTime ? start : current.CollectionTime;
@@ -220,6 +242,12 @@ ORDER BY collection_time";
         Snapshot? previous = null;
         foreach (var current in snapshots.OrderBy(s => s.CollectionTime))
         {
+            if (StartsAfterCapture(current))
+            {
+                /* The same rule as Diff: a snapshot from a wrong clock is neither end of a pair, so a resize across it is the pair of the snapshots on each side. */
+                continue;
+            }
+
             if (previous is not null && SameInstance(previous, current)
                 && ChangeWatchRestart.ResizeText(previous.PhysicalMemoryMb, current.PhysicalMemoryMb, previous.CpuCount, current.CpuCount) is not null)
             {

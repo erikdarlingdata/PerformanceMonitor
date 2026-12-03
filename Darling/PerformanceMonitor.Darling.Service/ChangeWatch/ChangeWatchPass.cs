@@ -76,6 +76,15 @@ public sealed partial class ChangeWatchPass
     /// <summary>How far a watch window's own mark may lag the present: the marks move to this far behind the pass, so a row the store makes visible a little late is still read next tick (a change is recorded once under its key).</summary>
     public static readonly TimeSpan MarkSlack = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// #10253: the most a watch waits for the instance's start time to be read after its window ended, and the most the runs are read back from the window's end: the detect
+    /// look-back (<see cref="DetectLookback"/>) less the mark slack (<see cref="MarkSlack"/>). A change dated after the window is deferred behind the watch while it is open
+    /// and due, and detect reads no further back than the look-back, so a longer wait lets a change made just after the window age out unread. Inside this bound the watch
+    /// closes (not measured, with the unread start time as the reason) while that change is still readable, and detect records it. It is declared beside the look-back
+    /// so that the two move together. A schedule slower than this (a schedule of 0, which reads as a day, or a year-long interval) is held to it too.
+    /// </summary>
+    public static readonly TimeSpan StartTimeMaxWait = DetectLookback - MarkSlack;
+
     /* The baseline is the newest capture at or before the mark ($2): the first capture after the mark is diffed against it.
        #6968: only the databases captured in the window ($2, $3] are read, and each one's baseline is found once, by a seek on the
        index (newest capture of that database at or before the mark), not once per history row. The old form put a correlated
@@ -739,8 +748,22 @@ WHERE after.hit IS NULL";
             try
             {
                 /* #10253: the check of the instance's start time runs BEFORE the claim, so a watch that waits is never claimed: a wait counts against no attempt,
-                   the watch stays open and the next pass reads it again. */
-                var startTime = await _evaluator.CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc), cancellationToken);
+                   the watch stays open and the next pass reads it again. A check that faults is claimed and its attempt counted (CheckFailedAsync). */
+                ChangeWatchEvaluator.StartTimeCheck startTime;
+                try
+                {
+                    startTime = await _evaluator.CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(_utcNow(), DateTimeKind.Utc), cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await CheckFailedAsync(watch, ex.Message, cancellationToken);
+                    continue;
+                }
+
                 if (startTime.Readiness == ChangeWatchEvaluator.StartTimeReadiness.Waiting)
                 {
                     _logger.LogDebug("Change watch {WatchId} on {Server} waits: the instance's start time has not been read since its window ended", watch.WatchId, watch.ServerName);
@@ -843,13 +866,31 @@ WHERE after.hit IS NULL";
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again when its claim goes stale: {Message}",
+                _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again on a later pass (once its claim is stale, when it holds one): {Message}",
                     watch.WatchId, watch.ServerName, ex.Message);
                 await RecordFailureAsync(watch, ex.Message, cancellationToken);
             }
         }
 
         _waitingServers = waiting;
+    }
+
+    /// <summary>
+    /// #10253: a check of the instance's start time that faulted (a read of the snapshots, the runs or the schedules). The check runs before the claim, so the watch is
+    /// claimed here and the attempt counted, which puts it on the path of a failed evaluation: it stays claimed and is tried again once the claim is stale, and at
+    /// <see cref="ChangeWatchStore.MaxAttempts"/> attempts it closes as failed. An open watch that is due defers every later change of its server (<see cref="ChangeWatchStore"/>
+    /// records nothing behind it), so a check that always faults would otherwise hold the watch open, and those changes unread, until they age out of the detect look-back.
+    /// A fault in the claim itself (the store is out of reach) reaches the caller's catch.
+    /// </summary>
+    private async Task CheckFailedAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
+    {
+        _logger.LogWarning(
+            "Change watch {WatchId} on {Server}: the instance's start time could not be checked, so the watch is claimed and the attempt counted; it is tried again when its claim goes stale and closed as failed after {MaxAttempts} attempts: {Message}",
+            watch.WatchId, watch.ServerName, ChangeWatchStore.MaxAttempts, message);
+        if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not null)
+        {
+            await RecordFailureAsync(watch, message, cancellationToken);
+        }
     }
 
     /// <summary>#6239 round 3, M2: counts a failed attempt against the watch; at <see cref="ChangeWatchStore.MaxAttempts"/> it closes as <c>failed</c> with the error.</summary>

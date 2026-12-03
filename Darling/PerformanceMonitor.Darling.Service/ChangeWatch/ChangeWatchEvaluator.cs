@@ -910,8 +910,11 @@ HAVING sum(delta_execution_count) > 0";
     /// <summary>The readiness of one watch and, for <see cref="StartTimeReadiness.Unchecked"/>, the reason each measure is recorded as not measured with.</summary>
     internal sealed record StartTimeCheck(StartTimeReadiness Readiness, string? Reason = null);
 
-    /* $1 server_id. The newest snapshot that holds a start time, or NULL when the server has none. */
-    private const string NewestSnapshotSql = "SELECT max(collection_time) FROM server_properties WHERE server_id = $1 AND sqlserver_start_time IS NOT NULL";
+    /* $1 server_id. The newest snapshot that holds a start time, or NULL when the server has none. A snapshot from a wrong clock (the rule every read of the
+       snapshots shares, ChangeWatchRestarts.PlausibleStartSql) is not evidence the start time was read: the restart reads leave it out, so a restart whose first
+       snapshot it is would be evaluated across unseen. */
+    private static readonly string NewestSnapshotSql =
+        "SELECT max(p.collection_time) FROM server_properties AS p WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND " + ChangeWatchRestarts.PlausibleStartSql("p");
 
     /* The collectors that read the instance's start time on every run (ServerEpoch.ObserveInstance is called from these two and from nothing else on SQL Server). */
     private static readonly string StartTimeCollectors =
@@ -932,27 +935,20 @@ HAVING sum(delta_execution_count) > 0";
         + "               AND strpos(error_message, '" + PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement + "=') > 0)";
 
     /// <summary>
-    /// #10253: the most a watch waits for the instance's start time to be read after its window ended, and the most the runs are read back from the window's end,
-    /// whatever the schedule says: one day, the interval an on-load collector such as <c>server_properties</c> is recaptured at
-    /// (<see cref="PerformanceMonitor.Collectors.CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>). Within that day a healthy server has written a snapshot at or after the
-    /// window's end, so a longer wait finds nothing a day's wait did not, while a schedule of 0 (on-load only, which reads as a day) or a year-long interval would hold the
-    /// watch, and the server's detect behind it, for days past the detect look-back (<see cref="ChangeWatchPass.DetectLookback"/>).
-    /// </summary>
-    internal static readonly TimeSpan StartTimeMaxWait = TimeSpan.FromMinutes(PerformanceMonitor.Collectors.CollectorScheduleDefaults.OnLoadRecaptureMinutes);
-
-    /// <summary>
     /// #10253: the longest a watch waits for the instance's start time to be read after its window ended, and how far before the window's end the runs are read:
-    /// <see cref="StartTimeBound"/> over this server's schedule rows. A schedule read that fails reads as the shipped schedules (<c>ReadScheduleOverridesAsync</c>
-    /// logs it and returns no rows), so the bound is the shipped one-minute schedule's 30 minutes.
+    /// <see cref="StartTimeBound"/> over this server's schedule rows. A schedule read that fails fails the check (it is read with <c>throwOnFailure</c>): reading the
+    /// shipped schedules in its place would close a watch on a slow schedule as not checked after the shipped 30 minutes, on a fault that says nothing about the
+    /// server. The pass counts the fault as an attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>).
     /// </summary>
     internal async Task<TimeSpan> StartTimeBoundAsync(int serverId, CancellationToken cancellationToken) =>
-        StartTimeBound(serverId, await Mcp.DarlingDataReader.ReadScheduleOverridesAsync(_dataSource, serverId, cancellationToken));
+        StartTimeBound(serverId, await Mcp.DarlingDataReader.ReadScheduleOverridesAsync(_dataSource, serverId, cancellationToken, throwOnFailure: true));
 
     /// <summary>
     /// #10253: the capture gap limit (<see cref="ChangeWatchPass.CaptureGapLimit"/>, 30 minutes at the shipped one-minute schedule and longer for a slower one, so a
     /// healthy collector whose next run is still to come is waited for) of the slower of the two collectors that read the start time on every run, each resolved on this
-    /// server the way the worker resolves it (<see cref="StoreConfigProvider.ResolveSchedule"/>), and at most <see cref="StartTimeMaxWait"/>. A collector the server has
-    /// switched off never runs, so its schedule says nothing about when the next run comes and is left out; with both off the bound is the 30-minute floor.
+    /// server the way the worker resolves it (<see cref="StoreConfigProvider.ResolveSchedule"/>), and at most <see cref="ChangeWatchPass.StartTimeMaxWait"/>, the detect
+    /// look-back less the mark slack, so a change made just after the window is still readable when the watch closes. A collector the server has switched off never runs, so
+    /// its schedule says nothing about when the next run comes and is left out; with both off the bound is the 30-minute floor.
     /// </summary>
     internal static TimeSpan StartTimeBound(int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -967,7 +963,7 @@ HAVING sum(delta_execution_count) > 0";
         }
 
         var bound = slowestMinutes == 0 ? ChangeWatchPass.MinimumCaptureGap : ChangeWatchPass.CaptureGapLimit(slowestMinutes);
-        return bound < StartTimeMaxWait ? bound : StartTimeMaxWait;
+        return bound < ChangeWatchPass.StartTimeMaxWait ? bound : ChangeWatchPass.StartTimeMaxWait;
     }
 
     /// <summary>
@@ -979,8 +975,9 @@ HAVING sum(delta_execution_count) > 0";
     /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
     /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A watch that already holds a restart in the
     /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="StartTimeBoundAsync"/> (the silence of a collector
-    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails is not caught here and never reads as
-    /// checked: the pass logs it, and the watch (not yet claimed) stays open and is checked again on the next pass, so no verdict is given on a span nobody looked at.
+    /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails (the snapshots, the schedules or the
+    /// runs) is not caught here and never reads as checked: the pass claims the watch and counts the attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>), so it is
+    /// tried again once the claim is stale and closes as failed at <see cref="ChangeWatchStore.MaxAttempts"/>, and no verdict is given on a span nobody looked at.
     /// Run before the watch is claimed, so a wait is never an attempt.
     /// </summary>
     internal async Task<StartTimeCheck> CheckStartTimeAfterWindowAsync(ChangeWatchRow watch, DateTime nowUtc, CancellationToken cancellationToken = default)
