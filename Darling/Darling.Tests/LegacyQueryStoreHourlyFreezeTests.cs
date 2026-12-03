@@ -892,7 +892,8 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
 
             var later = new CapturingTestLogger();
-            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, later, Reached, ct, passToken: pass.Token));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, later, Reached, ct, passToken: pass.Token, finishBudget: TimeSpan.FromMinutes(10)));
             Assert.DoesNotContain("so this pass checks nothing", later.Joined, StringComparison.Ordinal);
             var finished = (await MarkerAsync(connection, ct))!;
             Assert.Null(finished.AnalyzeFrom);
@@ -926,7 +927,8 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
                 await tx.RollbackAsync(ct);
             }
 
-            /* The oldest chunk emptied (the heal's delete can leave one so): the read falls back to every chunk and still agrees. */
+            /* The oldest chunk emptied (no product path leaves one for long: the copy deletes and inserts a day in one transaction and
+               retention drops whole chunks, so the test deletes its rows itself): the read falls back to every chunk and still agrees. */
             await using (var empty = new NpgsqlCommand(
                 $"DELETE FROM \"{mat.Schema}\".\"{mat.Name}\" WHERE bucket < (SELECT range_end::timestamp FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = $2 ORDER BY range_start LIMIT 1)", connection))
             {
@@ -994,6 +996,182 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             var after = new CapturingTestLogger();
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, after, Reached.AddHours(7), ct));
             Assert.Contains(skipped, after.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>The copy whole with its [Low, F) ANALYZE left pending (a finish budget already spent), and the chunks of [Low, F) oldest
+    /// first.</summary>
+    private static async Task<(QueryStoreDailyCopyMarker Marker, (string Schema, string Name) Mat, List<(string Name, DateTime Start)> Chunks)> PendingAnalyzeAsync(
+        NpgsqlConnection connection, CancellationToken ct)
+    {
+        await SeedDeeperLegacyAsync(connection, ct);
+        Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, finishBudget: TimeSpan.Zero));
+        var marker = (await MarkerAsync(connection, ct))!;
+        Assert.Equal(marker.Low, marker.AnalyzeFrom);
+        var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
+        var chunks = new List<(string Name, DateTime Start)>();
+        await using (var list = new NpgsqlCommand(
+            "SELECT format('%I.%I', chunk_schema, chunk_name), range_start FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = $2 AND range_end > $3::timestamp AND range_start < $4::timestamp ORDER BY range_start", connection))
+        {
+            list.Parameters.AddWithValue(mat.Schema);
+            list.Parameters.AddWithValue(mat.Name);
+            list.Parameters.AddWithValue(marker.Low);
+            list.Parameters.AddWithValue(marker.Floor);
+            await using var reader = await list.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                chunks.Add((reader.GetString(0), reader.GetDateTime(1)));
+            }
+        }
+
+        Assert.True(chunks.Count >= 2);
+        return (marker, mat, chunks);
+    }
+
+    /// <summary>A second session that holds <paramref name="chunk"/> in SHARE UPDATE EXCLUSIVE mode, so an ANALYZE of it waits until the
+    /// session is disposed (reads of the chunk do not wait).</summary>
+    private static async Task<NpgsqlConnection> HoldChunkAsync(string connectionString, string chunk, CancellationToken ct)
+    {
+        var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var hold = new NpgsqlCommand($"BEGIN; LOCK TABLE {chunk} IN SHARE UPDATE EXCLUSIVE MODE", holder);
+        await hold.ExecuteNonQueryAsync(ct);
+        return holder;
+    }
+
+    private static async Task<long> AnalyzeCountAsync(NpgsqlConnection connection, string chunk, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand("SELECT coalesce((SELECT analyze_count FROM pg_stat_user_tables WHERE relid = $1::regclass), 0)", connection);
+        read.Parameters.AddWithValue(chunk);
+        return (long)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// A pending ANALYZE that one chunk never fits is dropped, not kept for good. The pass after the cut one starts at that chunk, its
+    /// ANALYZE waits past the finish budget (another session holds the chunk), so the pass drops the pending ANALYZE with one Warning that
+    /// names the chunk and autovacuum, and stamps the heal check. The next pass takes the done shortcut and warns nothing.
+    /// </summary>
+    [Fact]
+    public Task APendingAnalyze_ThatOneChunkNeverFits_IsDroppedWithAWarning_AndTheNextPassTakesTheShortcut()
+        => RunLiveAsync("pending analyze dropped", async (connection, connectionString, ct) =>
+        {
+            var (marker, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await using var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct);
+            var cut = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, cut, Reached, ct, finishBudget: TimeSpan.FromSeconds(2)));
+            var dropped = (await MarkerAsync(connection, ct))!;
+            Assert.Null(dropped.AnalyzeFrom);
+            Assert.Equal(Reached.Date, dropped.HealedDay);
+            Assert.Contains(chunks[0].Name, cut.Joined, StringComparison.Ordinal);
+            Assert.Contains("autovacuum", cut.Joined, StringComparison.Ordinal);
+            Assert.Equal(0L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+
+            var next = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, next, Reached.AddHours(1), ct, finishBudget: TimeSpan.FromSeconds(2)));
+            Assert.Contains("so this pass checks nothing", next.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("autovacuum", next.Joined, StringComparison.Ordinal);
+            Assert.Equal(marker.Floor, dropped.Floor);
+        });
+
+    /// <summary>
+    /// An ANALYZE that waits out its lock timeout (55P03, a compression job holding the chunk) is a budget cut, not a failure: the range
+    /// ANALYZE keeps the chunks before it as analyzed and returns that chunk's edge, naming it.
+    /// </summary>
+    [Fact]
+    public Task ALockTimeout_InThePendingAnalyze_IsABudgetCut_ThatKeepsTheProgress()
+        => RunLiveAsync("pending analyze lock timeout", async (connection, connectionString, ct) =>
+        {
+            var (marker, mat, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await using var holder = await HoldChunkAsync(connectionString, chunks[1].Name, ct);
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '300ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var (left, cutIn) = await TimescaleSupport.AnalyzeQueryStoreDailyCopyRangeAsync(connection, mat, marker.Low, marker.Floor, CancellationToken.None, ct);
+            Assert.Equal(chunks[1].Start, left);
+            Assert.Equal(chunks[1].Name, cutIn);
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+        });
+
+    /// <summary><see cref="Timeout.InfiniteTimeSpan"/> as the finish budget is no budget: the pass that makes the copy whole analyzes all
+    /// of [Low, F) and stamps the heal check.</summary>
+    [Fact]
+    public Task AnInfiniteFinishBudget_IsNoBudget()
+        => RunLiveAsync("infinite finish budget", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, finishBudget: Timeout.InfiniteTimeSpan));
+            var done = (await MarkerAsync(connection, ct))!;
+            Assert.Null(done.AnalyzeFrom);
+            Assert.Equal(Reached.Date, done.HealedDay);
+            Assert.NotNull(await OldestCopiedChunkAnalyzedAsync(connection, done, ct));
+        });
+
+    /// <summary>
+    /// A pending ANALYZE resumes where the pass before stopped. The pass analyzes the first chunk and its finish budget runs out on the
+    /// second (another session holds it): the marker keeps the second chunk's edge, and the pass is recorded though the budget is spent
+    /// (it moved the copy on), so the failure count clears. The next pass analyzes from that edge only (the first chunk is not analyzed
+    /// again), clears the pending edge and stamps the heal check.
+    /// </summary>
+    [Fact]
+    public Task APendingAnalyze_ResumesWhereThePassBeforeStopped_AndRecordsThePass()
+        => RunLiveAsync("pending analyze resume", async (connection, connectionString, ct) =>
+        {
+            var (_, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await using (var failures = new NpgsqlCommand(TimescaleSupport.UpsertQueryStoreDailyCopyStateSql, connection))
+            {
+                failures.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyFailuresKey);
+                failures.Parameters.AddWithValue("2");
+                await failures.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(2, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[1].Name, ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached, ct, finishBudget: TimeSpan.FromSeconds(2)));
+                var moved = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(chunks[1].Start, moved.AnalyzeFrom);
+                Assert.Null(moved.HealedDay);
+                Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+                Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.AnalyzeFrom);
+            Assert.Equal(Reached.Date, finished.HealedDay);
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[1].Name, ct));
+        });
+
+    /// <summary>
+    /// A pass cancelled while its pending ANALYZE waits (another session holds the chunk) propagates the cancel, keeps the ANALYZE pending
+    /// in the marker as it was, and releases the copy's lock: the next pass analyzes the range and stamps.
+    /// </summary>
+    [Fact]
+    public Task APassCancelledMidAnalyze_KeepsTheAnalyzePending_AndReleasesTheLock()
+        => RunLiveAsync("pending analyze cancelled", async (connection, connectionString, ct) =>
+        {
+            var (marker, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
+            {
+                using var pass = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                pass.CancelAfter(TimeSpan.FromSeconds(2));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached, ct, passToken: pass.Token, finishBudget: TimeSpan.FromMinutes(10)));
+                Assert.Equal(marker.Low, (await MarkerAsync(connection, ct))!.AnalyzeFrom);
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.AnalyzeFrom);
+            Assert.Equal(Reached.Date, finished.HealedDay);
         });
 
     private static async Task<long> ChunkCountAsync(NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken ct)
