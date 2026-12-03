@@ -1103,29 +1103,122 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
         });
     }
 
-    [Fact]
-    public void TempDbEvidence_FitsWithinMaxSectionBytes_WhenOversized()
+    private static List<JsonObject> TempDbTimelineRows(int count, int padding) => Enumerable.Range(0, count).Select(i => new JsonObject
     {
-        var hugeText = new string('x', 4000);
-        var timeline = Enumerable.Range(0, 20).Select(i => new JsonObject
-        {
-            ["collection_time"] = AlertAt.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-            ["total_reserved_mb"] = 1024 + i,
-            ["log_used_percent"] = 85.0,
-        }).ToList();
-        var holders = new List<JsonObject> { new() { ["session_id"] = 72, ["login_name"] = "etl_writer" } };
-        var queries = Enumerable.Range(0, 20).Select(i => new JsonObject
-        {
-            ["session_id"] = 100 + i,
-            ["sql_text"] = hugeText,
-        }).ToList();
+        ["collection_time"] = AlertAt.AddMinutes(-i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+        ["total_reserved_mb"] = 1024 + i,
+        ["log_used_percent"] = 85.0,
+        ["log_reuse_wait_desc"] = new string('t', padding),
+    }).ToList();
 
-        var fitted = InvestigationEvidenceCapture.FitTempDbRow(WindowStart, WindowEnd, timeline, holders, queries);
-        var wrapped = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
+    private static List<JsonObject> TempDbHolderRows() =>
+        new() { new JsonObject { ["session_id"] = 72, ["login_name"] = "etl_writer", ["samples"] = 4 } };
 
-        Assert.True(InvestigationEvidenceCapture.StoredBytes(wrapped) <= InvestigationEvidenceCapture.MaxSectionBytes);
-        Assert.NotEmpty(fitted["timeline"]!.AsArray());
-        Assert.Single(fitted["log_holders"]!.AsArray());
+    private static List<JsonObject> TempDbQueryRows(int count, int textChars) => Enumerable.Range(0, count).Select(i => new JsonObject
+    {
+        ["session_id"] = 100 + i,
+        ["sql_text"] = new string('x', textChars),
+    }).ToList();
+
+    /// <summary>#10367: the section as the store holds it, the row run through the same <c>Fit</c> a capture ends in, parsed. An
+    /// assert on the row <c>FitTempDbRow</c> returns would pass whether the row survived the fit or was dropped whole.</summary>
+    private static (JsonObject Row, string Stored) StoredTempDbSection(JsonObject fitted)
+    {
+        var stored = InvestigationEvidenceCapture.Fit(WindowStart, WindowEnd, new List<JsonObject> { fitted });
+        Assert.True(InvestigationEvidenceCapture.StoredBytes(stored) <= InvestigationEvidenceCapture.MaxSectionBytes);
+        var content = JsonNode.Parse(stored)!.AsObject();
+        Assert.Null(content["rows_dropped"]);
+        Assert.Null(content["status"]);
+        return (Assert.Single(content["rows"]!.AsArray())!.AsObject(), stored);
+    }
+
+    /// <summary>#10367: only <c>active_queries</c> has to shrink. The queries come off the tail and say how many went, the
+    /// timeline and the log holders stay whole, and the count's own bytes count against the cap: the sweep walks the query size
+    /// through one whole trim step, so the cut lands on both sides of the point where the count field tips the row over.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenOnlyActiveQueriesMustShrink_KeepsTheRowAndCountsTheCut()
+    {
+        var timeline = TempDbTimelineRows(20, 0);
+        var holders = TempDbHolderRows();
+        for (var textChars = 3600; textChars < 4000; textChars++)
+        {
+            var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+                WindowStart, WindowEnd, timeline, holders, TempDbQueryRows(10, textChars));
+            var (row, _) = StoredTempDbSection(fitted);
+
+            var kept = row["active_queries"]!.AsArray().Count;
+            Assert.InRange(kept, 1, 9);
+            Assert.Equal(10 - kept, row["active_queries_dropped"]!.GetValue<int>());
+            Assert.Null(row["timeline_dropped"]);
+            Assert.Equal(20, row["timeline"]!.AsArray().Count);
+            Assert.Equal(holders[0].ToJsonString(), Assert.Single(row["log_holders"]!.AsArray())!.ToJsonString());
+        }
+    }
+
+    /// <summary>#10367: timeline rows so large that dropping every active query still leaves the row over the cap. The timeline
+    /// comes off its tail too, keeps at least one point, and both cuts are counted.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenTheTimelineMustShrinkToo_KeepsTheRowAndCountsBothCuts()
+    {
+        var holders = TempDbHolderRows();
+        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+            WindowStart, WindowEnd, TempDbTimelineRows(20, 2000), holders, TempDbQueryRows(10, 500));
+        var (row, _) = StoredTempDbSection(fitted);
+
+        Assert.Empty(row["active_queries"]!.AsArray());
+        Assert.Equal(10, row["active_queries_dropped"]!.GetValue<int>());
+        var kept = row["timeline"]!.AsArray().Count;
+        Assert.InRange(kept, 1, 19);
+        Assert.Equal(20 - kept, row["timeline_dropped"]!.GetValue<int>());
+        Assert.Equal(holders[0].ToJsonString(), Assert.Single(row["log_holders"]!.AsArray())!.ToJsonString());
+    }
+
+    /// <summary>#10367: a row that fits and is cut nowhere carries no drop counts.</summary>
+    [Fact]
+    public void TempDbEvidence_WhenItFits_CarriesNoDropCounts()
+    {
+        var fitted = InvestigationEvidenceCapture.FitTempDbRow(
+            WindowStart, WindowEnd, TempDbTimelineRows(20, 0), TempDbHolderRows(), TempDbQueryRows(10, 500));
+        var (row, _) = StoredTempDbSection(fitted);
+
+        Assert.Null(row["active_queries_dropped"]);
+        Assert.Null(row["timeline_dropped"]);
+        Assert.Equal(10, row["active_queries"]!.AsArray().Count);
+        Assert.Equal(20, row["timeline"]!.AsArray().Count);
+    }
+
+    /// <summary>#10367: ten active queries whose host names the statement filter replaces (a long value that names a password)
+    /// are over the cap as read and well under it once scrubbed. The capture scrubs before it fits, so every query stays and
+    /// nothing is cut. Fitting the unscrubbed row first would drop queries the stored section could have held.</summary>
+    [Fact]
+    public async Task ATempDbRequest_WithQueriesThatOnlyFitOnceScrubbed_KeepsAllOfThem()
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            var host = "password = 'hunter2' " + new string('h', 4500);
+            for (var i = 0; i < 10; i++)
+            {
+                await PlantTempDbQuerySnapshotAsync(setup.Connection, ct, AlertAt.AddMinutes(-2), 100 + i,
+                    "etl_writer", host, "BulkLoader", 1800.0 - i, 620.0, "INSERT INTO #stage SELECT 1");
+            }
+
+            var requestId = (await setup.Requests.OpenOrJoinAsync(
+                Alert(InvestigationFamily.Resources, AlertEngine.TempDbSpacePersistenceMetric, AlertAt), ct)).RequestId!.Value;
+            await PlantRunAsync(setup.Connection, ct, "tempdb_stats", WindowEnd.AddSeconds(5));
+            await setup.Capture.CaptureOnceAsync(ct);
+
+            var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
+            Assert.Equal("ready", section.State);
+            Assert.True(InvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
+            Assert.Null(content["rows_dropped"]);
+            var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
+            Assert.Null(row["active_queries_dropped"]);
+            Assert.Null(row["timeline_dropped"]);
+            var active = row["active_queries"]!.AsArray();
+            Assert.Equal(10, active.Count);
+            Assert.All(active, q => Assert.Equal(SensitiveStatements.PlaceholderText, q!["host_name"]!.GetValue<string>()));
+        });
     }
 
     private static Task PlantRunAsync(NpgsqlConnection connection, CancellationToken ct, string collector, DateTime at) =>
