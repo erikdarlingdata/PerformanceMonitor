@@ -19,6 +19,7 @@ namespace Lite.Tests;
 /// statement or in batches of databases, with the 100-row cut. Each case is one way the newest rows, the pending rows or the derived
 /// files can lag the raw rows, or one way an interval can sit across a window edge.
 /// </summary>
+[Collection(StoreLockRendezvousCollection.Name)]
 public sealed partial class PlanRegressionReducedSourceTests : IDisposable
 {
     private const int ServerId = 9994;

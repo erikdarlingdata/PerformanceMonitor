@@ -242,6 +242,77 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
         AssertNear(TimeSpan.FromMinutes(3.75), initializer.EffectiveWriteLockParkTail(TimeSpan.FromMinutes(5)));
     }
 
+    /// <summary>
+    /// #9994: a budgeted writer that arrives at the start of a read hold longer than the part of its budget it polls for (more than
+    /// 0.8 of the budget with the writers' default tail, as a 4.6 s hold is against the writers' 5 s) takes the lock when the hold
+    /// ends, if the hold ends inside the budget. The writer polls until its tail and parks, and a parked writer takes the lock the moment
+    /// the read lets go, whatever the tail was. The hold here ends once the writer has parked, so no clock decides the order: the
+    /// writer raises <see cref="DuckDbInitializer.WriterParkedForTests"/> as it parks and the test waits on that, never on a sample of
+    /// the park, which lasts only as long as the tail. The tail is the most of the writers' 5 s budget the adaptive tail may take (0.8
+    /// of it), so the hold's release after the signal falls inside it however late the test thread runs, and the test waits for the
+    /// polling part of the budget and never for the budget itself.
+    /// </summary>
+    [Fact]
+    public void AWriterThatArrivesAtTheStartOfAHoldLongerThanItsPollingPart_TakesTheLockWhenTheHoldEndsInsideItsBudget()
+    {
+        var budget = TimeSpan.FromSeconds(5);
+        using var initializer = NewInitializer(TimeSpan.FromSeconds(4));
+        var parked = new ManualResetEventSlim(false);
+        var writerEnded = new ManualResetEventSlim(false);
+        initializer.WriterParkedForTests = parked.Set;
+
+        var held = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var hold = StartThread(() =>
+        {
+            using (initializer.AcquireReadLock())
+            {
+                held.Set();
+                release.Wait(HangBackstop);
+            }
+        });
+
+        Exception? writerFailure = null;
+        Thread? writer = null;
+        var parkedBeforeTheHoldEnded = false;
+        try
+        {
+            Assert.True(held.Wait(HangBackstop), "the hold never took the read lock");
+            writer = StartThread(() =>
+            {
+                try
+                {
+                    using (initializer.AcquireWriteLock(budget))
+                    {
+                    }
+                }
+                catch (Exception ex)
+                {
+                    writerFailure = ex;
+                }
+                finally
+                {
+                    writerEnded.Set();
+                }
+            });
+            parkedBeforeTheHoldEnded = parked.Wait(HangBackstop);
+
+            /* The hold ends once the writer waits in the lock, or has given up: a writer that cannot take the lock after its park has
+               tried, and failed, before the hold lets go. The class runs in the timing collection, which runs alone, so the lock's
+               own count of waiting writers is this writer's. */
+            TestWait.TryWaitUntil(() => DuckDbInitializer.WaitingWriteCountForTests > 0 || writerEnded.IsSet, HangBackstop, TimeSpan.FromMilliseconds(1));
+        }
+        finally
+        {
+            release.Set();
+            hold.Join(HangBackstop);
+        }
+
+        Assert.True(parkedBeforeTheHoldEnded, "the writer never parked: the hold ended inside the part of the budget it polls for, which is not the case this pins");
+        Assert.True(writer!.Join(HangBackstop), "the writer neither got the lock nor gave up");
+        Assert.True(writerFailure is null, $"a writer that arrived at the start of a hold that outlasted its polling part did not get the lock when the hold ended inside its budget: {writerFailure}");
+    }
+
     [Fact]
     public void AReadLongerThanTheCapAlone_LeavesTheConfiguredTail()
     {

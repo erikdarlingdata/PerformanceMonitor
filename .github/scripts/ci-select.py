@@ -346,13 +346,17 @@ def _holders_of(lines: list[str]) -> set[str]:
 # mapped classes, 12 to 44 coverage files each against 100 and more for a fully covered class). The map cannot tell
 # us, so the SOURCE does: every class in a file that names such a variable in a quoted literal carries the Gate=Env
 # trait and map_select always selects it. It is found from the source at selection time, so a new gated class needs
-# no list edit.
+# no list edit. The live SQL Server classes are the other family: they read DARLING_TEST_SQL (and its _USER, _PASSWORD,
+# _ADMIN_USER, _ADMIN_PASSWORD and _READONLY companions), which only the darling-live-sql job of nightly.yml sets, so they
+# skip at map build too and a change to one selects it (and, through it, the live SQL leg's class) the same way.
 #
 # What the scan cannot see (a miss here is silent, so a new gate must be written to be seen): it reads each test file
-# on its own, for a quoted "DARLING_TEST_PG_..." or "DARLING_TEST_PGRUNTIME_..." literal. A gate variable that a class
-# reads through a constant or a helper declared in ANOTHER file, or one that is not named DARLING_TEST_PG_* /
-# DARLING_TEST_PGRUNTIME_*, is invisible to it, and the class stays unmarked and unmapped. A new gate of either kind
-# must also name its variable as a quoted literal in the class's own file (or take the Gate=Env trait by hand).
+# on its own, for a quoted "DARLING_TEST_PG_...", "DARLING_TEST_PGRUNTIME_..." or "DARLING_TEST_SQL..." literal. A gate
+# variable that a class reads through a constant or a helper declared in ANOTHER file, or one that is not named
+# DARLING_TEST_PG_* / DARLING_TEST_PGRUNTIME_* / DARLING_TEST_SQL*, is invisible to it, and the class stays unmarked and
+# unmapped. A new gate of either kind must also name its variable as a quoted literal in the class's own file (or take
+# the Gate=Env trait by hand). CiSelectMapSelectGuardTests applies GATE_ENV_LITERAL itself to every DARLING_TEST_* variable
+# the workflows set, so a variable the rule does not find fails there.
 #
 # What it costs: the mark is per CLASS, not per test, so a class where only some tests are gated runs whole on every
 # narrowed Darling pull request, and the darling-pg job sets these variables, so the gated tests really run. Measured
@@ -381,7 +385,7 @@ GATE_ENV_DEPS = {
     "PgServerLogTailCsvJsonRotationLiveTests": (
         "PerformanceMonitor.Collectors/**", "PerformanceMonitor.Common/**", ".github/scripts/start-test-pg.ps1"),
 }
-GATE_ENV_LITERAL = re.compile(r'"DARLING_TEST_PG(?:RUNTIME)?_[A-Z0-9_]+"')
+GATE_ENV_LITERAL = re.compile(r'"DARLING_TEST_(?:PG(?:RUNTIME)?_[A-Z0-9_]+|SQL(?:_[A-Z0-9_]+)?)"')
 
 SUITE_DIRS = {
     "darling": os.path.join("Darling", "Darling.Tests"),

@@ -31,6 +31,7 @@ namespace Darling.Tests;
 /// <para>The test creates one throwaway database, and drops it, even on failure. Gated on
 /// <c>DARLING_TEST_SQL</c> (optional <c>DARLING_TEST_SQL_USER</c> and <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth).</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class QueryStatsReadWatermarkLiveSqlTests
 {
     private const string SkipMessage =

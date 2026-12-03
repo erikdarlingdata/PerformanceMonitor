@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// password); skips without them. Query Store's own stats are copied from the engine's runtime stats, with chosen times.
 /// </summary>
 [Collection("remediation-live-sql")]
+[Trait("LiveSql", "leg")]
 public sealed class ForcedPlanVariantLiveTests
 {
     private const string ServerName = "darling-forced-variant";

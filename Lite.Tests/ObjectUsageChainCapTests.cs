@@ -32,6 +32,7 @@ namespace PerformanceMonitorLite.Tests;
 /// chain starts at its own oldest snapshot. A trim to the minimum span keeps the baseline of a 7 day window, so the 7 day read comes from the chain, also
 /// when the newest snapshot is earlier in its day than the snapshots a week back.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class ObjectUsageChainCapTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const string ServerName = "ObjectUsageChainSrv";

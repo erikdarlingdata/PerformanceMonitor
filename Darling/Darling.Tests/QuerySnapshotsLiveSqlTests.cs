@@ -39,6 +39,7 @@ namespace Darling.Tests;
 /// scratch table in tempdb, drops it, and holds its connections unpooled. <c>DARLING_TEST_SQL_READONLY=1</c> skips the
 /// class: it creates a table, and a server that holds real monitoring data must not get one.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class QuerySnapshotsLiveSqlTests
 {
     private const string SkipMessage =
@@ -47,7 +48,9 @@ public sealed class QuerySnapshotsLiveSqlTests
     private const string NotQuietMessage =
         "The server has running requests besides this test's sessions, so the plan cap and the plan sharing counts are not this test's to assert. Run it against a lab or dev server.";
 
-    private static string? ConnectionString(string applicationName)
+    /* The collector under test reads the main pair, which the leg sets to the monitoring login. The pileup (its scratch tables, the row lock
+       holder and the blocked sessions) is scaffolding and takes the admin pair when it is set, and the main pair when it is not. */
+    private static string? ConnectionString(string applicationName, bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrEmpty(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")
@@ -56,6 +59,13 @@ public sealed class QuerySnapshotsLiveSqlTests
         }
 
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER")))
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = host,
@@ -70,7 +80,7 @@ public sealed class QuerySnapshotsLiveSqlTests
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD") ?? string.Empty;
+            builder.Password = password ?? string.Empty;
         }
 
         return builder.ConnectionString;
@@ -115,12 +125,21 @@ public sealed class QuerySnapshotsLiveSqlTests
 
         private string Table(int statement) => "tempdb.dbo.[pm9529_" + _suffix + MarkerFor(statement);
 
-        /// <summary>One session per entry of <paramref name="statements"/>, each running the statement of that number.</summary>
+        /// <summary>The batch a session of <paramref name="statement"/> runs, which is also the batch that statement's plan is warmed with.</summary>
+        private string StatementText(int statement) => "SELECT COUNT(*) FROM " + Table(statement) + ";";
+
+        /// <summary>
+        /// One session per entry of <paramref name="statements"/>, each running the statement of that number. Each distinct statement has run to
+        /// completion once, on a session of the same connection settings, before any session starts, so the plan of every statement is in the plan
+        /// cache and the sessions given one statement number all run that one cached plan and share one plan key. Sessions that start a batch whose
+        /// plan is not cached yet each compile it, and the plan handles they end up with can differ, which gives one statement more than one plan key.
+        /// </summary>
         public static async Task<Pileup> StartAsync(string baseConnectionString, IReadOnlyList<int> statements, CancellationToken ct)
         {
             var suffix = Guid.NewGuid().ToString("N")[..8];
             var programName = "pm-9529-live-" + suffix;
             var admin = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = "pm-9529-live-admin-" + suffix }.ConnectionString;
+            var sessionString = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = programName }.ConnectionString;
             var tables = statements.Distinct().ToArray();
 
             var holder = new SqlConnection(admin);
@@ -132,21 +151,33 @@ public sealed class QuerySnapshotsLiveSqlTests
                     string.Concat(tables.Select(t => "CREATE TABLE " + pileup.Table(t) + " (c int NOT NULL); INSERT " + pileup.Table(t) + " (c) VALUES (1);")),
                     ct);
 
+                /* Before the holder takes its row locks: a statement run now finishes. */
+                await using (var warm = new SqlConnection(sessionString))
+                {
+                    await warm.OpenAsync(ct);
+                    foreach (var table in tables)
+                    {
+                        await using var warming = new SqlCommand(pileup.StatementText(table), warm) { CommandTimeout = 60 };
+                        await warming.ExecuteScalarAsync(ct);
+                    }
+                }
+
+                /* The update changes each row, so the holder's transaction has logged a change on every page it holds a row lock on and a reader has to
+                   take that lock. An update that sets a column to its own value changes nothing, and a read-committed scan can pass such a page without waiting. */
                 await holder.OpenAsync(ct);
                 await using (var hold = new SqlCommand(
-                    "BEGIN TRANSACTION; " + string.Concat(tables.Select(t => "UPDATE " + pileup.Table(t) + " SET c = c WHERE c = 1;")), holder))
+                    "BEGIN TRANSACTION; " + string.Concat(tables.Select(t => "UPDATE " + pileup.Table(t) + " SET c = c + 1 WHERE c = 1;")), holder))
                 {
                     await hold.ExecuteNonQueryAsync(ct);
                 }
 
-                var sessionString = new SqlConnectionStringBuilder(baseConnectionString) { ApplicationName = programName }.ConnectionString;
                 foreach (var statement in statements)
                 {
                     var connection = new SqlConnection(sessionString);
                     pileup._sessions.Add(connection);
                     await connection.OpenAsync(ct);
 
-                    var command = new SqlCommand("SELECT COUNT(*) FROM " + pileup.Table(statement) + ";", connection) { CommandTimeout = 300 };
+                    var command = new SqlCommand(pileup.StatementText(statement), connection) { CommandTimeout = 300 };
                     pileup._running.Add(Task.Run(async () =>
                     {
                         await using (command)
@@ -173,23 +204,72 @@ public sealed class QuerySnapshotsLiveSqlTests
             var deadline = DateTime.UtcNow.AddSeconds(90);
             while (true)
             {
-                await using var command = new SqlCommand(
+                long blocked;
+                await using (var command = new SqlCommand(
                     "SELECT COUNT_BIG(*) FROM sys.dm_exec_requests AS r JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id "
                     + "WHERE s.program_name = @program AND r.wait_type LIKE N'LCK[_]M[_]%' AND r.plan_handle IS NOT NULL;",
-                    _holder);
-                command.Parameters.AddWithValue("@program", ProgramName);
-                if ((long)(await command.ExecuteScalarAsync(ct))! == expected)
+                    _holder))
+                {
+                    command.Parameters.AddWithValue("@program", ProgramName);
+                    blocked = (long)(await command.ExecuteScalarAsync(ct))!;
+                }
+
+                if (blocked == expected)
                 {
                     return;
                 }
 
-                if (DateTime.UtcNow > deadline)
+                /* The holder keeps its row lock until the pileup is disposed, so a statement that has already ended never gets blocked
+                   and waiting for the rest cannot succeed: stop now and say what the server shows for these sessions. */
+                var ended = _running.Where(task => task.IsCompleted).ToList();
+                if (ended.Count > 0 || DateTime.UtcNow > deadline)
                 {
-                    throw new TimeoutException("The sessions did not all reach a blocked state with a plan.");
+                    throw new TimeoutException(
+                        $"{blocked} of {expected} sessions reached a blocked state with a plan; {ended.Count} statements had ended"
+                        + (ended.Any(task => task.IsFaulted) ? $" (first error: {ended.First(task => task.IsFaulted).Exception!.GetBaseException().Message})" : string.Empty)
+                        + $". The pileup's sessions on the server: {await DescribeSessionsAsync(ct)}. {await DescribeHolderAsync(ct)}");
                 }
 
                 await Task.Delay(200, ct);
             }
+        }
+
+        /* Whether the holder still has its transaction and its row locks, which says whether a statement that ended was ever blocked or was
+           let go when the holder's transaction ended. */
+        private async Task<string> DescribeHolderAsync(CancellationToken ct)
+        {
+            try
+            {
+                await using var command = new SqlCommand(
+                    "SELECT @@SPID, @@TRANCOUNT, (SELECT COUNT_BIG(*) FROM sys.dm_tran_locks AS l WHERE l.request_session_id = @@SPID "
+                    + "AND l.request_mode = N'X' AND l.request_status = N'GRANT' AND l.resource_type IN (N'RID', N'KEY'));",
+                    _holder);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                await reader.ReadAsync(ct);
+                return $"The holder is session {reader.GetInt16(0)} with {reader.GetInt32(1)} open transactions and {reader.GetInt64(2)} exclusive row locks.";
+            }
+            catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+            {
+                return "The holder's connection failed: " + ex.Message;
+            }
+        }
+
+        /* What the server shows for this pileup's sessions: id, request status, wait type, and whether the request has a plan handle. */
+        private async Task<string> DescribeSessionsAsync(CancellationToken ct)
+        {
+            await using var command = new SqlCommand(
+                "SELECT s.session_id, ISNULL(r.status, N'no request'), ISNULL(r.wait_type, N'no wait'), CASE WHEN r.plan_handle IS NULL THEN N'no plan handle' ELSE N'plan handle' END "
+                + "FROM sys.dm_exec_sessions AS s LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id WHERE s.program_name = @program ORDER BY s.session_id;",
+                _holder);
+            command.Parameters.AddWithValue("@program", ProgramName);
+            var parts = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                parts.Add($"{reader.GetInt16(0)}: {reader.GetString(1)}, {reader.GetString(2)}, {reader.GetString(3)}");
+            }
+
+            return parts.Count == 0 ? "none" : string.Join("; ", parts);
         }
 
         public async ValueTask DisposeAsync()
@@ -229,6 +309,38 @@ public sealed class QuerySnapshotsLiveSqlTests
         }
     }
 
+    /// <summary>
+    /// Reads until every row is a pileup session's. The server's own telemetry session is a user session whose requests the collector reads like any
+    /// other, so one read can land on a request of it for a moment. The read is repeated up to ten times, half a second apart, and the last read is returned.
+    /// </summary>
+    private static async Task<T> ReadUntilQuietAsync<T>(Func<Task<T>> read, Func<T, IEnumerable<string?>> programs, string pileupProgram, CancellationToken ct)
+    {
+        var result = await read();
+        for (var attempt = 0; attempt < 10 && programs(result).Any(program => program != pileupProgram); attempt++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+            result = await read();
+        }
+
+        return result;
+    }
+
+    /// <summary>The skip message of a server that is still not quiet after the repeated reads, naming the programs whose requests the last read held.</summary>
+    private static string NotQuiet(IEnumerable<string?> programs, string pileupProgram)
+        => NotQuietMessage + " Programs seen besides the pileup: "
+           + string.Join(
+               ", ",
+               programs.Where(program => program != pileupProgram).Select(program => program ?? "(no program name)").Distinct(StringComparer.Ordinal).OrderBy(program => program, StringComparer.Ordinal))
+           + ".";
+
+    /// <summary>Each plan key the rows carry, with the statement marker of its requests and how many requests have it.</summary>
+    private static string PlanKeys(IEnumerable<RawRow> rows)
+        => string.Join(
+            "; ",
+            rows.GroupBy(row => (MarkerIn(row.QueryText) ?? "(no marker)") + " " + (row.PlanKey ?? "(no plan key)"), StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => group.Count() + " x " + group.Key));
+
     private static CollectorContext MakeContext(QuerySnapshotPlanCache? cache = null, IReadOnlyList<string>? excludedDatabases = null) => new()
     {
         ServerId = 1,
@@ -254,8 +366,12 @@ public sealed class QuerySnapshotsLiveSqlTests
         return (rows, context);
     }
 
-    /// <summary>What the target returned for one request, before <c>ReadAsync</c> gave any row a shared or held plan.</summary>
-    private sealed record RawRow(int SessionId, string? ProgramName, string? QueryText, string? QueryPlan, string? LiveQueryPlan, int? PlanState);
+    /// <summary>
+    /// What the target returned for one request, before <c>ReadAsync</c> gave any row a shared or held plan. <c>PlanKey</c> is the
+    /// column the batch ranks the requests by: the plan handle, the statement's two offsets and the plan hash, which the requests that share
+    /// one cached plan have in common.
+    /// </summary>
+    private sealed record RawRow(int SessionId, string? ProgramName, string? QueryText, string? QueryPlan, string? LiveQueryPlan, int? PlanState, string? PlanKey);
 
     /// <summary>The collector's own query read column by column, the way the live snapshot button reads its query.</summary>
     private static Task<List<RawRow>> RunRawAsync(string connectionString, string sql, CancellationToken ct)
@@ -277,7 +393,8 @@ public sealed class QuerySnapshotsLiveSqlTests
                 reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetValue(5).ToString(),
-                reader.FieldCount > 35 && !reader.IsDBNull(35) ? Convert.ToInt32(reader.GetValue(35), CultureInfo.InvariantCulture) : null));
+                reader.FieldCount > 35 && !reader.IsDBNull(35) ? Convert.ToInt32(reader.GetValue(35), CultureInfo.InvariantCulture) : null,
+                reader.FieldCount > 37 && !reader.IsDBNull(37) ? reader.GetString(37) : null));
         }
 
         return rows;
@@ -311,9 +428,10 @@ public sealed class QuerySnapshotsLiveSqlTests
         Assert.SkipWhen(connectionString is null, SkipMessage);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var pileup = await Pileup.StartAsync(connectionString!, new[] { 1, 2 }, ct);
-        var (rows, context) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct);
-        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, new[] { 1, 2 }, ct);
+        var (rows, context) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(rows.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(2, rows.Count);
         foreach (var row in rows)
@@ -342,9 +460,10 @@ public sealed class QuerySnapshotsLiveSqlTests
 
         var cap = QuerySnapshotsCollector.MaxPlansPerRun;
         var statements = Enumerable.Range(0, cap + 2).ToArray();
-        await using var pileup = await Pileup.StartAsync(connectionString!, statements, ct);
-        var (rows, context) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct);
-        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, statements, ct);
+        var (rows, context) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(rows.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(rows.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(cap + 2, rows.Count);
 
@@ -371,11 +490,23 @@ public sealed class QuerySnapshotsLiveSqlTests
         var ct = TestContext.Current.CancellationToken;
 
         /* Five sessions run statement 1, one runs statement 2: two plan keys. */
-        await using var pileup = await Pileup.StartAsync(connectionString!, new[] { 1, 1, 1, 1, 1, 2 }, ct);
+        await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, new[] { 1, 1, 1, 1, 1, 2 }, ct);
 
-        var raw = await RunRawCollectorAsync(connectionString!, ct);
-        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var raw = await ReadUntilQuietAsync(() => RunRawCollectorAsync(connectionString!, ct), read => read.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(raw.Select(r => r.ProgramName), pileup.ProgramName));
         Assert.Equal(6, raw.Count);
+
+        /* The premise, asserted before any plan is counted: the five requests of statement 1 run one cached plan, so they share one plan key, and
+           the request of statement 2 has its own. Requests left on more than one plan handle make more than two keys, and the counts below are
+           then counts of those keys, which say nothing about the sharing. */
+        var statementOne = raw.Where(r => MarkerIn(r.QueryText) == Pileup.MarkerFor(1)).ToList();
+        Assert.True(
+            statementOne.Count == 5
+            && statementOne.Select(r => r.PlanKey ?? string.Empty).Distinct(StringComparer.Ordinal).Count() == 1
+            && raw.Select(r => r.PlanKey ?? string.Empty).Distinct(StringComparer.Ordinal).Count() == 2,
+            "The premise of this test is not met: the five requests of statement 1 share one plan key and the request of statement 2 has another. Plan keys read: "
+            + PlanKeys(raw) + ".");
+
         Assert.Equal(2, raw.Count(r => r.QueryPlan is not null));
         Assert.Equal(2, raw.Count(r => r.PlanState == 0));
         Assert.Equal(4, raw.Count(r => r.PlanState == 4));
@@ -399,13 +530,14 @@ public sealed class QuerySnapshotsLiveSqlTests
         var ct = TestContext.Current.CancellationToken;
 
         /* The sessions run in master. The exclusion sits inside the ranked request set, so the batch has to run with it. */
-        await using var pileup = await Pileup.StartAsync(connectionString!, new[] { 1, 2 }, ct);
+        await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, new[] { 1, 2 }, ct);
 
         var (excluded, _) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "master" });
         Assert.DoesNotContain(excluded, r => r.ProgramName == pileup.ProgramName);
 
-        var (kept, _) = await RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "msdb" });
-        Assert.SkipWhen(kept.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var (kept, _) = await ReadUntilQuietAsync(
+            () => RunCollectorAsync(connectionString!, new QuerySnapshotPlanCache(), ct, new[] { "msdb" }), read => read.Rows.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(kept.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(kept.Select(r => r.ProgramName), pileup.ProgramName));
         Assert.Equal(2, kept.Count);
         Assert.All(kept, row => Assert.Equal(OwnMarker(row), MarkerIn(row.QueryPlan)));
         Assert.All(kept, row => Assert.Equal(OwnMarker(row), MarkerIn(row.LiveQueryPlan)));
@@ -420,10 +552,12 @@ public sealed class QuerySnapshotsLiveSqlTests
 
         /* More statements than the cap, and three sessions on the first of them. */
         var statements = Enumerable.Range(0, QuerySnapshotsCollector.MaxPlansPerRun + 2).Concat(new[] { 0, 0 }).ToArray();
-        await using var pileup = await Pileup.StartAsync(connectionString!, statements, ct);
+        await using var pileup = await Pileup.StartAsync(ConnectionString("pm-9529-live-test", admin: true)!, statements, ct);
 
-        var raw = await RunRawAsync(connectionString!, QuerySnapshotsCollector.BuildSnapshotQuery(supportsLiveQueryPlan: true, isAzureSqlDatabase: false), ct);
-        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuietMessage);
+        var raw = await ReadUntilQuietAsync(
+            () => RunRawAsync(connectionString!, QuerySnapshotsCollector.BuildSnapshotQuery(supportsLiveQueryPlan: true, isAzureSqlDatabase: false), ct),
+            read => read.Select(r => r.ProgramName), pileup.ProgramName, ct);
+        Assert.SkipWhen(raw.Any(r => r.ProgramName != pileup.ProgramName), NotQuiet(raw.Select(r => r.ProgramName), pileup.ProgramName));
 
         Assert.Equal(statements.Length, raw.Count);
         Assert.All(raw, r => Assert.NotNull(r.QueryPlan));

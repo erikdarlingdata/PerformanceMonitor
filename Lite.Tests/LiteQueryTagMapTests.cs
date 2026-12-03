@@ -25,7 +25,12 @@ namespace Lite.Tests;
 
 /// <summary>
 /// Behaviour pins for the Lite query-tag sightings write and tag map (#5990) against a real DuckDB.
+///
+/// <para>The class runs alone (<see cref="StoreLockRendezvousCollection"/>): two of its tests hold the process-wide write lock for as long
+/// as the shutdown drain takes to give up or to be waited out, seconds, and every class that reads through that one lock queues behind
+/// it while they do.</para>
 /// </summary>
+[Collection(StoreLockRendezvousCollection.Name)]
 public sealed class LiteQueryTagMapTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const string HashA = "0x00000000000000AA";
