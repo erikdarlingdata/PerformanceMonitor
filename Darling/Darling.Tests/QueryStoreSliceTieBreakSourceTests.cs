@@ -62,8 +62,10 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            rather than globbed — so all seven are held to the tie-break, not just the first.
 
            8 since #5631: the plan-regression dedup also picks avg_rowcount (rows per call, for the output-size rule)
-           with the same ordered array_agg, ORDER BY collection_time DESC, execution_count DESC like the seven around it. */
-        (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"), 8),
+           with the same ordered array_agg, ORDER BY collection_time DESC, execution_count DESC like the seven around it.
+
+           9 since #10262: the plan-regression dedup also picks query_hash, the statement the compare is keyed by, with the same ordered array_agg. */
+        (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs"), 9),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", "PgDrillDownCollector.Queries.cs"), 1),
     ];
 
