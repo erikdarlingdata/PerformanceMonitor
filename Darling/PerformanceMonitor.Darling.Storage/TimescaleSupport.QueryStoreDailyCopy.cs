@@ -419,15 +419,16 @@ LIMIT $3";
             }
 
             /* A whole copy whose last heal check saw this materialization at this floor today has nothing to heal: the check runs again
-               when the corrected daily is rebuilt or its oldest bucket moves, and otherwise once a UTC day. The gate reads the
-               materialization's schema and name from two TimescaleDB catalog rows (the information view joins far more to answer the
-               same), and its oldest bucket from the oldest chunk alone (ReadMaterializationOldestBucketAsync). A min(bucket) through
-               the aggregate's view or over the whole materialization reads only the oldest chunk's bucket index when it runs, but it is
-               planned over every chunk, and the session's first plan of it opens each one. */
-            if (marker is { IsDone: true, AnalyzeFrom: null }
+               when the corrected daily is rebuilt or its oldest bucket moves, and otherwise once a UTC day. The marker's day is compared
+               first, so a check due again reads nothing more. Then the materialization's schema and name from two TimescaleDB catalog
+               rows (the information view joins far more to answer the same), and one statement that asks whether the stamped oldest
+               bucket is still the oldest (MaterializationOldestBucketIsSql): its literal bounds keep the planner to the chunk that holds
+               that bucket and any below it. Reading the oldest bucket itself needs the oldest chunk's edge from the chunk view first,
+               and a min(bucket) with no bound is planned over every chunk, which the session's first plan of it opens one by one. */
+            if (marker is { IsDone: true, AnalyzeFrom: null } && marker.HealedDay == utcNow.Date
                 && await ReadCorrectedDailyMaterializationFromCatalogAsync(connection, cancellationToken) is { } current
-                && QueryStoreDailyCopyHealIsCurrent(
-                    marker, MaterializationIdentity(current), await ReadMaterializationOldestBucketAsync(connection, current, cancellationToken), utcNow))
+                && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current), marker.HealedFloor, utcNow)
+                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
             {
                 logger?.LogDebug(
                     "Query Store corrected daily copy (#10227): the heal check of {Day:yyyy-MM-dd} is current (same materialization, same oldest bucket), so this pass checks nothing.",
@@ -564,6 +565,24 @@ LIMIT 1";
 
         return await ScalarAsync(connection, MaterializationOldestBucketSql(mat), cancellationToken) as DateTime?;
     }
+
+    /// <summary>True when the materialization <paramref name="mat"/> holds a row at <paramref name="oldest"/> and none below it, so
+    /// <paramref name="oldest"/> is its oldest bucket. The bucket is written into the statement, so the planner's chunk exclusion keeps
+    /// only the chunk that holds it and any chunk below it.</summary>
+    internal static string MaterializationOldestBucketIsSql((string Schema, string Name) mat, DateTime oldest)
+    {
+        var at = oldest.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        var relation = $"\"{mat.Schema}\".\"{mat.Name}\"";
+        return $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket = '{at}'::timestamp) AND NOT EXISTS (SELECT 1 FROM {relation} WHERE bucket < '{at}'::timestamp)";
+    }
+
+    /// <summary>Is <paramref name="oldest"/> still the oldest bucket the materialization <paramref name="mat"/> holds (null: does it
+    /// still hold no row)? One statement when a bucket is given (<see cref="MaterializationOldestBucketIsSql"/>).</summary>
+    internal static async Task<bool> MaterializationOldestBucketIsAsync(
+        NpgsqlConnection connection, (string Schema, string Name) mat, DateTime? oldest, CancellationToken cancellationToken)
+        => oldest is DateTime at
+            ? await ScalarAsync(connection, MaterializationOldestBucketIsSql(mat, at), cancellationToken) is true
+            : await ReadMaterializationOldestBucketAsync(connection, mat, cancellationToken) is null;
 
     /// <summary>Is the done copy's last heal check still current: the same materialization, the same oldest bucket, the same UTC day?</summary>
     internal static bool QueryStoreDailyCopyHealIsCurrent(QueryStoreDailyCopyMarker marker, string materialization, DateTime? floor, DateTime utcNow)

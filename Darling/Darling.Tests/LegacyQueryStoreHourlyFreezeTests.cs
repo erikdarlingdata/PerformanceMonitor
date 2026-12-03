@@ -939,6 +939,63 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.NotNull(await WholeMinAsync(connection, mat, ct));
         });
 
+    /// <summary>
+    /// The done shortcut runs five statements (the extension, the legacy pair, the marker, the catalog row and the oldest-bucket check),
+    /// and its oldest-bucket check plans one chunk. A bucket below the stamped one the same UTC day is still seen: the next pass checks
+    /// again and stamps the new oldest bucket, and the pass after it takes the shortcut.
+    /// </summary>
+    [Fact]
+    public Task TheDoneShortcut_RunsFiveStatements_AndAnOlderBucketTheSameDayIsStillChecked()
+        => RunLiveAsync("done shortcut statements", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            var stamped = (await MarkerAsync(connection, ct))!;
+            var mat = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
+            Assert.Equal(await WholeMinAsync(connection, mat, ct), stamped.HealedFloor);
+            const string skipped = "so this pass checks nothing";
+
+            using (var counter = new NpgsqlCommandCounter(connection.Database))
+            {
+                await using (var control = new NpgsqlCommand("SELECT 1", connection))
+                {
+                    await control.ExecuteScalarAsync(ct);
+                }
+
+                Assert.Equal(1L, counter.Count);
+                var shortcut = new CapturingTestLogger();
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, shortcut, Reached.AddHours(5), ct));
+                Assert.Contains(skipped, shortcut.Joined, StringComparison.Ordinal);
+                Assert.Equal(6L, counter.Count);
+            }
+
+            await using (var tx = await connection.BeginTransactionAsync(ct))
+            {
+                Assert.True(await TimescaleSupport.MaterializationOldestBucketIsAsync(connection, mat, stamped.HealedFloor, ct));
+                Assert.Equal(1L, await ChunkLocksHeldAsync(connection, mat, ct));
+                await tx.RollbackAsync(ct);
+            }
+
+            /* One row a day below the stamped oldest bucket, the same UTC day: the next pass checks and stamps it. */
+            var older = stamped.HealedFloor!.Value.AddDays(-1);
+            await using (var copy = new NpgsqlCommand(string.Create(CultureInfo.InvariantCulture,
+                $"CREATE TEMP TABLE r18_older AS SELECT * FROM \"{mat.Schema}\".\"{mat.Name}\" WHERE bucket = '{stamped.HealedFloor:yyyy-MM-dd}'::timestamp LIMIT 1; "
+                + $"UPDATE r18_older SET bucket = '{older:yyyy-MM-dd}'::timestamp; INSERT INTO \"{mat.Schema}\".\"{mat.Name}\" SELECT * FROM r18_older"), connection))
+            {
+                await copy.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.False(await TimescaleSupport.MaterializationOldestBucketIsAsync(connection, mat, stamped.HealedFloor, ct));
+            var moved = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, moved, Reached.AddHours(6), ct));
+            Assert.DoesNotContain(skipped, moved.Joined, StringComparison.Ordinal);
+            Assert.Equal(older, (await MarkerAsync(connection, ct))!.HealedFloor);
+
+            var after = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, after, Reached.AddHours(7), ct));
+            Assert.Contains(skipped, after.Joined, StringComparison.Ordinal);
+        });
+
     private static async Task<long> ChunkCountAsync(NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken ct)
     {
         await using var read = new NpgsqlCommand("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = $2", connection);
