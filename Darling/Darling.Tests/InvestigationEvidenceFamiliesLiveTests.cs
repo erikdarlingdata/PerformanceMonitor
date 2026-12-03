@@ -326,6 +326,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         });
     }
 
+    /// <summary>
+    /// #10260: the store keeps one plan behind a plan_id, the newest, so a side whose stored plan names another plan hash than the side's is another plan's. Its compiled
+    /// values are left out and the target says it moved. A side whose stored plan names its own hash keeps its values and carries no flag.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ASideWhoseStoredPlanNamesAnotherHash_HasNoCompiledValues_AndIsMarkedMoved(bool goodMoved, bool badMoved)
+    {
+        await RunAsync(async (setup, ct) =>
+        {
+            await PlantQueryStoreAsync(setup.Connection, ct, 505, 9, 1, cpuUs: 1_000, lastExec: AlertAt.AddMinutes(-4));
+            await PlantQueryStoreAsync(setup.Connection, ct, 505, 10, 2, cpuUs: 8_000, lastExec: AlertAt.AddMinutes(-1));
+            /* A side's own hash is the one the stats rows carry ("0xQPH" and the plan_id), named here in lower case. */
+            await PlantPlanAsync(setup.Connection, ct, 9, "N'Lisbon'", planHash: goodMoved ? "0xANOTHERPLAN" : "0xqph9");
+            await PlantPlanAsync(setup.Connection, ct, 10, "N'Oslo'", planHash: badMoved ? "0xANOTHERPLAN" : "0xqph10");
+            var requestId = await OpenQueryPerformanceAndCaptureAsync(setup, ct);
+
+            var target = Assert.Single(Rows(await setup.Requests.ReadEvidenceAsync(requestId, ct), "regression_targets"));
+            Assert.Equal(9, target["good_plan_id"]!.GetValue<long>());
+            Assert.Equal(10, target["bad_plan_id"]!.GetValue<long>());
+            Assert.Equal(goodMoved, target["good_plan_hash_moved"]?.GetValue<bool>() == true);
+            Assert.Equal(badMoved, target["bad_plan_hash_moved"]?.GetValue<bool>() == true);
+            Assert.Equal(goodMoved ? null : "N'Lisbon'", target["good_compiled"]?.AsArray().Single()?["compiled_value"]?.GetValue<string>());
+            Assert.Equal(badMoved ? null : "N'Oslo'", target["bad_compiled"]?.AsArray().Single()?["compiled_value"]?.GetValue<string>());
+        });
+    }
+
     [Fact]
     public async Task AMetricThatJoinsAfterTheSectionsFroze_GetsItsSectionOnALaterPass_WithNoSecondEvidenceReady()
     {
@@ -974,13 +1004,17 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(lastExec.AddMinutes(1)), ServerId, ServerName, Db, queryId, planId, intervalId,
             DarlingMcpTestData.Naive(lastExec.AddMinutes(-30)), DarlingMcpTestData.Naive(lastExec), cpuUs);
 
-    /// <summary>A stored Query Store plan whose one parameter, <c>@city</c>, was compiled for <paramref name="compiledValue"/>.</summary>
+    /// <summary>
+    /// A stored Query Store plan whose one parameter, <c>@city</c>, was compiled for <paramref name="compiledValue"/>. With <paramref name="planHash"/> the statement names
+    /// that <c>QueryPlanHash</c>, as a plan from SQL Server does.
+    /// </summary>
     private static async Task PlantPlanAsync(
         NpgsqlConnection connection, CancellationToken ct, long planId, string compiledValue,
-        string statement = "SELECT * FROM dbo.Customers WHERE city = @city")
+        string statement = "SELECT * FROM dbo.Customers WHERE city = @city", string? planHash = null)
     {
         var plan = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\"><BatchSequence><Batch><Statements>"
-            + "<StmtSimple StatementText=\"" + System.Security.SecurityElement.Escape(statement) + "\" StatementId=\"1\" StatementType=\"SELECT\">"
+            + "<StmtSimple StatementText=\"" + System.Security.SecurityElement.Escape(statement) + "\" StatementId=\"1\" StatementType=\"SELECT\""
+            + (planHash is null ? "" : " QueryPlanHash=\"" + System.Security.SecurityElement.Escape(planHash) + "\"") + ">"
             + "<QueryPlan CachedPlanSize=\"16\"><ParameterList><ColumnReference Column=\"@city\" ParameterDataType=\"nvarchar(40)\" ParameterCompiledValue=\""
             + System.Security.SecurityElement.Escape(compiledValue) + "\"/></ParameterList>"
             + "</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";

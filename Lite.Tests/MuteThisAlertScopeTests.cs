@@ -93,6 +93,36 @@ public sealed class MuteThisAlertScopeTests
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "sql01", MetricName = "Analysis: Parameter Sniffing [ffff0000]" }, Now));
     }
 
+    /// <summary>
+    /// #10326: the Metric list was in the order the markup and the shared list happened to give, with a name nobody lists
+    /// tacked on the end, so finding a metric meant reading the whole list. It reads alphabetically after "(any)", and a
+    /// metric the list does not name lands at its sorted place, selected.
+    /// </summary>
+    [Fact]
+    public void TheMetricList_IsSortedAfterAny_AndAnUnlistedMetricLandsAtItsSortedPlace()
+    {
+        const string metric = "Custom:42";
+        var (listed, selected) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var dialog = new MuteRuleDialog(new AlertMuteContext { ServerName = "sql01", MetricName = metric });
+            try
+            {
+                var combo = (ComboBox)dialog.FindName("MetricCombo");
+                return (combo.Items.Cast<ComboBoxItem>().Select(i => i.Content?.ToString() ?? "").ToArray(),
+                    combo.SelectedIndex);
+            }
+            finally
+            {
+                dialog.Close();
+            }
+        }));
+
+        Assert.Equal("(any)", listed[0]);
+        Assert.Equal(listed.Skip(1).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray(), listed.Skip(1).ToArray());
+        Assert.Equal(metric, listed[selected]);
+        Assert.NotEqual(listed.Length - 1, selected);
+    }
+
     /// <summary>Opens the dialog the way Alert History's Mute This / Mute Similar do and clicks Save without touching a field.</summary>
     private static MuteRule SaveFrom(AlertMuteContext context) =>
         StaTestThread.Run(() => WithTheme(() =>
