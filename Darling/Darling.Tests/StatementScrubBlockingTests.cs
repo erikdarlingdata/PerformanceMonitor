@@ -55,6 +55,15 @@ public sealed partial class StatementCollectionCensusTests
         + "<keylock hobtid=\"2\" dbid=\"5\" objectname=\"db1.dbo.t2\" id=\"lock2\" mode=\"X\"><owner-list/><waiter-list/></keylock>"
         + "</resource-list></deadlock>";
 
+    /// <summary>The context the census cases judge through: every session it hands out is on the held judge and clock
+    /// (<see cref="StatementScrubHeldJudge"/>), so host load cannot withhold a value a case expects to be kept.</summary>
+    private static CollectorContext HeldJudgeContext()
+    {
+        var context = BlockingContext();
+        context.ScrubSessionFactory = StatementScrubHeldJudge.NewSession;
+        return context;
+    }
+
     /// <summary>The context the collectors read under. It sets no session factory, so every read starts the product's own
     /// statement filter session: the 15 second budget and the timed-out memo every session shares.</summary>
     internal static CollectorContext BlockingContext() => new()
@@ -178,7 +187,7 @@ public sealed partial class StatementCollectionCensusTests
     public async Task BlockedProcessReport_blocked_sql_text_blocking_sql_text_blocked_process_report_xml_and_both_plans_AreWithheld()
     {
         var xml = BlockedReportXml(StatementScrubCanary.CanaryStatement, StatementScrubCanary.CanaryStatement);
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
 
         var (rows, writer) = await RunBprAsync(context, BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
 
@@ -198,7 +207,7 @@ public sealed partial class StatementCollectionCensusTests
         Assert.Equal("55", (string?)stored.Element("blocked-process")!.Element("process")!.Attribute("spid"));
 
         // A second run over the same input stores the same text (identity is computed from the filtered value).
-        var (_, again) = await RunBprAsync(BlockingContext(), BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
+        var (_, again) = await RunBprAsync(HeldJudgeContext(), BprReader((xml, StatementScrubCanary.CanaryPlan(), StatementScrubCanary.CanaryPlan())));
         Assert.Equal(writer.Strings.ToList(), again.Strings.ToList());
 
         // The cycle reports what the filter did.
@@ -210,7 +219,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var xml = BlockedReportXml(StatementScrubCanary.PlainStatement, StatementScrubCanary.PlainStatement);
 
-        var (rows, writer) = await RunBprAsync(BlockingContext(), BprReader((xml, null, null)));
+        var (rows, writer) = await RunBprAsync(HeldJudgeContext(), BprReader((xml, null, null)));
 
         var row = Assert.Single(rows);
         Assert.Same(xml, row.ReportXml);
@@ -223,8 +232,8 @@ public sealed partial class StatementCollectionCensusTests
     public async Task BlockedProcessReport_AResolvedProcedureName_IsJudgedAgain()
     {
         // The resolved "schema.object" replaces a placeholder that was not statement text; it is a new string entering
-        // the row, so it is judged again. A name that reads as a statement is withheld.
-        var context = BlockingContext();
+        // the row, so it is judged again. A name that reads as a statement (object 9, the canary) is withheld.
+        var context = HeldJudgeContext();
         var xml = BlockedReportXml("Proc [Database Id = 5 Object Id = 7]", "Proc [Database Id = 5 Object Id = 8]");
         var (rows, _) = await RunBprAsync(context, BprReader((xml, null, null)));
         Assert.Equal("Proc [Database Id = 5 Object Id = 7]", rows[0].BlockedSqlText);
@@ -237,10 +246,22 @@ public sealed partial class StatementCollectionCensusTests
         supplemental.Columns.Add("object_name", typeof(string));
         supplemental.Rows.Add(5, 7, "db1", "dbo", "usp_plain");
         supplemental.Rows.Add(5, 8, "db1", "dbo", "usp_other");
+        supplemental.Rows.Add(5, 9, "db1", "dbo", StatementScrubCanary.CanaryStatement);
         await BlockedProcessReportCollector.Instance.ApplySupplementalAsync(rows, supplemental.CreateDataReader(), context, CancellationToken.None);
 
         Assert.Contains("usp_plain", rows[0].BlockedSqlText, StringComparison.Ordinal);
         Assert.DoesNotContain("Proc [", rows[0].BlockedSqlText, StringComparison.Ordinal);
+
+        var secretXml = BlockedReportXml("Proc [Database Id = 5 Object Id = 9]", "Proc [Database Id = 5 Object Id = 8]");
+        var (secretRows, _) = await RunBprAsync(context, BprReader((secretXml, null, null)));
+        await BlockedProcessReportCollector.Instance.ApplySupplementalAsync(secretRows, supplemental.CreateDataReader(), context, CancellationToken.None);
+
+        var secret = Assert.Single(secretRows);
+        Assert.Equal(SensitiveStatements.PlaceholderText, secret.BlockedSqlText);
+        Assert.Contains("usp_other", secret.BlockingSqlText, StringComparison.Ordinal);
+        var writer = new StatementScrubRecordingWriter();
+        BlockedProcessReportCollector.Instance.WritePayload(secret, writer, context);
+        AssertNoNeedle(writer);
     }
 
     // ── deadlocks: victim_sql_text, deadlock_graph_xml, victim_query_plan_xml ──
@@ -249,7 +270,7 @@ public sealed partial class StatementCollectionCensusTests
     public async Task Deadlocks_victim_sql_text_deadlock_graph_xml_and_victim_query_plan_xml_AreWithheld()
     {
         var graph = DeadlockGraph(StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement);
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
 
         var (rows, writer) = await RunDeadlocksAsync(context, DeadlockReader((EventTime, graph, StatementScrubCanary.CanaryPlan())));
 
@@ -276,10 +297,10 @@ public sealed partial class StatementCollectionCensusTests
     {
         var graph = DeadlockGraph(StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement);
 
-        var (first, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (first, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
         var stored = new HashSet<(DateTime Time, string Graph)>(
             first.Select(r => DeadlocksCollector.Instance.GetIdentity(r)!.Value));
-        var (second, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (second, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
 
         Assert.Empty(DeadlocksCollector.Instance.DropAlreadyStored(second, stored));
     }
@@ -293,7 +314,7 @@ public sealed partial class StatementCollectionCensusTests
         var truncatedA = "<deadlock><process-list><process id=\"process1\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
         var truncatedB = "<deadlock><process-list><process id=\"process9\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
 
-        var (rows, writer) = await RunDeadlocksAsync(BlockingContext(),
+        var (rows, writer) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReaderWithVictims((EventTime, truncatedA, null, "process1"), (EventTime, truncatedB, null, "process9")));
 
         Assert.Equal(2, rows.Count);
@@ -309,7 +330,7 @@ public sealed partial class StatementCollectionCensusTests
         var kept = 0;
         for (var cycle = 0; cycle < 3; cycle++)
         {
-            var (again, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, truncatedA, null)));
+            var (again, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, truncatedA, null)));
             var survivors = DeadlocksCollector.Instance.DropAlreadyStored(again, stored);
             kept += survivors.Count;
             foreach (var survivor in survivors)
@@ -324,7 +345,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var truncated = "<deadlock><process-list><process id=\"process1\"><inputbuf>" + StatementScrubCanary.CanaryStatement;
 
-        var (rows, _) = await RunDeadlocksAsync(BlockingContext(),
+        var (rows, _) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReader((EventTime, truncated, null), (EventTime.AddSeconds(30), truncated, null)));
 
         Assert.Equal(2, DeadlocksCollector.Instance.DropAlreadyStored(rows,
@@ -334,7 +355,7 @@ public sealed partial class StatementCollectionCensusTests
 
         // No victim process id: nothing tells this row apart from another whole-marker row at its time, so it has
         // no identity and is never dropped.
-        var (noVictim, _) = await RunDeadlocksAsync(BlockingContext(),
+        var (noVictim, _) = await RunDeadlocksAsync(HeldJudgeContext(),
             DeadlockReaderWithVictims((EventTime, truncated, null, "")));
         Assert.Null(DeadlocksCollector.Instance.GetIdentity(noVictim[0]));
     }
@@ -344,8 +365,8 @@ public sealed partial class StatementCollectionCensusTests
     {
         var graph = DeadlockGraph(StatementScrubCanary.PlainStatement, StatementScrubCanary.PlainStatement);
 
-        var (rows, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
-        var (again, _) = await RunDeadlocksAsync(BlockingContext(), DeadlockReader((EventTime, graph, null)));
+        var (rows, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
+        var (again, _) = await RunDeadlocksAsync(HeldJudgeContext(), DeadlockReader((EventTime, graph, null)));
 
         Assert.Same(graph, rows[0].GraphXml);
         Assert.Equal(StatementScrubCanary.PlainStatement, rows[0].VictimSqlText);
@@ -379,7 +400,7 @@ public sealed partial class StatementCollectionCensusTests
             StatementScrubCanary.CanaryStatement, StatementScrubCanary.PlainStatement, "l1", "h1", "a1", "l2", "h2", "a2",
             EventTime, EventTime, 1, 0L);
 
-        var context = BlockingContext();
+        var context = HeldJudgeContext();
         var rows = await DmvBlockingSnapshotCollector.Instance.ReadAsync(table.CreateDataReader(), context, CancellationToken.None);
         var writer = new StatementScrubRecordingWriter();
         foreach (var row in rows)

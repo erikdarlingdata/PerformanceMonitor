@@ -98,7 +98,9 @@ public static class PostgresConnectionOpen
     /// statement. The string of the second open is made from
     /// <paramref name="connectionString"/>, which holds the password, and not read back from the connection. This entry is for a monitored
     /// target's login only (the remediation login's string), never for the store: it makes its connection from the string it is given and
-    /// pins nothing, where every store connection pins its session time zone to UTC.
+    /// pins nothing, where every store connection pins its session time zone to UTC. The connection is made by
+    /// <see cref="PostgresTlsChainPolicy.CreateConnection"/>, so both opens run the chain policy: the callback is a property of the connection,
+    /// and the retimed string the second open sets does not clear it.
     /// </summary>
     /// <param name="connectionString">The connection string to open, as the caller built it.</param>
     /// <param name="logger">Receives the warning for a first error that the second open got past. Null for none.</param>
@@ -107,7 +109,7 @@ public static class PostgresConnectionOpen
     public static async Task<NpgsqlConnection> OpenAsync(string connectionString, ILogger? logger, TimeProvider? clock, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionString);
-        var connection = new NpgsqlConnection(connectionString);
+        var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);
         try
         {
             await OpenCoreAsync(connection, connectionString, logger, clock ?? TimeProvider.System, ct);

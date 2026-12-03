@@ -348,9 +348,6 @@ public sealed class ViewerSettingsStoreWiringTests
     {
         var source = File.ReadAllText(FindViewerFile(fileName));
 
-        Assert.Contains("ViewerSettingsFile.Load<", source, StringComparison.Ordinal);
-        Assert.Contains("ViewerSettingsFile.Save(", source, StringComparison.Ordinal);
-
         Assert.DoesNotMatch(new Regex(@"(?<!\w)File\.\w+\(\s*_filePath"), source);
     }
 

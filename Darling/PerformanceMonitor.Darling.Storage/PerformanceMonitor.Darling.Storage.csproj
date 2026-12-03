@@ -48,4 +48,11 @@
     <InternalsVisibleTo Include="PerformanceMonitor.Darling.Service" />
     <InternalsVisibleTo Include="PerformanceMonitor.Darling.Viewer" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- #10270: the build bans the Npgsql constructors and factories outside PostgresTlsChainPolicy (RS0030 is an error, see .editorconfig).
+         Every product project that opens PostgreSQL includes the one list. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="..\BannedSymbols.txt" />
+  </ItemGroup>
 </Project>

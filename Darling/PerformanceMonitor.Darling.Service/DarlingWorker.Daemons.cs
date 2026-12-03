@@ -2349,7 +2349,7 @@ public sealed partial class DarlingWorker
     /// with no default path, fails every unqualified read with 42P01.
     /// </summary>
     internal static NpgsqlDataSource CreateHostStoreDataSource(string storeConnectionString, string applicationName) =>
-        NpgsqlDataSource.Create(
+        PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), applicationName)));
 }

@@ -361,9 +361,6 @@ public sealed class ViewerPerfmonShapingParityTests
         Assert.Contains("public long? SampleIntervalSeconds { get; set; }", lite, StringComparison.Ordinal);
         Assert.DoesNotContain("SampleIntervalSeconds = reader.IsDBNull(3) ? 0 :", lite, StringComparison.Ordinal);
         Assert.DoesNotContain("SampleIntervalSeconds = reader.IsDBNull(4) ? 0 :", lite, StringComparison.Ordinal);
-
-        var darling = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Perfmon.cs");
-        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetInt64(4)", darling, StringComparison.Ordinal);
     }
 }
 

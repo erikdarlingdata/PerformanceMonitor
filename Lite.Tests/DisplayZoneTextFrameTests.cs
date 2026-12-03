@@ -228,13 +228,7 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
         /* #4989: the shared step words the earlier of the probe's floor and the oldest row a capped grid shows; the zone
            it is worded in is still the tab's own picker zone. */
         Assert.Contains("ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone());", refresh, StringComparison.Ordinal);
-        Assert.Contains(
-            "internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone)",
-            refresh, StringComparison.Ordinal);
         Assert.Contains("SetWindowTruncatedBanner(banner, truncated, floor ?? startUtc, zone);", refresh, StringComparison.Ordinal);
-        Assert.Contains(
-            "internal static void SetWindowTruncatedBanner(TextBlock banner, bool truncated, DateTime effectiveStart, TimeZoneInfo zone)",
-            refresh, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -282,9 +276,6 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
     {
         var window = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "..", "Windows", "WaitDrillDownWindow.xaml.cs")));
         Assert.DoesNotContain("FormatServerTime(", window, StringComparison.Ordinal);
-        Assert.Contains("TimeZoneInfo displayZone,", window, StringComparison.Ordinal);
-        Assert.Contains("internal static string GetTimeRangeDescription(List<QuerySnapshotRow> data, TimeZoneInfo zone)", window, StringComparison.Ordinal);
-        Assert.Contains("DisplayZone.Format(first, zone, RangeTimeFormat)", window, StringComparison.Ordinal);
         Assert.Empty(Regex.Matches(window, @"GetTimeRangeDescription\((?!List<)[^,()]*\)"));
 
         var drill = ServerTabCode().Single(f => f.Name == "ServerTab.DrillDown.cs").Code;

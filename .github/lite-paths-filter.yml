@@ -86,6 +86,7 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/OverviewLaneMarks.cs'
   - 'Darling/Darling.Tests/PlanAnalysisParity10143Tests.cs'
   - 'Darling/Darling.Tests/StatementScrubCanary.cs'
+  - 'Darling/Darling.Tests/StatementScrubHeldJudge.cs'
   - 'Darling/Darling.Tests/StaTestThread.cs'
   - 'Darling/Darling.Tests/StaThreadProbe.cs'
   - 'Darling/Darling.Tests/TimingTestScanner.cs'

@@ -292,6 +292,9 @@ internal static class StoreServerCertificate
                 Timeout = (int)HandshakeTimeout.TotalSeconds,
                 CommandTimeout = (int)HandshakeTimeout.TotalSeconds,
             };
+            /* This one builder owns its chain policy and its validation callback, because it opens only to read the certificate the store
+               presents. It stays outside PostgresTlsChainPolicy, and the suppression covers these statements alone (#10270). */
+#pragma warning disable RS0030
             var dataSourceBuilder = new NpgsqlDataSourceBuilder(PerformanceMonitor.Darling.Storage.DarlingStoreConnection.PinSessionTimeZoneUtc(builder.ConnectionString));
             dataSourceBuilder.UseSslClientAuthenticationOptionsCallback(options =>
             {
@@ -310,6 +313,7 @@ internal static class StoreServerCertificate
                 };
             });
 
+#pragma warning restore RS0030
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(HandshakeTimeout);
             await using var dataSource = dataSourceBuilder.Build();

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Exporter;
 
@@ -106,7 +107,7 @@ public static class StoreConnectionFactory
         Func<NpgsqlConnection, CancellationToken, Task> open,
         CancellationToken ct)
     {
-        var connection = new NpgsqlConnection(builder.ConnectionString);
+        var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
         try
         {
             await open(connection, ct).ConfigureAwait(false);
@@ -123,7 +124,7 @@ public static class StoreConnectionFactory
             throw;
         }
 
-        var retry = new NpgsqlConnection(builder.ConnectionString);
+        var retry = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
         try
         {
             await open(retry, ct).ConfigureAwait(false);

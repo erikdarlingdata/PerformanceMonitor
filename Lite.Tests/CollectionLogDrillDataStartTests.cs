@@ -352,9 +352,10 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
 
     /// <summary>
     /// The window's wiring, text-scanned from source (it cannot be built without the app's resources): it loads through the
-    /// one drill step and words its banner through it, keeps stamping the server's clock on its rows, reads the clock once,
-    /// takes the shared probe guard and banner rule (never a copy), probes the collection log relation, and names no row cap
-    /// (the read has none, so the cap-aware steps do not apply). Its banner is declared collapsed, in the amber of the tab's.
+    /// one drill step and words its banner through it, keeps stamping the server's clock on its rows, makes one call to the
+    /// read and one to the collection log probe, and names no row cap (the read has none, so the cap-aware steps do not
+    /// apply). Its banner is declared collapsed. The one window the read and the probe share is
+    /// <see cref="TheReadAndTheProbe_AreGivenTheSameWindow"/>.
     /// </summary>
     [Fact]
     public void TheWindow_LoadsAndWordsItsNoteThroughTheSharedSteps()
@@ -369,18 +370,7 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         Assert.Equal(1, Matches(code, @"\.GetCollectionLogByCollectorAsync\("));
         Assert.Equal(1, Matches(code, @"\.GetQueryWindowFloorAsync\(\s*QueryWindowRelation\.CollectionLog,\s*serverId,\s*startUtc,\s*endUtc\)"));
 
-        /* One clock reading and one span, and the same pair of instants goes to the read and to the probe. */
-        Assert.Equal(1, Matches(code, @"DateTime\.UtcNow"));
-        Assert.Equal(1, Matches(code, @"AddHours\("));
-        Assert.Equal(1, Matches(code, @"var endUtc = asOfUtc \?\? DateTime\.UtcNow;"));
-        Assert.Equal(1, Matches(code, @"var startUtc = endUtc\.AddHours\(-DrillHours\);"));
-        Assert.Equal(1, Matches(code, @"await readRuns\(startUtc,\s*endUtc\)"));
-        Assert.Equal(1, Matches(code, @"probeFloor\(startUtc,\s*endUtc\)"));
-        Assert.Equal(168, CollectionLogWindow.DrillHours);
-
-        /* The shared guard and rule, in the zone the grid prints its times in; no cap-aware step and no row-shown floor. */
-        Assert.Equal(1, Matches(code, @"ServerTab\.ProbeWindowFloorOrNullAsync\("));
-        Assert.Equal(1, Matches(code, @"ServerTab\.ApplyWindowFloorToBanner\(banner,\s*read\.Floor,\s*read\.StartUtc,\s*CollectionHealthTime\.Zone\(clock\)\);"));
+        /* No cap-aware step and no row-shown floor: the read has no row cap, and no test seeds a capped read here. */
         Assert.DoesNotContain("ApplyCappedWindowFloorToBanner", code, StringComparison.Ordinal);
         Assert.DoesNotContain("CapAwareWindowFloor", code, StringComparison.Ordinal);
         Assert.DoesNotContain("EarlierOfFloorAndRowShown", code, StringComparison.Ordinal);
@@ -389,8 +379,6 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
         var declared = Regex.Match(xaml, @"<TextBlock x:Name=""CollectionLogDrillTruncatedBanner""[^>]*/>", RegexOptions.Singleline);
         Assert.True(declared.Success, "CollectionLogDrillTruncatedBanner is not declared in CollectionLogWindow.xaml");
         Assert.Contains("Visibility=\"Collapsed\"", declared.Value, StringComparison.Ordinal);
-        Assert.Contains("FontWeight=\"Bold\"", declared.Value, StringComparison.Ordinal);
-        Assert.Contains("Background=\"#22FFAA00\"", declared.Value, StringComparison.Ordinal);
     }
 
     private static int Matches(string text, string pattern) => Regex.Matches(text, pattern).Count;

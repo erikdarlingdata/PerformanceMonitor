@@ -22,7 +22,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #4348, #5320 (PR B, lane R1a): the collection-time statement filter session. The budget tests use a fake judge and
-/// a fake clock, so no test waits on real time; the identity and canary tests use the real judge.
+/// a fake clock, so no test waits on real time. A test that asserts a value is kept judges on the production pattern
+/// through <see cref="StatementScrubHeldJudge"/>, so host load cannot withhold it (#10306). The canary and process-wide
+/// memo tests use the product judge, since a timeout there only withholds more.
 /// </summary>
 public sealed class SensitiveStatementSessionTests
 {
@@ -120,7 +122,7 @@ public sealed class SensitiveStatementSessionTests
         Assert.Equal(Marker, withheldWhole);
         Assert.Equal(1, first.Unjudged);
 
-        var next = new SensitiveStatements.Session();
+        var next = StatementScrubHeldJudge.NewSession();
         Assert.True(next.TryXml(plan, out var scrubbed));
 
         Assert.NotEqual(Marker, scrubbed);
@@ -165,7 +167,7 @@ public sealed class SensitiveStatementSessionTests
     [Fact]
     public void PlainTextAndPlainXmlComeBackAsTheSameInstance()
     {
-        foreach (var session in new[] { new SensitiveStatements.Session(), NewSession(new FakeJudge(TimeSpan.Zero)) })
+        foreach (var session in new[] { StatementScrubHeldJudge.NewSession(), NewSession(new FakeJudge(TimeSpan.Zero)) })
         {
             var text = new string(StatementScrubCanary.PlainStatement.ToCharArray());
             Assert.Same(text, session.Text(text));
@@ -198,8 +200,8 @@ public sealed class SensitiveStatementSessionTests
     {
         var plan = StatementScrubCanary.CanaryPlan();
 
-        var first = new SensitiveStatements.Session().Xml(plan)!;
-        var second = new SensitiveStatements.Session().Xml(plan)!;
+        var first = StatementScrubHeldJudge.NewSession().Xml(plan)!;
+        var second = StatementScrubHeldJudge.NewSession().Xml(plan)!;
 
         Assert.Equal(first, second);
         Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(first)), SHA256.HashData(Encoding.UTF8.GetBytes(second)));
@@ -212,6 +214,14 @@ public sealed class SensitiveStatementSessionTests
 
         Assert.Contains("canary_plain_ssf", first, StringComparison.Ordinal);
         Assert.Contains("param-canary-ssf", first, StringComparison.Ordinal);
+
+        // The product session withholds the same canary values.
+        var product = new SensitiveStatements.Session().Xml(plan)!;
+        Assert.Contains(Marker, product, StringComparison.Ordinal);
+        foreach (var needle in StatementScrubCanary.SecretNeedles.Take(3))
+        {
+            Assert.DoesNotContain(needle, product, StringComparison.Ordinal);
+        }
     }
 
     // ---- memo ----------------------------------------------------------------------------------------------
@@ -345,6 +355,7 @@ public sealed class SensitiveStatementSessionTests
         ServerName = "target-a",
         CollectionTime = new DateTime(2026, 10, 6, 12, 0, 0, DateTimeKind.Utc),
         Deltas = new CollectorDeltaCalculator(),
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     [Fact]
@@ -708,7 +719,7 @@ public sealed class SensitiveStatementSessionTests
             chars += statements[i].Length;
         }
 
-        var session = new SensitiveStatements.Session();
+        var session = StatementScrubHeldJudge.NewSession();
         var watch = Stopwatch.StartNew();
         foreach (var statement in statements)
         {
@@ -728,7 +739,7 @@ public sealed class SensitiveStatementSessionTests
     public void SessionXmlThroughputOnAPlanIsRecorded(int bytes)
     {
         var plan = Plan(bytes);
-        var session = new SensitiveStatements.Session();
+        var session = StatementScrubHeldJudge.NewSession();
 
         var watch = Stopwatch.StartNew();
         var result = session.Xml(plan);

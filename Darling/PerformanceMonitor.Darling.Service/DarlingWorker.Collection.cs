@@ -85,7 +85,7 @@ public sealed partial class DarlingWorker
         }
 
         DarlingSelfAlertEvaluator.CollectionGapReport? collectionGapReport = null;
-        await using var postgres = NpgsqlDataSource.Create(
+        await using var postgres = PostgresTlsChainPolicy.CreateDataSource(
             DarlingStoreConnection.PinSessionTimeZoneUtc(
                 DarlingStoreConnection.WithApplicationName(
                     DarlingStoreConnection.EnsureStoreSearchPath(storeConnectionString), DarlingManagedPostgres.ServiceApplicationName)));
@@ -870,7 +870,7 @@ public sealed partial class DarlingWorker
            deliverer and the finding sender below call it), and the sweep loop expires lapsed leases and old requests. Both
            use a data source of their own whose connections carry a 5-second lock_timeout, so a held lock on the
            investigation tables costs an alert pass at most that long and touches no other connection's settings. */
-        await using var investigationPostgres = NpgsqlDataSource.Create(
+        await using var investigationPostgres = PostgresTlsChainPolicy.CreateDataSource(
             InvestigationDispatcher.WithLockTimeout(
                 DarlingStoreConnection.PinSessionTimeZoneUtc(
                     DarlingStoreConnection.WithApplicationName(
@@ -969,7 +969,7 @@ public sealed partial class DarlingWorker
 
         await using var customAlertViewerSource =
             customAlertViewerConnString is not null
-                ? NpgsqlDataSource.Create(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
+                ? PostgresTlsChainPolicy.CreateDataSource(DarlingStoreConnection.PinSessionTimeZoneUtc(customAlertViewerConnString))
                 : null;
         if (customAlertViewerSource is not null)
         {

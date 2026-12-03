@@ -556,13 +556,9 @@ public sealed class SensitiveStatementsTests
     }
 
     /// <summary>The production pattern and split, with a one-minute timeout and a clock that never advances: no
-    /// load can time it out, so a verdict asserted through it cannot flake (#5369).</summary>
-    private static readonly Lazy<Func<string, SensitiveStatements.Verdict>> UnboundedJudge = new(() =>
-        SensitiveStatements.CreateJudge(
-            SensitiveStatements.Pattern,
-            TimeSpan.FromMinutes(1),
-            headAlternatives: SensitiveStatements.JudgeHeadAlternatives,
-            clock: static () => TimeSpan.Zero));
+    /// load can time it out, so a verdict asserted through it cannot flake (#5369). It is the judge the census and
+    /// session tests' held sessions use.</summary>
+    private static Lazy<Func<string, SensitiveStatements.Verdict>> UnboundedJudge => StatementScrubHeldJudge.Judge;
 
     /// <summary>Thousands of tool names in one text, none followed by a -P option, behind a word the pre-check hits
     /// (no word start is needed there). The tool-name alternative began a rescan of the rest of the text at every
