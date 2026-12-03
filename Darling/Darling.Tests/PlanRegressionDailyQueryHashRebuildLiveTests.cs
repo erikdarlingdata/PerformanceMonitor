@@ -208,6 +208,48 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     }
 
     /// <summary>
+    /// The open-day arm of the same race: today holds a valid partial build that V330 marked, and a late apply moves the day's <c>late_seq</c>
+    /// between the rebuild's sequence read and its stamp (the late-row trigger's effect, written straight to the built row so the case holds at any
+    /// hour of the UTC day). The apply commits under a one-second lock timeout, the rebuild stamps the partial build with the sequence it read, so the
+    /// day is not valid and unmarked, and the builder's next plan takes it in its first queue.
+    /// </summary>
+    [Fact]
+    public async Task ALateApplyDuringTheRebuildOfAMarkedPartialDay_LeavesItNotValid_AndItGoesBackToTheFirstQueue()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var now = await StoreNowAsync(connection, ct);
+        var today = now.Date;
+        const string PartialSql = "SELECT CASE WHEN partial_seq = late_seq AND built_through IS NOT NULL THEN 'valid' ELSE 'not valid' END || '|' || "
+            + "CASE WHEN built_seq IS NULL THEN 'partial' ELSE 'whole' END || '|' || CASE WHEN rehash_due THEN 'marked' ELSE 'unmarked' END "
+            + "FROM collect.plan_regression_daily_built WHERE server_id = @s AND day = (now() AT TIME ZONE 'UTC')::date";
+
+        await CoverAsync(connection, today.AddDays(-1), ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, partial_seq, built_through, built_at, source_rows, rehash_due) "
+            + "VALUES (@s, @d::date, 1, 1, @b, @t, 0, true)",
+            ct, ("d", today), ("b", today), ("t", now));
+        Assert.Equal("valid|partial|marked", await TextAsync(connection, PartialSql, ct));
+
+        await using (var builder = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await builder.OpenAsync(ct);
+            await PlanRegressionDaily.BuildDayAsync(builder, ServerId, DateOnly.FromDateTime(today), now, ct, afterSeqRead: async token =>
+            {
+                await DdlAsync(connection, "SET lock_timeout = '1s'", token);
+                await ExecAsync(connection,
+                    "UPDATE collect.plan_regression_daily_built SET late_seq = late_seq + 1 WHERE server_id = @s AND day = @d::date", token, ("d", today));
+                await DdlAsync(connection, "RESET lock_timeout", token);
+            });
+        }
+
+        Assert.Equal("not valid|partial|unmarked", await TextAsync(connection, PartialSql, ct));
+        Assert.Equal(["1|0"], await PlannedAsync(connection, now, 10, ct));
+    }
+
+    /// <summary>
     /// A block summed before V330 over days V330 marked holds no statement hash. Rebuilding its days moves their <c>built_seq</c>, so the block is
     /// no longer valid for the read, and the next block step sums it again from the rebuilt days, with the statement hash.
     /// </summary>
