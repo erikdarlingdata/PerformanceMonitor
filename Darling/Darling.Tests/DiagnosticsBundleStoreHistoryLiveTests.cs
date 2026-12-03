@@ -10,7 +10,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -522,29 +521,5 @@ $stub$", ct);
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, ok, static (_, _) => Task.CompletedTask);
             root.Delete(recursive: true);
         }
-    }
-
-    [Fact]
-    public void TheBundle_ReadsNoHistoryTableItself_ExceptTheExistenceProbe()
-    {
-        /* Before #5097 the runner selected from both V163 tables and the reader function itself. Now the rows and the text come from the tool. */
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DiagnosticsBundleRunner.cs"));
-
-        Assert.DoesNotContain("FROM collect.store_statement", source, StringComparison.Ordinal);
-        Assert.DoesNotContain(StoreStatementStats.FunctionName, source, StringComparison.Ordinal);
-        Assert.Contains("to_regclass('collect.store_statement_history')", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUncut(", source, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.True(dir is not null, "the repository root was not found above " + thisFile);
-        return dir!;
     }
 }

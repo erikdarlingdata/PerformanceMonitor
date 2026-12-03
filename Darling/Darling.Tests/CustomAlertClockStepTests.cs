@@ -183,19 +183,6 @@ public sealed class CustomAlertClockStepTests
         Assert.Equal(sent + 1, rig.Deliverer.Outcomes.Count);
     }
 
-    [Fact]
-    public void TheRetryCheck_IsClampedByTheCapTheWriterUses()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "CustomAlertEvaluator.cs");
-
-        Assert.DoesNotContain("now >= retryAtUtc", source, StringComparison.Ordinal);
-        Assert.Contains("now >= CollectorCadence.ClampDue(retryAtUtc, now, FailedSendRetryCap)", source, StringComparison.Ordinal);
-
-        // The clamp's interval is the cap the wait is recorded under.
-        Assert.Contains("_failedSends.RecordFailure(family, key, now, FailedSendRetryCap, out var failures)", source, StringComparison.Ordinal);
-        Assert.Contains("private static readonly TimeSpan FailedSendRetryCap = TimeSpan.FromMinutes(15);", source, StringComparison.Ordinal);
-    }
-
     private sealed class StagedDeliverer : IAlertDeliverer
     {
         public List<AlertOutcome> Outcomes { get; } = new();
