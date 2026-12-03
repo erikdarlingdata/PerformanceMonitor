@@ -36,19 +36,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # The exact SDK version from global.json, as darling-linux-tests.yml reads it.
-      - name: Read the SDK version from global.json
-        id: globaljson_sdk
-        shell: pwsh
-        run: |
-          $version = (Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE 'global.json') | ConvertFrom-Json).sdk.version
-          if (-not $version) { throw 'global.json names no sdk.version' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Setup .NET 10.0
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: ${{ steps.globaljson_sdk.outputs.version }}
+        uses: ./.github/actions/setup-pinned-dotnet
 
       # The same build line as the Linux suite. No --locked-mode: the lock file beside the project describes the Windows
       # package graph (see the project file).
