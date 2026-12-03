@@ -1095,8 +1095,9 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.DoesNotContain("range_end", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("eligible_under", sql, StringComparison.Ordinal);
 
-        /* Exactly six — one per FrozenRollupAggregates member. */
-        Assert.Equal(6, TimescaleSupport.FrozenRollupAggregates.Length);
+        /* One per FrozenRollupAggregates member: the legacy six, plus per io pair (#10226) its interval hourly, that hourly's
+           sample-count child and its interval daily. */
+        Assert.Equal(6 + 3 * TimescaleSupport.IoSupersededHourlyRollups.Length, TimescaleSupport.FrozenRollupAggregates.Length);
 
         var remove = TimescaleSupport.RemoveFrozenDailyCompressionPolicySql(TimescaleSupport.QueryStatsDailyView);
         Assert.Contains("remove_compression_policy('collect.query_stats_daily'", remove, StringComparison.Ordinal);

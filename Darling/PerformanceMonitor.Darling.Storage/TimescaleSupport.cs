@@ -2727,9 +2727,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            procedure_stats_hourly, query_stats_db_hourly — into FrozenRollupAggregates, off the phase grid and
            the compression band for good (see that list, and SupersededHourlyRollups for the coverage/stitch
            story the legacy trio still plays). Six again, exactly as before Q12 added the successors, because
-           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. */
-        (CreateQueryStatsIntervalHourlySql,       QueryStatsIntervalHourlyView),
-        (CreateProcedureStatsIntervalHourlySql,   ProcedureStatsIntervalHourlyView),
+           the successors REPLACE the legacy trio's grid membership rather than merely joining it now. The query and
+           procedure successors are frozen in their turn (#10226): their io hourlies below hold the same rows plus
+           the I/O sums, so they moved to FrozenRollupAggregates and only the db-grain successor, which has no io
+           sibling, stays here. */
         (CreateQueryStatsDbIntervalHourlySql,     QueryStatsDbIntervalHourlyView),
         /* The two hourly rollups that CARRY LOGICAL READS (#5329), appended after the interval pair they copy.
            The query one groups by statement (query_hash, sql_handle), so it is an UNBOUNDED-cardinality refresh
@@ -3144,9 +3145,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            successors above (which must therefore precede these three) rather than from the legacy trio.
            SupersededDailyRollups names the legacy each one replaced on this list. Compression-registered like
            any other member here now that LC has removed the deferral that used to hold them back (see
-           SupersededDailyRollups). */
-        (CreateQueryStatsIntervalDailySql,        QueryStatsIntervalDailyView),
-        (CreateProcedureStatsIntervalDailySql,     ProcedureStatsIntervalDailyView),
+           SupersededDailyRollups). The query and procedure successor dailies are frozen with their hourlies
+           (#10226, FrozenRollupAggregates): the io dailies (OffGridAggregates) serve the daily tier from the io
+           hourlies. */
         (CreateQueryStatsDbIntervalDailySql,       QueryStatsDbIntervalDailyView),
     };
 
@@ -3191,9 +3192,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         (CreateQueryStatsDailySql,      QueryStatsDailyView),
         (CreateProcedureStatsDailySql,  ProcedureStatsDailyView),
         (CreateQueryStatsDbDailySql,    QueryStatsDbDailyView),
+        /* #10226: the query and procedure interval hourlies, their hourly sample-count children and their interval dailies. The io hourlies
+           (IoSupersededHourlyRollups) hold the same rows plus the I/O sums, their own sample-count children (IoHourlySampleCounts) serve the hour
+           ledger guard, and the io dailies serve the daily tier, so these six get no refresh policy. Each parent precedes what is built from it. */
+        (CreateQueryStatsIntervalHourlySql,               QueryStatsIntervalHourlyView),
+        (CreateProcedureStatsIntervalHourlySql,           ProcedureStatsIntervalHourlyView),
+        (IntervalHourlySampleCounts.CreateQueryStatsSql,     IntervalHourlySampleCounts.QueryStatsView),
+        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView),
+        (CreateQueryStatsIntervalDailySql,                QueryStatsIntervalDailyView),
+        (CreateProcedureStatsIntervalDailySql,            ProcedureStatsIntervalDailyView),
     };
 
-    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the six frozen legacy
+    /// <summary>Is <paramref name="view"/> (bare or <c>collect.</c>-qualified) one of the frozen
     /// rollups (<see cref="FrozenRollupAggregates"/>)? Same bare-name resolution as
     /// <see cref="IsOffGridAggregate"/>.</summary>
     public static bool IsFrozenRollupAggregate(string? view)
@@ -9424,9 +9434,11 @@ AND   j.hypertable_name = '{relation}'";
            query_stats has TWO consumers, same #1849 reason query_store_stats does below: the query-grain
            successor AND query_stats_db_interval_hourly (CreateQueryStatsDbIntervalHourlySql), the db-grain
            successor, both read raw collect.query_stats directly, so raw cannot purge over history either is
-           missing. */
-        ("query_stats", "collection_time", new[] { RequireSuccessorOf(QueryStatsHourlyView), RequireSuccessorOf(QueryStatsDbHourlyView), QueryStatsIoHourlyView }),
-        ("procedure_stats", "collection_time", new[] { RequireSuccessorOf(ProcedureStatsHourlyView), ProcedureStatsIoHourlyView }),
+           missing. #10226: the query and procedure successors are frozen too (FrozenRollupAggregates), so each raw table's query-grain
+           consumer is its io hourly, the one relation per grain that still refreshes. A gate keyed on a frozen interval hourly would hold the purge
+           once its retention trimmed it, the LC reason above. */
+        ("query_stats", "collection_time", new[] { QueryStatsIoHourlyView, RequireSuccessorOf(QueryStatsDbHourlyView) }),
+        ("procedure_stats", "collection_time", new[] { ProcedureStatsIoHourlyView }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
            below go on refreshing, so their coverage is still named directly. */
         ("query_store_stats", "collection_time", new[] { QueryStoreStatsHourlyView, QueryStoreStatsIntervalHourlyView }),
@@ -15527,14 +15539,9 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
-        /* #9960: the hourly sample-count children of the two interval hourlies, read by the hour ledger guard. Hierarchical, so they follow
-           their parents, which HourlyAggregates creates first. Off the grid's derived layout: each policy names its own minute after its
-           parent's slot (IntervalHourlySampleCounts), so adding them moves no grid, compression or tail minute. */
-        (IntervalHourlySampleCounts.CreateQueryStatsSql, IntervalHourlySampleCounts.QueryStatsView, IntervalHourlySampleCounts.AddQueryStatsRefreshPolicySql),
-        (IntervalHourlySampleCounts.CreateProcedureStatsSql, IntervalHourlySampleCounts.ProcedureStatsView, IntervalHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
-        /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard when the compose raw edges route reads the io hourly.
-           Hierarchical like the interval children and placed the same way: each policy names its own minute after its parent's slot (IoHourlySampleCounts), so
-           adding them moves no grid, compression or tail minute. */
+        /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard. Hierarchical, so they follow their parents,
+           which HourlyAggregates creates first. Each policy names its own minute after its parent's slot (IoHourlySampleCounts), so they move no grid,
+           compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
         (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
         /* #10226: the io dailies, built from the io hourlies above them in the sweep. Off the grid and off the compression band, so they take no band
