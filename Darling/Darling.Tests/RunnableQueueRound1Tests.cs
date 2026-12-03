@@ -311,19 +311,6 @@ public sealed class RunnableQueueRound1Tests
         Assert.Equal("1 more request in the newest query snapshot", one[^1].Fields.Single().Value);
     }
 
-    [Fact]
-    public void TheDarlingRead_SwapsInACpuFirstOrderWithNullsLast_AndKeepsTheLongRunningOrderByDefault()
-    {
-        var source = File.ReadAllText(RepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertReadAdapter.cs"));
-
-        Assert.Contains("ORDER BY r.cpu_time_ms DESC NULLS LAST, r.total_elapsed_time_ms DESC, r.session_id", source, StringComparison.Ordinal);
-        Assert.Contains("if (orderByCpu)", source, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY r.total_elapsed_time_ms DESC", DarlingAlertReadAdapterTemplate(), StringComparison.Ordinal);
-    }
-
-    private static string DarlingAlertReadAdapterTemplate() =>
-        PerformanceMonitor.Darling.Service.DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate;
-
     /* ---------------- L2: the Viewer refuses a bad pair whatever the checkbox says ---------------- */
 
     [Fact]

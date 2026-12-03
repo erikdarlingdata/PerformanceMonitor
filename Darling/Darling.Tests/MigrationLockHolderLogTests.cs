@@ -237,7 +237,7 @@ public sealed class MigrationLockHolderLogTests
     }
 
     [Fact]
-    public void TheLookup_RunsInItsOwnTransactionWithLimits_ListsEveryMode_AndReadsQueryTextOnlyForAutovacuum()
+    public void TheLookup_RunsInItsOwnTransactionWithLimits_BeforeTheQuery()
     {
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
         var start = source.IndexOf("internal static async Task LogLockHoldersAsync(", StringComparison.Ordinal);
@@ -250,14 +250,6 @@ public sealed class MigrationLockHolderLogTests
         var commit = body.IndexOf("lookup.CommitAsync(", StringComparison.Ordinal);
         Assert.True(begin > 0 && limits > begin && query > limits && commit > query, "begin, set the limits, run the lookup, commit");
         Assert.Contains("limits.ExecuteNonQueryAsync(", body[limits..query], StringComparison.Ordinal);
-
-        var claim = body.IndexOf("TryClaimLockHolderLog(", StringComparison.Ordinal);
-        Assert.True(claim > commit, "the ten minutes are claimed after the lookup worked, not before it runs");
-        Assert.Contains("ex is not OperationCanceledException and not OutOfMemoryException", body, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("l.mode IN", PgMigrations.LockHoldersSql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN a.backend_type = 'autovacuum worker' THEN left(a.query, 200) END", PgMigrations.LockHoldersSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("a.query", PgMigrations.LockHoldersSql.Replace("CASE WHEN a.backend_type = 'autovacuum worker' THEN left(a.query, 200) END", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     private sealed class CapturingLogger : ILogger

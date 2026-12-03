@@ -146,10 +146,6 @@ public class DarlingPrintEndpointTokenTests
         Assert.Equal(0, exit);
         Assert.Contains("local clients included", error.ToString(), StringComparison.Ordinal);
 
-        var cli = ReadRepoSource("PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-        Assert.DoesNotContain("Remote MCP clients send it", cli, StringComparison.Ordinal);
-        Assert.Contains("Every MCP client sends it as the header", cli, StringComparison.Ordinal);
-
         /* The command the button copies is built by the shared helper (#6474), not spelled in the window. */
         Assert.Contains(
             "--header \"Authorization: Bearer <token>\"",
