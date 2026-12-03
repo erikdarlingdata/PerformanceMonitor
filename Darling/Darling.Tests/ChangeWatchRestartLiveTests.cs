@@ -1080,12 +1080,14 @@ public sealed class ChangeWatchRestartLiveTests
     /// A check of the instance's start time that never works. Its read of the schedules or of the runs fails on every tick (the schedule read fails closed, so a failed
     /// one is a fault and not the shipped schedules), and the check runs before the watch is claimed. The fault claims the watch and counts the attempt, so it is tried
     /// again at each stale claim and closes as failed at the cap (about 40 minutes of the 3 hours); an open watch would instead hold every later change of its server
-    /// behind it until the change aged out of the detect look-back. The change made after the window is recorded, under the watch that follows.
+    /// behind it until the change aged out of the detect look-back. The change made after the window is recorded, under the watch that follows, when the detect can still
+    /// read: the detect reads the schedules table too (the retention horizon of the empty trace-flag runs), so with that table out of reach no change of the server is read
+    /// at all, and the row for it holds the watch's own close alone.
     /// </summary>
     [Theory]
-    [InlineData("collect.collection_log")]
-    [InlineData("config.config_collector_schedules")]
-    public async Task AStartTimeCheckThatNeverWorks_ClosesTheWatchFailedAtTheCap_AndTheChangeAfterTheWindowIsRecorded(string table)
+    [InlineData("collect.collection_log", true)]
+    [InlineData("config.config_collector_schedules", false)]
+    public async Task AStartTimeCheckThatNeverWorks_ClosesTheWatchFailedAtTheCap_AndTheChangeAfterTheWindowIsRecorded(string table, bool theDetectStillReads)
     {
         await RunAsync(true, async (h, ct) =>
         {
@@ -1111,7 +1113,10 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Equal("failed:5", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches ORDER BY first_change_at LIMIT 1", ct));
             Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches WHERE state IN ('open', 'evaluating')", ct));
             Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests WHERE trigger_kind = 'change_watch'", ct));
-            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(later).Key + "'", ct));
+            if (theDetectStillReads)
+            {
+                Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(later).Key + "'", ct));
+            }
         });
     }
 
