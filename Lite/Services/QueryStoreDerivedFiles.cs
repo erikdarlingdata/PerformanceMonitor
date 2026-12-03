@@ -564,6 +564,24 @@ ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM slots
         }
     }
 
+    /// <summary>
+    /// Deletes the partial at <paramref name="partialPath"/> that a reader found unreadable (#10263), so the next pass builds it again: a
+    /// pass leaves a partial whose final name exists alone. False when the file could not be deleted (a reader holds it open); the reader
+    /// that set it aside keeps leaving it out until its length or write time change.
+    /// </summary>
+    internal static bool TryDeletePartial(string partialPath)
+    {
+        try
+        {
+            File.Delete(partialPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static HashSet<string> ColumnsOf(DuckDBConnection con, string sourcePath)
     {
         using var cmd = con.CreateCommand();

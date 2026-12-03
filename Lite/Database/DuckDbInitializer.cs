@@ -3963,6 +3963,11 @@ public partial class DuckDbInitializer : IDisposable
 
     private int _prefetchWarned;
 
+    private int _mainConnectionsBuilt;
+
+    /// <summary>The connections to the main database this store has built, so a test sees whether a read opened one (#7217, #10263).</summary>
+    internal int MainConnectionsBuiltForTests => Volatile.Read(ref _mainConnectionsBuilt);
+
     /// <summary>
     /// The one place a connection to the main database is built (#9553): <see cref="CreateConnection"/> and every open this class
     /// does itself. The caller still opens it, with <c>Open</c> or <c>OpenAsync</c>, and the <c>StateChange</c> handler runs
@@ -3971,6 +3976,7 @@ public partial class DuckDbInitializer : IDisposable
     /// </summary>
     private DuckDBConnection NewMainConnection()
     {
+        Interlocked.Increment(ref _mainConnectionsBuilt);
         var connection = new DuckDBConnection(ConnectionString);
         connection.StateChange += (sender, e) =>
         {

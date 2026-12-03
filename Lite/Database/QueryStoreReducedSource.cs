@@ -190,6 +190,12 @@ internal sealed class QueryStoreReducedSource
         /// each names the databases it reads, the dropped databases of its file and no other.
         /// </summary>
         internal readonly ConcurrentBag<string> DroppedDatabaseStatements = new();
+
+        /// <summary>The candidate partials a check found unreadable and set aside (#10263): each is deleted for the next pass to build again, and its derived file is read whole.</summary>
+        internal int UnreadablePartials;
+
+        /// <summary>The candidate partials left out of a call because an earlier call found that very file unreadable (#10263): the call does not open it.</summary>
+        internal int UnreadablePartialSkips;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -412,12 +418,13 @@ internal sealed class QueryStoreReducedSource
     /// order of <paramref name="derived"/>.
     /// </summary>
     private static (List<PartialFile> Candidates, List<string> Raw, int Outside) ClassifyDerived(
-        string archivePath, IReadOnlyList<Window> windows, IReadOnlyList<string> derived,
+        DuckDbInitializer duckDb, IReadOnlyList<Window> windows, IReadOnlyList<string> derived,
         Dictionary<string, DerivedBounds> boundsByPath, HashSet<string> straddles)
     {
         var candidates = new List<PartialFile>();
         var raw = new List<string>();
         var outside = 0;
+        var tally = s_tally.Value;
         foreach (var path in derived)
         {
             var bounds = boundsByPath[path];
@@ -431,11 +438,79 @@ internal sealed class QueryStoreReducedSource
 
             if (cuts) raw.Add(path);
             else if (inside == 0) outside++;
-            else if (PartialOf(archivePath, path) is { } partial) candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
+            else if (PartialOf(duckDb.ArchivePath, path) is { } partial)
+            {
+                /* A partial an earlier call found unreadable, still the file it set aside (same length and write time), is not opened again:
+                   its derived file is read whole until a pass builds the partial anew. */
+                if (IsUnreadable(duckDb, partial.Path))
+                {
+                    if (tally is not null) Interlocked.Increment(ref tally.UnreadablePartialSkips);
+                    TryDeleteUnreadable(partial.Path);
+                    raw.Add(path);
+                }
+                else
+                {
+                    candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
+                }
+            }
             else raw.Add(path);
         }
 
         return (candidates, raw, outside);
+    }
+
+    /* The partials a call found unreadable, per store object (#10263), each by its normalized path with the identity (path, length and write
+       time) the unreadable file had: a file that is written anew, as a pass writes the partial it rebuilds, has another identity and is
+       read again. A store's entries go with the store. */
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<string, string>> s_unreadablePartials = new();
+
+    /// <summary>Forgets the partials found unreadable for <paramref name="store"/>, so a test finds one again.</summary>
+    internal static void ForgetUnreadablePartialsForTests(DuckDbInitializer store) => s_unreadablePartials.Remove(store);
+
+    private static bool IsUnreadable(DuckDbInitializer store, string partialPath) =>
+        s_unreadablePartials.TryGetValue(store, out var set)
+        && set.TryGetValue(Normalized(partialPath), out var identity)
+        && string.Equals(identity, FileIdentity("p", partialPath), StringComparison.Ordinal);
+
+    /// <summary>A file a call left out as unreadable that is still there is deleted again: the pass that builds the partial anew starts when it is gone.</summary>
+    private static void TryDeleteUnreadable(string partialPath) => QueryStoreDerivedFiles.TryDeletePartial(partialPath);
+
+    /// <summary>
+    /// The candidates among <paramref name="candidates"/> whose partial cannot be read (#10263): each one's slot rows are read alone, and one
+    /// that fails is remembered as unreadable (<see cref="IsUnreadable"/>), logged once, and deleted so the next pass builds it again.
+    /// The derived file of each is read whole, as a file with no partial is. Empty when every partial reads: the failure that sent the caller
+    /// here was not a partial's.
+    /// </summary>
+    private static async Task<List<PartialFile>> SetAsideUnreadablePartialsAsync(
+        DuckDBConnection connection, DuckDbInitializer duckDb, IReadOnlyList<PartialFile> candidates, CancellationToken cancellationToken)
+    {
+        var unreadable = new List<PartialFile>();
+        var tally = s_tally.Value;
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = $"SELECT count(*) FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(candidate.Partial)}') WHERE kind = {QueryStoreDerivedFiles.SlotKind}";
+                await cmd.ExecuteScalarAsync(cancellationToken);
+            }
+            catch (DuckDBException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                unreadable.Add(candidate);
+                var set = s_unreadablePartials.GetOrCreateValue(duckDb);
+                var key = Normalized(candidate.Partial);
+                var identity = FileIdentity("p", candidate.Partial);
+                if (set.TryGetValue(key, out var known) && string.Equals(known, identity, StringComparison.Ordinal)) continue;
+
+                set[key] = identity;
+                if (tally is not null) Interlocked.Increment(ref tally.UnreadablePartials);
+                var deleted = QueryStoreDerivedFiles.TryDeletePartial(candidate.Partial);
+                AppLogger.Warn("QueryStoreReducedSource",
+                    $"The partial {candidate.Partial} cannot be read ({ex.Message}); its derived file is read whole and the partial is {(deleted ? "deleted for the next pass to build again" : "left out until it changes")}");
+            }
+        }
+
+        return unreadable;
     }
 
     /// <summary>
@@ -466,8 +541,12 @@ internal sealed class QueryStoreReducedSource
 
             if (derived.Count == 0) return;
 
-            using var connection = duckDb.CreateConnection();
+            /* The check reads Parquet only (the derived files' bounds and the partials' slot rows), so it runs on a private in-memory
+               connection, as the builds of the derived files and of the partials do: it opens no store connection and takes no read lock, so
+               the archive reset, which waits for the write lock, is never waited on by it and never runs under it (#7217). */
+            using var connection = new DuckDBConnection("DataSource=:memory:");
             await connection.OpenAsync(cancellationToken);
+            duckDb.ApplyPrefetchSetting(connection);
             var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
             {
@@ -475,12 +554,25 @@ internal sealed class QueryStoreReducedSource
             }
 
             derived.RemoveAll(path => windows.All(w => boundsByPath[path].AllOut(w)));
-            var (candidates, _, _) = ClassifyDerived(duckDb.ArchivePath, windows, derived, boundsByPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-            if (candidates.Count == 0) return;
-
-            var partialPaths = candidates.Select(c => c.Partial).ToList();
-            var verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready: false, partialPaths, [], heldBy: null, cancellationToken);
-            stamp.Prepare(VerdictKey(serverId, partialPaths), verdicts);
+            var (candidates, _, _) = ClassifyDerived(duckDb, windows, derived, boundsByPath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            while (candidates.Count > 0)
+            {
+                var partialPaths = candidates.Select(c => c.Partial).ToList();
+                try
+                {
+                    var verdicts = await PartialsOnlyVerdictsAsync(connection, duckDb, serverId, ready: false, partialPaths, [], heldBy: null, cancellationToken);
+                    stamp.Prepare(VerdictKey(serverId, partialPaths), verdicts);
+                    return;
+                }
+                catch (DuckDBException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    /* A partial that cannot be read is set aside (its derived file is read whole) and the check is made over the rest. A
+                       failure that is no partial's is left to the call's first hold, which makes the check itself. */
+                    var unreadable = await SetAsideUnreadablePartialsAsync(connection, duckDb, candidates, cancellationToken);
+                    if (unreadable.Count == 0) return;
+                    candidates.RemoveAll(c => unreadable.Any(u => string.Equals(u.Partial, c.Partial, StringComparison.Ordinal)));
+                }
+            }
         }
         catch (Exception ex) when (ex is DuckDBException or IOException or UnauthorizedAccessException)
         {
@@ -504,7 +596,7 @@ internal sealed class QueryStoreReducedSource
         Dictionary<string, DerivedBounds> boundsByPath, ClaimStamp stamp, CancellationToken cancellationToken)
     {
         var (candidates, raw, outside) = ClassifyDerived(
-            duckDb.ArchivePath, windows, derived, boundsByPath, new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase));
+            duckDb, windows, derived, boundsByPath, new HashSet<string>(derivedStraddling, StringComparer.OrdinalIgnoreCase));
 
         if (candidates.Count == 0) return null;
 
