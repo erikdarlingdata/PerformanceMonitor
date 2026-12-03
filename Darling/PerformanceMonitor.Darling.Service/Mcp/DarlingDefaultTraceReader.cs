@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -166,6 +167,33 @@ internal static class DarlingDefaultTraceReader
         command.Parameters.Add(databases.ExcludeParameter());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await ReadEventRowsAsync(reader, clock, startUtc, endUtc, cancellationToken);
+    }
+
+    /// <summary>
+    /// #10366: how many sub-second tempdb auto-grows the collector's per-cycle cap dropped over the window, summed
+    /// from the cycles' <c>tempdb_autogrows_dropped</c> measurements. Zero when the selection does not reach tempdb
+    /// (a selection of other databases dropped nothing). One keyed range read of <c>collection_log</c> on
+    /// <c>idx_collection_log_watermark</c>: <see cref="TempDbAutoGrowsDropped.Sql"/>.
+    /// </summary>
+    public static async Task<long> ReadTempDbAutoGrowsDroppedAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
+    {
+        if (!TempDbAutoGrowsDropped.CoversTempDb(databases.Names, databases.ExcludedNames))
+        {
+            return 0;
+        }
+
+        await using var command = postgres.CreateCommand(TempDbAutoGrowsDropped.Sql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
+        var notes = new List<string?>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            notes.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+        }
+
+        return TempDbAutoGrowsDropped.Sum(notes);
     }
 
     /// <summary>
