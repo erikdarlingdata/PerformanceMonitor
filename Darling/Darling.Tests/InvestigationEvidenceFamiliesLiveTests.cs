@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1209,7 +1210,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
 
             var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
             Assert.Equal("ready", section.State);
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
             var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
             Assert.Null(content["rows_dropped"]);
             var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
@@ -1355,7 +1356,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', NULL, $8, $9, $9, $10, '0xQH' || 
 
             var section = Assert.Single(await setup.Requests.ReadEvidenceAsync(requestId, ct), r => r.Section == "tempdb");
             Assert.Equal("ready", section.State);
-            Assert.True(InvestigationEvidenceCapture.StoredBytes(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
+            /* ContentJson is content::text, already printed with PostgreSQL's spaces, so its own byte count is what
+               ck_investigation_evidence_content holds to the cap. StoredBytes estimates that text from compact JSON, and run on
+               the printed text it would count every space a second time. */
+            Assert.True(Encoding.UTF8.GetByteCount(section.ContentJson!) <= InvestigationEvidenceCapture.MaxSectionBytes);
             var content = JsonNode.Parse(section.ContentJson!)!.AsObject();
             Assert.Null(content["rows_dropped"]);
             var row = Assert.Single(content["rows"]!.AsArray())!.AsObject();
