@@ -1046,9 +1046,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                                     {
                                         taken = await snapshot.TryTakeAsync(connection, source, plan, context.ServerId, context.ServerName, context.CancellationToken);
                                     }
-                                    catch (DuckDBException e)
+                                    catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken) && ex is DuckDBException refusedCopy)
                                     {
-                                        copyRefused = e;
+                                        copyRefused = refusedCopy;
                                         throw;
                                     }
 
@@ -1073,7 +1073,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                             context.CancellationToken));
                         break;
                     }
-                    catch (DuckDBException) when (attempt == 0 && copyRefused is { } refused && !context.CancellationToken.IsCancellationRequested)
+                    catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken) && ex is DuckDBException && attempt == 0 && copyRefused is { } refused && !context.CancellationToken.IsCancellationRequested)
                     {
                         /* The refused copy ended the hold's transaction, so the hold reads again, in a new one, with no snapshot. */
                         snapshotAllowed = false;
@@ -1083,10 +1083,10 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         AppLogger.Warn("DuckDbFactCollector", refusedLine);
                         s_snapshotLines.Value?.Add(refusedLine);
                     }
-                    catch (DuckDBException e) when (context.CancellationToken.IsCancellationRequested)
+                    catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, context.CancellationToken) && ex is DuckDBException && context.CancellationToken.IsCancellationRequested)
                     {
                         /* A cancel inside the hold ends its statement as an interrupted one: the read was cancelled, and says so. */
-                        throw new OperationCanceledException(e.Message, e, context.CancellationToken);
+                        throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
                     }
                 }
 
