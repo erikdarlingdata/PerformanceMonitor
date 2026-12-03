@@ -131,7 +131,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var holds = new List<long>();
 
         var budget = DuckDbFactCollector.FirstBatchRows(listed, heldBeforeStatement, HoldTarget);
-        var (_, firstRows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, smallestWhenNoRoom: true);
+        var (_, firstRows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, onlyWhatFits: true);
         holds.Add(firstRows);
         var held = heldBeforeStatement + DuckDbFactCollector.EstimatedStatement(firstRows);
         budget = DuckDbFactCollector.NextBatchRows(firstRows, held, HoldTarget);
@@ -259,10 +259,11 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(huge.Count > 3);
         Assert.True(huge.Count < 50);
         Assert.Equal(edge / 4 * 50, huge.Sum());
-        /* A single database larger than the target is its own hold, never split. */
+        /* A single database larger than the target is its own hold, never split. The first hold skips it and takes the two that fit,
+           and it is the hold after. */
         var single = PlannedHolds([10 * edge, 5, 5], spent);
-        Assert.Equal(10 * edge, single[0]);
-        Assert.Equal(10, single[1]);
+        Assert.Equal(10, single[0]);
+        Assert.Equal(10 * edge, single[1]);
         Assert.Equal(2, single.Count);
     }
 

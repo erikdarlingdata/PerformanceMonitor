@@ -230,7 +230,8 @@ public sealed class PlanRegressionHoldPriceTests
             new("middle", 40),
             new("smallest", 1),
         };
-        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, smallestWhenNoRoom: true);
+        Assert.True(DuckDbFactCollector.NoDatabaseFits(pending, budget));
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, onlyWhatFits: true);
 
         Assert.Equal("smallest", Assert.Single(databases));
         Assert.Equal(1, rows);
@@ -243,6 +244,90 @@ public sealed class PlanRegressionHoldPriceTests
         var (next, nextRows) = DuckDbFactCollector.TakeBatch(pending, 0, foldRemainder: true);
         Assert.Equal("largest", Assert.Single(next));
         Assert.Equal(5_000_000_000, nextRows);
+    }
+
+    private static List<DuckDbFactCollector.PlanRegressionDatabase> LargestMiddleSmallest() =>
+        new List<DuckDbFactCollector.PlanRegressionDatabase>
+        {
+            new("largest", 5_000_000_000),
+            new("middle", 40),
+            new("smallest", 1),
+        };
+
+    /// <summary>
+    /// The priced first batch takes only the databases that fit its row budget, largest first, and skips each one that does not: a
+    /// budget of 200 rows takes the middle and the smallest databases (41 rows) and leaves the largest for the holds after it, and a
+    /// budget of 1 row takes the smallest, which fits it. Neither takes the largest, which no budget below its rows fits.
+    /// </summary>
+    [Theory]
+    [InlineData(200L, new[] { "middle", "smallest" }, 41L)]
+    [InlineData(40L, new[] { "middle" }, 40L)]
+    [InlineData(1L, new[] { "smallest" }, 1L)]
+    public void ThePricedFirstBatch_TakesOnlyTheDatabasesThatFitItsBudget_AndSkipsTheLargest(long budget, string[] expected, long expectedRows)
+    {
+        var pending = LargestMiddleSmallest();
+
+        Assert.False(DuckDbFactCollector.NoDatabaseFits(pending, budget));
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, onlyWhatFits: true);
+
+        Assert.Equal(expected, databases);
+        Assert.Equal(expectedRows, rows);
+        Assert.DoesNotContain("largest", databases);
+        /* Every database is read once: what the first batch took is gone from the list, and the rest keep their order. */
+        Assert.Equal(new[] { "largest", "middle", "smallest" }.Except(expected), pending.Select(d => d.Name));
+        Assert.Equal(5_000_000_041 - expectedRows, pending.Sum(d => d.Rows));
+    }
+
+    /// <summary>
+    /// A batch that is not the priced first batch takes the largest database first, and always at least one, whatever the budget:
+    /// the holds after the first are sized from its measured rate, and a database is never split.
+    /// </summary>
+    [Fact]
+    public void ABatchAfterTheFirst_TakesTheLargestDatabaseFirst_WhateverItsBudget()
+    {
+        var pending = LargestMiddleSmallest();
+
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, 200, foldRemainder: false);
+
+        Assert.Equal("largest", Assert.Single(databases));
+        Assert.Equal(5_000_000_000, rows);
+    }
+
+    /// <summary>
+    /// A first hold that had no room for any database read the smallest alone, so its time says nothing of what the read's rows cost.
+    /// One that fit leaves a raised factor where it was, where a first hold that fit would move it back toward 1, and the clock still
+    /// ages it.
+    /// </summary>
+    [Fact]
+    public void AFirstHoldWithNoRoomThatFits_LeavesTheFactorAsItWas_AndTheClockStillAgesIt()
+    {
+        var time = new ManualTime();
+        var price = new PlanRegressionHoldPrice(time);
+        Raise(price, 3.0);
+
+        Assert.Equal(3.0, price.Note(Priced, Took(0.5), overran: false, firstHold: true, noRoom: true), 9);
+        Assert.Equal(3.0, price.Factor, 9);
+
+        time.Advance(PlanRegressionHoldPrice.Memory);
+        Assert.Equal(2.0, price.Note(Priced, Took(0.5), overran: false, firstHold: true, noRoom: true), 9);
+    }
+
+    /// <summary>
+    /// A first hold that had no room for any database and overran is not an overrun of the price either: after one overrun it does not
+    /// raise the factor, and it does not end the run, so the next first hold that overruns is the second in a row and raises it to the
+    /// smaller of its ratio and the first overrun's.
+    /// </summary>
+    [Fact]
+    public void AFirstHoldWithNoRoomThatOverran_LeavesTheFactorAsItWas_AndNeitherExtendsNorEndsTheRun()
+    {
+        var price = NewPrice();
+
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(3.5), overran: true, firstHold: true, noRoom: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(0.5), overran: false, firstHold: true, noRoom: true));
+        Assert.Equal(1.0, price.Factor);
+
+        Assert.Equal(2.5, price.Note(Priced, Took(2.5), overran: true, firstHold: true), 9);
     }
 
     /// <summary>A read that nearly fits at the price of its rows is split once the price is raised, and a read well inside it stays whole.</summary>
@@ -388,11 +473,18 @@ public sealed class PlanRegressionHoldPriceTests
 
     /// <summary>
     /// A clock that stands still or steps back ages nothing: the factor stays where it was, and never rises. An overrun noted before a
-    /// step back is still the hold before the next one, so the next overrun raises the factor.
+    /// step back is still the hold before the next one, so the next overrun raises the factor, after a step back longer than the
+    /// memory too: a step back is no time passed, whatever its size.
     /// </summary>
     [Fact]
     public void AClockThatStandsStillOrStepsBack_AgesNothing_AndKeepsTheOverrunNotedBeforeIt()
     {
+        var longStep = new ManualTime();
+        var longStepPrice = new PlanRegressionHoldPrice(longStep);
+        Assert.Equal(1.0, longStepPrice.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        longStep.Advance(-(PlanRegressionHoldPrice.Memory + TimeSpan.FromMinutes(1)));
+        Assert.Equal(3.0, longStepPrice.Note(Priced, Took(3.0), overran: true, firstHold: true), 9);
+
         var time = new ManualTime();
         var price = new PlanRegressionHoldPrice(time);
 

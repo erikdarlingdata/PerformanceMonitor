@@ -618,8 +618,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994). Every listed row when the
     /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement, scaled by <paramref name="priceFactor"/>, is expected
-    /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit: the
-    /// batch is then the smallest database alone (<see cref="TakeBatch"/>).
+    /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit. The
+    /// batch takes the databases that fit these rows and skips the rest, or the smallest database alone when none fits
+    /// (<see cref="TakeBatch"/>).
     /// </summary>
     internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0)
     {
@@ -639,21 +640,49 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         budget >= long.MaxValue || remainderRows <= budget * PlanRegressionOneHoldTolerance;
 
     /// <summary>
+    /// Whether no database of <paramref name="pending"/> (largest first) fits <paramref name="budget"/> alone: the smallest holds more
+    /// rows than the budget allows. A batch is then one database whose hold is priced past its target.
+    /// </summary>
+    internal static bool NoDatabaseFits(List<PlanRegressionDatabase> pending, long budget) => pending.Count > 0 && pending[^1].Rows > budget;
+
+    /// <summary>
     /// Takes the next batch off <paramref name="pending"/> (largest database first): databases while their rows fit
     /// <paramref name="budget"/>, and always at least one. With <paramref name="foldRemainder"/> every database that is left when they
     /// all <see cref="RemainderFitsOneHold"/>, so what is left of a read that split is one final hold. With
-    /// <paramref name="smallestWhenNoRoom"/> a budget of zero takes the smallest database alone: a priced first hold with no room for
-    /// even the fixed cost (<see cref="FirstBatchRows"/>) runs past its target with any statement, and a database is never split, so
-    /// the smallest database is the least it can read, where the largest would hold the lock for as long as its rows take.
+    /// <paramref name="onlyWhatFits"/>, the compare's priced first batch (<see cref="FirstBatchRows"/>), the batch takes, largest first,
+    /// every database whose rows still fit the budget and skips each one that does not, so a database larger than the budget is left
+    /// for the holds after it. When none fits (<see cref="NoDatabaseFits"/>), the batch is the smallest database alone: a database is
+    /// never split, so it is the least the hold can read, where the largest would hold the lock for as long as its rows take.
     /// </summary>
     internal static (List<string> Databases, long Rows) TakeBatch(
-        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool smallestWhenNoRoom = false)
+        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool onlyWhatFits = false)
     {
-        if (smallestWhenNoRoom && budget <= 0)
+        if (onlyWhatFits)
         {
-            var smallest = pending[^1];
-            pending.RemoveAt(pending.Count - 1);
-            return ([smallest.Name], smallest.Rows);
+            if (NoDatabaseFits(pending, budget))
+            {
+                var smallest = pending[^1];
+                pending.RemoveAt(pending.Count - 1);
+                return ([smallest.Name], smallest.Rows);
+            }
+
+            var fits = new List<string>();
+            long fitRows = 0;
+            for (var i = 0; i < pending.Count;)
+            {
+                if (pending[i].Rows <= budget - fitRows)
+                {
+                    fits.Add(pending[i].Name);
+                    fitRows += pending[i].Rows;
+                    pending.RemoveAt(i);
+                }
+                else
+                {
+                    i++;
+                }
+            }
+
+            return (fits, fitRows);
         }
 
         var batch = new List<string>();
@@ -766,8 +795,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <paramref name="window"/>, so the list names its database. The first hold is priced from the rows the list returns and a cost
     /// for each row (<see cref="EstimatedStatement"/>), not from the list's time: every database goes into it, as one statement with no
     /// database predicate, when the read is expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times the target
-    /// (<see cref="FitsOneHold"/>). A read that does not fit takes databases, largest first, while their rows fit
-    /// <see cref="FirstBatchRows"/>, and always at least one, or the smallest database alone when they leave no room for a row. What is
+    /// (<see cref="FitsOneHold"/>). A read that does not fit takes, largest first, every database whose rows still fit
+    /// <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
     /// left goes in one final hold when its rows are within that
     /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
     /// each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A
@@ -792,6 +821,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var firstHeldBefore = TimeSpan.Zero;
         var firstPriceFactor = 1.0;
         var firstPriced = false;
+        var firstNoRoom = false;
         var holds = 0;
         var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
         var overrunLines = new List<string>();
@@ -811,17 +841,20 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         {
             if (!readBatches) return (null, 0);
             /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget, and the compare's priced
-               first batch with no room for a row is the smallest database alone. */
-            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, smallestWhenNoRoom: firstBatchInListHold && first);
+               first batch takes only the databases that fit, or the smallest alone when none does. */
+            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, onlyWhatFits: firstBatchInListHold && first);
         }
 
         /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that
            WriteHoldLines writes once the hold's read lock is let go, so the log sink never runs under the lock. The hold's statement time
            against the time the row price gives it, whatever factor the hold was priced with, goes to the store's price: a hold past its
            target times the tolerance (an overrun) that ran slower than its price raises the factor when the first hold before it overran
-           too, and any other first hold moves it back toward 1. A later hold of the call is sized from the first hold's measured rate and
-           teaches the price nothing: the price counts first holds only. */
-        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold)
+           too, and any other first hold moves it back toward 1. A first hold with no room for any database (noRoom) reads the smallest
+           alone, so its time says nothing of the read's rows and it only ages the price. A later hold of the call is sized from the first
+           hold's measured rate and teaches the price nothing: the price counts first holds only. A hold takes at least one database, so a
+           later hold whose largest database alone is past what that rate allows runs past its target, as the hold after a first hold
+           with no room does. */
+        void ReportHold(long rows, TimeSpan heldBefore, TimeSpan actual, double priceFactor, bool firstHold, bool noRoom)
         {
             holds++;
             if (!firstBatchInListHold) return;
@@ -829,7 +862,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             var pastTarget = actual > target;
             /* A hold whose read faults or is cancelled throws before it is reported: it carries no time, so it neither raises the factor
                nor ends the run of overruns. */
-            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold);
+            holdPrice!.Note(EstimatedStatement(rows), actual - heldBefore, PlanRegressionHoldPrice.Overran(actual, target), firstHold, noRoom);
             if (!pastTarget) return;
             overrunLines.Add(DescribeHoldPastTarget(
                 context.ServerName, context.ServerId, holds, rows, heldBefore + EstimatedStatement(rows, priceFactor), actual, target, priceFactor));
@@ -884,6 +917,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         firstPriceFactor = holdPrice!.Factor;
                         firstHeldBefore = heldBefore;
                         budget = FirstBatchRows(listedRows, heldBefore, target, firstPriceFactor);
+                        firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
                         /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
@@ -901,7 +935,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (firstPriced)
             {
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
-                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true);
+                ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
             }
             if (!first) budget = NextBatchRows(firstBatchRows, time.Held, target);
         }
@@ -943,7 +977,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 time.Statement += Stopwatch.GetElapsedTime(statementFrom);
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
-                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false);
+                ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
                 budget = NextBatchRows(batchRows, held, target);
             }
 

@@ -65,6 +65,9 @@ public sealed partial class PlanRegressionReducedSourceTests
             /* Not vacuous: the one statement finds the regressed queries of all three databases. */
             Assert.Equal(["Db1", "Db2", "Db3"], read.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
             Assert.Equal(read.Full, read.Rows);
+            /* The first hold fit (every hold counts as having run no time), but it had no room for any database, so it is not noted as a
+               fit: the factor is still the largest, where a first hold noted as a fit would move it back toward 1. */
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Factor);
         }
         finally
         {
@@ -115,7 +118,7 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.True(scaled.Statements > 1);
             var firstBatch = scaledBatches[0];
             Assert.NotNull(firstBatch);
-            Assert.Single(firstBatch);
+            Assert.Equal(["Db3"], firstBatch);
             Assert.Equal(plain.Rows, scaled.Rows);
 
             /* A target no hold passes: the one hold fits, and the factor moves one step back toward 1. */
@@ -135,13 +138,14 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// The price learns from a call's first hold only. A read whose every hold counts as having run past its target, with more than
-    /// one hold, leaves the factor at 1: its later holds, sized from the first hold's measured rate, are not a second overrun in a row.
-    /// A second such call raises it, because its first hold overran after the first call's. The store's price reads a clock the test
-    /// holds still.
+    /// The price learns from a call's first hold only, and only from one that had room for a database. With one overrun already noted,
+    /// two calls whose every hold counts as having run past its target leave the factor at 1: each first hold had no room for any
+    /// database at a target of zero and read the smallest alone, and the later holds, sized from the first hold's measured rate, are not
+    /// a second overrun in a row. The overrun noted before them is still the hold before the next first hold, so that hold raises the
+    /// factor. The store's price reads a clock the test holds still.
     /// </summary>
     [Fact]
-    public async Task ACallsLaterHolds_AreNotASecondOverrunInARow_SoOneSlowCallLeavesThePriceAtOne_AndASecondRaisesIt()
+    public async Task ACallWhoseFirstHoldHadNoRoom_AndItsLaterHolds_TeachThePriceNothing_WhenEveryHoldOverruns()
     {
         var store = await NewStoreOfThreeDatabasesAsync();
         DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
@@ -149,6 +153,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         try
         {
             var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
+            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true, firstHold: true));
 
             var one = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
             Assert.True(one.Statements > 1, "the read has one hold, so it has no later hold to leave out of the price");
@@ -156,7 +161,9 @@ public sealed partial class PlanRegressionReducedSourceTests
 
             var other = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
             Assert.True(other.Statements > 1);
-            Assert.True(price.Factor > 1.0, "the second call's first hold overran after the first call's, and did not raise the factor");
+            Assert.Equal(1.0, price.Factor);
+
+            Assert.Equal(3.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true, firstHold: true), 9);
         }
         finally
         {

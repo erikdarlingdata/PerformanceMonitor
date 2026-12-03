@@ -12,7 +12,8 @@ namespace PerformanceMonitorLite.Analysis;
 /// price is noted, and the factor rises only when the hold before it overran too, to the smaller of the two ratios (never past
 /// <see cref="MaxFactor"/>): one stalled hold on a busy host says nothing of what a row costs, and a slow host overruns again. Only a
 /// call's first hold teaches the price, the one priced from the rows the list returns: the holds after it are sized from its measured
-/// rate and only age it. A first hold that did not overrun, or that overran but took no longer than its price, ends that run of
+/// rate and only age it, and so does a first hold that had no room for any database and read the smallest alone. A first hold that
+/// did not overrun, or that overran but took no longer than its price, ends that run of
 /// overruns and moves the factor back toward 1 by <see cref="FitDecay"/> of what is left. The
 /// clock moves it too: the excess over 1 halves for every <see cref="Memory"/> that passes, and an overrun older than that is not the
 /// hold before the next one. The factor is never below 1: it can only make a first hold smaller. It is kept for the store's
@@ -90,23 +91,26 @@ internal sealed class PlanRegressionHoldPrice
     /// Notes a hold of a compare's read. <paramref name="priced"/> is the time the price (at factor 1) gave its statement and
     /// <paramref name="took"/> the time the statement took. A hold that <paramref name="overran"/> (<see cref="Overran"/>) whose
     /// statement took longer than that price raises the factor to the smaller of its ratio and the ratio of the overrun before it,
-    /// when the hold before it overran too, and otherwise only becomes that hold. Every other first hold ends the run of overruns and
-    /// moves the factor back toward 1. Returns the factor after.
+    /// when the hold before it overran too, and otherwise only becomes that hold. Every other first hold, except one with
+    /// <paramref name="noRoom"/>, ends the run of overruns and moves the factor back toward 1. Returns the factor after.
     /// <para>
     /// The price learns from first holds only: <paramref name="firstHold"/> is whether the hold is its call's first, the one priced from
-    /// the rows the list returns. A later hold of the call is sized from the first hold's measured rate, so it ends inside its target
-    /// whatever a row costs and says nothing of the price: it neither extends nor ends the run of overruns and adds nothing to the
-    /// factor, which the clock ages first at every hold. A hold that faulted or was cancelled carries no time, so its read never notes
-    /// it and the run stays as it was.
+    /// the rows the list returns. A later hold of the call is sized from the first hold's measured rate and says nothing of the price:
+    /// it neither extends nor ends the run of overruns and adds nothing to the factor, which the clock ages first at every hold. That
+    /// rate keeps a later hold inside its target whatever a row costs, except that a hold takes at least one database: a later hold
+    /// whose largest database alone is past what the rate allows runs past its target, as the hold after a first hold with
+    /// <paramref name="noRoom"/> does. A first hold with <paramref name="noRoom"/> had no room for any database and read the smallest
+    /// alone, so its time says nothing of what the read's rows cost: it is noted as neither a fit nor an overrun, and the clock only
+    /// ages the factor. A hold that faulted or was cancelled carries no time, so its read never notes it and the run stays as it was.
     /// </para>
     /// </summary>
-    internal double Note(TimeSpan priced, TimeSpan took, bool overran, bool firstHold)
+    internal double Note(TimeSpan priced, TimeSpan took, bool overran, bool firstHold, bool noRoom = false)
     {
         var ratio = priced > TimeSpan.Zero && took > TimeSpan.Zero ? took / priced : 1.0;
         lock (_gate)
         {
             Age();
-            if (!firstHold) return _factor;
+            if (!firstHold || noRoom) return _factor;
             if (overran && ratio > 1.0)
             {
                 if (_previousOverrun > 1.0)
