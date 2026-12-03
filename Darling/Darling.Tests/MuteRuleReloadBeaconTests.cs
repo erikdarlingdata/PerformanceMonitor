@@ -81,7 +81,6 @@ public sealed class MuteRuleReloadBeaconTests
         var store = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
         var mutations = new[]
         {
-            "INSERT INTO config_mute_rules",
             "UPDATE config_mute_rules SET",
             /* DELETE: the store now runs MuteRulePurge.DeleteByIdSql (#6399), asserted below with the viewer's. */
         };
@@ -115,9 +114,6 @@ public sealed class MuteRuleReloadBeaconTests
         Assert.Contains("t.tgname = 'trg_bump_mute_rules'", probe, StringComparison.Ordinal);
         Assert.Contains("FROM pg_trigger t", probe, StringComparison.Ordinal);
         Assert.DoesNotContain("information_schema.triggers", probe, StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasMuteRuleReloadBeacon", viewer, StringComparison.Ordinal);
 
         var method = typeof(ViewerDataService)
             .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;

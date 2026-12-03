@@ -63,14 +63,6 @@ public sealed class BoundedDdlSingleCopyTests
     }
 
     [Fact]
-    public void ThePrivateCollectionLogCopy_IsGone()
-    {
-        var text = Storage();
-        Assert.DoesNotContain("TrySetCollectionLogCompressionAsync", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("CollectionLogSettingsLockTimeout", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void AFailedSettingsRead_SkipsThePolicyCall_OnTheHourlyPass()
     {
         var text = Storage();

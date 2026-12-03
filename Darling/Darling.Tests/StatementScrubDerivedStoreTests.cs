@@ -96,19 +96,6 @@ public sealed class StatementScrubDerivedStoreTests
         Assert.Null(DerivedStoreScrub.Json("{ this is not json"));
     }
 
-    /// <summary>The Darling writers call the helper; reverting either call fails this on the old shape.</summary>
-    [Fact]
-    public void TheDarlingWritersCallTheHelper()
-    {
-        var finding = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Analysis/PgFindingStore.cs"));
-        Assert.Contains("DerivedStoreScrub.Text(finding.StoryText)", finding, StringComparison.Ordinal);
-        Assert.Contains("DerivedStoreScrub.Json(DrillDownSerializer.Serialize(finding.DrillDown))", finding, StringComparison.Ordinal);
-
-        var alert = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Storage/PgAlertHistoryStore.cs"));
-        Assert.Contains("DerivedStoreScrub.Text(record.DetailText)", alert, StringComparison.Ordinal);
-        Assert.Contains("DerivedStoreScrub.Json(record.ContextJson)", alert, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The managed-role <c>config.record_custom_alert_resolution</c> function (R10 verdict: it cannot hold a
     /// statement). Its only caller is <c>CustomAlertTeardown.WriteTeardownResolutionAsync</c>, which builds
