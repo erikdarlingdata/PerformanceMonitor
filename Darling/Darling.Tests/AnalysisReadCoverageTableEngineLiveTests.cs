@@ -20,6 +20,10 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: each fact mints its own scratch database through ScratchPostgres, so the class is deliberately NOT
+   [Collection("live-postgres")]. The three get_alert_history facts read the whole fleet, so a shared store hands them other classes'
+   alerts and servers (#10363). */
+
 /// <summary>
 /// #7194: get_analysis_findings and get_analysis_facts ask "was this window collected at all" of the engine's own
 /// series, as the analysis pass does: <c>pg_database_stats</c> on a PostgreSQL target, <c>wait_stats</c> on a SQL Server
@@ -27,7 +31,6 @@ namespace Darling.Tests;
 /// "collection of wait_stats may have stopped" about a table that engine never writes. #7309: get_alert_history probes the
 /// whole fleet's floor over both tables, so a PostgreSQL-only fleet is covered too.
 /// </summary>
-[Collection("live-postgres")]
 public sealed class AnalysisReadCoverageTableEngineLiveTests
 {
     private const string PgServerName = "darling-7194-pg-target";
@@ -219,11 +222,11 @@ VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD', 5, 50)", connection);
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live coverage-table test.");
 
         var ct = TestContext.Current.CancellationToken;
-        using var connection = new NpgsqlConnection(cs);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DeleteRowsAsync(connection, ct);
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         var bodySucceeded = false;
         try
@@ -251,8 +254,7 @@ VALUES ($1, $2, $3, $4, 'postgres', 100, 1, 10, 1000)", connection);
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DeleteRowsAsync(cleanup, cleanupCt));
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
 
@@ -272,16 +274,6 @@ ON CONFLICT (server_id) DO UPDATE SET engine_kind = EXCLUDED.engine_kind, is_ena
     private static async Task DeleteStatsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand($"DELETE FROM pg_database_stats WHERE server_id = {PgServerId};", connection);
-        await cleanup.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM pg_database_stats WHERE server_id = {PgServerId}; " +
-            $"DELETE FROM wait_stats WHERE server_id = {SqlServerId}; " +
-            $"DELETE FROM servers WHERE server_id IN ({PgServerId}, {SqlServerId});",
-            connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }
