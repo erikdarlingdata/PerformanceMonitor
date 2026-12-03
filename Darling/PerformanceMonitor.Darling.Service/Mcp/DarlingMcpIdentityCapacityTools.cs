@@ -94,7 +94,7 @@ public sealed class DarlingMcpIdentityCapacityTools
                a failed probe costs the notice, never the answer. */
             Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "identity_capacity", resolved.ServerName, start, windowEnd, cancellationToken),
-                start, windowEnd, "identity_capacity", emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+                start, windowEnd, "identity_capacity", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
 
             var scope = databases.Describe();
             var where = scope is null ? "" : $" for database '{scope}'";

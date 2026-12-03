@@ -1344,7 +1344,7 @@ public sealed class DarlingMcpTools
             var coverageTable = await DarlingEngineCapability.AnalysisCoverageTableAsync(postgres, resolved.ServerId, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, coverageTable, resolved.ServerName, noticeStart, windowEnd, cancellationToken),
-                noticeStart, windowEnd, coverageTable, emptyAnswer: findings.Count == 0, cancellationToken: cancellationToken);
+                noticeStart, windowEnd, coverageTable, emptyAnswer: findings.Count == 0, logger: logger, cancellationToken: cancellationToken);
 
             if (findings.Count == 0)
             {
