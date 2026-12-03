@@ -41,6 +41,7 @@ public sealed partial class StatementCollectionCensusTests
         CollectionTime = new DateTime(2026, 10, 6, 12, 0, 0, DateTimeKind.Utc),
         Deltas = new CollectorDeltaCalculator(),
         CurrentDatabaseName = "ssf_db",
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     /// <summary>A reader shaped like <c>query_snapshots</c>' 35 columns: a session id, then the columns the read

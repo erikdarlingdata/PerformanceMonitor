@@ -56,6 +56,7 @@ public sealed partial class StatementCollectionCensusTests
         CapturePlanXml = capture,
         DeferPlanXmlFetch = defer,
         PlanIdentityColumns = identity,
+        ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
     private static Type QueryStatsColumnType(int ordinal) => ordinal switch

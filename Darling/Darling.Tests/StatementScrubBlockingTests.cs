@@ -56,7 +56,18 @@ public sealed partial class StatementCollectionCensusTests
         + "<keylock hobtid=\"2\" dbid=\"5\" objectname=\"db1.dbo.t2\" id=\"lock2\" mode=\"X\"><owner-list/><waiter-list/></keylock>"
         + "</resource-list></deadlock>";
 
-    private static CollectorContext BlockingContext() => new()
+    /// <summary>The context the cases judge through: every session it hands out is on the held judge and clock
+    /// (<see cref="StatementScrubHeldJudge"/>), so host load cannot withhold a value a case expects to be kept.</summary>
+    private static CollectorContext BlockingContext()
+    {
+        var context = ProductJudgeContext();
+        context.ScrubSessionFactory = StatementScrubHeldJudge.NewSession;
+        return context;
+    }
+
+    /// <summary>The context with the product judge, its 250 ms match timeout and its 15-second session budget. The
+    /// timing guard runs on it, since it measures the product path, and it asserts only that the canary is withheld.</summary>
+    private static CollectorContext ProductJudgeContext() => new()
     {
         ServerId = 42,
         ServerName = "test-server",
@@ -424,7 +435,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var (reader, count, size) = BprInput(bytes);
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunBprAsync(BlockingContext(), reader);
+        var (_, writer) = await RunBprAsync(ProductJudgeContext(), reader);
         return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
     }
 
@@ -433,7 +444,7 @@ public sealed partial class StatementCollectionCensusTests
     {
         var (reader, count, size) = GraphInput(bytes);
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await RunDeadlocksAsync(BlockingContext(), reader);
+        var (_, writer) = await RunDeadlocksAsync(ProductJudgeContext(), reader);
         return (watch.Elapsed.TotalSeconds, size / 1_000_000.0, count, writer);
     }
 
