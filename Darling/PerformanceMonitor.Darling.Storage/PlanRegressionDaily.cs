@@ -107,7 +107,7 @@ WITH built AS
     INSERT INTO collect.plan_regression_daily
     (
         server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash,
-        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum
+        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash
     )
 " + DayAggregateHead + DayAggregateTail + @"    RETURNING 1
 )
@@ -124,7 +124,9 @@ SELECT count(*)::bigint FROM built;";
         bool_or(l.is_forced_plan),
         MAX(l.force_failure_count),
         -- #5631: NULL when any interval of the day has no avg_rowcount, so a missing count never reads as a small one. COALESCE: a day whose execution counts are all NULL is 0, not NULL, so the daily read's COUNT(rowcount_sum) guard does not blank the whole plan.
-        CASE WHEN COUNT(*) = COUNT(l.avg_rowcount) THEN COALESCE(SUM(l.avg_rowcount::numeric * l.execution_count), 0) END
+        CASE WHEN COUNT(*) = COUNT(l.avg_rowcount) THEN COALESCE(SUM(l.avg_rowcount::numeric * l.execution_count), 0) END,
+        -- #10262: the statement hash of the row's (query_id, plan_id, plan hash), the daily read's compare key (PlanRegressionDailyQueryHash).
+        MAX(l.query_hash)
     FROM collect.query_store_interval_latest AS l
     WHERE l.server_id = $1::integer
     AND   l.first_execution_time >= $4::timestamp
@@ -166,7 +168,7 @@ WITH merged AS
     INSERT INTO collect.plan_regression_daily AS t
     (
         server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash,
-        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum
+        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash
     )
 " + DayAggregateHead + @"
     AND   l.first_execution_time >= $6::timestamp
@@ -180,7 +182,9 @@ WITH merged AS
                               WHEN t.is_forced_plan IS NULL AND EXCLUDED.is_forced_plan IS NULL THEN NULL
                               ELSE false END,
         force_failure_count = GREATEST(t.force_failure_count, EXCLUDED.force_failure_count),
-        rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum
+        rowcount_sum = t.rowcount_sum + EXCLUDED.rowcount_sum,
+        -- #10262: GREATEST ignores NULL, as MAX does, so a day built before V330 takes the hash its new rows carry.
+        query_hash = GREATEST(t.query_hash, EXCLUDED.query_hash)
     RETURNING (t.xmax = 0) AS inserted
 )
 SELECT count(*)::bigint, (count(*) FILTER (WHERE inserted))::bigint FROM merged;";

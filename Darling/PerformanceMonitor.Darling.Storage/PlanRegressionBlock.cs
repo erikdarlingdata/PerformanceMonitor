@@ -183,12 +183,14 @@ WITH built AS
     INSERT INTO collect.plan_regression_block
     (
         server_id, block_start, database_name, query_id, plan_id, replica_role, query_plan_hash,
-        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum
+        execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash
     )
     SELECT
         $1::integer, $2::date, d.database_name, d.query_id, d.plan_id, d.replica_role, d.query_plan_hash,
         SUM(d.execs), SUM(d.cpu_us_sum), SUM(d.dur_us_sum), MAX(d.last_exec), bool_or(d.is_forced_plan), MAX(d.force_failure_count),
-        CASE WHEN COUNT(*) = COUNT(d.rowcount_sum) THEN SUM(d.rowcount_sum) END
+        CASE WHEN COUNT(*) = COUNT(d.rowcount_sum) THEN SUM(d.rowcount_sum) END,
+        -- #10262: the statement hash of the key, as the daily builder writes it (PlanRegressionDailyQueryHash).
+        MAX(d.query_hash)
     FROM collect.plan_regression_daily AS d
     WHERE d.server_id = $1::integer
     AND   d.day >= $2::date

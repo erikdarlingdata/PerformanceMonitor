@@ -681,13 +681,15 @@ plan_agg AS
     -- workload would be indistinguishable in the output.
     -- The hash is in the grain, as in the PLAN_REGRESSION fact (#10260): a plan_id can carry two hashes (Query Store renumbers its ids after a
     -- clear, a restore or a database recreate), and each hash is its own plan, costed on its own rows. plan_dedup sums the rows that share a hash.
+    -- #10262: the statement's query_hash is in the grain as well, as in the fact. After a renumbering one query_id can hold two statements, one per
+    -- generation, and their plans are plans of two queries, never two plans of one. A NULL query_hash is a key of its own.
     SELECT
         database_name,
         query_id,
+        query_hash,
         plan_id,
         replica_role,
         query_plan_hash,
-        any_value(query_hash) AS query_hash,
         any_value(query_text) AS query_text,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
@@ -695,7 +697,7 @@ plan_agg AS
         MAX(last_execution_time) AS last_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -708,7 +710,7 @@ plan_dedup AS
         replica_role,
         query_plan_hash,
         MAX(plan_id) AS plan_id,
-        any_value(query_hash) AS query_hash,
+        query_hash,
         any_value(query_text) AS query_text,
         SUM(execs) AS execs,
         SUM(cpu_per_exec * execs) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
@@ -717,17 +719,18 @@ plan_dedup AS
     FROM plan_agg
     -- A group with no hash is not a plan (#10260, as in Darling's reads): it takes no rank and makes no pair.
     WHERE query_plan_hash IS NOT NULL
-    GROUP BY database_name, query_id, replica_role, query_plan_hash
+    GROUP BY database_name, query_id, query_hash, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads.
+    -- this replica has run, never a cross-replica comparison of two different workloads. Within one statement too (#10262):
+    -- the plans of two statements that share a renumbered query_id are ranked apart.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY last_exec DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, query_hash, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -739,6 +742,7 @@ compared AS
     SELECT
         l.database_name,
         l.query_id,
+        l.query_hash,
         l.query_plan_hash AS latest_plan_hash,
         l.cpu_per_exec AS latest_cpu,
         l.dur_per_exec AS latest_dur,
@@ -779,6 +783,8 @@ compared AS
     JOIN ranked AS b
       ON  b.database_name = l.database_name
       AND b.query_id = l.query_id
+      -- #10262: one statement's plans only. NULL-safe, as replica_role is, so a NULL query_hash pairs with itself.
+      AND b.query_hash IS NOT DISTINCT FROM l.query_hash
       AND b.replica_role IS NOT DISTINCT FROM l.replica_role
       AND b.cheapness = 1
     WHERE l.recency = 1
@@ -798,9 +804,9 @@ top_rows AS
     AND   " + PerformanceMonitor.Analysis.PlanRegressionRanking.LostCpuFloorSql + @"
     -- #6548: SQL Server own housekeeping statements are not application code; left out before the LIMIT, as the PLAN_REGRESSION fact does.
     AND   NOT regexp_matches(lower(COALESCE(query_text, '')), '" + PerformanceMonitor.Common.InternalStatements.LowerTextPattern + @"')
-    -- #9353: then the row's own key (one row per database, query and replica), so ties come out in the same order every time and in the
-    -- order a read that took the databases one at a time puts them in.
-    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role
+    -- #9353: then the row's own key (one row per database, query, statement and replica), so ties come out in the same order every time and
+    -- in the order a read that took the databases one at a time puts them in.
+    ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, query_hash NULLS LAST, replica_role
     LIMIT 5
 ),
 plan_pick AS
@@ -810,10 +816,12 @@ plan_pick AS
     -- query on a replica names more than one plan (Query Store renumbers its ids after a clear, a restore or a database recreate), so a force
     -- by it can name the wrong plan: it is not offered for the hash. plan_id is the newest id of the hash (a NULL last_exec is the oldest)
     -- that no other hash holds, NULL when none remains; reused is true when some id of the hash is held by another hash. A group with no
-    -- hash is not a plan, so it does not make an id shared.
+    -- hash is not a plan, so it does not make an id shared. The groups are per statement (#10262), and the shared-id count is not: a
+    -- stored plan is one per plan_id, so an id that both statements of a renumbered query_id hold is shared.
     SELECT
         g.database_name,
         g.query_id,
+        g.query_hash,
         g.replica_role,
         g.query_plan_hash,
         COUNT(*) AS hash_groups,
@@ -824,6 +832,7 @@ plan_pick AS
         SELECT
             a.database_name,
             a.query_id,
+            a.query_hash,
             a.replica_role,
             a.plan_id,
             a.query_plan_hash,
@@ -836,7 +845,7 @@ plan_pick AS
                       AND   t.replica_role IS NOT DISTINCT FROM a.replica_role)
     ) AS g
     WHERE g.query_plan_hash IS NOT NULL
-    GROUP BY g.database_name, g.query_id, g.replica_role, g.query_plan_hash
+    GROUP BY g.database_name, g.query_id, g.query_hash, g.replica_role, g.query_plan_hash
 )
 SELECT
     t.database_name,
@@ -866,9 +875,10 @@ FROM top_rows AS t
 LEFT JOIN plan_pick AS pk
   ON  pk.database_name = t.database_name
   AND pk.query_id = t.query_id
+  AND pk.query_hash IS NOT DISTINCT FROM t.query_hash
   AND pk.replica_role IS NOT DISTINCT FROM t.replica_role
   AND pk.query_plan_hash = t.best_plan_hash
-ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.replica_role";
+ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role";
 
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart.AddDays(-14) });
