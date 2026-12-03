@@ -200,7 +200,7 @@ done
 # workflow keeps through sudo, names that folder. Falling through to it would prove a path the Linux install page never gives
 # a user, so on a runner the leg takes only the page's /usr/bin/dotnet.
 if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${dotnet_path}" != /usr/bin/dotnet ]; then
-  fail "/usr/bin/dotnet, the path docs/darling/linux.md gives, does not list both 10.x runtimes on this runner, and the leg found ${dotnet_path} instead. Install the runtimes the page names (dotnet-runtime-10.0, aspnetcore-runtime-10.0) before the leg."
+  fail "/usr/bin/dotnet, the path docs/darling/linux.md gives, does not list both 10.x runtimes on this runner, and the leg found ${dotnet_path} instead. The leg runs on the runtimes the runner image ships behind /usr/bin/dotnet, because the pinned SDK installs to runner.temp. If the image dropped them, add an apt install step for dotnet-runtime-10.0 and aspnetcore-runtime-10.0 to the linux-systemd job of darling-linux-tests.yml."
 fi
 if [ "${dotnet_path}" != /usr/bin/dotnet ]; then
   echo "NOTE: dotnet is ${dotnet_path}, not /usr/bin/dotnet, so the unit names that path and the pre-flight finds it on PATH."
