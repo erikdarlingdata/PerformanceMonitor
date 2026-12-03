@@ -753,9 +753,9 @@ public sealed partial class DarlingWorker
         try
         {
             var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(
-                connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, refillBudget.Token,
+                connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass,
                 token => DarlingCliCommands.ResolveStoreFreeSpaceAsync(connection, null, token),
-                s_rebuiltRollupRefillBudget, _rebuiltRollupRefillWarnings);
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
                 _logger.LogInformation(

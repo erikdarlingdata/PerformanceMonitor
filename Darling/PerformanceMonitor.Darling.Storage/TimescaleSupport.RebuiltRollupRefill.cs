@@ -240,8 +240,8 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// next pass.
     /// </summary>
     public static async Task<RebuiltRollupRefillSummary> RefillRebuiltRollupsAsync(
-        NpgsqlConnection connection, ILogger? logger, int maxSlices, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<(long FreeBytes, string? Error)>> freeSpace, TimeSpan budget,
+        NpgsqlConnection connection, ILogger? logger, int maxSlices,
+        Func<CancellationToken, Task<(long FreeBytes, string? Error)>> freeSpace, TimeSpan budget, CancellationToken cancellationToken,
         RebuiltRollupRefillWarnings? warnings = null,
         Action<string, DateTime, DateTime>? afterSlice = null,
         Action<string, DateTime, DateTime>? beforeSlice = null)

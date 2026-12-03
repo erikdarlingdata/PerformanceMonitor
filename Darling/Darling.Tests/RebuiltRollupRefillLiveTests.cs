@@ -69,7 +69,7 @@ public sealed class RebuiltRollupRefillLiveTests
             {
                 var slices = new List<string>();
                 var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
-                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, default, NoRoom, Budget, warnings,
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, NoRoom, Budget, default, warnings,
                     afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
                 Assert.True(slices.Count == 0, $"a refill with no room must refresh nothing; it ran {string.Join("; ", slices)}");
                 Assert.Equal(0, summary.Completed);
@@ -108,7 +108,7 @@ public sealed class RebuiltRollupRefillLiveTests
                 $"a cut at one bucket with the floor unmoved must warn once per day; warned: {string.Join(" | ", logger.Warnings)}");
 
             /* Two slices that finish well inside the budget: the width doubles after each, and the floor moves. */
-            var two = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 2, default, Plenty, Budget);
+            var two = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 2, Plenty, Budget, default);
             Assert.Equal(2, two.SlicesRun);
             Assert.Equal(4, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
             var moved = await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default);
@@ -138,7 +138,7 @@ public sealed class RebuiltRollupRefillLiveTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
-                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, cut.Token, Plenty, Budget, warnings,
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, cut.Token, warnings,
                 beforeSlice: (_, _, _) =>
                 {
                     slices++;
@@ -269,7 +269,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
             await DropAndSweepAsync(connection);
 
             /* A pass whose slice cap is one: it refreshes the top slice of the hourly and leaves every marker. */
-            var first = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 1, default, Plenty, Budget);
+            var first = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, maxSlices: 1, Plenty, Budget, default);
             Assert.Equal(1, first.SlicesRun);
             Assert.Equal(0, first.Completed);
             Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(RebuiltChain()),
@@ -280,7 +280,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
             {
                 var slices = 0;
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
-                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, budget.Token, Plenty, Budget,
+                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, budget.Token,
                     afterSlice: (_, _, _) =>
                     {
                         slices++;
@@ -337,7 +337,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
 
             var slices = new List<string>();
             var pass = await TimescaleSupport.RefillRebuiltRollupsAsync(
-                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, default, Plenty, Budget,
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
                 afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
             Assert.True(slices.Count == 0, $"the refill must refresh nothing the verb already filled; it ran {string.Join("; ", slices)}");
             Assert.Equal(RebuiltChain().Count, pass.Completed);
@@ -380,7 +380,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
     {
         for (var pass = 1; pass <= MaxPasses; pass++)
         {
-            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, slicesPerPass, default, Plenty, Budget);
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, slicesPerPass, Plenty, Budget, default);
             Assert.Equal(0, summary.Failures);
             if (summary.MarkersLeft == 0)
             {
