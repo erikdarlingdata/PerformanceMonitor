@@ -132,12 +132,12 @@ public sealed class TimescaleAggregateCompressionTests
                 StringComparer.Ordinal);
 
             Assert.Equal(
-                view == TimescaleSupport.QueryStatsIntervalHourlyView ? TimescaleSupport.DailyAggregateCompressAfterSpan   // #8570: the daily's re-read source stays uncompressed as long as the daily's window
+                view == TimescaleSupport.QueryStatsIoHourlyView ? TimescaleSupport.DailyAggregateCompressAfterSpan   // #8570: the daily's re-read source stays uncompressed as long as the daily's window (#10226: the io daily re-reads the query io hourly)
                     : hourly ? TimescaleSupport.HourlyAggregateCompressAfterSpan
                     : TimescaleSupport.DailyRefreshStartSpanFor(view) + TimescaleSupport.AggregateCompressMarginSpan,   // #6070: a daily-parented daily's window is a bucket wider
                 TimescaleSupport.AggregateCompressAfterSpanFor(view));
             Assert.Equal(
-                view == TimescaleSupport.QueryStatsIntervalHourlyView ? TimescaleSupport.DailyAggregateCompressAfter
+                view == TimescaleSupport.QueryStatsIoHourlyView ? TimescaleSupport.DailyAggregateCompressAfter
                     : hourly ? TimescaleSupport.HourlyAggregateCompressAfter
                     : TimescaleSupport.WholeDaysInterval(TimescaleSupport.DailyRefreshStartSpanFor(view) + TimescaleSupport.AggregateCompressMarginSpan),
                 TimescaleSupport.AggregateCompressAfterFor(view));
@@ -331,7 +331,7 @@ public sealed class TimescaleAggregateCompressionTests
             var sql = TimescaleSupport.AddAggregateCompressionPolicySql(view, night);
 
             Assert.StartsWith($"SELECT add_compression_policy('collect.{view}', ", sql, StringComparison.Ordinal);
-            Assert.Contains($"compress_after => INTERVAL '{(hourly && view != TimescaleSupport.QueryStatsIntervalHourlyView ? "2 days" : view == TimescaleSupport.QueryStoreStatsDayGrainDailyView ? "6 days" : "5 days")}'", sql, StringComparison.Ordinal);
+            Assert.Contains($"compress_after => INTERVAL '{(hourly && view != TimescaleSupport.QueryStatsIoHourlyView ? "2 days" : view == TimescaleSupport.QueryStoreStatsDayGrainDailyView ? "6 days" : "5 days")}'", sql, StringComparison.Ordinal);
             Assert.Contains("schedule_interval => INTERVAL '1 day'", sql, StringComparison.Ordinal);
             Assert.Contains("if_not_exists => true", sql, StringComparison.Ordinal);
             Assert.Contains(
@@ -469,13 +469,15 @@ public sealed class TimescaleAggregateCompressionTests
     }
 
     /// <summary>
-    /// #8570: query_stats_interval_hourly is an hourly target held to the daily compression window, so its staging backlog is the
-    /// daily eligible count. The hourly count would include chunks its policy does not compress yet.
+    /// #8570: query_stats_io_hourly is an hourly target held to the daily compression window, so its staging backlog is the
+    /// daily eligible count. The hourly count would include chunks its policy does not compress yet. #10226: the rule is on the
+    /// query io hourly because the io daily and the fleet summary's mid route re-read it, and the frozen interval hourly is no
+    /// compression target.
     /// </summary>
     [Fact]
-    public void ApplyAggregateCompressionSizes_QueryStatsIntervalHourly_TakesTheDailyCount()
+    public void ApplyAggregateCompressionSizes_QueryStatsIoHourly_TakesTheDailyCount()
     {
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var state = new TimescaleSupport.AggregateCompressionState(view, CompressionEnabled: true, JobId: null, CompressAfterSeconds: null,
             ScheduleIntervalSeconds: null, FixedSchedule: false, PhaseHour: null, PhaseMinute: null, MaterializationBytes: 0, EligibleChunksNow: 0);
         var rows = new Dictionary<string, (long Bytes, long EligibleHourly, long EligibleDaily)>(StringComparer.Ordinal)
@@ -917,13 +919,15 @@ public sealed class TimescaleAggregateCompressionTests
 
     /// <summary>
     /// #8570: the fleet summary's plan-cache mid route reads the daily's whole re-read window out of
-    /// <c>query_stats_interval_hourly</c>, so that one hourly keeps its recent days uncompressed for as long as
-    /// the daily tier does. A store whose policy is still on the hourly tier's old 2 days is moved onto the
-    /// daily window by the startup ensure, and no other aggregate's policy changes. Live, because the policy is
-    /// a real job row.
+    /// <c>query_stats_io_hourly</c>, so that one hourly keeps its recent days uncompressed for as long as
+    /// the daily tier does. A store whose policy is still on the hourly tier's 2 days (every store that ran a
+    /// build where the io hourly was on the hourly tier) is moved onto the daily window by the startup ensure,
+    /// and no other aggregate's policy changes. Live, because the policy is a real job row. #10226: the io
+    /// hourly carries the rule because the io daily and the mid route read it, and the frozen interval hourly
+    /// is no compression target, so it has no policy the ensure converges.
     /// </summary>
     [Fact]
-    public async Task EndToEnd_QueryStatsIntervalHourly_OldTwoDayPolicy_MovesOntoTheDailyWindow_OthersUnchanged_AgainstDevPostgres()
+    public async Task EndToEnd_QueryStatsIoHourly_OldTwoDayPolicy_MovesOntoTheDailyWindow_OthersUnchanged_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -947,7 +951,7 @@ public sealed class TimescaleAggregateCompressionTests
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
 
-            var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+            var view = TimescaleSupport.QueryStatsIoHourlyView;
 
             /* The store an earlier build left: this one hourly on the hourly tier's 2 days. */
             using (var drift = new NpgsqlCommand($@"

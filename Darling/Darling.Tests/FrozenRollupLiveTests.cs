@@ -494,6 +494,9 @@ public sealed class FrozenRollupLiveTests
                either side — plus one interval-0 restart row just after S that the filter must reject, then
                a genuine 2-day outage (no rows at all) before the successor's first post-upgrade refresh at
                U = S+2d, whose own floor (U-1h) starts long after the seam. */
+            /* #10226: the seam is the one between the frozen procedure interval hourly (the legacy here) and the procedure io hourly
+               (the successor), the one raw's purge gate stitches and the walk repairs since the interval hourly froze behind the io
+               hourly. This test and the seam tests after it build that seam the way they built the legacy-to-interval one. */
             var s = D0.AddDays(3);
 
             for (var hour = 0; hour <= 6; hour++)
@@ -503,16 +506,11 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seam_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
-
-            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
-               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
-               interval hourly's alone. */
-            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-6), s.AddHours(1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* The seam holds raw rows the stitch cannot see through unconditionally — Short, not Covered. */
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
@@ -523,7 +521,7 @@ public sealed class FrozenRollupLiveTests
             var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, u, ct);
             Assert.Equal(7, summary.BucketsRepaired);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(s.AddHours(-6), newFloor);
@@ -601,7 +599,7 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seam1_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
             /* ONE start's repair, at a clock BEFORE the successor's first refresh — the successor is still
                empty, so this walk skips it ("has materialized nothing yet"), exactly as the real first start
@@ -611,7 +609,7 @@ public sealed class FrozenRollupLiveTests
 
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam1_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* The seam holds raw rows the stitch cannot see through unconditionally — Short, not Covered —
                with no second start anywhere in this sequence. */
@@ -624,7 +622,7 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, seamOnly.BucketsDeferred);
             Assert.Equal(0, seamOnly.Failures);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(s.AddHours(-6), newFloor);
@@ -698,7 +696,7 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seamdaily_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
             /* ONE start's repair, at a clock BEFORE the successor's first refresh — the successor is still
                empty, so this walk skips it ("has materialized nothing yet"), exactly as the real first start
@@ -708,13 +706,13 @@ public sealed class FrozenRollupLiveTests
 
             var u = s.AddDays(5);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seamdaily_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* The seam holds raw rows the stitch cannot see through unconditionally — Short, not Covered —
                with no second start anywhere in this sequence. */
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
 
-            var dailyFloorBefore = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorBefore = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.True(dailyFloorBefore is null || dailyFloorBefore.Value >= u.AddDays(-1));
 
             /* The hourly Periodic pass's own seam-only repair — ONE call, ONE tick, no restart. Because the
@@ -729,7 +727,7 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, seamOnly.Failures);
             Assert.True(seamOnly.DailyBucketsChained > 0);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(s.AddHours(-6), newFloor);
@@ -737,13 +735,95 @@ public sealed class FrozenRollupLiveTests
 
             /* The successor DAILY's own floor must now reach back to the repaired hourly day too — the
                whole reason for #4300's chase. */
-            var dailyFloorAfter = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorAfter = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorAfter);
             Assert.True(dailyFloorAfter!.Value <= TimescaleSupport.AlignDown(s.AddHours(-6), TimeSpan.FromDays(1)));
 
             /* The seam is now empty AND the daily has been chained over it — Covered, from the hourly tick
                alone, no second start. */
             Assert.True(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await using var probe = new NpgsqlCommand(
+                    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() " +
+                    "AND backend_type LIKE 'TimescaleDB Background Worker Scheduler%'", cleanup);
+                var schedulers = Convert.ToInt64(await probe.ExecuteScalarAsync(cleanupCt));
+                Assert.Equal(0L, schedulers);
+            });
+        }
+    }
+
+    /// <summary>
+    /// #10226: a seam fill on the io hourly rebuilds the io daily for the days it touched. The seam sits between the frozen
+    /// procedure interval hourly (refreshed through S-2h) and the procedure io hourly (first refreshed at U = S+5d), so the
+    /// filled hours are older than the io daily's own policy window and the io daily holds no bucket there yet: only the
+    /// seam repair's daily chase reaches them. After one seam-only pass the io daily for the seam's first day holds exactly
+    /// the io hourly's sums for that day.
+    /// </summary>
+    [Fact]
+    public async Task IoSeamFill_OverAnHourRange_RebuildsTheIoDailyForThatDay_ToTheIoHourlysSum()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live io seam fill test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live io seam fill test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            /* S is midnight, so the seam's raw rows are S-6h to S-1h on the day before S and one row at S. Each hour carries
+               its own sums, so a daily built from part of the day differs from the whole day's. */
+            var s = D0.AddDays(3);
+            for (var hour = 0; hour <= 6; hour++)
+            {
+                await InsertProcedureStatsAsync(connection, s.AddHours(-hour), $"ioseam_proc_{hour}", 900 + hour, 9 + hour, 3600, ct);
+            }
+
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
+
+            var u = s.AddDays(5);
+            await InsertProcedureStatsAsync(connection, u.AddHours(-1), "ioseam_proc_io_floor", 900, 9, 3600, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
+
+            var day = TimescaleSupport.AlignDown(s.AddHours(-6), TimescaleSupport.DailyBucket);
+            Assert.Empty(await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ServerId, day, day.AddDays(1), ct));
+            Assert.Empty(await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ServerId, day, day.AddDays(1), ct));
+
+            var seamOnly = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, null, u, ct);
+            Assert.Equal(7, seamOnly.BucketsRepaired);
+            Assert.Equal(0, seamOnly.HolesRemaining);
+            Assert.Equal(0, seamOnly.Failures);
+
+            var hourly = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ServerId, day, day.AddDays(1), ct);
+            Assert.Equal(6, hourly.Count);
+
+            var daily = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ServerId, day, day.AddDays(1), ct);
+            Assert.True(daily.Count == 1, $"the io daily must hold the seam's first day after the seam fill, found {daily.Count} row(s)");
+            Assert.Equal((day, hourly.Sum(r => r.WorkerSum), hourly.Sum(r => r.ExecSum)), daily[0]);
 
             bodySucceeded = true;
         }
@@ -813,18 +893,18 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seamcap30_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-29), s.AddHours(-1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-29), s.AddHours(-1), ct);
 
             var firstStart = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, s.AddHours(1), ct);
             Assert.Equal(0, firstStart.BucketsRepaired);
 
             var u = s.AddDays(5);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seamcap30_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
 
-            var dailyFloorBefore = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorBefore = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.True(dailyFloorBefore is null || dailyFloorBefore.Value >= u.AddDays(-1));
 
             /* Pass 1: the cap splits the 30-bucket seam into the newest 24 (repaired) and the oldest 6
@@ -835,7 +915,7 @@ public sealed class FrozenRollupLiveTests
             Assert.True(pass1.BucketsDeferred > 0);
             Assert.Equal(0, pass1.DailyBucketsChained);
 
-            var dailyFloorAfterPass1 = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorAfterPass1 = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.True(dailyFloorAfterPass1 is null || dailyFloorAfterPass1.Value >= u.AddDays(-1));
 
             /* Passes 2-3: the remaining deferred bucket(s) close, and once this target's own seam has no hole
@@ -849,21 +929,21 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, pass.HolesRemaining);
             Assert.True(pass.DailyBucketsChained > 0);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(s.AddHours(-29), newFloor);
             }
 
-            var dailyFloorAfter = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorAfter = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorAfter);
             Assert.True(dailyFloorAfter!.Value <= TimescaleSupport.AlignDown(s.AddHours(-29), TimeSpan.FromDays(1)));
 
             /* The chained day's own daily total equals the sum of that day's hourly rows, on the same column
                pin A already reads. */
             var chainedDay = TimescaleSupport.AlignDown(s.AddHours(-29), TimeSpan.FromDays(1));
-            var dailyTotals = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, ServerId, chainedDay, chainedDay.AddDays(1), ct);
-            var hourlyTotals = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ServerId, chainedDay, chainedDay.AddDays(1), ct);
+            var dailyTotals = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ServerId, chainedDay, chainedDay.AddDays(1), ct);
+            var hourlyTotals = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ServerId, chainedDay, chainedDay.AddDays(1), ct);
             Assert.Single(dailyTotals);
             Assert.Equal(hourlyTotals.Sum(r => r.WorkerSum), dailyTotals[0].WorkerSum);
 
@@ -936,14 +1016,14 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seamonce_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-29), s.AddHours(-1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-29), s.AddHours(-1), ct);
 
             var firstStart = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, s.AddHours(1), ct);
             Assert.Equal(0, firstStart.BucketsRepaired);
 
             var u = s.AddDays(5);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seamonce_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* Pass 1: the newest 24 buckets close, the oldest 6 are deferred, and no daily chase runs. */
             var pass1 = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, null, u, ct);
@@ -954,8 +1034,8 @@ public sealed class FrozenRollupLiveTests
             /* Between the passes the successor daily materializes the seam's first day from the 18 hours pass 1
                repaired: a partial bucket, the day an earlier hole repair left short. */
             var firstDay = TimescaleSupport.AlignDown(s.AddHours(-29), TimeSpan.FromDays(1));
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, firstDay, firstDay.AddDays(1), ct);
-            var partial = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, ServerId, firstDay, firstDay.AddDays(1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, firstDay, firstDay.AddDays(1), ct);
+            var partial = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ServerId, firstDay, firstDay.AddDays(1), ct);
             Assert.Single(partial);
             Assert.Equal(18 * 900L, partial[0].WorkerSum);
 
@@ -968,8 +1048,8 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, pass2.Failures);
             Assert.Equal(1, pass2.DailyBucketsChained);
 
-            var whole = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, ServerId, firstDay, firstDay.AddDays(1), ct);
-            var hourly = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ServerId, firstDay, firstDay.AddDays(1), ct);
+            var whole = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, ServerId, firstDay, firstDay.AddDays(1), ct);
+            var hourly = await ReadDailyTotalsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ServerId, firstDay, firstDay.AddDays(1), ct);
             Assert.Single(whole);
             Assert.Equal(24 * 900L, hourly.Sum(r => r.WorkerSum));
             Assert.Equal(hourly.Sum(r => r.WorkerSum), whole[0].WorkerSum);
@@ -1045,18 +1125,18 @@ public sealed class FrozenRollupLiveTests
                refreshed on both tiers, same as the daily's ordinary policy run would leave behind. */
             await InsertProcedureStatsAsync(connection, recent, "stuckdaily_recent", 900, 9, 3600, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, oldDay, u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, oldDay, u, ct);
 
             /* The successor DAILY has materialized only the recent day — left behind exactly as an earlier
                chase that never ran (thrown, budget-cut, or across a restart) would leave it, with NO seam
                left anywhere for the event path to fire from. */
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, recent.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, recent.AddDays(-1), u, ct);
 
-            var dailyFloorBefore = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorBefore = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorBefore);
             Assert.True(dailyFloorBefore!.Value > oldDay);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var hourlyFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(oldDay, hourlyFloor);
@@ -1069,7 +1149,7 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, seamOnly.BucketsRepaired);
             Assert.True(seamOnly.DailyBucketsChained > 0);
 
-            var dailyFloorAfter = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorAfter = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorAfter);
             Assert.True(dailyFloorAfter!.Value <= oldDay);
 
@@ -1143,22 +1223,22 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, recent, "stuckdaily_recent", 900, 9, 3600, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, oldDay, holeHour, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, holeHour.AddHours(1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, oldDay, holeHour, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, holeHour.AddHours(1), u, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalDailyView, recent.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoDailyView, recent.AddDays(-1), u, ct);
 
-            var dailyFloorBefore = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorBefore = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorBefore);
             Assert.True(dailyFloorBefore!.Value > oldDay);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var hourlyFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(oldDay, hourlyFloor);
             }
 
-            await using (var holeCheck = new NpgsqlCommand($"SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} WHERE bucket = $1", connection))
+            await using (var holeCheck = new NpgsqlCommand($"SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView} WHERE bucket = $1", connection))
             {
                 holeCheck.Parameters.AddWithValue(DateTime.SpecifyKind(holeHour, DateTimeKind.Unspecified));
                 Assert.Equal(0L, Convert.ToInt64(await holeCheck.ExecuteScalarAsync(ct)));
@@ -1171,12 +1251,12 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, seamOnlyWithHole.BucketsRepaired);
             Assert.Equal(0, seamOnlyWithHole.DailyBucketsChained);
 
-            var dailyFloorStillBlocked = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorStillBlocked = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorStillBlocked);
             Assert.Equal(dailyFloorBefore!.Value, dailyFloorStillBlocked!.Value);
 
             /* Close the hole with the same plain refresh pin B's setup uses, over just that one hour. */
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, holeHour, holeHour.AddHours(1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, holeHour, holeHour.AddHours(1), ct);
 
             /* PASS 2 — the hourly hole is gone, so the catch-up's own chase now runs and chains the daily back
                up to the hourly's floor, exactly like pin B's single pass did. */
@@ -1184,7 +1264,7 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(0, seamOnlyHoleClosed.BucketsRepaired);
             Assert.True(seamOnlyHoleClosed.DailyBucketsChained > 0);
 
-            var dailyFloorAfter = await ProcedureStatsIntervalDailyFloorAsync(connection, ct);
+            var dailyFloorAfter = await ProcedureStatsIoDailyFloorAsync(connection, ct);
             Assert.NotNull(dailyFloorAfter);
             Assert.True(dailyFloorAfter!.Value <= oldDay);
 
@@ -1255,11 +1335,11 @@ public sealed class FrozenRollupLiveTests
                 await InsertProcedureStatsAsync(connection, s.AddHours(-hour), $"seamcap_proc_{hour}", 900, 9, 3600, ct);
             }
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-35), s.AddHours(-34), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-35), s.AddHours(-34), ct);
 
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seamcap_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
 
@@ -1439,16 +1519,11 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, s.AddMinutes(30), "seam6_proc_restart", 0, 0, 0, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
-
-            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
-               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
-               interval hourly's alone. */
-            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-6), s.AddHours(1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
             var u = s.AddDays(6);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam6_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* The seam holds raw rows the stitch cannot see through unconditionally — Short, not Covered. */
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
@@ -1462,7 +1537,7 @@ public sealed class FrozenRollupLiveTests
             var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, u, ct);
             Assert.Equal(7, summary.BucketsRepaired);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(s.AddHours(-6), newFloor);
@@ -1537,16 +1612,11 @@ public sealed class FrozenRollupLiveTests
                 await InsertProcedureStatsAsync(connection, s.AddHours(-hour), $"seam35_proc_{hour}", 900, 9, 3600, ct);
             }
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-35), s.AddHours(-34), ct);
-
-            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
-               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
-               interval hourly's alone. */
-            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-35), s.AddHours(1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-35), s.AddHours(-34), ct);
 
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam35_proc_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             Assert.False(await TimescaleSupport.IsRawTierDropSafeAsync(connection, "procedure_stats", ct));
 
@@ -1629,7 +1699,7 @@ public sealed class FrozenRollupLiveTests
                S-19h). Range A sits right above the seam floor — the OLDEST part of the seam. */
             var s = D0.AddDays(3);
             await InsertProcedureStatsAsync(connection, s.AddHours(-20), "seam2_proc_legacy_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-20), s.AddHours(-19), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, s.AddHours(-20), s.AddHours(-19), ct);
 
             await InsertProcedureStatsAsync(connection, s.AddHours(-19), "seam2_proc_a0", 900, 9, 3600, ct);
             await InsertProcedureStatsAsync(connection, s.AddHours(-18), "seam2_proc_a1", 900, 9, 3600, ct);
@@ -1638,13 +1708,13 @@ public sealed class FrozenRollupLiveTests
                materialization chunk for that whole calendar day — the chunk range B (below) also falls in. */
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam2_proc_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddDays(-1), u, ct);
 
             /* Range B: two buckets below the floor, on the SAME calendar day as it, separated from range A by
                a multi-day gap where raw holds nothing (so A and B are two DISTINCT merged ranges, not one). A
                CHECK constraint on B's exact bucket span, added to the chunk the floor refresh just created,
                blocks it before it ever holds a row. */
-            var chunks = await ReadMaterializationChunksAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct);
+            var chunks = await ReadMaterializationChunksAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
             Assert.Single(chunks);
             await using (var block = new NpgsqlCommand(
                 $"ALTER TABLE {chunks[0]} ADD CONSTRAINT seam2_block_b CHECK (bucket NOT BETWEEN '{u.AddHours(-5):O}'::timestamp AND '{u.AddHours(-4):O}'::timestamp)",
@@ -1665,7 +1735,7 @@ public sealed class FrozenRollupLiveTests
 
             /* A is untouched: no row near it exists in the successor at all. */
             await using (var probeA = new NpgsqlCommand(
-                $"SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} WHERE bucket >= '{s.AddHours(-19):O}'::timestamp AND bucket < '{s.AddHours(-17):O}'::timestamp",
+                $"SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView} WHERE bucket >= '{s.AddHours(-19):O}'::timestamp AND bucket < '{s.AddHours(-17):O}'::timestamp",
                 connection))
             {
                 Assert.Equal(0L, (long)(await probeA.ExecuteScalarAsync(ct))!);
@@ -1972,17 +2042,17 @@ public sealed class FrozenRollupLiveTests
             await InsertProcedureStatsAsync(connection, h.AddHours(-30), "seam_proc_hole", 900, 9, 3600, ct);
             await InsertProcedureStatsAsync(connection, h.AddHours(-2), "seam_proc_successor_span", 900, 9, 3600, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, h.AddHours(-72), h.AddHours(-71), ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, h.AddHours(-71), h.AddHours(-70), ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, h.AddHours(-2), h.AddHours(-1), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, h.AddHours(-72), h.AddHours(-71), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, h.AddHours(-71), h.AddHours(-70), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, h.AddHours(-2), h.AddHours(-1), ct);
 
             /* The successor is non-empty (H-71 and H-2 are both materialized) and its own span holds a real
                hole at H-30: raw admits a row for that hour, but neither the legacy nor the successor ever
                materialized it. Proven directly so the pin cannot pass vacuously. */
             await using (var holeCheck = new NpgsqlCommand(
                 $"SELECT (SELECT count(*) FROM collect.procedure_stats WHERE collection_time >= $1 AND collection_time < $2), " +
-                $"       (SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} WHERE bucket = $1), " +
-                $"       (SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsHourlyView} WHERE bucket = $1)", connection))
+                $"       (SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView} WHERE bucket = $1), " +
+                $"       (SELECT count(*) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView} WHERE bucket = $1)", connection))
             {
                 holeCheck.Parameters.AddWithValue(h.AddHours(-30));
                 holeCheck.Parameters.AddWithValue(h.AddHours(-29));
@@ -2133,8 +2203,8 @@ public sealed class FrozenRollupLiveTests
             /* Raw's oldest row, and the one hour the legacy materialized: the floor the stitch compares is
                covered, so only a hole in the probe's range can make the verdict false. */
             await InsertProcedureStatsAsync(connection, h.AddHours(-72), "zone_floor_proc", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, h.AddHours(-72), h.AddHours(-71), ct);
-            Assert.Equal(0L, await CountRowsAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct));
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, h.AddHours(-72), h.AddHours(-71), ct);
+            Assert.Equal(0L, await CountRowsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
 
             /* No DST in any of the three, so the offsets hold on every day the test runs. */
             var zones = new (string Zone, TimeSpan Offset)[]
@@ -2703,8 +2773,8 @@ public sealed class FrozenRollupLiveTests
 
             await InsertProcedureStatsAsync(connection, b.AddHours(6), "pin3_h6", 900, 9, 3600, ct);
 
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, b, b.AddHours(6), ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, b.AddHours(6), b.AddHours(7), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, b, b.AddHours(6), ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, b.AddHours(6), b.AddHours(7), ct);
 
             var u = b.AddHours(7);
 
@@ -2715,7 +2785,7 @@ public sealed class FrozenRollupLiveTests
                 var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
                 var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
                 var fromClause = coverage.StitchedRelationSql(
-                    TimescaleSupport.ProcedureStatsHourlyView, "p", b.AddYears(-1), RollupCoverage.StitchTier.Hourly);
+                    TimescaleSupport.ProcedureStatsIntervalHourlyView, "p", b.AddYears(-1), RollupCoverage.StitchTier.Hourly);
                 await using var command = new NpgsqlCommand(
                     $"SELECT coalesce(sum(worker_time_sum), 0) FROM {fromClause}", connection);
                 return Convert.ToDecimal(await command.ExecuteScalarAsync(ct));
@@ -2736,7 +2806,7 @@ public sealed class FrozenRollupLiveTests
             var after = await ReadStitchedSumAsync();
             Assert.Equal(before, after);
 
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 var newFloor = (DateTime)(await span.ExecuteScalarAsync(ct))!;
                 Assert.Equal(b, newFloor);
@@ -2805,18 +2875,13 @@ public sealed class FrozenRollupLiveTests
 
             var u = b.AddHours(31);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "pin4_successor_floor", 900, 9, 3600, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddHours(-1), u, ct);
-
-            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
-               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
-               interval hourly's alone. */
-            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, b, u, ct);
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, u.AddHours(-1), u, ct);
 
             var summary1 = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, u, ct);
             Assert.Equal(24, summary1.BucketsRepaired);
 
             DateTime floorAfterPass1;
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 floorAfterPass1 = (DateTime)(await span.ExecuteScalarAsync(ct))!;
             }
@@ -2825,7 +2890,7 @@ public sealed class FrozenRollupLiveTests
             Assert.Equal(6, summary2.BucketsRepaired);
 
             DateTime floorAfterPass2;
-            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalHourlyView}", connection))
+            await using (var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoHourlyView}", connection))
             {
                 floorAfterPass2 = (DateTime)(await span.ExecuteScalarAsync(ct))!;
             }
@@ -2999,11 +3064,11 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, $9, $10)", connection);
         await refresh.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The successor daily's own <c>min(bucket)</c> — <c>null</c> when it has materialized nothing
+    /// <summary>The procedure io daily's own <c>min(bucket)</c> (#10226: the successor daily of the io hourly the seam tests repair) — <c>null</c> when it has materialized nothing
     /// yet, matching the probe #4300's catch-up/chase itself reads.</summary>
-    private static async Task<DateTime?> ProcedureStatsIntervalDailyFloorAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task<DateTime?> ProcedureStatsIoDailyFloorAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIntervalDailyView}", connection);
+        await using var span = new NpgsqlCommand($"SELECT min(bucket) FROM collect.{TimescaleSupport.ProcedureStatsIoDailyView}", connection);
         var result = await span.ExecuteScalarAsync(ct);
         return result is null or DBNull ? null : (DateTime)result;
     }

@@ -2886,8 +2886,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     /// <summary>The interval-honest successor DAILY that covers <paramref name="successorHourly"/> once the
     /// hourly-tier read routes past its own horizon (#3653, A6/LB's three successor dailies) — the coverage
     /// relation <see cref="RetentionPolicies"/> arms a successor hourly's own drop_chunks against, in place of
-    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. <c>null</c> for
-    /// anything that is not a <c>SuccessorHourly</c> in <see cref="SupersededDailyRollups"/>.</summary>
+    /// the LEGACY daily <see cref="SupersededHourlyRollups"/> already froze off the refresh grid. #10226: an io
+    /// hourly (<see cref="IoSupersededHourlyRollups"/>) is stitched to its frozen interval hourly the same way, so
+    /// its successor daily is the io daily built from it (<see cref="IoSupersededDailyRollups"/>), which its own
+    /// retention is armed against and which the seam repair chains after it fills the io hourly. <c>null</c> for
+    /// anything else.</summary>
     public static string? SuccessorDailyOf(string successorHourly)
     {
         foreach (var (_, successorDaily, hourly) in SupersededDailyRollups)
@@ -2895,6 +2898,15 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             if (string.Equals(hourly, successorHourly, StringComparison.Ordinal))
             {
                 return successorDaily;
+            }
+        }
+
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successorHourly, StringComparison.Ordinal))
+            {
+                var intervalDaily = SuccessorDailyOf(interval);
+                return intervalDaily is null ? null : IoDailyOf(intervalDaily);
             }
         }
 
@@ -10821,13 +10833,15 @@ AND   j.hypertable_name = '{relation}'";
     /// daily tier. A daily-parented daily's refresh window is a bucket wider (#6070), so its
     /// <c>compress_after</c> is a bucket longer: the same <c>start_offset + margin</c> rule.
     ///
-    /// <para>One hourly is held to the daily window instead (#8570): <see cref="QueryStatsIntervalHourlyView"/>
-    /// is the source the daily re-reads for its whole <see cref="DailyRefreshStartSpan"/>, and the fleet summary's
-    /// plan-cache mid route reads the same days. At the hourly tier's 2 days, two of those days were compressed,
-    /// so the read decompressed whole chunks. At the daily's own span every day of that window is an uncompressed
-    /// index-only scan. Only this view moves, and the Query Store twin keeps the hourly tier's window.</para></summary>
+    /// <para>One hourly is held to the daily window instead (#8570): <see cref="QueryStatsIoHourlyView"/>
+    /// is the source <see cref="QueryStatsIoDailyView"/> re-reads for its whole <see cref="DailyRefreshStartSpan"/>,
+    /// and the fleet summary's plan-cache mid route reads the same days (#10226: both read the io hourly, and
+    /// the frozen <see cref="QueryStatsIntervalHourlyView"/> is no compression target). At the hourly tier's
+    /// 2 days, two of those days are compressed, so the read decompresses whole chunks. At the daily's own span
+    /// every day of that window is an uncompressed index-only scan. Only this view moves: the procedure io hourly
+    /// and the Query Store twin keep the hourly tier's window.</para></summary>
     public static TimeSpan AggregateCompressAfterSpanFor(string view)
-        => string.Equals(view, QueryStatsIntervalHourlyView, StringComparison.Ordinal)
+        => string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
             ? DailyAggregateCompressAfterSpan
             : AggregateCompressionTargetFor(view).Hourly
                 ? HourlyAggregateCompressAfterSpan

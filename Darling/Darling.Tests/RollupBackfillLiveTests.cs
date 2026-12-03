@@ -79,20 +79,22 @@ public sealed class RollupBackfillLiveTests
            ever gives it a refresh policy or feeds the raw purge gate off its coverage again (RawTierCoverage
            now names the successor). The #1759 shape this test proves — a rollup created over pre-existing
            history reads empty below its shallow floor until backfilled, and the purge gate then releases —
-           only still happens on a view the freeze left live, so query_stats_interval_hourly stands in as the
-           example, keeping the same source, grain and daily companion. */
+           only still happens on a view the freeze left live, so query_stats_io_hourly stands in as the
+           example, keeping the same source, grain and daily companion. #10226: the interval hourly is frozen
+           behind it and left RollupBackfill.Targets, and the coverage cycle reads no earlier floor for a frozen
+           rollup, so the io hourly is the rollup the verb fills and the purge gate reads. */
 
         /* Materialize only the recent window, which is all the 3-day refresh policy would ever have done on a
            store that existed before its rollups. This is what makes the floor shallow. */
         await RollupBackfill.RunSliceAsync(
-            connection, TimescaleSupport.QueryStatsIntervalHourlyView, now.Date.AddDays(-2), now.Date.AddDays(1), SilentDisclosure(), ct);
+            connection, TimescaleSupport.QueryStatsIoHourlyView, now.Date.AddDays(-2), now.Date.AddDays(1), SilentDisclosure(), ct);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
-        Assert.True(rollups.QueryGrainIntervalHourly, "the query_stats_interval_hourly rollup should exist after the ensure sweep");
+        Assert.True(rollups.QueryGrainIoHourly, "the query_stats_io_hourly rollup should exist after the ensure sweep");
 
         var before = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
-        var floorBefore = before.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView);
+        var floorBefore = before.FloorOf(TimescaleSupport.QueryStatsIoHourlyView);
         var rawFloor = before.RawOldestOf("query_stats");
 
         Assert.NotNull(floorBefore);
@@ -104,7 +106,7 @@ public sealed class RollupBackfillLiveTests
                the rows — this is the hard partition, not a slow path. If this assertion ever stops holding,
                the premise behind all of #1759 has changed and the fix should be revisited, not patched. ── */
         var windowStart = now.AddDays(-8);
-        var rollupRows = await CountAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} WHERE bucket >= $1 AND bucket < $2", windowStart, now.AddDays(-6), ct);
+        var rollupRows = await CountAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= $1 AND bucket < $2", windowStart, now.AddDays(-6), ct);
         var rawRows = await CountAsync(connection, "SELECT count(*) FROM collect.query_stats WHERE collection_time >= $1 AND collection_time < $2", windowStart, now.AddDays(-6), ct);
 
         Assert.True(rawRows > 0, "raw must hold rows in the pre-coverage window, or the test is not exercising #1759");
@@ -112,19 +114,19 @@ public sealed class RollupBackfillLiveTests
 
         /* ── 4. PHASE 1: the router must send that window to RAW, where the data actually is. Age alone puts an
                8-day window on the hourly rollup, which would answer with silence. ── */
-        var coverageLadder = before.For(TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIntervalDailyView);
+        var coverageLadder = before.For(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsIoDailyView);
 
         Assert.Equal(
             RetentionTier.Hourly,
-            RetentionTierRouter.Resolve(now, windowStart, rollups.QueryGrainIntervalHourly, rollups.QueryGrainIntervalDaily));
+            RetentionTierRouter.Resolve(now, windowStart, rollups.QueryGrainIoHourly, rollups.QueryGrainIoDaily));
 
         Assert.Equal(
             RetentionTier.Raw,
-            RetentionTierRouter.Resolve(now, windowStart, rollups.QueryGrainIntervalHourly, rollups.QueryGrainIntervalDaily, coverageLadder));
+            RetentionTierRouter.Resolve(now, windowStart, rollups.QueryGrainIoHourly, rollups.QueryGrainIoDaily, coverageLadder));
 
         /* ── 5. PHASE 2: back fill in slices, newest-first, exactly as the verb does. ── */
         var plan = RollupBackfill.Plan(
-            TimescaleSupport.QueryStatsIntervalHourlyView, rawFloor, floorBefore,
+            TimescaleSupport.QueryStatsIoHourlyView, rawFloor, floorBefore,
             materializedBuckets: 48, materializedBytes: 48 * 1024,
             rawBytes: 0, bucketWidth: TimeSpan.FromHours(1));
 
@@ -135,7 +137,7 @@ public sealed class RollupBackfillLiveTests
         var previousFloor = floorBefore;
         foreach (var (from, to) in RollupBackfill.Slices(plan.FromUtc, plan.ToUtc))
         {
-            var floorDuring = await RollupBackfill.RunSliceAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, from, to, SilentDisclosure(), ct);
+            var floorDuring = await RollupBackfill.RunSliceAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, from, to, SilentDisclosure(), ct);
             slicesRun++;
 
             /* Progress only ever goes BACKWARDS. Deliberately NOT "the floor reached this slice's start": a
@@ -157,14 +159,14 @@ public sealed class RollupBackfillLiveTests
 
         /* ── 6. CONVERGENCE, MEASURED FROM DATA — never from the fact that the calls returned. ── */
         var after = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
-        var floorAfter = after.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView);
+        var floorAfter = after.FloorOf(TimescaleSupport.QueryStatsIoHourlyView);
 
         Assert.NotNull(floorAfter);
         Assert.True(floorAfter <= rawFloor,
             $"after the backfill the rollup must reach at or before raw's oldest row (rollup {floorAfter:O}, raw {rawFloor:O})");
 
         /* The window that was empty in step 3 now has rows. */
-        var rollupRowsAfter = await CountAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} WHERE bucket >= $1 AND bucket < $2", windowStart, now.AddDays(-6), ct);
+        var rollupRowsAfter = await CountAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= $1 AND bucket < $2", windowStart, now.AddDays(-6), ct);
         Assert.True(rollupRowsAfter > 0, "the backfilled window must now be materialized");
 
         /* ── 7. The router goes BACK to the rollup — the backfill restored acceleration rather than stranding
@@ -172,8 +174,8 @@ public sealed class RollupBackfillLiveTests
         Assert.Equal(
             RetentionTier.Hourly,
             RetentionTierRouter.Resolve(
-                now, windowStart, rollups.QueryGrainIntervalHourly, rollups.QueryGrainIntervalDaily,
-                after.For(TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIntervalDailyView)));
+                now, windowStart, rollups.QueryGrainIoHourly, rollups.QueryGrainIoDaily,
+                after.For(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.QueryStatsIoDailyView)));
 
         /* ── 8. And the ARMING GATE now reports safe, which is the whole point: the held raw purge releases
                itself on the next evaluation — the running service's hourly pass since #3812, or the next start
@@ -333,15 +335,15 @@ public sealed class RollupBackfillLiveTests
             var dryText = dryOut.ToString();
             Assert.Contains("--dry-run: nothing was materialized", dryText, StringComparison.Ordinal);
             Assert.Contains("Free space on the store volume", dryText, StringComparison.Ordinal);
-            /* #3653 LC: query_stats_hourly is one of the frozen six and left RollupBackfill.Targets — the verb
-               would never plan it and its name would not appear here. query_stats_interval_hourly, its
-               interval-honest successor, is still a live target and stands in as the example. */
-            Assert.Contains(TimescaleSupport.QueryStatsIntervalHourlyView, dryText, StringComparison.Ordinal);
+            /* #3653 LC, #10226: query_stats_hourly and query_stats_interval_hourly are frozen and left
+               RollupBackfill.Targets, so the verb would never plan either and neither name would appear here.
+               query_stats_io_hourly, the live successor of both, stands in as the example. */
+            Assert.Contains(TimescaleSupport.QueryStatsIoHourlyView, dryText, StringComparison.Ordinal);
 
             await using (var check = new NpgsqlConnection(scratch.ConnectionString))
             {
                 await check.OpenAsync(ct);
-                var probe = await RollupBackfill.ProbeAsync(check, TimescaleSupport.QueryStatsIntervalHourlyView, "query_stats", "collection_time", ct);
+                var probe = await RollupBackfill.ProbeAsync(check, TimescaleSupport.QueryStatsIoHourlyView, "query_stats", "collection_time", ct);
 
                 /* Deliberately NOT "the rollup is still empty": the aggregate's own refresh policy is attached
                    by the ensure sweep and fires immediately, so a trailing window IS materialized by the time a
@@ -1127,17 +1129,18 @@ VALUES ($1, $2, $3, 'backfill-e2e', 'TestDb', decode(md5('poison'), 'hex'), deco
 
         /* Aggregates WITHOUT their refresh policies — see the remarks.
            #3653 LC: query_stats_hourly/query_stats_daily are two of the frozen six now, and left
-           RollupBackfill.Targets entirely — the Single() lookup below would throw. The interval-honest
-           successor pair is still hierarchical the same way (daily reads the hourly's bucket, not raw) and
-           still a live Targets entry, so it stands in as the example. */
-        foreach (var createSql in new[] { TimescaleSupport.CreateQueryStatsIntervalHourlySql, TimescaleSupport.CreateQueryStatsIntervalDailySql })
+           RollupBackfill.Targets entirely — the Single() lookup below would throw. #10226: the interval-honest
+           pair is frozen behind the io pair and left Targets too. The io pair is hierarchical the same way (the
+           io daily reads the io hourly's bucket, not raw) and a live Targets entry, and the io hourly's
+           retention is gated on the io daily, so it stands in as the example. */
+        foreach (var createSql in new[] { TimescaleSupport.CreateQueryStatsIoHourlySql, TimescaleSupport.CreateQueryStatsIoDailySql })
         {
             await using var create = new NpgsqlCommand(createSql, connection);
             await create.ExecuteNonQueryAsync(ct);
         }
 
-        var hourly = TimescaleSupport.QueryStatsIntervalHourlyView;
-        var daily = TimescaleSupport.QueryStatsIntervalDailyView;
+        var hourly = TimescaleSupport.QueryStatsIoHourlyView;
+        var daily = TimescaleSupport.QueryStatsIoDailyView;
 
         /* The hourly holds the WHOLE history... */
         await RollupBackfill.RunSliceAsync(connection, hourly, historyFrom, now.Date, SilentDisclosure(), ct);
@@ -1188,14 +1191,14 @@ VALUES ($1, $2, $3, 'backfill-e2e', 'TestDb', decode(md5('poison'), 'hex'), deco
         await UnscheduleAllJobsAsync(connection, ct);
     }
 
-    /// <summary>Is query_stats_interval_hourly's retention policy ARMED? The #1798 observable — it is gated on
+    /// <summary>Is query_stats_io_hourly's retention policy ARMED? The #1798 observable — it is gated on
     /// the DAILY covering the hourly, which is the comparison the backfill now converges to.</summary>
     private const string ArmedHourlyPolicySql = @"
 SELECT count(*)
 FROM timescaledb_information.jobs AS j
 WHERE j.proc_name = 'policy_retention'
 AND   j.hypertable_schema = 'collect'
-AND   j.hypertable_name = 'query_stats_interval_hourly'
+AND   j.hypertable_name = 'query_stats_io_hourly'
 AND   j.scheduled";
 
     /// <summary>One nullable timestamp, for reading a relation's oldest instant.</summary>
