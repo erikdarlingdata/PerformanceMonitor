@@ -102,13 +102,15 @@ public sealed class TimescaleAggregateCompressionTests
            every member of all three source lists, with nothing subtracted — 6 + 7 + 7. */
         /* #5329 appended the two io hourlies, so the hourly list is 8 and the band is 8 + 7 + 7 = 22 of the 23
            hours available. */
-        Assert.Equal(8, TimescaleSupport.HourlyAggregates.Length);
-        Assert.Equal(7, TimescaleSupport.DailyAggregates.Length);
+        /* #10226 froze the query and procedure interval hourlies and their interval dailies
+           (FrozenRollupAggregates), so the band is 6 + 5 + 7 = 18. */
+        Assert.Equal(6, TimescaleSupport.HourlyAggregates.Length);
+        Assert.Equal(5, TimescaleSupport.DailyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.BaselineAggregates.Length);
         Assert.Equal(
             TimescaleSupport.HourlyAggregates.Length + TimescaleSupport.DailyAggregates.Length + TimescaleSupport.BaselineAggregates.Length,
             targets.Count);
-        Assert.Equal(22, targets.Count);
+        Assert.Equal(18, targets.Count);
 
         Assert.Equal(targets.Count, targets.Select(t => t.View).Distinct(StringComparer.Ordinal).Count());
 
@@ -685,7 +687,8 @@ public sealed class TimescaleAggregateCompressionTests
                moves without the other. */
             Assert.Contains($"{TimescaleSupport.AggregateCompressionTargets.Count}/{TimescaleSupport.AggregateCompressionTargets.Count} materializations chunked at {TimescaleSupport.MaterializationChunkInterval}", firstLog.Joined, StringComparison.Ordinal);
             /* Twenty-two since #5329 appended the two io hourlies to the twenty of LC. */
-            Assert.Equal(22, TimescaleSupport.AggregateCompressionTargets.Count);
+            /* Eighteen since #10226 froze the two interval hourlies and their two interval dailies. */
+            Assert.Equal(18, TimescaleSupport.AggregateCompressionTargets.Count);
             Assert.Contains($"{wideBefore} changed this start", firstLog.Joined, StringComparison.Ordinal);
 
             /* A settled store issues no set_chunk_time_interval at all: the direct call returns zero changes and

@@ -176,7 +176,12 @@ public sealed class JobCountWithinWorkerSizingTests
            children). A bound that follows the child count stays exact: a constant that inflates the ceiling by one slot still fails here. */
         var sampleCountChildren = IntervalHourlySampleCounts.Pairs.Length + IoHourlySampleCounts.Pairs.Length;
         /* Each io daily (#10226) carries one job, its refresh (no compression, no retention), so each leaves two granted slots unused. */
-        var allowedSlack = 38 + sampleCountChildren + 2 * TimescaleSupport.IoSupersededDailyRollups.Length;
+        var ioDailySlack = 2 * TimescaleSupport.IoSupersededDailyRollups.Length;
+        /* The freeze (#10226) keeps each interval hourly, its sample-count child and its interval daily as continuous aggregates, so the model still
+           grants them their slots, and drops five of their jobs for each io pair: the interval hourly's refresh and compression, the child's refresh, and
+           the interval daily's refresh and compression. The hourly and the child keep their retention. Each io pair then leaves five more slots unused. */
+        var frozenSlack = 5 * TimescaleSupport.IoSupersededHourlyRollups.Length;
+        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack;
         Assert.True(ceiling - (jobs + 1) <= allowedSlack,
             $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");

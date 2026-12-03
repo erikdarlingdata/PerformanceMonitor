@@ -27,11 +27,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// and the ensure sweep that runs after the ladder creates the children after their parents (<see cref="TimescaleSupport.OffGridAggregates"/>).
 /// The child's refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's own refresh window.</para>
 ///
-/// <para><b>Refresh slot.</b> Both children refresh at :15, the last minute between the light band and the heaviest refresh, after their
-/// parents' slots on the phase grid, on a minute no grid refresh, no compression policy and no interval sample-count child takes. The interval
-/// children hold the other two minutes there (:13 and :14), so the two io children share :15. The grid keeps apart the policies that contend for
-/// one relation, and the two io children read and write different relations. A minute past :15 would cost the hour its own minute plus a
-/// compression guard out of the heaviest refresh's window, where :15 costs it nothing.</para>
+/// <para><b>Refresh slot.</b> Both children refresh at :11, the first minute no grid refresh and no compression policy takes once each
+/// parent's run can end by its recorded ceiling (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, four minutes): the
+/// query io hourly runs at :07, so its child can start from :11, and the procedure io hourly runs at :01, and :05 to :10 are the grid's. :11 to
+/// :13 are free between the light band (:00 to :10) and the heaviest refresh (:14), since the interval sample-count children that held :13 and
+/// :14 are frozen (<see cref="TimescaleSupport.FrozenRollupAggregates"/>) and refresh no more. The grid keeps apart the policies that contend
+/// for one relation, and the two io children read and write different relations, so they share the minute.</para>
 ///
 /// <para><b>Retention.</b> <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf: nothing is built from it
 /// and its one reader is the guard, whose window starts inside raw's retention.</para>
@@ -48,10 +49,10 @@ public static class IoHourlySampleCounts
     public const string ProcedureStatsView = "procedure_stats_io_hour_counts";
 
     /// <summary>The minute of the hour the query_stats child's refresh starts on.</summary>
-    public const int QueryStatsRefreshMinute = 15;
+    public const int QueryStatsRefreshMinute = 11;
 
     /// <summary>The minute of the hour the procedure_stats child's refresh starts on: the query_stats child's, since the two read different relations.</summary>
-    public const int ProcedureStatsRefreshMinute = 15;
+    public const int ProcedureStatsRefreshMinute = 11;
 
     /// <summary>The query_stats child's CREATE.</summary>
     public const string CreateQueryStatsSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_hour_counts

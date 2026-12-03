@@ -60,13 +60,14 @@ public sealed class IoHourlySampleCountsTests
     }
 
     [Fact]
-    public void TheTwoIoChildrenShareTheLastMinuteBeforeTheHeaviestRefresh_BecauseTheyReadDifferentRelations()
+    public void TheTwoIoChildrenShareTheFirstFreeMinuteBeforeTheHeaviestRefresh_BecauseTheyReadDifferentRelations()
     {
-        /* The grid keeps apart the policies that contend for one relation. The two io children read and write different relations, so they share the one
-           minute the interval children and the grid leave before the heaviest refresh, which costs the hour nothing (a later minute would cost its own
-           minute plus a compression guard out of the heaviest refresh's window). */
+        /* The grid keeps apart the policies that contend for one relation. The two io children read and write different relations, so they share one
+           minute: the first one free after both parents' runs can end (the theory above), which the re-derived grid leaves between the light band and the
+           heaviest refresh, so it costs the hour no minute of its own and no compression guard. */
         Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, IoHourlySampleCounts.ProcedureStatsRefreshMinute);
-        Assert.Equal(IoHourlySampleCounts.QueryStatsRefreshMinute, TimescaleSupport.HeaviestRefreshStartMinute - 1);
+        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute < TimescaleSupport.HeaviestRefreshStartMinute);
+        Assert.True(IoHourlySampleCounts.QueryStatsRefreshMinute >= TimescaleSupport.LightHourlyRefreshCount, "the light band's minutes are the grid's");
         Assert.NotEqual(IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.ProcedureStatsView);
         Assert.NotEqual(TimescaleSupport.QueryStatsIoHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView);
         Assert.Equal(2, IoHourlySampleCounts.Pairs.Select(p => p.Parent).Distinct().Count());

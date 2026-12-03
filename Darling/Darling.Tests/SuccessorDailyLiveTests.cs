@@ -71,6 +71,11 @@ public sealed class SuccessorDailyLiveTests
             TimescaleSupport.QueryStatsDbIntervalDailyView,
         };
 
+        /* #10226: the query and procedure interval dailies are frozen (FrozenRollupAggregates). The sweep still
+           creates them and attaches no refresh policy, and the io dailies serve that tier. */
+        static bool IsFrozen(string view) =>
+            TimescaleSupport.FrozenRollupAggregates.Any(a => string.Equals(a.View, view, StringComparison.Ordinal));
+
         /* ── FIRST ensure: fresh store. ── */
         var log = new CapturingTestLogger();
         var readyFirst = await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, log, ct);
@@ -100,7 +105,7 @@ public sealed class SuccessorDailyLiveTests
         foreach (var view in successorDailies)
         {
             Assert.True(await RelationExistsAsync(connection, view, ct), $"{view} must exist after the ensure sweep: {log.Joined}");
-            Assert.Equal(1, await RefreshPolicyCountAsync(connection, view, ct));
+            Assert.Equal(IsFrozen(view) ? 0 : 1, await RefreshPolicyCountAsync(connection, view, ct));
             Assert.Equal(
                 TimescaleSupport.IsAggregateCompressionTarget(view) ? 1 : 0,
                 await CompressionPolicyCountAsync(connection, view, ct));
@@ -115,7 +120,7 @@ public sealed class SuccessorDailyLiveTests
         foreach (var view in successorDailies)
         {
             Assert.True(await RelationExistsAsync(connection, view, ct), $"{view} must still exist after the second ensure sweep");
-            Assert.Equal(1, await RefreshPolicyCountAsync(connection, view, ct));
+            Assert.Equal(IsFrozen(view) ? 0 : 1, await RefreshPolicyCountAsync(connection, view, ct));
             Assert.Equal(
                 TimescaleSupport.IsAggregateCompressionTarget(view) ? 1 : 0,
                 await CompressionPolicyCountAsync(connection, view, ct));

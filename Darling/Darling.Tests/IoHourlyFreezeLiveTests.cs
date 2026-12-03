@@ -147,12 +147,15 @@ public sealed class IoHourlyFreezeLiveTests
     }
 
     /// <summary>
-    /// The raw purge gate waits for the io hourlies and not for the frozen interval hourlies. With the interval hourlies full and the io hourlies short of
-    /// raw's oldest day the gate holds both raw tables; with the io hourlies (and the db-grain successor, query_stats' other consumer) reaching that day and
-    /// the frozen interval hourlies empty, it arms both.
+    /// The raw purge gate's slot for each raw table is its io hourly stitched to the frozen interval hourly it stands for, as each interval hourly is
+    /// stitched to its frozen legacy hourly: raw is covered where either holds it, with the seam between them probed. With the frozen interval hourlies
+    /// holding raw's oldest day only and the io hourlies starting two hours into the next day, the raw hours of that seam are in neither and the gate holds
+    /// both raw tables. With the io hourlies filled back to the seam, the union covers raw and the gate arms both, though the io hourlies still start after
+    /// raw's oldest row. With the frozen interval hourlies emptied (their state once their own retention trims them) and the io hourlies reaching raw's
+    /// oldest day, it arms both on the io hourlies alone. The db-grain successor, query_stats' other consumer, covers every day throughout.
     /// </summary>
     [Fact]
-    public async Task RawPurgeGate_HoldsRawTheIoHourlyHasNotCovered_AndDoesNotWaitForTheFrozenIntervalHourly()
+    public async Task RawPurgeGate_HoldsRawNeitherTheIoHourlyNorTheFrozenIntervalHourlyCovers()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the #10226 freeze tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -170,16 +173,28 @@ public sealed class IoHourlyFreezeLiveTests
             await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, D0);
             await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, d1);
 
-            /* The frozen interval hourlies hold every raw day, the io hourlies miss raw's oldest day. */
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, D0, d2, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, D0, d2, ct);
+            /* The frozen interval hourlies hold raw's oldest day (frozen at its end), the io hourlies start two hours into the next day: raw's first two
+               hours of that day are in neither. */
+            var seamEnd = d1.AddHours(2);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, D0, d1, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, D0, d1, ct);
             await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalHourlyView, D0, d2, ct);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, d1, d2, ct);
-            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, d1, d2, ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, seamEnd, d2, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, seamEnd, d2, ct);
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
             Assert.Equal(false, await IsRawArmedAsync(connection, "query_stats", ct));
             Assert.Equal(false, await IsRawArmedAsync(connection, "procedure_stats", ct));
+
+            /* The io hourlies filled back to the seam: the union covers every raw hour while the io hourlies still start after raw's oldest row. */
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, d1, seamEnd, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, d1, seamEnd, ct);
+            Assert.True(await ScalarAsync(connection, $"SELECT count(*) FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket < '{d1:yyyy-MM-dd HH:mm:ss}'", ct) == 0L,
+                "the io hourly must start after raw's oldest day, or this phase proves nothing about the stitch");
+
+            await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
+            Assert.Equal(true, await IsRawArmedAsync(connection, "query_stats", ct));
+            Assert.Equal(true, await IsRawArmedAsync(connection, "procedure_stats", ct));
 
             /* The frozen interval hourlies emptied (their state on a store whose retention trimmed them), the io hourlies filled back to raw's oldest day. */
             await DropAllChunksAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, ct);

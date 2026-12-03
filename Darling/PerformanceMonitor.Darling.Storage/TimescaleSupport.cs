@@ -2850,10 +2850,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     private static string RequireSuccessorOf(string legacyHourly)
         => SuccessorOf(legacyHourly) ?? throw new InvalidOperationException($"{legacyHourly} has no successor in {nameof(SupersededHourlyRollups)}.");
 
-    /// <summary>The legacy hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
-    /// <paramref name="successor"/> is not a member of <see cref="SupersededHourlyRollups"/>.  Used by
-    /// <see cref="RetentionArmSafetySql"/> to generate stitched coverage SQL for frozen-legacy + successor
-    /// pairs — see that member's doc for the full rationale (#3653 high-fix, Option 4).</summary>
+    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
+    /// <paramref name="successor"/> is not a successor in <see cref="SupersededHourlyRollups"/> or an io hourly in
+    /// <see cref="IoSupersededHourlyRollups"/>. Used by <see cref="RetentionArmSafetySql"/> to generate stitched
+    /// coverage SQL for frozen-legacy + successor pairs — see that member's doc for the full rationale (#3653
+    /// high-fix, Option 4) — and by the repair walk to fill a successor contiguously downward to raw's floor.
+    /// <para>#10226: each io hourly stands for its frozen interval hourly (query io hourly for the query interval
+    /// hourly, procedure io hourly for the procedure interval hourly), exactly as each interval hourly stands for its
+    /// frozen legacy hourly. On an upgraded store whose io hourly starts after raw's oldest row, raw is covered where
+    /// the frozen interval hourly or the io hourly holds it, with the seam between them probed; a plain
+    /// <c>min(bucket)</c> slot on the io hourly alone would hold raw there with nothing to release it. Once the frozen
+    /// interval hourly's own retention drops its chunks, its floor and ceiling read NULL and the slot is the io
+    /// hourly's own floor.</para></summary>
     private static string? LegacyOf(string successor)
     {
         foreach (var (legacy, s, _) in SupersededHourlyRollups)
@@ -2861,6 +2869,14 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
             if (string.Equals(s, successor, StringComparison.Ordinal))
             {
                 return legacy;
+            }
+        }
+
+        foreach (var (interval, io) in IoSupersededHourlyRollups)
+        {
+            if (string.Equals(io, successor, StringComparison.Ordinal))
+            {
+                return interval;
             }
         }
 
@@ -9354,8 +9370,9 @@ AND   j.hypertable_name = '{relation}'";
            bound above exists to catch. LEGACY.mx is NULL for a legacy that never materialized anything; the
            WHEN branch below only applies when l.mx IS NOT NULL, and in that case the stitch behaves exactly
            as it did before this probe existed (today's plain LEAST). LegacyOf() returns null for any
-           relation that is not in SupersededHourlyRollups (dailies, query_store_stats, baseline aggregates),
-           keeping those as simple min(bucket). PostgreSQL's LEAST ignores NULL arguments (returns NULL only
+           relation that is not a successor in SupersededHourlyRollups or an io hourly in IoSupersededHourlyRollups
+           (dailies, query_store_stats, baseline aggregates), keeping those as simple min(bucket). An io hourly's
+           legacy is its frozen interval hourly (#10226), so the seam probed there is the one between them. PostgreSQL's LEAST ignores NULL arguments (returns NULL only
            when EVERY argument is NULL), so LEAST(l.mn, s.mn) already is what
            COALESCE(LEAST(l.mn, s.mn), l.mn, s.mn) computed. */
         var columns = coverageRelations.Select((c, i) =>

@@ -194,7 +194,7 @@ public sealed class IoHourlyRoutingTests
     }
 
     [Fact]
-    public void EachIoHourlyIsTheSiblingOfOneIntervalHourly_AndBothAreRefreshedHourlyAggregates()
+    public void EachIoHourlyIsTheSiblingOfOneIntervalHourly_TheIoHourlyRefreshed_AndTheIntervalHourlyFrozen()
     {
         var hourly = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (_, view) in TimescaleSupport.HourlyAggregates)
@@ -202,11 +202,21 @@ public sealed class IoHourlyRoutingTests
             hourly.Add(view);
         }
 
+        var frozen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, view) in TimescaleSupport.FrozenRollupAggregates)
+        {
+            frozen.Add(view);
+        }
+
+        /* #10226: the io hourly is the refreshed hourly and its interval hourly is frozen (FrozenRollupAggregates), off the
+           refresh grid. */
         Assert.Equal(2, TimescaleSupport.IoSupersededHourlyRollups.Length);
         foreach (var (interval, io) in TimescaleSupport.IoSupersededHourlyRollups)
         {
-            Assert.Contains(interval, hourly);
+            Assert.Contains(interval, frozen);
+            Assert.DoesNotContain(interval, hourly);
             Assert.Contains(io, hourly);
+            Assert.DoesNotContain(io, frozen);
             Assert.Equal(io, TimescaleSupport.IoSuccessorOf(interval));
         }
     }

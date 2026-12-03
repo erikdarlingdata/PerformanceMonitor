@@ -908,10 +908,16 @@ public sealed class RollupBackfillTests
             routedAndBackfillable,
             RollupBackfill.Targets.Select(t => t.View).OrderBy(v => v, StringComparer.Ordinal).ToArray());
 
-        /* The frozen six are routed but deliberately absent from the backfill plan. */
+        /* The frozen rollups are deliberately absent from the backfill plan, and every one but the interval hourlies'
+           sample-count children (frozen with their parents by #10226, and not routed rollups) is routed. */
+        var sampleCountChildren = IntervalHourlySampleCounts.Pairs.Select(p => p.Child).ToHashSet(StringComparer.Ordinal);
         foreach (var (_, view) in TimescaleSupport.FrozenRollupAggregates)
         {
-            Assert.Contains(view, TimescaleSupport.RollupViews.Select(r => r.View));
+            if (!sampleCountChildren.Contains(view))
+            {
+                Assert.Contains(view, TimescaleSupport.RollupViews.Select(r => r.View));
+            }
+
             Assert.DoesNotContain(view, RollupBackfill.Targets.Select(t => t.View));
         }
 

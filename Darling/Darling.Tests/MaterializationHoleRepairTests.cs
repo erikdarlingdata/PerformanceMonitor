@@ -67,6 +67,14 @@ public sealed class MaterializationHoleRepairTests
            RollupBackfill.Targets still orders by depth. */
         foreach (var (_, successorDaily, successorHourly) in TimescaleSupport.SupersededDailyRollups)
         {
+            /* #10226: the query and procedure interval pairs are frozen behind their io pairs, so neither side is a
+               target and there is nothing to order. */
+            if (TimescaleSupport.FrozenRollupAggregates.Any(a => string.Equals(a.View, successorDaily, StringComparison.Ordinal)))
+            {
+                Assert.DoesNotContain(targets, t => t.View == successorDaily || t.View == successorHourly);
+                continue;
+            }
+
             Assert.True(
                 targets.ToList().FindIndex(t => t.View == successorHourly) < targets.ToList().FindIndex(t => t.View == successorDaily),
                 $"{successorDaily} must be scanned after {successorHourly}");

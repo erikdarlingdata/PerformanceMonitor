@@ -2642,13 +2642,16 @@ LIMIT 1", connection))
            tail's minute is the light band's minute, so the window does not move. */
         var tail = HourlyRefreshLineage.HierarchicalPairs().Count;
         Assert.Equal(1, tail);
-        Assert.Equal(13, TimescaleSupport.LightHourlyRefreshCount);
-        Assert.Equal(12, TimescaleSupport.LightBandSpanMinutes);
-        Assert.Equal(16, TimescaleSupport.HeaviestRefreshStartMinute);
+        /* #10226: the freeze takes the query and procedure interval hourlies off this grid (FrozenRollupAggregates),
+           so eleven light members span (11 - 1) * 1 = 10 minutes, the heaviest refresh starts at 10 + the 4-minute
+           guard = :14, and its window is 60 - 14 - 24 - 1 = 21 minutes. */
+        Assert.Equal(11, TimescaleSupport.LightHourlyRefreshCount);
+        Assert.Equal(10, TimescaleSupport.LightBandSpanMinutes);
+        Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
         Assert.Equal(
             TimescaleSupport.LightBandSpanMinutes + TimescaleSupport.CompressionPhaseGuardMinutes,
             TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(21, TimescaleSupport.HeaviestRefreshWindowMinutes);
         Assert.Equal(
             TimescaleSupport.MinutesInHourlyCadence
             - TimescaleSupport.HeaviestRefreshStartMinute
@@ -2701,7 +2704,9 @@ LIMIT 1", connection))
            hour's tail at :59, after the compression band. The band keeps its 24 minutes and moves back by the
            light band's lost minute, :35-:58, so :59 is clear of it; the tail member's guard wraps onto :00-:02,
            which the light band's own guard already excludes. */
-        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 59 }, refreshMinutes);
+        /* #10226: eleven light minutes :00-:10, the heaviest at :14 and the corrected Query Store hourly at :59. The
+           band keeps :35-:58, because 14 + 21 = :35. */
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 59 }, refreshMinutes);
         Assert.Equal(TimescaleSupport.HourlyRefreshPhaseOrder.Count, refreshMinutes.Length);
 
         var heaviestMinute = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView);
@@ -2755,8 +2760,10 @@ LIMIT 1", connection))
            :18-:35, during Q12). */
         /* #5329: fourteen light starts at :00-:13 exclude :00-:16, seventeen minutes, and the heaviest window is
            the 19 minutes :17-:35. */
-        Assert.Equal(17, excludedByGuard.Length);
-        Assert.Equal(19, excludedByHeaviestWindow.Length);
+        /* #10226: eleven light starts at :00-:10 exclude :00-:13 and the tail at :59 excludes :59, fifteen minutes,
+           and the heaviest window is the 21 minutes :14-:34. */
+        Assert.Equal(15, excludedByGuard.Length);
+        Assert.Equal(21, excludedByHeaviestWindow.Length);
         Assert.Contains(heaviestMinute + 1, excludedByHeaviestWindow);
         Assert.Empty(excludedByGuard.Intersect(TimescaleSupport.CompressionPhaseMinutes));
         Assert.Empty(excludedByHeaviestWindow.Intersect(TimescaleSupport.CompressionPhaseMinutes));

@@ -102,29 +102,30 @@ public sealed class IoHourlyRollupRegistrationTests
     }
 
     [Fact]
-    public void TheGrid_GivesTheQueryIoViewTheFourthUnboundedPosition_AndTheBandHoldsNoFifth()
+    public void TheGrid_GivesTheQueryIoViewTheSecondUnboundedLightPosition_AndTheBandHoldsNoThird()
     {
         Assert.True(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.ProcedureStatsIoHourlyView));
 
-        /* band index 11 of 0-12: the third unbounded LIGHT member (the corrected Query Store hourly is unbounded
-           but on the hour's tail, #8053) takes 3 + 2 * 4 */
-        Assert.Equal(11, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
+        /* #10226: the freeze takes the query interval hourly off the grid, so the light band has 11 positions (0-10)
+           and the query io view is its second unbounded LIGHT member (the corrected Query Store hourly is unbounded
+           but on the hour's tail, #8053), at 3 + 1 * 4 = 7. */
+        Assert.Equal(7, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.Equal(
-            4,
+            3,
             TimescaleSupport.HourlyRefreshPhaseOrder.Count(v =>
                 v != TimescaleSupport.HeaviestHourlyRefreshView && TimescaleSupport.IsUnboundedCardinalityRefresh(v)));
-        /* The band separates its three unbounded LIGHT members (the corrected hourly is on the tail) and has no room
-           for a fourth at position 3 + 3 * 4 = 15 of 0-12. */
-        Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
-        Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(4));
+        /* The band separates its two unbounded LIGHT members and has no room for a third at position 3 + 2 * 4 = 11
+           of 0-10. */
+        Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(2));
+        Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
 
-        /* compression: 22 of the 23 hours; appending moved the daily and baseline members by +2 */
-        Assert.Equal(22, TimescaleSupport.AggregateCompressionTargets.Count);
-        Assert.Equal(9, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStoreStatsDailyView));
-        Assert.Equal(7, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoHourlyView));
-        Assert.Equal(8, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoHourlyView));
-        Assert.Equal(22, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
+        /* compression: 18 targets from hour 1 (6 hourlies, 5 dailies, 7 baselines), in the source lists' order */
+        Assert.Equal(18, TimescaleSupport.AggregateCompressionTargets.Count);
+        Assert.Equal(7, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStoreStatsDailyView));
+        Assert.Equal(5, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(6, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.Equal(18, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
     }
 }
 
