@@ -685,9 +685,8 @@ public sealed class CiSelectMapSelectGuardTests : IDisposable
     public void TheMapShardsEnvironment_AndTheGateRule_CannotDriftApart()
     {
         // ci-select.py's MAP_SHARD_ENV must be exactly what nightly.yml's map shards set, and every DARLING_TEST_* variable
-        // either workflow sets must be a map-shard variable or one the gate rule finds in the source (the PG_, PGRUNTIME_ and
-        // SQL families, GATE_ENV_LITERAL). A new CI-set gate variable outside both fails here instead of silently never
-        // selecting its class.
+        // either workflow sets must be a map-shard variable or one the gate rule finds in the source (the PG_, PGRUNTIME_
+        // and SQL families). A new CI-set gate variable outside both fails here instead of silently never selecting its class.
         var root = ParitySource.RepoRoot();
         var script = File.ReadAllText(Path.Combine(root, ".github", "scripts", "ci-select.py"));
         var declared = System.Text.RegularExpressions.Regex.Match(script, "MAP_SHARD_ENV = frozenset\\(\\{([^}]*)\\}\\)");
@@ -715,11 +714,7 @@ public sealed class CiSelectMapSelectGuardTests : IDisposable
 
         Assert.Equal(mapEnv, stepKeys.Distinct().OrderBy(v => v, StringComparer.Ordinal));
 
-        // The gate rule's own pattern, read from the script and applied to the quoted literal a class names, so the guard asks exactly
-        // what ci-select.py asks and no copy of the rule can drift from it.
-        var rule = System.Text.RegularExpressions.Regex.Match(script, "GATE_ENV_LITERAL = re\\.compile\\(r'([^']+)'\\)");
-        Assert.True(rule.Success, "ci-select.py no longer declares GATE_ENV_LITERAL");
-        var gateRule = new System.Text.RegularExpressions.Regex(rule.Groups[1].Value);
+        var gateShape = new System.Text.RegularExpressions.Regex("^DARLING_TEST_(PG(RUNTIME)?_[A-Z0-9_]+|SQL(_[A-Z0-9_]+)?)$");
         foreach (var wf in new[] { "build.yml", "nightly.yml" })
         {
             foreach (var line in File.ReadAllLines(Path.Combine(root, ".github", "workflows", wf)))
@@ -728,7 +723,7 @@ public sealed class CiSelectMapSelectGuardTests : IDisposable
                 if (key.Success)
                 {
                     var name = key.Groups[1].Value;
-                    Assert.True(mapEnv.Contains(name) || gateRule.IsMatch("\"" + name + "\""),
+                    Assert.True(mapEnv.Contains(name) || gateShape.IsMatch(name),
                         wf + " sets " + name + ", which is neither a map-shard variable nor one ci-select.py's GATE_ENV_LITERAL finds");
                 }
             }

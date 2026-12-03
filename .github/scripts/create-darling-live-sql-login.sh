@@ -14,6 +14,12 @@ set -euo pipefail
 login="${1:?login name}"
 : "${LIVE_SQL_ADMIN_PASSWORD:?LIVE_SQL_ADMIN_PASSWORD}"
 : "${LIVE_SQL_MONITOR_PASSWORD:?LIVE_SQL_MONITOR_PASSWORD}"
+# The password is spliced into the grant script's T-SQL as text, inside N'...', and bash's replacement reads & as the matched text. Letters,
+# digits and hyphens can neither end that literal nor be read by the replacement, so the step refuses any other character before it runs.
+if [[ ! "${LIVE_SQL_MONITOR_PASSWORD}" =~ ^[A-Za-z0-9-]+$ ]]; then
+  echo "::error::LIVE_SQL_MONITOR_PASSWORD holds a character other than a letter, a digit or a hyphen. It is spliced into the grant script's T-SQL, so the login step refuses it."
+  exit 1
+fi
 container="${LIVE_SQL_CONTAINER:-darling-live-sql}"
 dotnet_cmd="${DOTNET:-dotnet}"
 service="Darling/PerformanceMonitor.Darling.Service/bin/Release/net10.0/PerformanceMonitor.Darling.Service.dll"

@@ -1801,6 +1801,16 @@ jobs:
         timeout-minutes: 15
         run: dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release -p:DarlingTestsWithoutViewer=true -v m -nologo
 
+      # The store's worker numbers as the running server serves them: CiClusterWorkerSizingLiveTests fails the leg when max_worker_processes
+      # or timescaledb.max_background_workers is below the product's formula (BuildWorkerSizingConfAppend, from the hypertable count of this
+      # build). DARLING_TEST_PGRUNTIME is its gate (a store shaped like a managed one), and -failSkips fails the step if the gate ever skips it.
+      - name: Check the store's worker sizing
+        timeout-minutes: 5
+        env:
+          DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
+          DARLING_TEST_PGRUNTIME: live-sql-leg-store
+        run: dotnet Darling/Darling.Tests/bin/Release/net10.0/Darling.Tests.dll -noColor -failSkips -class Darling.Tests.CiClusterWorkerSizingLiveTests
+
       # The monitoring login the product connections use, made by the product's own grant script (the one the CLI's --grant-script prints,
       # with the FinOps and column_stats grants), run as sa. It is not a sysadmin, so a collector that needs a permission the script does
       # not give fails the leg, as it would on an install.
