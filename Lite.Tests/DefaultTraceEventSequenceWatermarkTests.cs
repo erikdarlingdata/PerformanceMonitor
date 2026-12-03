@@ -171,8 +171,10 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
                 long.Parse(parts[0], CultureInfo.InvariantCulture));
         }
 
-        /// <summary>Every curated event written so far is in the store, and nothing is in it twice unless
-        /// <paramref name="allowRepeats"/> (a failed state save repeats rows, which the readers collapse).</summary>
+        /// <summary>Every uncapped curated event (ErrorLog and &gt; 1 s stalls) written so far is in the store,
+        /// and nothing is in it twice unless <paramref name="allowRepeats"/> (a failed state save repeats rows,
+        /// which the readers collapse). Sub-1-second <c>tempdb</c> auto-grows may be dropped by the per-cycle
+        /// burst cap and are asserted separately.</summary>
         public void AssertNothingLost(bool allowRepeats = false)
         {
             var stored = Store.Select(r => (r.Sequence, r.Start)).ToHashSet();
@@ -642,6 +644,55 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
         /* All dropped sequences at the newest tick were recorded in WatermarkTickSequencesStateKey, so cycle 2 is empty. */
         Assert.Empty(await host.PollAsync());
         Assert.Empty(host.LastMeasurements);
+    }
+
+    [Fact]
+    public async Task SubSecondTempDbAutoGrowBurst_LostStateRestart_DoesNotReStoreDroppedRows_AndAdvancesCleanly()
+    {
+        const int excess = 15;
+        int burstSize = DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + excess;
+        var host = new TraceHost();
+
+        /* Seed a burst across increasing ticks so the oldest `excess` rows are dropped and the newest 50 are kept. */
+        var droppedSequences = new HashSet<long>();
+        for (int i = 0; i < burstSize; i++)
+        {
+            var ev = host.Write(s_noon.AddMilliseconds(i * 10), "Data File Auto Grow", durationUs: 10_000, databaseId: 2, eventClass: 92);
+            if (i < excess)
+            {
+                droppedSequences.Add(ev.Sequence);
+            }
+        }
+
+        /* Cycle 1: caps burst to the newest 50 rows; host.Store holds them and advances host.Watermark. */
+        var cycle1 = await host.PollAsync();
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, cycle1.Count);
+        var measurement = Assert.Single(host.LastMeasurements);
+        Assert.Equal(DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement, measurement.Label);
+        Assert.Equal(excess, measurement.Value);
+        Assert.DoesNotContain(host.Store, r => droppedSequences.Contains(r.Sequence));
+
+        /* Simulate lost state file while preserving host.Store (and therefore host.Watermark). */
+        host.State.Clear();
+
+        /* Cycle 2 after state loss: only the watermark tick may repeat (readers collapse it); NO dropped sequence is re-stored. */
+        var cycle2 = await host.PollAsync();
+        Assert.DoesNotContain(cycle2, r => droppedSequences.Contains(r.EventSequence!.Value));
+        Assert.DoesNotContain(host.Store, r => droppedSequences.Contains(r.Sequence));
+        Assert.Empty(host.LastMeasurements);
+
+        /* Cycle 3 with new events: advances cleanly with state re-established and no cap triggered. */
+        var postRestartGrow = host.Write(s_noon.AddSeconds(2), "Log File Auto Grow", durationUs: 20_000, databaseId: 2, eventClass: 93);
+        var postRestartErr = host.Write(s_noon.AddSeconds(2).AddMilliseconds(10), "ErrorLog", durationUs: 0, databaseId: 7, eventClass: 22);
+
+        var cycle3 = await host.PollAsync();
+        Assert.Equal(2, cycle3.Count);
+        Assert.Contains(cycle3, r => r.EventSequence == postRestartGrow.Sequence);
+        Assert.Contains(cycle3, r => r.EventSequence == postRestartErr.Sequence);
+        Assert.Equal(postRestartErr.Sequence, host.RecordedTrace().Sequence);
+        Assert.Empty(host.LastMeasurements);
+        Assert.DoesNotContain(host.Store, r => droppedSequences.Contains(r.Sequence));
+        host.AssertNothingLost(allowRepeats: true);
     }
 
     private static int CountOf(string text, string needle)

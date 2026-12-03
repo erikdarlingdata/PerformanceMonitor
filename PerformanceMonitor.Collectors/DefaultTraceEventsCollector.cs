@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Always-on server events read from the built-in Default Trace via <c>sys.traces</c> +
-/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls,
+/// <c>sys.fn_trace_gettable</c> — the events no DMV captures: data/log file auto-grow/shrink stalls
+/// (plus sub-second <c>tempdb</c> auto-grows, capped per cycle to prevent storms from flooding the store),
 /// severe ErrorLog writes, schema DDL (Object:Created/Altered/Deleted), security audits (audit-change /
 /// DBCC / alter-trace), and Server Memory Change. Ported from the full Dashboard's
 /// <c>install/29_collect_default_trace.sql</c> curated event set into the shared collector library, so
@@ -222,7 +223,7 @@ public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<Defaul
     /// #10351: measurement label recorded in <c>collection_log</c> when a cycle caps excess sub-1-second
     /// <c>tempdb</c> auto-grow rows. Written only when at least one row was dropped.
     /// </summary>
-    public const string SubSecondTempDbAutoGrowsDroppedMeasurement = "tempdb_autogrow_capped";
+    public const string SubSecondTempDbAutoGrowsDroppedMeasurement = "tempdb_autogrows_dropped";
 
     public sealed class Row
     {
@@ -789,9 +790,10 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle so an autogrowth storm cannot flood
-    /// <c>default_trace_events</c>. Runs AFTER <see cref="RecordTraceSequence"/> and
-    /// <see cref="DropStoredWatermarkTickRows"/> on the newest-first list, so keeping the first
+    /// #10351: caps sub-1-second <c>tempdb</c> auto-grow rows per cycle (keeping the newest
+    /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> rows and dropping the oldest excess) so an
+    /// autogrowth storm cannot flood <c>default_trace_events</c>. Runs AFTER <see cref="RecordTraceSequence"/>
+    /// and <see cref="DropStoredWatermarkTickRows"/> on the newest-first list, so keeping the first
     /// <see cref="MaxSubSecondTempDbAutoGrowRowsPerCycle"/> sub-1s <c>tempdb</c> auto-grows guarantees:
     /// (1) <see cref="TraceSequenceStateKey"/> already advanced past all dropped rows,
     /// (2) <see cref="WatermarkTickSequencesStateKey"/> already recorded all sequences at the newest tick, and

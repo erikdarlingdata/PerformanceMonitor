@@ -827,9 +827,11 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
         var rows = await DefaultTraceEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
 
         Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 4, rows.Count);
-        Assert.Equal(
-            DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle,
-            rows.Count(DefaultTraceEventsCollector.IsSubSecondTempDbAutoGrow));
+        var keptSubSecondTempDb = rows.Where(DefaultTraceEventsCollector.IsSubSecondTempDbAutoGrow).ToList();
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, keptSubSecondTempDb.Count);
+        /* Cap keeps the newest 50 sub-second tempdb auto-grows (highest EventSequence values) and drops the oldest excess. */
+        Assert.Equal(5000L + excess, keptSubSecondTempDb.Min(r => r.EventSequence));
+        Assert.Equal(5000L + totalSubSecondTempDb - 1, keptSubSecondTempDb.Max(r => r.EventSequence));
         Assert.Contains(rows, r => r.DatabaseId == 2 && r.DurationUs == 1_500_000L);
         Assert.Contains(rows, r => r.DatabaseId == 7 && r.EventClass == 92);
         Assert.Contains(rows, r => r.EventName == "ErrorLog");
@@ -862,7 +864,7 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
             })
             .ToArray();
 
-        /* Exactly at the cap (50): all 50 stored, no tempdb_autogrow_capped measurement. */
+        /* Exactly at the cap (50): all 50 stored, no tempdb_autogrows_dropped measurement. */
         var atCapContext = MakeContext();
         using (var atCapReader = FakeCollectorDataReader.WithResultSets(
             BuildRows(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle),
@@ -875,7 +877,7 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
                 m => m.Label == DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement);
         }
 
-        /* One over the cap (51): 50 stored, tempdb_autogrow_capped == 1. */
+        /* One over the cap (51): 50 stored, tempdb_autogrows_dropped == 1. */
         var overCapContext = MakeContext();
         using (var overCapReader = FakeCollectorDataReader.WithResultSets(
             BuildRows(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 1),
@@ -891,7 +893,7 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
     }
 
     [Fact]
-    public async Task ReadAsync_LostStateRestartAfterCappedBurst_AdvancesCleanly_AndPreservesUnrelatedEvents()
+    public async Task ReadAsync_FreshContextAfterCappedBurst_UnderCap_AdvancesCleanly_AndPreservesUnrelatedEvents()
     {
         var baseTime = new DateTime(2026, 7, 31, 15, 0, 0, DateTimeKind.Unspecified);
         var traceStart = baseTime.AddHours(-1);
@@ -919,8 +921,8 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
             Assert.Equal(10, capped.Value);
         }
 
-        /* Cycle 2: fresh context with cleared state (simulating a lost-state restart), containing both a
-           sub-second tempdb auto-grow and unrelated user-DB / ErrorLog events. */
+        /* Cycle 2: fresh context under cap, containing both a sub-second tempdb auto-grow and unrelated
+           user-DB / ErrorLog events. */
         var restartContext = MakeContext();
         const long nextSeq = 6200L;
         var restartPayload = new[]
