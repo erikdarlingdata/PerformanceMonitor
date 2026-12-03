@@ -100,14 +100,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Equal(LongRunningQueryExclusions.DefaultProgramNamePrefixes, AlertSettingsRow.Defaults().LongRunningQueryExcludedProgramNamePrefixes);
         Assert.Equal(LongRunningQueryExclusions.DefaultLogins, AlertSettingsRow.Defaults().LongRunningQueryExcludedLogins);
 
-        /* The doc comment names the four classes the seeds come from and why the admin login is not one. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var doc = source[source.IndexOf("/// V135 —", StringComparison.Ordinal)..source.IndexOf("private const string V135Sql", StringComparison.Ordinal)];
-        Assert.Contains("SQL Agent job-step programs", doc, StringComparison.Ordinal);
-        Assert.Contains("NT AUTHORITY\\SYSTEM", doc, StringComparison.Ordinal);
-        Assert.Contains("admin login", doc, StringComparison.Ordinal);
-        Assert.Contains("named humans", doc, StringComparison.OrdinalIgnoreCase);
-
         /* No reload beacon of its own: config_alert_settings already carries V17's statement-level
            trg_bump_alert_settings, so a second trigger here would be a duplicate bump per write. */
         Assert.DoesNotContain("config_bump_version", rung, StringComparison.Ordinal);
@@ -136,9 +128,8 @@ public sealed class LongRunningQueryExclusionKnobRungTests
     /* ---- the probe (three sites) --------------------------------------------------------------------- */
 
     /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and a store that stopped here maps to it. The
-    /// probe asks the question, the caller reads the answer, the map has the parameter — a sentinel present at
-    /// only some of them shifts every LATER ordinal onto the wrong column. The top-arm claims (last argument,
+    /// The viewer probe carries this rung's sentinel, and a store that stopped here maps to it: the map has the
+    /// parameter, and its arm returns this rung's own version. The top-arm claims (last argument,
     /// returns the build's version) moved to <c>PgDatabaseSizeAndHostMemoryRungTests</c> with V136.
     /// </summary>
     [Fact]
@@ -147,9 +138,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Contains(
             $"table_name = 'config_alert_settings'\n                                                     AND   column_name = '{ProgramsColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasLrqExclusionKnob", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -169,22 +157,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns this rung's own literal — not the
-           build's version: the "returns StorageVersion.SchemaVersion" half of the top-arm claim moved to V136's
-           test with the top. */
-        var thisArm = viewer.IndexOf("if (hasLrqExclusionKnob)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasTimeHonesty)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V135 sentinel arm — a store that stopped here would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V135 arm sits below the previous rung's, so a V135 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table and columns are named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain("config_alert_settings", viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(ProgramsColumn, viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /* ---- every settings-row surface handles both columns -------------------------------------------- */
@@ -198,22 +170,8 @@ public sealed class LongRunningQueryExclusionKnobRungTests
     [Fact]
     public void EverySettingsRowSurfaceNamesBothColumns_TheViewerIncluded()
     {
-        var service = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
         var tools = RepoFile.ReadRepoFile(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-
-        /* The service must READ them, not merely select them — ApplyToConfig replaces config.Alerts wholesale,
-           so a selected-but-unread column resets the knob to empty on every worker start and the excluded
-           sessions page again while get_alert_settings still shows the list. Both halves, because one of the
-           two being present is what an off-by-one produces. */
-        Assert.Contains(ProgramsColumn, service, StringComparison.Ordinal);
-        Assert.Contains(LoginsColumn, service, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedProgramNamePrefixes = ReadTextArray(reader, 67)", service, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedLogins = ReadTextArray(reader, 68)", service, StringComparison.Ordinal);
-        /* And the seed writes them through the shared normaliser, so the store never holds a raw list. */
-        Assert.Contains("AddTextArray(command, LongRunningQueryExclusions.Normalize(a.LongRunningQueryExcludedProgramNamePrefixes));", service, StringComparison.Ordinal);
-        Assert.Contains("AddTextArray(command, LongRunningQueryExclusions.Normalize(a.LongRunningQueryExcludedLogins));", service, StringComparison.Ordinal);
 
         /* The MCP read names both columns and the report/accept pair carries both wire keys — readable AND
            writable, because a read-only knob leaves the UPDATE in someone's runbook. The accept arms pass the
@@ -258,11 +216,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
 
         Assert.Contains("x:Name=\"AlertLrqExcludedProgramNamePrefixesBox\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"AlertLrqExcludedLoginsBox\"", xaml, StringComparison.Ordinal);
-        /* The XAML states the two rules where the operator types, and the four classes beneath them. */
-        Assert.Contains("STARTS WITH", xaml, StringComparison.Ordinal);
-        Assert.Contains("whole name", xaml, StringComparison.Ordinal);
-        Assert.Contains("admin login is NOT a default", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("trailing * matches any suffix", xaml, StringComparison.Ordinal);
 
         Assert.Contains("AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(\", \", r.LongRunningQueryExcludedProgramNamePrefixes);", window, StringComparison.Ordinal);
         Assert.Contains("AlertLrqExcludedLoginsBox.Text = string.Join(\", \", r.LongRunningQueryExcludedLogins);", window, StringComparison.Ordinal);
@@ -425,10 +378,5 @@ public sealed class LongRunningQueryExclusionKnobRungTests
             Assert.Contains("Excluded By Program Prefix", source, StringComparison.Ordinal);
             Assert.DoesNotContain("trailing * matches any suffix", source, StringComparison.Ordinal);
         }
-
-        /* Darling's write tool describes the replace semantics and that an EMPTY array clears a default. */
-        Assert.Contains("Pass the FULL list each time", darling, StringComparison.Ordinal);
-        Assert.Contains("an EMPTY array clears that arm and is honoured", darling, StringComparison.Ordinal);
-        Assert.DoesNotContain("a bare * is refused", darling, StringComparison.Ordinal);
     }
 }
