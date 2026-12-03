@@ -106,8 +106,11 @@ ORDER BY q.sql_handle, q.statement_start_offset, q.statement_end_offset, q.colle
     /// <summary>
     /// The regression targets (#6002): per query, its newest plan against its cheapest plan over <see cref="RegressionLookback"/>,
     /// kept when the newest costs at least <see cref="RegressionFactor"/> times the cheapest per call, as the PLAN_REGRESSION
-    /// detector compares them. The interval dedup is the detector's (latest collection per interval). A target that has not
-    /// run since the window start is KEPT, with <c>window_executions</c> 0, and the capture marks it <c>stopped_running</c>.
+    /// detector compares them. The interval dedup is the detector's (latest collection per interval). A plan is a query_plan_hash
+    /// (#10260): a plan_id that carries two hashes is two plans with their own costs, a hash with fewer than 25 executions or
+    /// none is never compared, and the pair is two different hashes. Each side names the plan_id of its hash group that no other
+    /// hash group holds, the one of the hash's newest row. A target that has not run since the window start is KEPT, with
+    /// <c>window_executions</c> 0, and the capture marks it <c>stopped_running</c>.
     /// $1 server, $2 the lookback start, $3 the window start, $4 the window end, $5 the factor, $6 the row cap.
     /// </summary>
     internal const string RegressionTargetsSql = @"
@@ -124,55 +127,83 @@ WITH deduped AS (
       AND collection_time >= $2
       AND first_execution_time <= $4
     GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time
-), plans AS (
-    -- The hash of the plan_id's newest row, ties on the hash (#10200): a plan_id can carry two hashes after a Query Store clear, a restore or a database recreate renumbers its ids.
-    -- The pick is the second element of the largest (time text, hash) pair, a plain max over text[] the planner can hash-aggregate: the time is a fixed-width digit
-    -- string ('' for a NULL time, below every date) and the hash carries COLLATE ""C"", so a tie breaks on the hash's bytes. A NULL hash is never picked.
-    -- One level: the deduped input leaves its aggregate already in plan order, so this group by streams over it, and a second level would break that order and sort again.
-    SELECT database_name, query_id, plan_id,
-           ((max(ARRAY[COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2])::text AS query_plan_hash,
+), plan_hashes AS (
+    -- One row per (plan_id, hash) (#10260): Query Store reuses a plan_id after a clear, a restore or a database recreate renumbers its ids, so one plan_id can name two plans, each
+    -- with its own cost. hashes_of_plan_id counts the hashes the plan_id carries in the query (a NULL hash names no plan), for the pick of a plan_id below.
+    SELECT database_name, query_id, plan_id, query_plan_hash,
            SUM(execution_count) AS executions,
            SUM(avg_cpu_time_us * execution_count)::double precision / NULLIF(SUM(execution_count), 0) AS cpu_per_exec_us,
            MAX(last_execution_time) AS last_execution_time,
-           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions
+           COALESCE(SUM(execution_count) FILTER (WHERE last_execution_time >= $3), 0) AS window_executions,
+           COUNT(query_plan_hash) OVER (PARTITION BY database_name, query_id, plan_id) AS hashes_of_plan_id
     FROM deduped
-    GROUP BY database_name, query_id, plan_id
+    GROUP BY database_name, query_id, plan_id, query_plan_hash
+    HAVING SUM(execution_count) > 0
+), hash_groups AS (
+    -- The fact's plan_dedup grain: one group per (database, query, hash) over its plan_ids. A group is eligible to be compared when it has a hash and at least 25 executions, the
+    -- fact's floor, so a one-execution group, and a group of rows with no hash, never take the newest or the cheapest rank. An ineligible group still feeds the query's last run and
+    -- window executions, which say whether the query ran at all.
+    -- plan_id is the group's pick: the third element of the largest (one hash, last run, id) triple, a plain max over text[] the planner can hash-aggregate. The first element is 1
+    -- for a plan_id that carries one hash in the query, so a plan_id another hash group also holds is picked only when the group has no other. The time is a fixed-width digit
+    -- string ('' for a NULL time, below every date), the id is left-padded, and every element carries COLLATE ""C"", so the max compares bytes.
+    SELECT database_name, query_id, query_plan_hash,
+           SUM(executions) AS executions,
+           SUM(cpu_per_exec_us * executions) / NULLIF(SUM(executions), 0) AS cpu_per_exec_us,
+           MAX(last_execution_time) AS last_execution_time,
+           SUM(window_executions) AS window_executions,
+           ((max(ARRAY[CASE WHEN hashes_of_plan_id <= 1 THEN '1' ELSE '0' END COLLATE ""C"",
+                       COALESCE(to_char(last_execution_time, 'YYYYMMDDHH24MISSUS'), '') COLLATE ""C"",
+                       lpad(plan_id::text, 20, '0') COLLATE ""C""]))[3])::bigint AS plan_id,
+           (query_plan_hash IS NOT NULL AND SUM(executions) >= 25) AS eligible
+    FROM plan_hashes
+    GROUP BY database_name, query_id, query_plan_hash
 ), ranked AS (
-    SELECT p.*,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY last_execution_time DESC, plan_id DESC) AS newest,
-           ROW_NUMBER() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec_us ASC NULLS LAST, plan_id) AS cheapest,
-           MAX(last_execution_time) OVER (PARTITION BY database_name, query_id) AS query_last_execution,
-           SUM(window_executions) OVER (PARTITION BY database_name, query_id) AS query_window_executions
-    FROM plans AS p
-    WHERE p.executions > 0
+    SELECT h.*,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY last_execution_time DESC NULLS LAST, query_plan_hash DESC) AS newest,
+           ROW_NUMBER() OVER (PARTITION BY database_name, query_id, eligible ORDER BY cpu_per_exec_us ASC NULLS LAST, query_plan_hash) AS cheapest
+    FROM hash_groups AS h
+), pairs AS (
+    -- One row per query that holds its newest and its cheapest eligible hash group side by side: each side is the one row of its rank, taken with a conditional aggregate, so the
+    -- statement has no join of the ranked rows to themselves, whose row estimate (a rank of one in a partition) the planner cannot tell from a handful of rows and so plans as a nested
+    -- loop that rescans the CTE per row. The query's last run and its window executions are over every hash group of the query, an ineligible group included.
+    SELECT database_name, query_id,
+           MAX(last_execution_time) AS query_last_execution,
+           SUM(window_executions) AS query_window_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND cheapest = 1) AS good_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND cheapest = 1) AS good_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND cheapest = 1) AS good_executions,
+           MAX(plan_id) FILTER (WHERE eligible AND newest = 1) AS bad_plan_id,
+           MAX(query_plan_hash) FILTER (WHERE eligible AND newest = 1) AS bad_plan_hash,
+           MAX(cpu_per_exec_us) FILTER (WHERE eligible AND newest = 1) AS bad_cpu_per_exec_us,
+           MAX(executions) FILTER (WHERE eligible AND newest = 1) AS bad_executions
+    FROM ranked
+    GROUP BY database_name, query_id
 )
-SELECT b.database_name, b.query_id,
-       b.cpu_per_exec_us / g.cpu_per_exec_us AS regression_factor,
-       b.query_last_execution AS last_execution_time,
-       CAST(b.query_window_executions AS bigint) AS window_executions,
-       g.plan_id AS good_plan_id, g.query_plan_hash AS good_plan_hash, g.cpu_per_exec_us AS good_cpu_per_exec_us,
-       CAST(g.executions AS bigint) AS good_executions,
-       b.plan_id AS bad_plan_id, b.query_plan_hash AS bad_plan_hash, b.cpu_per_exec_us AS bad_cpu_per_exec_us,
-       CAST(b.executions AS bigint) AS bad_executions
-FROM ranked AS b
-JOIN ranked AS g
-  ON g.database_name = b.database_name
- AND g.query_id = b.query_id
- AND g.cheapest = 1
-WHERE b.newest = 1
-  AND g.plan_id <> b.plan_id
-  AND g.cpu_per_exec_us > 0
-  AND b.cpu_per_exec_us >= $5 * g.cpu_per_exec_us
+SELECT p.database_name, p.query_id,
+       p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us AS regression_factor,
+       p.query_last_execution AS last_execution_time,
+       CAST(p.query_window_executions AS bigint) AS window_executions,
+       p.good_plan_id, p.good_plan_hash, p.good_cpu_per_exec_us,
+       CAST(p.good_executions AS bigint) AS good_executions,
+       p.bad_plan_id, p.bad_plan_hash, p.bad_cpu_per_exec_us,
+       CAST(p.bad_executions AS bigint) AS bad_executions
+FROM pairs AS p
+WHERE p.good_plan_hash IS NOT NULL
+  AND p.bad_plan_hash IS NOT NULL
+  AND p.good_plan_hash <> p.bad_plan_hash
+  AND p.good_cpu_per_exec_us > 0
+  AND p.bad_cpu_per_exec_us >= $5 * p.good_cpu_per_exec_us
   -- #6548: SQL Server own housekeeping statements (change tracking cleanup and the like) are not application code. Left
   -- out BEFORE the row cap, so they cannot use up its rows.
   AND NOT EXISTS (SELECT 1 FROM query_store_text AS x
                   WHERE x.server_id = $1
-                    AND x.database_name = b.database_name
-                    AND x.query_id = b.query_id
+                    AND x.database_name = p.database_name
+                    AND x.query_id = p.query_id
                     AND (lower(x.query_sql_text) ~ '" + InternalStatements.LowerTextPattern + @"'
                           -- #6665: or the monitor's own statement (its collector-side drop never fires on Darling)
                           OR " + PerformanceMonitor.Darling.Storage.QueryStoreSelfStatement.SelfOfStoredText + @"))
-ORDER BY b.cpu_per_exec_us / g.cpu_per_exec_us DESC, b.database_name, b.query_id
+ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p.query_id
 LIMIT $6";
 
     /// <summary>
@@ -601,7 +632,9 @@ LIMIT $6";
     /// <c>regression_targets</c>: the targets of <see cref="RegressionTargetsSql"/>, each with its good (cheapest) and bad
     /// (newest) plan by id and hash, never XML, and both plans' parameter compiled values (<see cref="PlanInputComparison.CompiledValues"/>,
     /// the one stored copy) under <c>compiled_value</c>. A target that has not run since the window start is kept and marked
-    /// <c>stopped_running</c>. A plan the store no longer holds, or cannot be read, has <c>compiled</c> null.
+    /// <c>stopped_running</c>. A plan the store no longer holds, or cannot be read, has <c>compiled</c> null. A side whose stored plan names another
+    /// plan hash than the side's (the store holds the newest plan behind a plan_id, #10260) has <c>compiled</c> null and <c>good_plan_hash_moved</c>
+    /// or <c>bad_plan_hash_moved</c> true.
     /// </summary>
     private async Task<List<JsonObject>> ReadRegressionTargetsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -610,15 +643,15 @@ LIMIT $6";
         {
             /* #7730: the key table's test in place of the marker-only text test once its backfill has run. */
             var targetsSql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(connection, null, CommandTimeoutSeconds, RegressionTargetsSql, cancellationToken).ConfigureAwait(false);
-            await using var command = new NpgsqlCommand(targetsSql, connection);
-            command.CommandTimeout = CommandTimeoutSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, to - RegressionLookback);
-            DarlingMcpReadParameters.AddTimestamp(command, from);
-            DarlingMcpReadParameters.AddTimestamp(command, to);
-            command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = RegressionFactor });
-            DarlingMcpReadParameters.AddInt(command, SectionRows);
-            targets = await ReadRowsAsync(command, cancellationToken).ConfigureAwait(false);
+            targets = await ReadRowsWithCollectorWorkMemAsync(connection, targetsSql, command =>
+            {
+                DarlingMcpReadParameters.AddInt(command, serverId);
+                DarlingMcpReadParameters.AddTimestamp(command, to - RegressionLookback);
+                DarlingMcpReadParameters.AddTimestamp(command, from);
+                DarlingMcpReadParameters.AddTimestamp(command, to);
+                command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = RegressionFactor });
+                DarlingMcpReadParameters.AddInt(command, SectionRows);
+            }, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var target in targets)
@@ -630,23 +663,55 @@ LIMIT $6";
             var good = target["good_plan_id"]!.GetValue<long>();
             var bad = target["bad_plan_id"]!.GetValue<long>();
             var plans = await ReadPlansAsync(serverId, database, good, bad, cancellationToken).ConfigureAwait(false);
+            /* #10260: the store holds one plan behind a plan_id, the newest, so the stored plan of a side whose hash is not the plan_id's current one is another
+               plan's: its XML names a different QueryPlanHash than the side's. That side's compiled values are left out and the target says so. */
+            var goodXml = plans.GetValueOrDefault(good);
+            var goodMoved = PlanXmlNamesOnlyOtherHashes(goodXml, target["good_plan_hash"]?.GetValue<string>());
             /* #4348 review: each plan goes through the statement filter, as every MCP plan read does (DarlingStoredPlanReader),
                before a compiled value is read from it: a value inside a statement the filter names comes back withheld, and
                CompiledValues returns null for a plan with a withheld value or the withheld placeholder. */
-            var goodPlan = FilterXml(plans.GetValueOrDefault(good));
-            target["good_compiled"] = Compiled(goodPlan);
+            var goodPlan = FilterXml(goodXml);
+            target["good_compiled"] = goodMoved ? null : Compiled(goodPlan);
             /* #9873: a plan the filter withheld whole has null compiled values, as a missing plan has; the target says it was withheld. */
             if (IsWithheldWhole(goodPlan))
                 target["good_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;
+            if (goodMoved)
+                target["good_plan_hash_moved"] = true;
             cancellationToken.ThrowIfCancellationRequested();
-            var badPlan = FilterXml(plans.GetValueOrDefault(bad));
-            target["bad_compiled"] = Compiled(badPlan);
+            var badXml = plans.GetValueOrDefault(bad);
+            var badMoved = PlanXmlNamesOnlyOtherHashes(badXml, target["bad_plan_hash"]?.GetValue<string>());
+            var badPlan = FilterXml(badXml);
+            target["bad_compiled"] = badMoved ? null : Compiled(badPlan);
             if (IsWithheldWhole(badPlan))
                 target["bad_plan_withheld"] = InvestigationEvidenceWithheld.PlanReason;
+            if (badMoved)
+                target["bad_plan_hash_moved"] = true;
             target["stopped_running"] = target["window_executions"]?.GetValue<long>() == 0;
         }
 
         return targets;
+    }
+
+    /// <summary>
+    /// <paramref name="sql"/>'s rows (<paramref name="bind"/> adds its parameters), read in a transaction that raises work_mem to 64MB first
+    /// (<see cref="CollectionHealthRollupSupport.FleetReadWorkMemSql"/>): the regression read hashes and sorts every Query Store interval row
+    /// of its lookback, which outgrows the default work_mem and spills to disk. Raise-only: a session already at 64MB or more (a store tuned
+    /// above it) keeps its own value. The setting is local, so it ends with the transaction and never reaches the pooled connection.
+    /// </summary>
+    internal static async Task<List<JsonObject>> ReadRowsWithCollectorWorkMemAsync(
+        NpgsqlConnection connection, string sql, Action<NpgsqlCommand> bind, CancellationToken cancellationToken)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using (var workMem = new NpgsqlCommand(CollectionHealthRollupSupport.FleetReadWorkMemSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await workMem.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+        bind(command);
+        var rows = await ReadRowsAsync(command, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return rows;
     }
 
     /// <summary>The stored plan XML of two Query Store plans, through the detector's own plan read (aliased).</summary>
@@ -668,6 +733,14 @@ LIMIT $6";
 
         return plans;
     }
+
+    /// <summary>
+    /// True when a plan's XML names a plan hash (a statement's <c>QueryPlanHash</c> attribute) and none of them is <paramref name="sideHash"/>, compared case-insensitively (#10260).
+    /// A plan with no hash attribute, one that does not parse and a side with no hash are unknown, not moved: the XML is read as before. It is the shared
+    /// <see cref="PlanInputComparison.IsComparedPlan"/> with no map hash, negated, which the fact's input check also calls, so the two cannot read a plan's hash apart.
+    /// </summary>
+    internal static bool PlanXmlNamesOnlyOtherHashes(string? planXml, string? sideHash) =>
+        !string.IsNullOrWhiteSpace(sideHash) && !PlanInputComparison.IsComparedPlan(planXml, mapHash: null, sideHash);
 
     /// <summary>A plan's compiled values as <c>[{parameter, compiled_value}]</c>, or null when the plan is missing or unreadable.</summary>
     private static JsonArray? Compiled(string? planXml)

@@ -145,6 +145,14 @@ public sealed partial class PlanForceToolLiveTests
             return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
+        /// <summary>The server's <c>query_plan_hash</c> of the plan, in the <c>0x</c> uppercase text the collectors keep it in; null when Query Store has no such plan.</summary>
+        public async Task<string?> PlanHashAsync(long planId, CancellationToken ct)
+        {
+            await using var admin = await OpenAsync(Admin(Database), ct);
+            var value = await ScalarAsync(admin, $"SELECT CONVERT(varchar(64), query_plan_hash, 1) FROM sys.query_store_plan WHERE plan_id = {planId};", ct);
+            return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+
         public async Task<bool> HasForcingTypeColumnAsync(CancellationToken ct)
         {
             await using var admin = await OpenAsync(Admin(Database), ct);

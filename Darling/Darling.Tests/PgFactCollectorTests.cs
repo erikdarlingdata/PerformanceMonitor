@@ -980,4 +980,87 @@ VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9, 100, $10, $11)", connection);
                 > PgFactCollector.PlanRegressionWindowDays,
             "the exclusion bound must reach further back than the comparison window, never less far");
     }
+
+    /// <summary>The attribute text a stored plan carries: <c>0x</c> and sixteen upper-case hex digits, the form <c>CONVERT(varchar(64), query_plan_hash, 1)</c> writes.</summary>
+    private const string StoredPlanHash = "0x71B5ACB9CA163F2A";
+
+    private const string OtherPlanHash = "0xAAAAAAAAAAAAAAAA";
+
+    private static string PlanWithHash(string statementId, string hash) =>
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>"
+        + "<StmtSimple StatementId=\"" + statementId + "\" QueryPlanHash=\"" + hash + "\"><QueryPlan/></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    private const string PlanWithNoHash =
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>"
+        + "<StmtSimple StatementId=\"1\"><QueryPlan/></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    /// <summary>
+    /// #10260: the plan input check compares the plans of the two plan_ids only when each stored plan is the plan the compare named. The plan
+    /// text's own <c>QueryPlanHash</c> decides when it has one, the plan map's <c>plan_hash</c> when it has none, and a side whose hash is
+    /// unknown on both is not a mismatch (the comparison keeps its own verdict). The compare is case-insensitive.
+    /// </summary>
+    [Theory]
+    [InlineData("text", null, StoredPlanHash, true)]
+    [InlineData("text", null, "0x71b5acb9ca163f2a", true)]
+    [InlineData("text", null, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, StoredPlanHash, true)]
+    [InlineData("text", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, OtherPlanHash, false)]
+    [InlineData("text", OtherPlanHash, null, true)]
+    [InlineData("text", OtherPlanHash, "", true)]
+    [InlineData("none", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("none", "0xaaaaaaaaaaaaaaaa", OtherPlanHash, true)]
+    [InlineData("none", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("none", null, OtherPlanHash, true)]
+    [InlineData("none", "", OtherPlanHash, true)]
+    [InlineData("absent", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("absent", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("absent", null, OtherPlanHash, true)]
+    [InlineData("unreadable", StoredPlanHash, OtherPlanHash, false)]
+    [InlineData("unreadable", OtherPlanHash, OtherPlanHash, true)]
+    [InlineData("unreadable", null, OtherPlanHash, true)]
+    public void IsComparedPlan_FollowsThePlanTextsHash_ThenTheMapsHash_AndKeepsTheVerdictWhenNeitherIsKnown(
+        string plan, string? mapHash, string? comparedHash, bool expected)
+    {
+        string? xml = plan switch
+        {
+            "text" => PlanWithHash("1", StoredPlanHash),
+            "none" => PlanWithNoHash,
+            "unreadable" => "<ShowPlanXML><not closed",
+            _ => null,
+        };
+
+        Assert.Equal(expected, PlanInputComparison.IsComparedPlan(xml, mapHash, comparedHash));
+    }
+
+    /// <summary>A plan of two statements is the compared plan when either statement carries the compared hash.</summary>
+    [Fact]
+    public void IsComparedPlan_ReadsEveryStatementOfAPlan()
+    {
+        var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
+            "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
+
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, StoredPlanHash));
+        Assert.True(PlanInputComparison.IsComparedPlan(two, null, OtherPlanHash));
+        Assert.False(PlanInputComparison.IsComparedPlan(two, null, "0xBBBBBBBBBBBBBBBB"));
+    }
+
+    [Fact]
+    public void PlanXmlQueryPlanHashes_ReturnsEachStatementsHashInOrder_AndNoneForAPlanItCannotRead()
+    {
+        var two = PlanWithHash("1", StoredPlanHash).Replace("</Statements>",
+            "<StmtSimple StatementId=\"2\" QueryPlanHash=\"" + OtherPlanHash + "\"><QueryPlan/></StmtSimple></Statements>", StringComparison.Ordinal);
+
+        Assert.Equal(new[] { StoredPlanHash, OtherPlanHash }, PlanXmlQueryPlanHashReader.Read(two));
+        Assert.Equal(new[] { StoredPlanHash }, PlanXmlQueryPlanHashReader.Read(PlanWithHash("1", StoredPlanHash)));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(PlanWithNoHash));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(null));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(string.Empty));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("   "));
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read("<ShowPlanXML><not closed"));
+
+        /* A document type declaration is refused, not resolved: the read returns no hash and fetches nothing. */
+        Assert.Empty(PlanXmlQueryPlanHashReader.Read(
+            "<!DOCTYPE ShowPlanXML [<!ENTITY x SYSTEM \"file:///etc/hostname\">]>" + PlanWithHash("1", StoredPlanHash)));
+    }
 }

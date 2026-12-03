@@ -172,6 +172,16 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
            not the biggest count. Collection time ranks before the count. */
         Query(11, "SELECT 11 FROM dbo.newest", "SELECT 11 FROM dbo.newest", 290_000, hotDigest: false);
         _statements.Add(Row(11, 112, "0xCOSTLY112", 11, Recent.AddMinutes(3), Recent, 25, 120_000, text: "SELECT 11 FROM dbo.newest"));
+        /* 12 (#10260): one plan_id, 121, that carries two hashes: the cheap 0xAAA12 in the older intervals and the costly 0xBBB12 in the newer.
+           Each hash is its own plan, costed on its own rows; one cost for the plan_id would blend them and find no regression. */
+        PlanGroup(12, 121, "0xAAA12", 20_000, Old, 1);
+        PlanGroup(12, 121, "0xBBB12", 300_000, Recent.AddMinutes(-30), 11);
+        /* 13 (#10260): a plan_id, 131, that mixes rows with no hash and rows with one: its NULL-hash rows are the cheapest in the query and its
+           hashed rows the costliest, and plan 132 carries the cheap hash 0xCHEAP13. A group with no hash is not a plan, so the compare is 0xCOSTLY13
+           against 0xCHEAP13; the NULL rows are not a plan that could be the best, and they add nothing to plan 131's hashed cost. */
+        PlanGroup(13, 132, "0xCHEAP13", 20_000, Old, 1);
+        PlanGroup(13, 131, null, 10_000, Old.AddHours(2), 5);
+        PlanGroup(13, 131, "0xCOSTLY13", 300_000, Recent.AddMinutes(-20), 11);
 
         var dims = new[] { "SELECT 1 FROM dbo.tie1", "SELECT 3 FROM dbo.replica", "SELECT 4 FROM dbo.forced", "SELECT 5 FROM dbo.samehash", "EXEC sp_flush_commit_table_on_demand 1000", "SELECT 9" };
         Execute(dims.Select(DimRow).ToArray());
@@ -212,8 +222,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         /* The comparison is not vacuous: every regressed query is there, with the text its rows hold, and nothing else. */
         var byKey = reference.ToDictionary(c => (c.DatabaseName, c.QueryId));
         Assert.Equal(
-            new[] { ("Db1", 1L), ("Db1", 2L), ("Db1", 3L), ("Db1", 4L), ("Db1", 5L), ("Db1", 6L), ("Db1", 8L), ("Db1", 10L), ("Db1", 11L), ("Db2", 8L) }.OrderBy(k => k),
+            new[] { ("Db1", 1L), ("Db1", 2L), ("Db1", 3L), ("Db1", 4L), ("Db1", 5L), ("Db1", 6L), ("Db1", 8L), ("Db1", 10L), ("Db1", 11L), ("Db1", 12L), ("Db1", 13L), ("Db2", 8L) }.OrderBy(k => k),
             byKey.Keys.OrderBy(k => k));
+        /* #10260: a plan_id with two hashes is compared on its two hashes (query 12), and a plan_id that mixes NULL and non-NULL hashes is compared
+           on its hashed plans alone (query 13). The hashes are the two groups' own. */
+        Assert.Equal(("0xBBB12", "0xAAA12"), (byKey[("Db1", 12)].LatestHash, byKey[("Db1", 12)].BestHash));
+        Assert.Equal(121L, byKey[("Db1", 12)].LatestPlanId);
+        Assert.Equal(121L, byKey[("Db1", 12)].BestPlanId);
+        Assert.Equal(("0xCOSTLY13", "0xCHEAP13"), (byKey[("Db1", 13)].LatestHash, byKey[("Db1", 13)].BestHash));
+        Assert.Equal(300_000d, byKey[("Db1", 13)].LatestCpu, 3);
         Assert.Equal("SELECT 1 FROM dbo.tie1", byKey[("Db1", 1)].QueryText);
         Assert.Equal("SELECT 2 FROM dbo.nullcount", byKey[("Db1", 2)].QueryText);
         Assert.Equal("SELECT 8 FROM dbo.archiveonly", byKey[("Db1", 8)].QueryText);
@@ -250,13 +267,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
     }
 
     /// <summary>
-    /// #9681: the statement reads the dedup of a query's rows only when the query has two distinct non-NULL plan hashes. A query whose
-    /// newest plan group has a NULL hash, beside two non-NULL groups, keeps all its rows (the NULL ones too), so the newest group is still
-    /// the NULL one and `compared` finds no candidate, as before. A read that dropped the NULL-hash rows would see the costly group as the
-    /// newest and report the query.
+    /// #9681, #10260: the statement reads the dedup of a query's rows only when the query has two distinct non-NULL plan hashes. A group with no
+    /// hash is not a plan (Darling's reads leave it out of plan_dedup too): a query whose newest rows carry no hash, beside two hashed groups, is
+    /// compared on its two hashed plans, and the costly one is its latest plan. Before #10260 the NULL-hash group took the newest rank and
+    /// `compared` found no candidate, because a NULL hash is never different from another; a read that keeps the NULL group in plan_dedup is
+    /// red here.
     /// </summary>
     [Fact]
-    public async Task AQueryWhoseNewestPlanGroupHasNoHash_StaysNoCandidate_BesideARegressedOne()
+    public async Task AQueryWhoseNewestRowsHaveNoHash_IsComparedOnItsHashedPlans_BesideARegressedOne()
     {
         PlanGroup(20, 201, "0xCHEAP201", 20_000, Old, 1);
         PlanGroup(20, 202, "0xCOSTLY202", 300_000, Recent.AddMinutes(-60), 11);
@@ -267,9 +285,33 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         var reference = await ReadAsync(ReferenceSql);
         var shipped = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql);
 
-        Assert.DoesNotContain(reference, c => c.QueryId == 20);
+        var compared = Assert.Single(shipped, c => c.QueryId == 20);
+        Assert.Equal(("0xCOSTLY202", "0xCHEAP201"), (compared.LatestHash, compared.BestHash));
         Assert.Contains(shipped, c => c.QueryId == 21);
-        Assert.DoesNotContain(shipped, c => c.QueryId == 20);
+        Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
+    }
+
+    /// <summary>
+    /// #10260: the plan_id a hash group is read through is one no other hash holds, when it has one, as Darling's reads pick it: 0xH1 sits under plan 409 and plan 405, 405 ran
+    /// last and also holds 0xH2, so the latest plan is 409. The input check fetches the one plan stored under an id, and the plan behind 405 may be 0xH2's. The reference read
+    /// picks the same way by its own formulation (a count of the hashes of the plan_id).
+    /// </summary>
+    [Fact]
+    public async Task AHashUnderTwoIds_OneOfWhichAnotherHashHolds_IsReadThroughTheIdNoOtherHashHolds()
+    {
+        PlanGroup(40, 407, "0xH3", 20_000, Old, 1);
+        PlanGroup(40, 405, "0xH2", 100_000, Old.AddDays(1), 5);
+        PlanGroup(40, 405, "0xH1", 300_000, Recent, 11);
+        PlanGroup(40, 409, "0xH1", 300_000, Recent.AddMinutes(-90), 21);
+        await SeedAsync();
+
+        var reference = await ReadAsync(ReferenceSql);
+        var shipped = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql);
+
+        var compared = Assert.Single(shipped, c => c.QueryId == 40);
+        Assert.Equal(("0xH1", "0xH3"), (compared.LatestHash, compared.BestHash));
+        Assert.Equal(409L, compared.LatestPlanId);
+        Assert.Equal(407L, compared.BestPlanId);
         Assert.Equal(reference.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId), shipped.OrderBy(c => c.DatabaseName).ThenBy(c => c.QueryId));
     }
 
@@ -566,7 +608,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
             context.PlanRegressionOffenders!.Select(o => (o.DatabaseName, o.QueryId)).OrderBy(k => k));
     }
 
-    /// <summary>The statement as it stood before #9195: the statement text rides through every step and is read from the deduplicated rows.</summary>
+    /// <summary>
+    /// The statement as it stood before #9195: the statement text rides through every step and is read from the deduplicated rows. Its
+    /// plan_agg is keyed by plan_id and hash, as the shipped one is (#10260), and it returns the shipped statement's columns up to the
+    /// hashes, so a candidate of this read equals a candidate of the shipped read field for field.
+    /// </summary>
     private static readonly string ReferenceSql = @"
 WITH deduped AS
 (
@@ -603,7 +649,7 @@ plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) AS query_plan_hash,
+        query_plan_hash,
         SUM(execution_count) AS execs,
         SUM(avg_cpu_time_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS cpu_per_exec,
         SUM(avg_duration_us * execution_count)::DOUBLE PRECISION / NULLIF(SUM(execution_count), 0) AS dur_per_exec,
@@ -616,7 +662,7 @@ plan_agg AS
         END AS rows_per_exec
     FROM deduped
     WHERE rn = 1
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 plan_dedup AS
 (
@@ -631,13 +677,24 @@ plan_dedup AS
         MAX(last_exec) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count,
-        arg_max(plan_id, (last_exec, plan_id)) AS newest_plan_id,
-        arg_max(plan_id, (execs, plan_id)) AS busiest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, COALESCE(last_exec, '-infinity'), plan_id)) AS newest_plan_id,
+        arg_max(plan_id, (plan_hashes = 1, execs, plan_id)) AS busiest_plan_id,
         any_value(query_text) AS query_text,
         CASE WHEN COUNT(rows_per_exec) < COUNT(*) THEN NULL
              ELSE SUM(rows_per_exec * execs) / NULLIF(SUM(execs), 0)
         END AS rows_per_exec
-    FROM plan_agg
+    FROM
+    (
+        SELECT a.*,
+               (SELECT COUNT(*) FROM plan_agg AS o
+                WHERE o.query_plan_hash IS NOT NULL
+                AND   o.database_name = a.database_name
+                AND   o.query_id = a.query_id
+                AND   o.replica_role IS NOT DISTINCT FROM a.replica_role
+                AND   o.plan_id = a.plan_id) AS plan_hashes
+        FROM plan_agg AS a
+        WHERE a.query_plan_hash IS NOT NULL
+    ) AS hashed
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
 ),
@@ -674,7 +731,10 @@ compared AS
         l.newest_plan_id AS latest_plan_id,
         b.busiest_plan_id AS best_plan_id,
         l.rows_per_exec AS latest_rows,
-        b.rows_per_exec AS best_rows
+        b.rows_per_exec AS best_rows,
+        l.replica_role AS replica_role,
+        l.query_plan_hash AS latest_plan_hash,
+        b.query_plan_hash AS best_plan_hash
     FROM ranked AS l
     JOIN ranked AS b
       ON  b.database_name = l.database_name
@@ -699,7 +759,11 @@ SELECT
     latest_plan_id,
     best_plan_id,
     latest_rows,
-    best_rows
+    best_rows,
+    lost_cpu_us,
+    replica_role,
+    latest_plan_hash,
+    best_plan_hash
 FROM compared
 WHERE regression_factor >= 2
 AND   latest_total_cpu_us >= 10000000

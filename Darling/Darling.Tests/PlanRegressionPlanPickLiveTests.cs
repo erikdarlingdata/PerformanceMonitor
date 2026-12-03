@@ -30,9 +30,9 @@ namespace Darling.Tests;
 /// keyed on <c>plan_id</c> sees more than the candidates' rows. The other reads the statement's output for queries built so the
 /// tie-breaks decide (equal last run, equal executions) with a NULL and a non-NULL replica_role, and checks the picks.</para>
 ///
-/// <para>#10200: a third reads the executed plans of the daily, raw and interval table reads. <c>plan_agg</c>, the aggregate at the
-/// plan_id grain, is a HashAggregate in the daily and interval table reads and sorts nothing on the hash in the raw read, so the
-/// plan_id's hash pick stays a plain aggregate.</para>
+/// <para>#10200, #10260: a third reads the executed plans of the daily, raw and interval table reads. <c>plan_agg</c> is keyed by the
+/// plan_id and its hash and picks no hash for a plan_id, so it is one plain aggregate: a HashAggregate in the daily and interval table
+/// reads, and in the raw read one that sorts nothing on the time and the hash. No aggregate groups on the plan_id alone.</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It CREATEs and DROPs its own database through ScratchPostgres
    and then works entirely inside it. */
@@ -114,13 +114,14 @@ public sealed class PlanRegressionPlanPickLiveTests
     }
 
     /// <summary>
-    /// #10200: plan_agg takes a plan_id's hash with a plain aggregate, so it is a HashAggregate. An ordered aggregate there is a sort plus a
-    /// GroupAggregate, and the sorted output tells the planner the CTE's order, which it spends on a merge join per candidate lookup.
-    /// Read from the executed plan of each read: the Aggregate whose group key is the plan_id grain (database, query, plan, replica) is the
-    /// pick's level. The daily read hashes it. The raw and interval table reads aggregate in two levels (#10200): an inner Aggregate grouped by
-    /// the plan_id grain and the hash sums the intervals, and the pick's level recombines them, so the interval table read hashes both. The
-    /// raw read's <c>deduped</c> CTE already sorts on the same leading columns for its own ordered aggregates, so its plan_agg may stream over
-    /// that order; what it must not do is sort again on the pick (the time and the hash together).
+    /// #10200, #10260: plan_agg is keyed by the plan_id and its hash and picks no hash for a plan_id, so it is one plain aggregate, a
+    /// HashAggregate where the read hashes. An ordered aggregate there is a sort plus a GroupAggregate, and the sorted output tells the
+    /// planner the CTE's order, which it spends on a merge join per candidate lookup. Read from the executed plan of each read: the Aggregate
+    /// whose group key is the plan_id grain and the hash (database, query, plan, replica, hash) is plan_agg, and no Aggregate groups on the
+    /// plan_id grain alone, the level a pick of one hash per plan_id would add. The daily read hashes plan_agg. The interval table read
+    /// hashes it under the collector's sort settings, which the test sets for that read. The raw read's <c>deduped</c> CTE already sorts on
+    /// the same leading columns for its own ordered aggregates, so its plan_agg may stream over that order; what it must not do is sort
+    /// again on the pick (the time and the hash together).
     /// </summary>
     [Fact]
     public async Task TheDailyReadsPlanAgg_IsAHashAggregate()
@@ -167,6 +168,13 @@ public sealed class PlanRegressionPlanPickLiveTests
 
         foreach (var (sql, hashed) in new[] { (PgFactCollector.PlanRegressionSql, false), (PgFactCollector.PlanRegressionTableSql, true) })
         {
+            if (hashed)
+            {
+                /* The interval table read runs under PlanRegressionTableReadSettingsSql (SET LOCAL, in the collector's transaction); this
+                   session is not in one, so it sets the same two settings and resets them after the read. */
+                await ExecAsync(connection, "SET enable_sort = off; SET enable_incremental_sort = off");
+            }
+
             await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection) { CommandTimeout = 300 };
             command.Parameters.AddWithValue(ServerA);
             command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-14));
@@ -176,47 +184,47 @@ public sealed class PlanRegressionPlanPickLiveTests
                 command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, today.AddDays(-15));
             }
 
-            AssertPlanAggTakesThePick(JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!), hashed, hashedInnerLevel: hashed);
+            AssertPlanAggTakesThePick(JsonDocument.Parse((string)(await command.ExecuteScalarAsync(ct))!), hashed);
+            if (hashed)
+            {
+                await ExecAsync(connection, "RESET enable_sort; RESET enable_incremental_sort");
+            }
         }
     }
 
     /// <summary>
-    /// The plan_agg aggregate (the plan_id grain) sorts nothing on the pick, and is a HashAggregate where <paramref name="hashed"/>. Where
-    /// <paramref name="hashedInnerLevel"/>, the inner level (the plan_id grain and the hash) is there too, a HashAggregate with no pick sort.
+    /// The plan_agg aggregate (the plan_id grain and the hash) sorts nothing on the pick, and is a HashAggregate where <paramref name="hashed"/>.
+    /// No aggregate groups on the plan_id grain alone: a pick of one hash per plan_id would be one.
     /// </summary>
-    private static void AssertPlanAggTakesThePick(JsonDocument explain, bool hashed, bool hashedInnerLevel = false)
+    private static void AssertPlanAggTakesThePick(JsonDocument explain, bool hashed)
     {
         var found = new List<(string Strategy, string Keys, bool SortsOnPick)>();
-        var inner = new List<(string Strategy, string Keys, bool SortsOnPick)>();
-        CollectPlanAggs(explain.RootElement[0].GetProperty("Plan"), found, inner);
+        var planIdOnly = new List<string>();
+        CollectPlanAggs(explain.RootElement[0].GetProperty("Plan"), found, planIdOnly);
         Assert.NotEmpty(found);
+        Assert.Empty(planIdOnly);
         Assert.All(found, a => Assert.False(a.SortsOnPick, $"plan_agg ({a.Keys}) reads a sort keyed on the time and query_plan_hash: the pick is an ordered aggregate"));
         if (hashed)
         {
             Assert.All(found, a => Assert.True(a.Strategy == "Hashed", $"plan_agg ({a.Keys}) ran as the {a.Strategy} aggregate, not a HashAggregate"));
         }
-
-        if (hashedInnerLevel)
-        {
-            Assert.NotEmpty(inner);
-            Assert.All(inner, a => Assert.False(a.SortsOnPick, $"plan_agg's inner level ({a.Keys}) reads a sort keyed on the time and query_plan_hash"));
-            Assert.All(inner, a => Assert.True(a.Strategy == "Hashed", $"plan_agg's inner level ({a.Keys}) ran as the {a.Strategy} aggregate, not a HashAggregate"));
-        }
     }
 
-    private static void CollectPlanAggs(JsonElement node, List<(string Strategy, string Keys, bool SortsOnPick)> found, List<(string Strategy, string Keys, bool SortsOnPick)> inner)
+    private static void CollectPlanAggs(JsonElement node, List<(string Strategy, string Keys, bool SortsOnPick)> found, List<string> planIdOnly)
     {
         if (node.GetProperty("Node Type").GetString() == "Aggregate" && node.TryGetProperty("Group Key", out var keys))
         {
             var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
             var planKey = new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal)));
-            if (planKey && list.Count == 4)
+            /* The hash key is matched by containing the column name: in the raw read the interval dedup picks the hash with an ordered
+               array_agg, and once the plan drops the subquery scan between the two aggregates, the key reads as that expression. */
+            if (planKey && list.Count == 5 && list.Any(k => k.Contains("query_plan_hash", StringComparison.Ordinal)))
             {
                 found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnThePick(node)));
             }
-            else if (planKey && list.Count == 5 && list.Any(k => k.EndsWith("query_plan_hash", StringComparison.Ordinal)))
+            else if (planKey && list.Count == 4)
             {
-                inner.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, string.Join(", ", list), SortsOnThePick(node)));
+                planIdOnly.Add(string.Join(", ", list));
             }
         }
 
@@ -224,7 +232,7 @@ public sealed class PlanRegressionPlanPickLiveTests
         {
             foreach (var child in children.EnumerateArray())
             {
-                CollectPlanAggs(child, found, inner);
+                CollectPlanAggs(child, found, planIdOnly);
             }
         }
     }

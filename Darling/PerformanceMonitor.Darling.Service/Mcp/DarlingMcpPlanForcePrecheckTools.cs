@@ -52,6 +52,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     internal const string CodeTempTable = "temp_table";
     internal const string CodeQueryStoreReadOnly = "query_store_read_only";
     internal const string CodePspVariant = "psp_variant";
+    internal const string CodePlanIdTwoHashes = "plan_id_two_hashes";
 
     internal const string VerdictBlocked = "blocked";
     internal const string VerdictNotBlocked = "not_blocked";
@@ -74,7 +75,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     private static readonly string s_planColumns = """
         plan_id, collection_time, execution_count,
         CAST(avg_duration_us AS double precision), CAST(avg_cpu_time_us AS double precision), CAST(avg_rowcount AS double precision),
-        last_execution_time, is_forced_plan, force_failure_count, last_force_failure_reason, plan_forcing_type
+        last_execution_time, is_forced_plan, force_failure_count, last_force_failure_reason, plan_forcing_type, query_plan_hash
         """;
 
     /// <summary>The raw tier: the history tool's own dedupe (#1841), then the columns this read folds.</summary>
@@ -125,11 +126,19 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     internal sealed record PlanRow(
         long PlanId, DateTime CollectionTime, long Executions, double? DurationUs, double? CpuUs, double? Rows,
-        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType);
+        DateTime? LastExecution, bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, string? QueryPlanHash = null);
 
     internal sealed record PlanFold(
         long PlanId, long Executions, double? CpuPerExecMs, double? DurationPerExecMs, double? AvgRows, DateTime? LastExecution,
-        bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType);
+        bool IsForced, long? FailureCount, string? FailureReason, string? ForcingType, IReadOnlyList<PlanHashFold>? Hashes = null)
+    {
+        /// <summary>The plan_id was collected under two or more different <c>query_plan_hash</c> values (a row with no hash is not one): Query Store reuses an id after its ids restart.</summary>
+        internal bool CarriesTwoHashes => Hashes is { } hashes && hashes.Count(hash => hash.QueryPlanHash is not null) >= 2;
+    }
+
+    /// <summary>One collected <c>query_plan_hash</c> of a plan_id, folded on its own rows (null when the rows carry none), so two plans that shared an id are not blended.</summary>
+    internal sealed record PlanHashFold(
+        string? QueryPlanHash, long Executions, double? CpuPerExecMs, double? DurationPerExecMs, double? AvgRows, DateTime? LastExecution);
 
     /// <summary>One fact that fired: a blocker (a force that cannot work) or a warning (everything else). Same shape, two lists.</summary>
     internal sealed record Finding(string Code, string Sentence, object? Evidence);
@@ -146,7 +155,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetDouble(5), reader.IsDBNull(6) ? null : reader.GetDateTime(6),
                 !reader.IsDBNull(7) && reader.GetBoolean(7), reader.IsDBNull(8) ? null : reader.GetInt64(8),
-                reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10)));
+                reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
 
         return rows;
@@ -155,7 +165,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     /// <summary>
     /// One line per plan, execution-weighted as <see cref="DarlingMcpQueryStoreHistoryTools.FoldPlans"/> folds a plan. Rows per call is
     /// null when any snapshot of the plan has no <c>avg_rowcount</c>: a missing count never reads as a small one (#5631). The forcing
-    /// facts come from the plan's newest snapshot; the failure count is the largest seen.
+    /// facts come from the plan's newest snapshot; the failure count is the largest seen. Each plan also carries one fold per collected
+    /// <c>query_plan_hash</c> (<see cref="FoldHashes"/>), so a plan_id that Query Store reused for another plan shows both.
     /// </summary>
     internal static List<PlanFold> Fold(IEnumerable<PlanRow> rows) =>
         rows.GroupBy(r => r.PlanId).OrderBy(g => g.Key).Select(g =>
@@ -170,8 +181,27 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 execs > 0 && members.All(r => r.Rows is not null) ? members.Sum(r => r.Executions * r.Rows!.Value) / execs : null,
                 members.Max(r => r.LastExecution), newest.IsForced, members.Max(r => r.FailureCount),
                 members.OrderByDescending(r => r.CollectionTime).Select(r => r.FailureReason).FirstOrDefault(s => !string.IsNullOrEmpty(s)),
-                newest.ForcingType);
+                newest.ForcingType,
+                FoldHashes(members));
         }).ToList();
+
+    /// <summary>
+    /// The rows of one plan_id folded per <c>query_plan_hash</c> (the <c>0x</c> text, case ignored), the hash whose rows ran last first and a hash with the same last run
+    /// in text order. Rows that carry no hash are one fold with a null hash. The figures are <see cref="Fold"/>'s own, over that hash's rows only.
+    /// </summary>
+    internal static List<PlanHashFold> FoldHashes(List<PlanRow> members) =>
+        members.GroupBy(r => r.QueryPlanHash is null ? "" : r.QueryPlanHash.ToUpperInvariant(), StringComparer.Ordinal)
+            .Select(h =>
+            {
+                var rows = h.ToList();
+                var execs = rows.Sum(r => r.Executions);
+                return new PlanHashFold(
+                    rows[0].QueryPlanHash, execs, WeightedMs(rows, r => r.CpuUs), WeightedMs(rows, r => r.DurationUs),
+                    execs > 0 && rows.All(r => r.Rows is not null) ? rows.Sum(r => r.Executions * r.Rows!.Value) / execs : null,
+                    rows.Max(r => r.LastExecution));
+            })
+            .OrderByDescending(h => h.LastExecution ?? DateTime.MinValue).ThenBy(h => h.QueryPlanHash ?? "", StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>
     /// The execution-weighted mean of a per-execution microsecond column, in milliseconds. An interval with no value is left out of
@@ -236,6 +266,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         "shown holds what a person reads first; unknown lists checks the store could not answer, which are neither blockers nor warnings. Store-only and read-only. " +
         "Warning codes: the force gate's own findings by name (parameter_sensitivity_cofired, secondary_replica_evidence, apc_owns_it, already_forced (another plan of the query is forced; forcing this one replaces it), forcing_failed_on_this_plan, apc_withdrew_it, apc_resolved_differently, " +
         "state_unavailable, apc_enabled_for_database, apc_names_this_plan_as_regressed, apc_enablement_unknown), recompile_hint (OPTION RECOMPILE), temp_table (the plan names a #temp table; a @table variable does not count), query_store_read_only (newest health row not READ_WRITE) and psp_variant (either plan is a Parameter Sensitive Plan variant). " +
+        "plan_id_two_hashes is a warning too: Darling collected that plan_id under two different plans (Query Store reuses an id after its ids restart), each plan is shown on its own under query_plan_hashes, and force_query_store_plan then needs expected_plan_hash. " +
         "Shown as facts with no threshold: each plan's executions, the minutes from the query's newest last_execution_time to as_of, and both plans' average rows per call with their ratio. " +
         "compare_plan_id defaults to the query's plan with the newest last_execution_time; when that is plan_id itself the plan-to-plan facts go to unknown. " +
         "Different compiled parameter values are shown (compiled_values, masked or withheld by mcp.dataDetail) with PlanInputComparison's judgement and are never a warning. " +
@@ -338,6 +369,13 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",
                     new { plan_id, is_forced_plan = true, plan_forcing_type = candidate.ForcingType }));
+
+            /* 1b. plan_id_two_hashes: the store collected the plan_id under two different plans, so the per-plan figures below blend them and a force pins only the one the server has now. */
+            foreach (var twoHashes in compare is null ? new[] { candidate } : new[] { candidate, compare })
+            {
+                if (twoHashes.CarriesTwoHashes)
+                    warnings.Add(PlanIdTwoHashesFinding(twoHashes));
+            }
 
             /* 2. recompile_hint. */
             string? text;
@@ -481,6 +519,27 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     private static string? FormatTime(DateTime? t) => t?.ToString("o", CultureInfo.InvariantCulture);
 
+    /// <summary>The per-hash folds of a plan as the read shows them: each collected <c>query_plan_hash</c> with its own executions, cost, rows and last run.</summary>
+    private static List<object> ShownHashes(PlanFold p) =>
+        (p.Hashes ?? []).Select(h => (object)new
+        {
+            query_plan_hash = h.QueryPlanHash,
+            executions = h.Executions,
+            cpu_per_execution_ms = h.CpuPerExecMs,
+            duration_per_execution_ms = h.DurationPerExecMs,
+            avg_rows = h.AvgRows,
+            last_execution_time = FormatTime(h.LastExecution),
+        }).ToList();
+
+    /// <summary>The warning for a plan_id the store collected under two or more different plans, with each plan's own figures.</summary>
+    internal static Finding PlanIdTwoHashesFinding(PlanFold p)
+    {
+        var hashes = (p.Hashes ?? []).Where(h => h.QueryPlanHash is not null).Select(h => h.QueryPlanHash!).ToList();
+        return new Finding(CodePlanIdTwoHashes,
+            $"Plan {p.PlanId} was collected under {hashes.Count} different plans (query_plan_hash {string.Join(", ", hashes)}), because Query Store reuses a plan_id after its ids restart. The per-plan figures of this plan_id blend them, so read each plan under query_plan_hashes. A force pins only the plan the server has behind the plan_id now, so pass expected_plan_hash to force_query_store_plan to say which plan you mean.",
+            new { plan_id = p.PlanId, query_plan_hashes = ShownHashes(p) });
+    }
+
     private static object ShownPlan(string role, PlanFold p, string? xml)
     {
         var values = xml is null ? null : PlanInputComparison.CompiledValues(xml);
@@ -488,6 +547,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         {
             role,
             plan_id = p.PlanId,
+            plan_id_carries_two_hashes = p.CarriesTwoHashes,
+            query_plan_hashes = ShownHashes(p),
             executions = p.Executions,
             cpu_per_execution_ms = p.CpuPerExecMs,
             duration_per_execution_ms = p.DurationPerExecMs,
