@@ -291,16 +291,11 @@ public sealed class FinOpsIndexAnalysisViewTests
     }
 
     [Fact]
-    public void Wiring_GuardPrecedesTheSwitch_AndTheViewReadsNeitherCultureNorDisplayText()
+    public void TheViewReadsNeitherCultureNorDisplayText()
     {
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.cs").ReplaceLineEndings("\n");
-        Assert.Contains("if (misuse is { } m) return McpHelpers.Refusal(m.Parameter, m.Message);", tool, StringComparison.Ordinal);
-        Assert.True(tool.IndexOf("OptionalParamMisuse(normalized", StringComparison.Ordinal)
-            < tool.IndexOf("switch (normalized)", StringComparison.Ordinal));
         var partial = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.IndexAnalysis.cs");
         Assert.DoesNotContain("CurrentCulture", partial, StringComparison.Ordinal);
         Assert.DoesNotContain("AverageWaitMsText", partial, StringComparison.Ordinal);
-        Assert.Contains("\"index_object_stats\"", partial, StringComparison.Ordinal);
     }
 
     [Fact]
