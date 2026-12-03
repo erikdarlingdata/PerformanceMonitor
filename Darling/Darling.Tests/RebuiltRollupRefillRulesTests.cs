@@ -75,6 +75,16 @@ public sealed class RebuiltRollupRefillRulesTests
     }
 
     [Fact]
+    public void ACut_BlamesTheWidth_OnlyAfterAQuarterOfTheBudgetOfItsOwnRun()
+    {
+        var budget = TimeSpan.FromSeconds(60);
+        Assert.True(TimescaleSupport.RebuiltRollupRefillCutBlamesWidth(TimeSpan.FromSeconds(15), budget));
+        Assert.True(TimescaleSupport.RebuiltRollupRefillCutBlamesWidth(TimeSpan.FromSeconds(59), budget));
+        Assert.False(TimescaleSupport.RebuiltRollupRefillCutBlamesWidth(TimeSpan.FromSeconds(14.9), budget));
+        Assert.False(TimescaleSupport.RebuiltRollupRefillCutBlamesWidth(TimeSpan.Zero, budget));
+    }
+
+    [Fact]
     public void PendingOverWholeWindow_OnlyWhenTheLogCoversAllOfIt()
     {
         var from = new DateTime(2026, 11, 20, 6, 0, 0);

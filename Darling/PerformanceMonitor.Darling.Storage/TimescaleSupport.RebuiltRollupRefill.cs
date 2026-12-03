@@ -44,7 +44,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// cost seconds on a large store, so a day-wide slice (or one engine batch of about ten buckets) can outrun the pass's child budget,
 /// and a slice cut before any of it commits leaves the floor where it was. So the width halves after a pass cut mid-slice with the
 /// floor unmoved (down to one bucket), and doubles after a slice that took under a quarter of the budget (up to one day). A cut at one
-/// bucket with the floor unmoved is a WARNING once per UTC day. The slice runner's 55P03 wait is bounded by what is left of the
+/// bucket with the floor unmoved is a WARNING once per UTC day. Only a cut slice that ran a quarter of the budget itself counts, with
+/// its 55P03 attempts and the waits after them taken out, so a rollup reached with seconds left, a retry after a policy refresh or a
+/// shutdown keeps the width and says nothing. The slice runner's 55P03 wait is bounded by what is left of the
 /// budget, so a collision with the rollup's own refresh policy defers the rollup to the next pass rather than spending the budget.</para>
 ///
 /// <para><b>What a slice refreshes.</b> Every slice lies below the rollup's measured floor, so it holds no materialized bucket. A
@@ -66,6 +68,9 @@ public static partial class TimescaleSupport
 
     /// <summary>The slice width, in the rollup's own buckets, a new marker starts at (#10320).</summary>
     public const int RebuiltRollupRefillInitialWidthBuckets = 6;
+
+    /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320).</summary>
+    private static readonly TimeSpan AfterCutTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Writes a rollup's refill marker: $1 the view, $2 the starting slice width.</summary>
     private const string MarkRebuiltRollupSql = $@"
@@ -222,6 +227,12 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
     /// <summary>The width after a pass was cut mid-slice with the floor unmoved: halved, never under one bucket.</summary>
     public static int RebuiltRollupRefillWidthAfterCut(int width) => Math.Max(1, width / 2);
 
+    /// <summary>True when a slice cut after running <paramref name="ran"/> of its own (the time it spent in 55P03 attempts and the waits
+    /// after them taken out) is the width's fault: it ran at least a quarter of <paramref name="budget"/>, the share under which a
+    /// finished slice doubles the width. A shorter cut (a rollup reached with seconds left, a retry after a policy refresh, a
+    /// shutdown) neither halves the width nor counts as a stall.</summary>
+    public static bool RebuiltRollupRefillCutBlamesWidth(TimeSpan ran, TimeSpan budget) => ran >= budget / 4;
+
     /// <summary>
     /// The verb's disk preflight on the refill's plan (#10320): null when the store volume has room for
     /// <paramref name="estimatedBytes"/> (<see cref="RollupBackfill.HasRoom"/>), otherwise why not, with the shortfall.
@@ -329,6 +340,8 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                 continue;
             }
 
+            var startWidth = 0;
+            var width = 0;
             try
             {
                 var probe = await RollupBackfill.ProbeAsync(connection, target.View, target.Source, target.SourceTimeColumn, cancellationToken);
@@ -371,9 +384,8 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                     }
 
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
-                    var hasStored = widths.TryGetValue(target.View, out var stored);
-                    var width = Math.Clamp(hasStored ? stored : RebuiltRollupRefillInitialWidthBuckets, 1, maxWidth);
-                    var startWidth = hasStored ? stored : 0;
+                    startWidth = widths[target.View];
+                    width = Math.Clamp(startWidth, 1, maxWidth);
                     var floorAtStart = probe.CoverageOldestUtc;
                     var invalidations = await RollupBackfill.ReadInvalidationLogAsync(connection, target.View, cancellationToken);
                     var ranAll = true;
@@ -396,16 +408,19 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
                         var force = !PendingOverWholeWindow(invalidations, start, end);
                         beforeSlice?.Invoke(target.View, start, end);
+                        var waited = TimeSpan.Zero;
                         var sliceClock = Stopwatch.StartNew();
                         try
                         {
                             await RollupBackfill.RunSliceAsync(
                                 connection, target.View, start, end, disclosure, cancellationToken, force: force,
-                                budgetLeft: () => budget - passClock.Elapsed);
+                                budgetLeft: () => budget - passClock.Elapsed, concurrentWait: w => waited += w);
                         }
                         catch (OperationCanceledException)
                         {
-                            await AfterCutMidSliceAsync(connection, logger, target.View, floorAtStart, width, Daily);
+                            /* Only the slice's own run is held against the width: the 55P03 attempts and the waits after them are not. */
+                            var blamed = RebuiltRollupRefillCutBlamesWidth(sliceClock.Elapsed - waited, budget);
+                            await AfterCutMidSliceAsync(connection, logger, target.View, floorAtStart, width, blamed, Daily);
                             throw;
                         }
 
@@ -445,8 +460,14 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
             }
             catch (PostgresException ex) when (ex.SqlState == RollupBackfill.ConcurrentRefreshSqlState)
             {
-                /* The rollup's own refresh policy holds it and the budget left cannot wait it out: not now, next pass. */
+                /* The rollup's own refresh policy holds it and the budget left cannot wait it out: not now, next pass, at the width
+                   this pass learned. */
                 deferred++;
+                if (width > 0 && width != startWidth)
+                {
+                    await KeepWidthAfterCutAsync(connection, logger, target.View, width);
+                }
+
                 logger?.LogInformation(
                     "Rebuilt rollup refill: {View} is being refreshed by its policy; it resumes next pass from the measured floor.", target.View);
             }
@@ -462,25 +483,33 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
         return new RebuiltRollupRefillSummary(slicesRun, completed, deferred, failures, marked.Count);
     }
 
-    /// <summary>A pass cut mid-slice: when the floor has not moved since the rollup's work in this pass began, the next pass takes
-    /// half the width, and a cut at one bucket says so once per UTC day. Runs on the cut pass's connection without its token, and
-    /// never hides the cut: a failure here is logged and the caller rethrows the cancellation.</summary>
+    /// <summary>A pass cut mid-slice. A cut the width is not blamed for (<see cref="RebuiltRollupRefillCutBlamesWidth"/>), or one
+    /// after the floor moved since the rollup's work in this pass began, keeps the width this pass learned. Otherwise the next pass
+    /// takes half the width, and a cut at one bucket says so once per UTC day. Runs on the cut pass's connection under its own short
+    /// timeout, not the cut token, and never hides the cut: a failure here is logged and the caller rethrows the cancellation.</summary>
     private static async Task AfterCutMidSliceAsync(
-        NpgsqlConnection connection, ILogger? logger, string view, DateTime? floorAtStart, int width,
+        NpgsqlConnection connection, ILogger? logger, string view, DateTime? floorAtStart, int width, bool blamed,
         Func<string, string, LogLevel> daily)
     {
         try
         {
-            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, view, CancellationToken.None);
+            using var shortWait = new CancellationTokenSource(AfterCutTimeout);
+            if (!blamed)
+            {
+                await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
+                return;
+            }
+
+            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, view, shortWait.Token);
             if (floor != floorAtStart)
             {
-                await WriteRebuiltRollupWidthAsync(connection, view, width, CancellationToken.None);
+                await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
                 return;
             }
 
             if (width > 1)
             {
-                await WriteRebuiltRollupWidthAsync(connection, view, RebuiltRollupRefillWidthAfterCut(width), CancellationToken.None);
+                await WriteRebuiltRollupWidthAsync(connection, view, RebuiltRollupRefillWidthAfterCut(width), shortWait.Token);
                 return;
             }
 
@@ -489,9 +518,25 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
                 "Rebuilt rollup refill: {View} made no progress this pass, its one-bucket slice below {Floor} did not finish inside the budget. The marker stays, and --backfill-rollups refills it without the pass's budget.",
                 view, floor);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
+            /* The short timeout's own cancellation lands here too: the caller rethrows the pass's cut either way. */
             logger?.LogDebug("Rebuilt rollup refill: the width of {View} was not kept after a cut: {Message}", view, ex.Message);
+        }
+    }
+
+    /// <summary>Keeps the width a pass learned for a rollup it defers on a 55P03, under the short after-cut timeout. A failure is
+    /// logged at Debug: the width is a heuristic, and the next pass starts from the stored one.</summary>
+    private static async Task KeepWidthAfterCutAsync(NpgsqlConnection connection, ILogger? logger, string view, int width)
+    {
+        try
+        {
+            using var shortWait = new CancellationTokenSource(AfterCutTimeout);
+            await WriteRebuiltRollupWidthAsync(connection, view, width, shortWait.Token);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug("Rebuilt rollup refill: the width of {View} was not kept after a deferral: {Message}", view, ex.Message);
         }
     }
 }

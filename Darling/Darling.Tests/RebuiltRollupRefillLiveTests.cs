@@ -49,6 +49,9 @@ public sealed class RebuiltRollupRefillLiveTests
     /// sees comes from its own cuts and never from how loaded the box is.</summary>
     private static readonly TimeSpan Budget = TimeSpan.FromHours(1);
 
+    /// <summary>The budget of a pass whose cut the width is blamed for: the held slice runs well past a quarter of it before the cut.</summary>
+    private static readonly TimeSpan CutBudget = TimeSpan.FromMilliseconds(400);
+
     /// <summary>A store volume with room for anything these tests materialize.</summary>
     private static Task<(long FreeBytes, string? Error)> Plenty(CancellationToken _) => Task.FromResult((200L * 1024 * 1024 * 1024, (string?)null));
 
@@ -193,6 +196,85 @@ public sealed class RebuiltRollupRefillLiveTests
             await AssertEveryRawHourHeldAsync(connection);
             await AssertEveryRawDayHeldAsync(connection, now);
             Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    /// <summary>A daily reached with the pass's budget all but spent: its one-bucket slice is cut at once. The width is not at fault, so
+    /// the cut neither warns that the refill made no progress nor leaves the marker anywhere but at the daily's one bucket.</summary>
+    [Fact]
+    public async Task ADailyCutAsItStarts_NeitherWarnsOfAStall_NorMovesItsWidth()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            using var cut = new CancellationTokenSource();
+            string? cutAt = null;
+            for (var pass = 0; pass < MaxPasses && cutAt is null; pass++)
+            {
+                try
+                {
+                    await TimescaleSupport.RefillRebuiltRollupsAsync(
+                        connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, cut.Token, warnings,
+                        beforeSlice: (view, _, _) =>
+                        {
+                            if (cutAt is null && RollupBackfill.Targets.Single(t => t.View == view).BucketWidth >= TimeSpan.FromDays(1))
+                            {
+                                cutAt = view;
+                                cut.Cancel();
+                            }
+                        });
+                }
+                catch (OperationCanceledException) when (cutAt is not null)
+                {
+                }
+            }
+
+            Assert.NotNull(cutAt);
+            Assert.True(logger.Warnings.All(w => !w.Contains("made no progress", StringComparison.Ordinal)),
+                $"a daily cut as its slice starts must not warn of a stall; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.Equal(1, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[cutAt]);
+        });
+    }
+
+    /// <summary>The retried CALL after a 55P03 runs with under 5 s of a 12 s budget left and is cut while it waits. The 55P03 attempt and
+    /// the 5 s wait after it are the policy's, not the slice's, so the width stays at 6 and nothing warns.</summary>
+    [Fact]
+    public async Task ACutInTheRetryAfterAConcurrentRefresh_WithUnderFiveSecondsLeft_KeepsTheWidth()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            await CutAroundAConcurrentRefreshAsync(
+                connection, connectionString, logger, TimeSpan.FromSeconds(12), "2s", cutInTheRetry: true, cutAfter: TimeSpan.Zero);
+            Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
+            Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+            Assert.True(logger.Warnings.Count == 0, $"a cut in the retry after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    /// <summary>A shutdown lands 1 s into the 5 s wait after a 55P03, past a quarter of the 8 s budget since the slice began. All of it was
+    /// the policy's time, so the width stays at 6.</summary>
+    [Fact]
+    public async Task AShutdownDuringTheWaitAfterAConcurrentRefresh_KeepsTheWidth()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            await CutAroundAConcurrentRefreshAsync(
+                connection, connectionString, logger, TimeSpan.FromSeconds(8), "2s", cutInTheRetry: false, cutAfter: TimeSpan.FromSeconds(1));
+            Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
+            Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
+            Assert.True(logger.Warnings.Count == 0, $"a shutdown during the wait after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
         });
     }
 
@@ -370,14 +452,14 @@ VALUES ($2, $1, 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD', 7, 9, 'Regul
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
-                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, cut.Token, warnings,
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, CutBudget, cut.Token, warnings,
                 beforeSlice: (_, _, _) =>
                 {
                     slices++;
                     hold = blocker.BeginTransaction();
                     using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
                     lockRaw.ExecuteNonQuery();
-                    watch = CancelOnceTheCallWaitsAsync(watcher, refillPid, cut);
+                    watch = CancelOnceTheCallWaitsAsync(watcher, refillPid, cut, holdFor: CutBudget);
                 }));
             Assert.Equal(1, slices);
             Assert.NotNull(watch);
@@ -392,7 +474,21 @@ VALUES ($2, $1, 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD', 7, 9, 'Regul
         }
     }
 
-    private static async Task CancelOnceTheCallWaitsAsync(NpgsqlConnection watcher, int refillPid, CancellationTokenSource cut)
+    /// <summary>Cancels <paramref name="cut"/> once the refill's CALL shows waiting on the raw lock, after <paramref name="holdFor"/> more,
+    /// so the slice has run at least that long when the cut lands (a lower bound, the CALL waits until the lock is let go).</summary>
+    private static async Task CancelOnceTheCallWaitsAsync(NpgsqlConnection watcher, int refillPid, CancellationTokenSource cut, TimeSpan holdFor = default)
+    {
+        await WaitForTheCallAsync(watcher, refillPid, waiting: true);
+        if (holdFor > TimeSpan.Zero)
+        {
+            await Task.Delay(holdFor);
+        }
+
+        await cut.CancelAsync();
+    }
+
+    /// <summary>Returns once the refill's CALL shows (<paramref name="waiting"/>) or no longer shows waiting on the raw lock.</summary>
+    private static async Task WaitForTheCallAsync(NpgsqlConnection watcher, int refillPid, bool waiting)
     {
         for (var look = 0; look < 30_000; look++)
         {
@@ -400,16 +496,73 @@ VALUES ($2, $1, 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD', 7, 9, 'Regul
 SELECT count(*) FROM pg_stat_activity
 WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 'CALL refresh_continuous_aggregate%'", watcher);
             seen.Parameters.AddWithValue(refillPid);
-            if (await seen.ExecuteScalarAsync() is long waiting && waiting > 0)
+            if ((await seen.ExecuteScalarAsync() is long count && count > 0) == waiting)
             {
-                await cut.CancelAsync();
                 return;
             }
 
             await Task.Delay(10);
         }
 
-        Assert.Fail("the slice's CALL never showed in pg_stat_activity as waiting on the raw lock");
+        Assert.Fail($"the slice's CALL never {(waiting ? "showed" : "stopped showing")} in pg_stat_activity as waiting on the raw lock");
+    }
+
+    /// <summary>One pass of the dropped hourly's first slice under a raw lock its session gives up after <paramref name="lockTimeout"/>, so
+    /// the CALL answers 55P03 and the runner waits 5 s before it tries again. <paramref name="cutInTheRetry"/> cuts the pass once the
+    /// retried CALL waits (the retry runs with what is left of <paramref name="budget"/>), otherwise <paramref name="cutAfter"/> into the
+    /// wait after the first 55P03 (a shutdown mid-wait).</summary>
+    private static async Task CutAroundAConcurrentRefreshAsync(
+        NpgsqlConnection connection, string connectionString, ListLogger logger, TimeSpan budget, string lockTimeout, bool cutInTheRetry, TimeSpan cutAfter)
+    {
+        await using var blocker = new NpgsqlConnection(connectionString);
+        await blocker.OpenAsync();
+        await using var watcher = new NpgsqlConnection(connectionString);
+        await watcher.OpenAsync();
+        var refillPid = connection.ProcessID;
+        using var cut = new CancellationTokenSource();
+        NpgsqlTransaction? hold = null;
+        Task? watch = null;
+        var slices = 0;
+        await ExecuteAsync(connection, $"SET lock_timeout = '{lockTimeout}'");
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, cut.Token, new RebuiltRollupRefillWarnings(),
+                beforeSlice: (_, _, _) =>
+                {
+                    slices++;
+                    hold = blocker.BeginTransaction();
+                    using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
+                    lockRaw.ExecuteNonQuery();
+                    watch = Task.Run(async () =>
+                    {
+                        await WaitForTheCallAsync(watcher, refillPid, waiting: true);
+                        await WaitForTheCallAsync(watcher, refillPid, waiting: false);
+                        if (cutInTheRetry)
+                        {
+                            await WaitForTheCallAsync(watcher, refillPid, waiting: true);
+                        }
+                        else
+                        {
+                            await Task.Delay(cutAfter);
+                        }
+
+                        await cut.CancelAsync();
+                    });
+                }));
+            Assert.Equal(1, slices);
+            Assert.NotNull(watch);
+            await watch;
+        }
+        finally
+        {
+            if (hold is not null)
+            {
+                await hold.RollbackAsync();
+            }
+
+            await ExecuteAsync(connection, "RESET lock_timeout");
+        }
     }
 
     /// <summary>Every hour raw holds is a bucket of each hourly-grain rollup in the rebuilt chain, bucket by bucket.</summary>
