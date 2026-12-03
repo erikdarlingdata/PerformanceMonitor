@@ -82,14 +82,20 @@ public sealed class IoHourlyTopReadersRelationTests
         /* Any other read names the io hourly where the interval hourly alone serves and the io hourly reaches the window, and the legacy hourly where not. */
         Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DarlingDataReader.TopQueriesHourlyRelation(covering, io: false, DaysAgo(5)));
         Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DarlingDataReader.TopQueriesHourlyRelation(covering, io: false, DaysAgo(40)));
-        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(late, io: false, DaysAgo(5)));
+        /* #10226: a window that starts before the io floor reads the io hourly stitched to the frozen interval hourly below that floor. */
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, DarlingDataReader.TopQueriesHourlyRelation(late, io: false, DaysAgo(5)));
+        Assert.Contains("collect." + TimescaleSupport.QueryStatsIntervalHourlyView, late.StitchedRelationSql(DarlingDataReader.TopQueriesHourlyRelation(late, io: false, DaysAgo(5)), "f", DaysAgo(5), RollupCoverage.StitchTier.Hourly), StringComparison.Ordinal);
         Assert.Equal(TimescaleSupport.QueryStatsHourlyView, DarlingDataReader.TopQueriesHourlyRelation(RollupCoverage.Unknown, io: false, DaysAgo(5)));
 
         /* The relation the read names is the one the ceiling, the splice and the first-bucket probe are asked about. The io hourly's ceiling is an hour past the interval hourly's. */
         var withCeilings = QueryCoverage(null, 30, 30, intervalCeiling: Now.AddHours(-3), ioCeiling: Now.AddHours(-2));
         var relation = DarlingDataReader.TopQueriesHourlyRelation(withCeilings, io: false, DaysAgo(40));
         Assert.Equal(Now.AddHours(-2), withCeilings.HourlyEndCeiling(relation, DaysAgo(40)));
-        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", withCeilings.StitchedRelationSql(relation, "f", DaysAgo(40), RollupCoverage.StitchTier.Hourly));
+        /* #10226: the window starts below the io floor, so the FROM item is the io hourly stitched to the interval hourly below that floor. */
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, relation);
+        var stitched = withCeilings.StitchedRelationSql(relation, "f", DaysAgo(40), RollupCoverage.StitchTier.Hourly);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", stitched, StringComparison.Ordinal);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", stitched, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -133,7 +139,8 @@ public sealed class IoHourlyTopReadersRelationTests
         Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(RollupCoverage.Unknown, io: true, DaysAgo(5)));
         Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(covering, io: false, DaysAgo(5)));
         Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(covering, io: false, DaysAgo(40)));
-        Assert.Equal(TimescaleSupport.ProcedureStatsHourlyView, DarlingDataReader.TopProceduresHourlyRelation(late, io: false, DaysAgo(5)));
+        Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, DarlingDataReader.TopProceduresHourlyRelation(late, io: false, DaysAgo(5)));
+        Assert.Contains("collect." + TimescaleSupport.ProcedureStatsIntervalHourlyView, late.StitchedRelationSql(DarlingDataReader.TopProceduresHourlyRelation(late, io: false, DaysAgo(5)), "f", DaysAgo(5), RollupCoverage.StitchTier.Hourly), StringComparison.Ordinal);
         Assert.Equal(TimescaleSupport.ProcedureStatsHourlyView, DarlingDataReader.TopProceduresHourlyRelation(RollupCoverage.Unknown, io: false, DaysAgo(5)));
     }
 }

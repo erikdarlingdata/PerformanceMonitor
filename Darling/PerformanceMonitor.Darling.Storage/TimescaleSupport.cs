@@ -20351,16 +20351,17 @@ public sealed class RollupCoverage
     /// single relation serves the window (<see cref="HourlyFirstBucketSingleRelationSql"/>). It is per SERVER: the
     /// first bucket THIS server holds in the window, which is what a window that starts before the server was added
     /// needs (the store-wide floor belongs to the oldest server). Null when the server has no bucket in the window.
-    /// The single seam the service's MCP reads and the Viewer's grids share (#5329).</summary>
+    /// The single seam the service's MCP reads and the Viewer's grids share (#5329). <paramref name="alone"/> probes
+    /// <paramref name="legacy"/> by itself with no stitch, for a read that names it alone (the MCP io route, #10226).</summary>
     public async Task<DateTime?> GetHourlyFirstBucketAsync(
         NpgsqlDataSource dataSource, string legacy, int serverId, DateTime startUtc, DateTime endUtc,
-        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken, bool alone = false)
     {
-        var floor = StitchFloor(legacy, StitchTier.Hourly, startUtc);
+        var floor = alone ? null : StitchFloor(legacy, StitchTier.Hourly, startUtc);
         string sql;
         if (floor is null)
         {
-            var splice = StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
+            var splice = alone ? $"collect.{legacy} AS f" : StitchedRelationSql(legacy, "f", startUtc, StitchTier.Hourly);
             if (splice.Contains("UNION", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(

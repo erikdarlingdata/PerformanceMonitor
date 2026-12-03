@@ -2296,7 +2296,12 @@ internal static partial class DarlingDataReader
            #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
            hourly reaches as far back into it (TopQueriesHourlyRelation); its columns stay the stitched shape's. */
         var relation = TopQueriesHourlyRelation(coverage, io, startUtc);
-        var fromClause = coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        /* #10226: the io route can start before the io hourly's floor (it is taken where the io hourly reaches further back than raw), and the
+           stitch below that floor reads the frozen interval hourly, which has no I/O sums. The io route reads the io hourly alone and discloses
+           its first bucket. */
+        var fromClause = io
+            ? $"collect.{relation} AS f"
+            : coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         var sql = TopRankings.Apply(TopQueriesHourlySql, ranking, hourly: true, io: io, floatSums: true)
             .Replace(TopQueriesHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopQueriesHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoFloatSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -2305,7 +2310,7 @@ internal static partial class DarlingDataReader
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
             postgres, relation,
-            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken, alone: io);
         List<TopQueryRow> rows;
         try
         {
@@ -3019,7 +3024,11 @@ internal static partial class DarlingDataReader
            #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io
            hourly reaches as far back into it (TopProceduresHourlyRelation); its columns stay the stitched shape's. */
         var relation = TopProceduresHourlyRelation(coverage, io, startUtc);
-        var fromClause = coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        /* #10226: the io route reads the io hourly alone, the way the queries arm does: a stitch below its floor reads the frozen interval
+           hourly, which has no I/O sums. */
+        var fromClause = io
+            ? $"collect.{relation} AS f"
+            : coverage.StitchedRelationSql(relation, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         var sql = TopRankings.Apply(TopProceduresHourlySql, ranking, hourly: true, io: io)
             .Replace(TopProceduresHourlyFromPlaceholder, fromClause, StringComparison.Ordinal)
             .Replace(TopProceduresHourlyIoSumsPlaceholder, io ? TopRankings.HourlyIoSums : TopRankings.HourlyNoIoSums, StringComparison.Ordinal)
@@ -3028,7 +3037,7 @@ internal static partial class DarlingDataReader
 
         var firstBucketTask = coverage.GetHourlyFirstBucketAsync(
             postgres, relation,
-            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            serverId, startUtc, endUtc, ceiling, McpCommandDeadlines.ReadSeconds, cancellationToken, alone: io);
         var rows = new List<TopProcedureRow>();
         try
         {
