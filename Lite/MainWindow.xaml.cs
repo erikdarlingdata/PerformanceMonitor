@@ -1250,6 +1250,7 @@ public partial class MainWindow : Window
         if (_collectorService == null)
         {
             CollectorHealthText.Text = "";
+            CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -1274,6 +1275,7 @@ public partial class MainWindow : Window
         if (health.TotalCollectors == 0)
         {
             text.Text = "";
+            text.ClearValue(FrameworkElement.ToolTipProperty);
             return;
         }
 
@@ -1307,7 +1309,8 @@ public partial class MainWindow : Window
         {
             text.Text = $"Collectors: {health.TotalCollectors} OK";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
-            text.ToolTip = null;
+            /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
+            text.ClearValue(FrameworkElement.ToolTipProperty);
         }
     }
 
