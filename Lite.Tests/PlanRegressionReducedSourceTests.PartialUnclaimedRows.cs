@@ -1,4 +1,3 @@
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -9,10 +8,9 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #10263: a partial holds the derived rows of its unclaimed slots (pa3), so a file whose databases all stand is read from its partial
-/// alone, a mixed file opens its derived file for the databases it drops and no other, and a partial of the generation before it is read as
-/// before. Every test compares the read that takes partials with the full read of every raw row on the same store, and the counts are the
-/// read's own tallies: no timing.
+/// #10263: a partial holds the derived rows of its unclaimed slots, so a file whose databases all stand is read from its partial alone and
+/// a mixed file opens its derived file for the databases it drops and no other. Every test compares the read that takes partials with the
+/// full read of every raw row on the same store, and the counts are the read's own tallies: no timing.
 /// </summary>
 public sealed partial class PlanRegressionReducedSourceTests
 {
@@ -67,38 +65,5 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.DoesNotContain("'Db2'", statement);
             Assert.DoesNotContain("'Db3'", statement);
         });
-    }
-
-    /// <summary>
-    /// A partial of the generation before this one, which holds no unclaimed row, is still read: the statement opens its derived file for
-    /// the unclaimed rows, as it did, and the rows are the full read's.
-    /// </summary>
-    [Fact]
-    public async Task AnOlderFormatPartial_IsReadAsBefore()
-    {
-        var store = await ClaimEdgesStoreAsync(openIntervalTwins: ["Db1", "Db2", "Db3"], claimedIntervalTwins: []);
-        var derived = Assert.Single(Directory.GetFiles(QueryStoreDerivedFiles.FolderFor(store.ArchivePath), "*.parquet"));
-        var current = ThePartialOf(store);
-        var previous = Assert.IsType<string>(QueryStoreDerivedFiles.PreviousPartialPathFor(store.ArchivePath, derived));
-        using (var connection = new DuckDBConnection("DataSource=:memory:"))
-        {
-            connection.Open();
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = $@"COPY (SELECT * EXCLUDE (first_execution_time, execution_type_desc, collection_time, execution_count, collection_id,
-        query_plan_hash, avg_cpu_time_us, avg_duration_us, avg_rowcount, last_execution_time, is_forced_plan, force_failure_count)
-    FROM read_parquet('{current.Replace('\\', '/')}') WHERE kind <> {QueryStoreDerivedFiles.UnclaimedKind}) TO '{previous.Replace('\\', '/')}' (FORMAT PARQUET)";
-            cmd.ExecuteNonQuery();
-        }
-
-        File.Delete(current);
-
-        var (full, reduced, tally) = await ReadThePairFromPartialsAsync(store);
-
-        Assert.NotEmpty(full);
-        Assert.Equal(full, reduced);
-        Assert.True(tally.PartialFileReads > 0, "no statement read the older partial");
-        Assert.True(tally.UnclaimedDerivedFileReads > 0, "no statement opened the derived file for the unclaimed rows");
-        Assert.Equal(0, tally.PartialUnclaimedReads);
-        Assert.Equal(0, tally.DatabasesDropped);
     }
 }

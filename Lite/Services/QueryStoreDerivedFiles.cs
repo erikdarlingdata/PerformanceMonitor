@@ -105,14 +105,11 @@ internal static class QueryStoreDerivedFiles
     internal const string PartialDirectoryName = "pa";
 
     /// <summary>
-    /// The generation in every partial's name. A different content changes it, which orphans the old partials: pa2 claims slots by per
-    /// (server, database) edges, and pa3 also holds the derived rows of the unclaimed slots (<see cref="UnclaimedKind"/>), so a read of the
+    /// The generation in every partial's name. A different content changes it, which orphans the old partials: a partial claims slots by per
+    /// (server, database) edges and also holds the derived rows of the unclaimed slots (<see cref="UnclaimedKind"/>), so a read of the
     /// partial does not open the derived file for them.
     /// </summary>
     internal const string PartialVersion = "pa3";
-
-    /// <summary>The generation before <see cref="PartialVersion"/>: a reader still takes such a partial, and opens its derived file for the unclaimed rows, until a pass builds the current one.</summary>
-    internal const string PreviousPartialVersion = "pa2";
 
     /// <summary>
     /// The seconds added to the longest span one key of a database was collected over in a derived file, for the margin from each edge of
@@ -144,16 +141,9 @@ internal static class QueryStoreDerivedFiles
         return info.Exists ? Path.Combine(PartialFolderFor(archivePath), PartialNameFor(info)) : null;
     }
 
-    /// <summary><see cref="PartialPathFor"/> for the generation before the current one (<see cref="PreviousPartialVersion"/>).</summary>
-    internal static string? PreviousPartialPathFor(string archivePath, string derivedPath)
-    {
-        var info = new FileInfo(derivedPath);
-        return info.Exists ? Path.Combine(PartialFolderFor(archivePath), PartialNameFor(info, PreviousPartialVersion)) : null;
-    }
-
-    private static string PartialNameFor(FileInfo derived, string version = PartialVersion) =>
+    private static string PartialNameFor(FileInfo derived) =>
         string.Create(CultureInfo.InvariantCulture,
-            $"{Path.GetFileNameWithoutExtension(derived.Name)}.{derived.Length}.{derived.LastWriteTimeUtc.Ticks}.{version}.parquet");
+            $"{Path.GetFileNameWithoutExtension(derived.Name)}.{derived.Length}.{derived.LastWriteTimeUtc.Ticks}.{PartialVersion}.parquet");
 
     /// <summary>
     /// The file name the derived file of <paramref name="sourcePath"/> has while the source is the file it is now: the source's
@@ -339,9 +329,6 @@ internal static class QueryStoreDerivedFiles
     {
         var partialFolder = PartialFolderFor(archivePath);
         var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        /* A partial of the generation before the current one stays while its derived file has no current partial: the reader takes it
-           until the pass that builds the current one, and the next pass sweeps it. */
-        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in expectedDerivedNames)
         {
             var derivedPath = Path.Combine(derivedFolder, name);
@@ -349,10 +336,6 @@ internal static class QueryStoreDerivedFiles
             if (info.Exists)
             {
                 expected[PartialNameFor(info)] = derivedPath;
-                if (!File.Exists(Path.Combine(partialFolder, PartialNameFor(info))))
-                {
-                    kept.Add(PartialNameFor(info, PreviousPartialVersion));
-                }
             }
         }
 
@@ -362,7 +345,7 @@ internal static class QueryStoreDerivedFiles
         {
             foreach (var file in Directory.EnumerateFiles(partialFolder))
             {
-                if (expected.ContainsKey(Path.GetFileName(file)) || kept.Contains(Path.GetFileName(file)))
+                if (expected.ContainsKey(Path.GetFileName(file)))
                 {
                     continue;
                 }

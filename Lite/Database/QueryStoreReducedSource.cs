@@ -71,12 +71,10 @@ internal sealed class QueryStoreReducedSource
     /// A derived file the cost statement reads from its partial (#9994): the derived file, its partial, and the windows it lies wholly
     /// inside (bit w of <paramref name="Inside"/> for window w). It lies wholly outside every other window. <paramref name="Dropped"/> are
     /// the databases of the file with a claimed slot another source also holds (#10263): the statement reads their rows whole from the
-    /// derived file and none of their plan aggregate rows from the partial, and the file's other databases stand on the partial.
-    /// <paramref name="Carries"/> says the partial also holds the derived rows of its unclaimed slots (pa3), so the statement opens the derived
-    /// file only for the dropped databases; a partial of the generation before it does not, and its derived file is opened for the unclaimed
-    /// rows of every database.
+    /// derived file and none of their plan aggregate rows from the partial, and the file's other databases stand on the partial. The partial
+    /// also holds the derived rows of its unclaimed slots, so the statement opens the derived file only for the dropped databases.
     /// </summary>
-    internal sealed record PartialFile(string Derived, string Partial, int Inside, IReadOnlyList<string> Dropped, bool Carries = true);
+    internal sealed record PartialFile(string Derived, string Partial, int Inside, IReadOnlyList<string> Dropped);
 
     /// <summary>
     /// How the cost statement reads the derived files when some partials survive the exclusivity check: <see cref="Survivors"/> from their
@@ -174,8 +172,8 @@ internal sealed class QueryStoreReducedSource
         internal int RawDerivedFileReads;
 
         /// <summary>
-        /// The derived files of surviving partials the cost statements open (#10263): a partial of the generation before the one that holds
-        /// its unclaimed rows opens its derived file for them, and one that holds them opens it only for the databases it drops.
+        /// The derived files of surviving partials the cost statements open (#10263): a surviving partial's derived file is opened only for
+        /// the databases the partial drops.
         /// </summary>
         internal int UnclaimedDerivedFileReads;
 
@@ -400,14 +398,12 @@ internal sealed class QueryStoreReducedSource
 
     /// <summary>
     /// The partial of the derived file at <paramref name="derivedPath"/> when one exists under the name the file's current length and write
-    /// time give, slashed: the current generation's, else the one before it (<see cref="PartialFile.Carries"/> false) until a pass builds the current one.
+    /// time give, slashed.
     /// </summary>
-    private static (string Path, bool Carries)? PartialOf(string archivePath, string derivedPath)
+    private static string? PartialOf(string archivePath, string derivedPath)
     {
         var path = QueryStoreDerivedFiles.PartialPathFor(archivePath, derivedPath);
-        if (path is not null && File.Exists(path)) return (Slashed(path), true);
-        var previous = QueryStoreDerivedFiles.PreviousPartialPathFor(archivePath, derivedPath);
-        return previous is not null && File.Exists(previous) ? (Slashed(previous), false) : null;
+        return path is not null && File.Exists(path) ? Slashed(path) : null;
     }
 
     /// <summary>
@@ -442,15 +438,15 @@ internal sealed class QueryStoreReducedSource
             {
                 /* A partial an earlier call found unreadable, still the file it set aside (same length and write time), is not opened again:
                    its derived file is read whole until a pass builds the partial anew. */
-                if (IsUnreadable(duckDb, partial.Path))
+                if (IsUnreadable(duckDb, partial))
                 {
                     if (tally is not null) Interlocked.Increment(ref tally.UnreadablePartialSkips);
-                    TryDeleteUnreadable(partial.Path);
+                    TryDeleteUnreadable(partial);
                     raw.Add(path);
                 }
                 else
                 {
-                    candidates.Add(new PartialFile(path, partial.Path, inside, [], partial.Carries));
+                    candidates.Add(new PartialFile(path, partial, inside, []));
                 }
             }
             else raw.Add(path);
@@ -1143,17 +1139,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                 var derivedOpened = 0;
                 foreach (var file in plan.Survivors)
                 {
-                    if (!file.Carries)
-                    {
-                        /* A partial of the generation before the one that holds its unclaimed rows: the derived file is opened for them. */
-                        branches.Add($@"SELECT {Columns} FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Derived)}', union_by_name=true) AS q
-    ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(file.Partial)}')
-               WHERE kind = {QueryStoreDerivedFiles.SlotKind} AND claimed{DroppedFilter(file)}) AS k
-        ON  q.server_id = k.server_id AND q.database_name = k.database_name AND q.runtime_stats_interval_id = k.runtime_stats_interval_id
-    WHERE q.server_id = $1");
-                        derivedOpened++;
-                    }
-                    else if (file.Dropped.Count > 0)
+                    if (file.Dropped.Count > 0)
                     {
                         /* The derived file is opened for the databases the partial does not stand for, and for no other. */
                         var droppedRead = DroppedDatabasesRead(file);
@@ -1163,8 +1149,8 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                     }
                 }
 
-                /* The unclaimed rows of the partials that hold them, one read for the partials that drop the same databases. */
-                var carrying = plan.Survivors.Where(f => f.Carries).GroupBy(f => DroppedList(f), StringComparer.Ordinal).ToList();
+                /* The unclaimed rows of the partials, one read for the partials that drop the same databases. */
+                var carrying = plan.Survivors.GroupBy(f => DroppedList(f), StringComparer.Ordinal).ToList();
                 foreach (var group in carrying)
                 {
                     branches.Add($@"SELECT {Columns} FROM read_parquet({List(group.Select(f => f.Partial))}, union_by_name=true)
@@ -1174,7 +1160,7 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
                 if (s_tally.Value is { } t2)
                 {
                     Interlocked.Add(ref t2.UnclaimedDerivedFileReads, derivedOpened * statements);
-                    Interlocked.Add(ref t2.PartialUnclaimedReads, plan.Survivors.Count(f => f.Carries) * statements);
+                    Interlocked.Add(ref t2.PartialUnclaimedReads, plan.Survivors.Count * statements);
                     Interlocked.Add(ref t2.OutsideFilesSkipped, plan.OutsideFiles * statements);
                 }
             }
