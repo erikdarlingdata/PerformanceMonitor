@@ -8,8 +8,9 @@
 
 using System;
 using System.Globalization;
-using System.Threading;
 using System.Linq;
+using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -140,6 +141,116 @@ public sealed class TempDbLogSpaceLiveTests
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, (c, token) => DeleteAsync(c, token));
         }
+    }
+
+    [Fact]
+    public async Task GetTempDbTrend_SurfacesPeakHistoricalHolderWhenCleared_AndIgnoresNothingWithNoHolder()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live tempdb log space test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(connectionString!);
+
+        var bodySucceeded = false;
+        const string peakServerName = "darling-tempdb-peak-holder-e2e";
+        var peakServerId = ServerIdHelper.GetDeterministicHashCode(peakServerName);
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, peakServerId, peakServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM tempdb_stats WHERE server_id = $1", peakServerId);
+
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var tSpike = now.AddMinutes(-20);
+            var tCleared = now.AddMinutes(-5);
+            var tNothingOnly = now.AddMinutes(-15);
+
+            /* (c) log_reuse_wait_desc = NOTHING with high percent and NO holder (#9247), AND a routine 3%-used
+               ACTIVE_TRANSACTION with NO holder (below the 50% floor): neither may invent noise. */
+            await InsertPeakRowAsync(connection, peakServerId, peakServerName, tNothingOnly, 1800, 90.0, "NOTHING", null, null, null, null, null, ct);
+            await InsertPeakRowAsync(connection, peakServerId, peakServerName, tNothingOnly.AddMinutes(1), 60, 3.0, "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", null, null, null, null, ct);
+            var nothingPeak = await DarlingDataReader.GetPeakTempDbLogHolderAsync(dataSource, peakServerId, now.AddHours(-1), now.AddMinutes(1), ct);
+            Assert.Null(nothingPeak);
+
+            using (var nothingJson = JsonDocument.Parse(await DarlingMcpDataTools.GetTempDbTrend(dataSource, peakServerName, hours_back: 1, cancellationToken: ct)))
+            {
+                var root = nothingJson.RootElement;
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_session_id").ValueKind);
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_source").ValueKind);
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_captured_at").ValueKind);
+                Assert.False(root.TryGetProperty("peak_log_holder", out _));
+            }
+
+            /* (a) Active holder on newest sample -> log_holder_source = latest_sample. */
+            await InsertPeakRowAsync(connection, peakServerId, peakServerName, tSpike, 1960, 96.0, "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 88, "bulk_loader", "BulkLoader", 1_500_000_000L, ct);
+            using (var activeJson = JsonDocument.Parse(await DarlingMcpDataTools.GetTempDbTrend(dataSource, peakServerName, hours_back: 1, as_of: tSpike.AddMinutes(1).ToString("o"), cancellationToken: ct)))
+            {
+                var root = activeJson.RootElement;
+                Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
+                Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
+                Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+            }
+
+            /* (b) Spike cleared before newest sample -> surfaces historical holder with peak_in_window + captured_at. */
+            await InsertPeakRowAsync(connection, peakServerId, peakServerName, tCleared, 200, 10.0, "NOTHING", null, null, null, null, null, ct);
+            using (var clearedJson = JsonDocument.Parse(await DarlingMcpDataTools.GetTempDbTrend(dataSource, peakServerName, hours_back: 1, cancellationToken: ct)))
+            {
+                var root = clearedJson.RootElement;
+                Assert.Equal("NOTHING", root.GetProperty("log_reuse_wait_desc").GetString());
+                Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
+                Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
+                Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("is held up by", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
+            }
+
+            /* (d) Empty window -> null peak holder. */
+            Assert.Null(await DarlingDataReader.GetPeakTempDbLogHolderAsync(dataSource, peakServerId, now.AddDays(-3), now.AddDays(-2), ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (c, token) =>
+            {
+                await DarlingMcpTestData.ExecAsync(c, token, "DELETE FROM tempdb_stats WHERE server_id = $1", peakServerId);
+                await DarlingMcpTestData.ExecAsync(c, token, "DELETE FROM servers WHERE server_id = $1", peakServerId);
+                await DeleteAsync(c, token);
+            });
+        }
+    }
+
+    private static async Task InsertPeakRowAsync(
+        NpgsqlConnection connection, int serverId, string serverName, DateTime collectionTimeUtc,
+        double usedMb, double percent, string? reuseWait, string? holdup,
+        int? sessionId, string? loginName, string? programName, long? logBytesUsed, CancellationToken ct)
+    {
+        const string sql = @"INSERT INTO tempdb_stats (collection_id, collection_time, server_id, server_name, total_reserved_mb, unallocated_mb,
+    log_total_mb, log_used_mb, log_used_percent, log_reuse_wait_desc, log_truncation_holdup_reason, holder_session_id, holder_login_name,
+    holder_program_name, holder_begin_time, holder_log_bytes_used)
+VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
+        using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 60 };
+        var stamp = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified);
+        command.Parameters.AddWithValue(collectionTimeUtc.Ticks ^ serverId);
+        command.Parameters.AddWithValue(stamp);
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        command.Parameters.AddWithValue(usedMb);
+        command.Parameters.AddWithValue(percent);
+        command.Parameters.AddWithValue((object?)reuseWait ?? DBNull.Value);
+        command.Parameters.AddWithValue((object?)holdup ?? DBNull.Value);
+        command.Parameters.AddWithValue((object?)sessionId ?? DBNull.Value);
+        command.Parameters.AddWithValue((object?)loginName ?? DBNull.Value);
+        command.Parameters.AddWithValue((object?)programName ?? DBNull.Value);
+        command.Parameters.AddWithValue(sessionId.HasValue ? stamp.AddMinutes(-10) : (object)DBNull.Value);
+        command.Parameters.AddWithValue((object?)logBytesUsed ?? DBNull.Value);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task InsertChartedAsync(NpgsqlConnection connection, DateTime collectionTimeUtc, double usedMb, double percent, bool holder, CancellationToken ct)

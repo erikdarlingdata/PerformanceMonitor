@@ -76,6 +76,15 @@ internal static class DarlingSessionReader
 
         /// <summary>The snapshot carries a live/actual plan (#5228); see <see cref="HasQueryPlan"/>.</summary>
         public bool HasLiveQueryPlan { get; init; }
+
+        /// <summary>Current tempdb space held by the session in MB (#10350); null when not captured or zero.</summary>
+        public double? TempdbCurrentMb { get; init; }
+
+        /// <summary>Transaction log space used by the session in MB (#10350); null when not captured or zero.</summary>
+        public double? TranLogUsedMb { get; init; }
+
+        /// <summary>Open transaction start time converted to naive UTC via the server clock (#10350); null when no open transaction.</summary>
+        public DateTime? TranStartTimeUtc { get; init; }
     }
 
     /// <summary>One waiting-task snapshot row.</summary>
@@ -336,7 +345,10 @@ internal static class DarlingSessionReader
             p.query_hash,
             p.request_id,
             p.has_query_plan,
-            p.has_live_query_plan
+            p.has_live_query_plan,
+            p.tempdb_current_mb,
+            p.tran_log_used_mb,
+            p.tran_start_time
         FROM (
             SELECT
                 w.collection_time,
@@ -367,7 +379,10 @@ internal static class DarlingSessionReader
                 w.query_hash,
                 w.request_id,
                 (w.query_plan IS NOT NULL) AS has_query_plan,
-                (w.live_query_plan IS NOT NULL) AS has_live_query_plan
+                (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
+                CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
+                CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
+                w.tran_start_time
             FROM query_snapshots AS w
             LEFT JOIN heads AS h
               ON  h.collection_time = w.collection_time
@@ -421,6 +436,7 @@ internal static class DarlingSessionReader
     {
         var rows = new List<ActiveQueryRow>();
         long populationCount = 0;
+        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
         await using var command = postgres.CreateCommand(QueryTagReadJoin.Apply(ActiveQueriesSql, serverId, tags));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
@@ -465,6 +481,9 @@ internal static class DarlingSessionReader
                 RequestId = reader.IsDBNull(29) ? null : reader.GetInt32(29),
                 HasQueryPlan = !reader.IsDBNull(30) && reader.GetBoolean(30),
                 HasLiveQueryPlan = !reader.IsDBNull(31) && reader.GetBoolean(31),
+                TempdbCurrentMb = reader.IsDBNull(32) ? null : reader.GetDouble(32),
+                TranLogUsedMb = reader.IsDBNull(33) ? null : reader.GetDouble(33),
+                TranStartTimeUtc = DarlingServerClockReader.ToUtc(clock, reader, 34),
             });
             populationCount = reader.GetInt64(25);
         }

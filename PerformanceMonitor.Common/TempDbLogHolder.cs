@@ -30,7 +30,8 @@ internal sealed record TempDbLogHolder(
     long? LogBytesUsed,
     string? HoldupReason,
     double? LogTotalMb = null,
-    string? LogReuseWaitDesc = null);
+    string? LogReuseWaitDesc = null,
+    double? LogUsedPercent = null);
 
 /// <summary>The one plain line the three tempdb screens show beside the chart when the newest point has a holder (#8881).</summary>
 internal static class TempDbLogHolderLine
@@ -43,6 +44,10 @@ internal static class TempDbLogHolderLine
     /// <summary>What to say when the log is under <see cref="MinLogUsedPercent"/> used and no holder is stored, so the reader does not
     /// take the empty holder for a look that found nothing. An alert bar set below the percent fires in this range.</summary>
     public static string NotReadBelowBarText => string.Create(CultureInfo.InvariantCulture, $"the holder is read at {MinLogUsedPercent}% log used and above");
+
+    /// <summary>True when <paramref name="holder"/> carries a captured transaction holder (a session, begin time, or log bytes used).</summary>
+    public static bool HasHolder(TempDbLogHolder? holder) =>
+        holder is not null && (holder.SessionId is not null || holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null);
 
     /// <summary>
     /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used." followed by the
@@ -90,6 +95,59 @@ internal static class TempDbLogHolderLine
         if (!string.IsNullOrEmpty(reason) && !string.Equals(reason, "NOTHING", StringComparison.OrdinalIgnoreCase))
         {
             sb.Append(" Log truncation is held up by ").Append(reason).Append('.');
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has already
+    /// cleared by the newest collection, so neither MCP callers nor the web UI's caption contradicts a current
+    /// <c>log_reuse_wait_desc = NOTHING</c>.
+    /// </summary>
+    public static string? BuildHistorical(TempDbLogHolder? holder)
+    {
+        if (holder is null)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        var stamp = holder.AsOfUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        if (holder.SessionId is { } session)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: session {session}");
+            sb.Append(", login ").Append(string.IsNullOrWhiteSpace(holder.LoginName) ? "unknown" : holder.LoginName);
+            sb.Append(", program ").Append(string.IsNullOrWhiteSpace(holder.ProgramName) ? "unknown" : holder.ProgramName);
+        }
+        else if (holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"Peak tempdb log holder at {stamp} UTC: no session (a system or orphaned transaction)");
+        }
+        else
+        {
+            return null;
+        }
+
+        if (holder.BeginTimeUtc is { } begin)
+        {
+            var age = holder.AsOfUtc > begin ? holder.AsOfUtc - begin : TimeSpan.Zero;
+            sb.Append(", open ").Append(Age(age));
+        }
+
+        if (holder.LogBytesUsed is { } bytes)
+        {
+            sb.Append(", ").Append(Size(bytes)).Append(" of log used");
+        }
+
+        var reason = holder.HoldupReason?.Trim();
+        if (!string.IsNullOrEmpty(reason) && !string.Equals(reason, "NOTHING", StringComparison.OrdinalIgnoreCase))
+        {
+            sb.Append(" (log reuse wait was ").Append(reason).Append(").");
+        }
+        else
+        {
+            sb.Append('.');
         }
 
         return sb.ToString();
