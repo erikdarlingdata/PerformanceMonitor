@@ -157,7 +157,7 @@ internal static class McpInstructions
     private const string InvestigationClaimFlow = """
 
 
-        Flow: `list_investigation_requests` -> `claim_investigation_request` (brief, `claim_id`, lease; resend it to renew) -> the calls the brief names -> `submit_investigation_report` (verdict, root cause, evidence, summary). `get_investigation_reports` reads reports back: an agent's claim, not a finding. Level 1 proposes no action.
+        Flow: `list_investigation_requests` -> `claim_investigation_request` (brief, `claim_id`, lease; resend it to renew) -> the calls the brief names -> `submit_investigation_report` (verdict, root cause, evidence, summary), later `correct_investigation_report`. `get_investigation_reports` reads reports back: an agent's claim, not a finding. Level 1 proposes no action.
         """;
 
     private const string TailAfterInvestigations = """
