@@ -88,12 +88,14 @@ public static class PostgresConnectionOpen
     /// lost reply is reported as the lost connection it is. A caller's cancellation is never retried and is the cancellation that reaches the
     /// caller. When the second open succeeds, the first error is logged once as a warning with the server it was for. The second open runs with its
     /// connect <c>Timeout</c> set to the seconds left of the budget, rounded up, so Npgsql's reads of the answers to the requests for encryption,
-    /// which no token ends, end by the budget (or up to just under a second past it). That timeout stays on the connection for its life, and
-    /// after the open Npgsql reads a connection's timeout in one place only: the connect of the cancel request it sends for a command that is
-    /// cancelled or times out. That connect is bounded by it too, at most the caller's timeout and at least one second, so a first open that
-    /// spent most of the budget leaves the second open, and with it every cancel request connect of the connection, a short timeout for the
-    /// connection's life. A cancel request that does not connect in time is swallowed, and Npgsql then cancels on the client side instead: that
-    /// breaks the connection and does not stop the statement on the server. The string of the second open is made from
+    /// which no token ends, end by the budget (or up to just under a second past it). The shortened timeout is in the string of this connection
+    /// only, never in the caller's string, and it stays on the connection for its life, so <c>ConnectionTimeout</c> and a reopen of the same
+    /// object read it. Nothing in the product reads <c>ConnectionTimeout</c> after the open, and after the open Npgsql reads a connection's timeout
+    /// in one place only: the connect of the cancel request it sends for a command that is cancelled or times out. That connect is bounded by it
+    /// too, at most the caller's timeout and at least one second, so when the first open spent most of the budget, the connection this entry
+    /// returns has a short timeout for its life and so does every cancel request connect it makes. A cancel request that does not connect in time
+    /// is swallowed, and Npgsql then cancels on the client side instead: that breaks the connection and does not ask the server to stop the
+    /// statement. The string of the second open is made from
     /// <paramref name="connectionString"/>, which holds the password, and not read back from the connection. This entry is for a monitored
     /// target's login only (the remediation login's string), never for the store: it makes its connection from the string it is given and
     /// pins nothing, where every store connection pins its session time zone to UTC.

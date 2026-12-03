@@ -191,22 +191,21 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     [Theory]
     [InlineData(SslMode.Prefer, SslMode.Require)]
     [InlineData(SslMode.Allow, SslMode.Require)]
+    [InlineData(SslMode.Disable, SslMode.Require)]
     [InlineData(SslMode.Require, SslMode.Require)]
     [InlineData(SslMode.VerifyCA, SslMode.VerifyCA)]
     [InlineData(SslMode.VerifyFull, SslMode.VerifyFull)]
-    [InlineData(SslMode.Disable, SslMode.Disable)]
-    public void PreferAndAllowAreRaisedToRequire_AndEveryOtherModeIsKept(SslMode monitoring, SslMode expected)
+    public void PreferAllowAndDisableAreRaisedToRequire_AndEveryOtherModeIsKept(SslMode monitoring, SslMode expected)
     {
         Assert.Equal(expected, HypotheticalIndexLogin.CheckSslMode(monitoring));
     }
 
     /// <summary>
-    /// #10242: Disable is kept, because a mode the connection string asks for outright is not overridden, and the check refuses it instead of signing
-    /// in without TLS. The sign-in still requires SCRAM-SHA-256 and requires channel binding, and channel binding exists only on TLS, so no connection
-    /// without TLS can complete this sign-in.
+    /// #10242: Disable is raised to Require like Prefer and Allow, so the check signs in over TLS whatever the monitoring connection string asks for.
+    /// The sign-in requires SCRAM-SHA-256 and requires channel binding, which exists only on TLS.
     /// </summary>
     [Fact]
-    public void ADisabledTlsMode_IsKept_AndTheCheckStillRequiresScramWithChannelBinding()
+    public void ADisabledTlsMode_IsRaisedToRequire_AndTheCheckRequiresScramWithChannelBinding()
     {
         const string variable = "PM10242_DISABLE_PASSWORD";
         Environment.SetEnvironmentVariable(variable, "check-secret");
@@ -219,7 +218,7 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
 
             Assert.Null(refusal);
             var parsed = new NpgsqlConnectionStringBuilder(connection);
-            Assert.Equal(SslMode.Disable, parsed.SslMode);
+            Assert.Equal(SslMode.Require, parsed.SslMode);
             Assert.Equal(ChannelBinding.Require, parsed.ChannelBinding);
             Assert.Equal("ScramSHA256", parsed.RequireAuth);
         }
