@@ -227,10 +227,16 @@ public sealed class RebuiltRollupRefillLiveTests
         return days;
     }
 
-    /// <summary>The issue's drop: the interval hourly, CASCADE, then the ensure sweep the next start runs.</summary>
+    /// <summary>The issue's drop: the interval hourly and every rollup on it, deepest first (TimescaleDB refuses a CASCADE through a
+    /// continuous aggregate that has another one on it), then the ensure sweep the next start runs.</summary>
     private static async Task DropAndSweepAsync(NpgsqlConnection connection)
     {
-        await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{Dropped} CASCADE");
+        var chain = RebuiltChain();
+        foreach (var view in RollupBackfill.Targets.Select(t => t.View).Where(chain.Contains).Reverse())
+        {
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{view} CASCADE");
+        }
+
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
         Assert.True(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default) is null,
             "the sweep must rebuild the dropped hourly WITH NO DATA");
