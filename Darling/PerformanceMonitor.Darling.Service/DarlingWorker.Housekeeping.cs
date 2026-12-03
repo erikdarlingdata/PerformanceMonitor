@@ -770,7 +770,9 @@ public sealed partial class DarlingWorker
                counts as a failed copy pass and the step returns. The work after the batches (the
                ANALYZE of the copied chunks, the heal stamp and the pass record) runs on a budget of its own, QueryStoreDailyCopyFinishBudget:
                when it runs out the chunks not analyzed yet stay pending in the copy's marker for a later pass and the step returns. Either
-               way the steps after it still run this pass. */
+               way the steps after it still run this pass. Once that finish budget is spent, up to three writes (the marker, the heal
+               stamp and the pass record) still run on a 10 s timeout each, so up to 30 s more fall outside the reserve and come out of
+               the minute left for the coverage sweep and the purge trigger. */
             await TimescaleSupport.RunQueryStoreDailyCopyInPassAsync(
                 connection, _logger, DateTime.UtcNow, s_retentionReevaluationBudget - passClock.Elapsed,
                 TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + TimeSpan.FromMinutes(1), budget.Token);
