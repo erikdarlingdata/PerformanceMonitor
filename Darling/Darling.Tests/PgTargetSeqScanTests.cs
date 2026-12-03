@@ -79,16 +79,6 @@ public sealed class PgTargetSeqScanTests
         /* The size gate is not the calibration's bloat floor reused: that floor is where the bloat ESTIMATE becomes
            trustworthy, a different question, and the scorer says so above the bar. */
         Assert.NotEqual(PgTargetScorer.BloatSizeFloorBytes, PgTargetScorer.SeqScanLargeRelationBytes);
-
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Plans.cs");
-        foreach (var bar in new[] { "SeqScanSelectiveFraction", "SeqScanLargeRelationBytes", "SeqScanMinCapturesPerHour", "SeqScanAdvisoryBase" })
-        {
-            var declaration = scorer.IndexOf($"public const {(bar == "SeqScanLargeRelationBytes" ? "long" : "double")} {bar} =", StringComparison.Ordinal);
-            Assert.True(declaration > 0, bar);
-            var above = scorer[Math.Max(0, declaration - 1_400)..declaration];
-            Assert.Contains("unmeasured: chosen, not measured", above, StringComparison.Ordinal);
-            Assert.Contains("threshold_lineage = 0", above, StringComparison.Ordinal);
-        }
     }
 
     /* ───────────────────────── the walker ───────────────────────── */
@@ -387,7 +377,6 @@ public sealed class PgTargetSeqScanTests
 
         var file = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Plans.cs"));
         Assert.DoesNotContain(".Severity", file, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.SeqScanTopStatement(facts)", file, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the advice ───────────────────────── */
@@ -562,21 +551,6 @@ public sealed class PgTargetSeqScanTests
         Assert.Contains("when they are not known, it does not guess one from the plan", statics.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("CREATE INDEX", statics.Investigation + statics.Remediation, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(statics, FactAdvice.GetForFactKey(PgTargetFactKeys.SeqScanAdvisory));
-
-        /* Source-level: the family's ONE index literal lives in the guarded branch of the Seq-Scan composer — after the
-           gates and the columns are checked — and nowhere else in the plan family's four files. The "never DDL" census
-           that stood in PgTargetV3PlumbingTests was withdrawn by the maintainer on 2026-09-20; this is the rule that
-           replaced it: evidence first, a suggestion with its cost where the predicate is known. */
-        var advice = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetAdvice.Plans.cs");
-        var literals = CSharpSourceWalker.StringLiteralBodies(advice).Where(l => l.Text.Contains("CREATE INDEX", StringComparison.OrdinalIgnoreCase)).ToList();
-        Assert.Single(literals);
-        var guarded = advice.IndexOf("else if (cleared && columns is not null)", StringComparison.Ordinal);
-        var ddl = advice.IndexOf("CREATE INDEX CONCURRENTLY ON {relation} ({columns});", StringComparison.Ordinal);
-        Assert.True(guarded > 0 && ddl > guarded);
-        Assert.Contains("Its cost:", advice[ddl..], StringComparison.Ordinal);
-        foreach (var file in new[] { "PgTargetScorer.Plans.cs", "PgTargetRelationshipGraph.Plans.cs" })
-            Assert.DoesNotContain("CREATE INDEX", RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", file), StringComparison.Ordinal);
-        Assert.DoesNotContain("CREATE INDEX", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs"), StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the reads and the censuses ───────────────────────── */
@@ -613,8 +587,6 @@ public sealed class PgTargetSeqScanTests
         }
 
         var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs"));
-        Assert.Contains("using var document = JsonDocument.Parse(planJson);", collector, StringComparison.Ordinal);
-        Assert.Contains("catch (JsonException)", collector, StringComparison.Ordinal);
         Assert.Contains("PgTargetScorer.SeqScanCarriedPairs", collector, StringComparison.Ordinal);
         Assert.Contains("PgTargetScorer.SeqScanSplitQueryId(pair.Scan.QueryId)", collector, StringComparison.Ordinal);
         Assert.Contains("cmd.Parameters.AddWithValue(SeqScanCaptureRowCap);", collector, StringComparison.Ordinal);

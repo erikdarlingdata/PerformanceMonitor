@@ -178,9 +178,9 @@ public sealed class ManagedConfUpgradePathTests : IDisposable
     /// Pin 4 (source-text): <c>DarlingStoreUpgrade.cs</c>'s <c>context.AppendManagedConf(newDataDirectory);</c>
     /// call is NOT inside any <c>Classify</c>/<c>Kind.</c> condition — the 15 lines before it name neither. The
     /// SIBLING claim (that <c>EnsureConfAppended</c>'s call site inside <c>EnsureRunningAsync</c> IS gated on
-    /// <c>Kind.Legacy</c>) is already pinned by
-    /// <see cref="ManagedConfMigrationWiringTests.EnsureConfAppended_InEnsureRunningAsync_IsGatedOnLegacyConfState"/>
-    /// and <see cref="ManagedConfMigrationWiringTests.UpgradeContextEnsureConfAppendedDelegate_IsNotGated"/> (that
+    /// <c>Kind.Legacy</c>) is covered by <c>ManagedConfFileLiveTests.FirstStartMigrates_SecondStartSourcesFromManagedConf_Gated</c>
+    /// (a live second start on a Verified conf), and
+    /// <see cref="ManagedConfMigrationWiringTests.UpgradeContextEnsureConfAppendedDelegate_IsNotGated"/> pins the other half (that
     /// one reads the DELEGATE REFERENCE site in <c>DarlingManagedPostgres.cs</c>, not this file); this pin reads
     /// the CALL SITE in <c>DarlingStoreUpgrade.cs</c> instead, so it is not a duplicate.
     /// </summary>
