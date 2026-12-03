@@ -112,7 +112,7 @@ public sealed class ReportNoticeDeliveryLiveTests
     }
 
     [Fact]
-    public async Task ACorrection_GoesToEveryChannelTheReportNoticeReached()
+    public async Task ACorrection_GoesToTheRoutesCurrentReportNoticeDestinations()
     {
         await RunAsync(async (store, connection, ct) =>
         {
@@ -225,6 +225,25 @@ public sealed class ReportNoticeDeliveryLiveTests
             Assert.Equal(0, (await Delivery(store, notices, [Route(1, slack: RouteSlack)]).RunOnceAsync(ct)).Notices);
             Assert.Empty(notices.Corrections);
             Assert.False(await store.MarkReportCorrectionNoticeAsync(pending, "sent", ct));
+        });
+    }
+
+    [Fact]
+    public async Task ACorrectionOnARouteSwitchedToOffAfterItsReportNoticeWentOut_SendsNoNoticeAndWritesNoMark()
+    {
+        await RunAsync(async (store, connection, ct) =>
+        {
+            var request = await ReportedAsync(store, connection, 1, "all", "real", "Cause.", ct);
+            var notices = new FakeNotices();
+            var delivery = Delivery(store, notices, [Route(1, slack: RouteSlack)]);
+            Assert.Equal(1, (await delivery.RunOnceAsync(ct)).Notices);
+            await CorrectAsync(store, connection, request, "Corrected.", ct);
+            await ExecAsync(connection, "UPDATE config.config_notification_routes SET report_notice = 'off' WHERE route_id = 1", ct);
+            _now = _now.AddMinutes(1);
+
+            Assert.Equal(0, (await delivery.RunOnceAsync(ct)).Notices);
+            Assert.Empty(notices.Corrections);
+            Assert.Equal("0", await ScalarAsync(connection, "SELECT count(*) FROM config.investigation_journal WHERE once_key LIKE 'report_correction_notice:%'", ct));
         });
     }
 

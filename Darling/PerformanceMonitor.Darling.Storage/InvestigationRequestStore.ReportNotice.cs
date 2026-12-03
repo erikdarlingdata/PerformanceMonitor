@@ -139,9 +139,10 @@ LIMIT $2";
        of the clock). A report's notice is sent when its once mark exists with a reason other than no_destination (that mark says the route had
        nowhere to send, so the channel never saw the report): the mark is the unique once_key index, as is each correction's own mark, so both
        tests are index probes. A correction on a disabled or gone route is filtered here, before the LIMIT, as PendingReportNoticesSql does:
-       left to the caller it would hold the page. A practice request has no report notice mark, so its corrections never match. The window
-       runs on corrected_at, which has no index of its own (the corrections index leads on report_id), so the read scans the corrections
-       table once and the journal and the report are reached only for the rows inside the window. */
+       left to the caller it would hold the page. The same holds for a route whose report_notice is now off: the setting is read as it is now,
+       as the report notice read does, so switching a route to off stops its corrections too. A practice request has no report notice mark, so its corrections never match. The window
+       runs on corrected_at, which has no index of its own (the corrections index leads on report_id), so the read reads the whole corrections
+       index once and the journal and the report are reached only for the rows inside the window. */
     internal const string PendingReportCorrectionNoticesSql = @"
 SELECT c.correction_id, r.request_id, r.route_id, r.server_id, COALESCE(sv.display_name, sv.server_name, r.server_name),
        p.verdict, COALESCE(p.metric_name, r.first_metric), c.corrected_at, c.text
@@ -152,6 +153,7 @@ JOIN config.config_notification_routes AS rt ON rt.route_id = r.route_id
 LEFT JOIN collect.servers AS sv ON sv.server_id = r.server_id
 WHERE c.corrected_at > $1
   AND rt.enabled
+  AND rt.report_notice <> 'off'
   AND EXISTS (SELECT 1 FROM config.investigation_journal AS s
               WHERE s.once_key = 'report_notice:' || r.request_id::text
                 AND s.reason IS DISTINCT FROM 'no_destination')
@@ -162,7 +164,7 @@ LIMIT $2";
 
     /// <summary>
     /// #10345: up to <paramref name="limit"/> corrections made after <paramref name="sinceUtc"/> to a report whose notice was sent (its mark,
-    /// <see cref="InvestigationEvents.ReportNoticeOnceKey"/>, exists and is not the no-destination one), on an enabled route, that have no
+    /// <see cref="InvestigationEvents.ReportNoticeOnceKey"/>, exists and is not the no-destination one), on an enabled route whose report_notice is not off, that have no
     /// notice mark of their own (<see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>), oldest first. Writes nothing.
     /// </summary>
     public async Task<IReadOnlyList<ReportCorrectionNoticeCandidate>> PendingReportCorrectionNoticesAsync(

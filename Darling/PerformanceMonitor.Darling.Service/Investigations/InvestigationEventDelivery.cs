@@ -82,8 +82,8 @@ internal sealed class ServiceInvestigationEventSends(
 /// masked at <c>mcp.dataDetail</c>.</para>
 ///
 /// <para><b>Report correction notice (#10345).</b> After the report notices, each correction made in the last
-/// <see cref="ReportNoticeWindow"/> to a report whose notice was sent (its mark exists) goes to the same route's Slack and Teams
-/// destinations, oldest first, with the correction's time and its text masked at <c>mcp.dataDetail</c>. A correction has its own mark
+/// <see cref="ReportNoticeWindow"/> to a report whose notice was sent (its mark exists) goes to the route's current report-notice
+/// destinations (Slack and Teams), oldest first, with the correction's time and its text masked at <c>mcp.dataDetail</c>. A correction has its own mark
 /// (<c>report_correction_notice:&lt;correction_id&gt;</c>), written first, so a restart or a second pass never sends it twice. A report whose notice
 /// was never sent sends no correction notice.</para>
 ///
@@ -500,7 +500,7 @@ public sealed class InvestigationEventDelivery
 
     /// <summary>
     /// #10345: the correction notices this pass sends: each correction, oldest first, made in the last <see cref="ReportNoticeWindow"/> to a
-    /// report whose notice was sent, goes to the same route's Slack and Teams destinations as that notice. Answers how many corrections reached
+    /// report whose notice was sent, goes to the route's current report-notice destinations (Slack and Teams). Answers how many corrections reached
     /// at least one channel. The correction's mark is written first and the send made only when this pass wrote it; a failed send is logged and
     /// not retried, as a report notice is not. A route with nowhere to send writes a mark that says so.
     /// </summary>
