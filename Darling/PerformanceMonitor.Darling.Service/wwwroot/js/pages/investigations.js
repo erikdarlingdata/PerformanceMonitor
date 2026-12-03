@@ -255,6 +255,15 @@ function reportBlock(rep) {
   if (rep.verdict != null) parts.push(el("div", {}, [el("strong", { text: "Verdict: " }), el("span", { text: valueText(rep.verdict) })]));
   if (rep.summary != null) parts.push(el("div", {}, [el("strong", { text: "Summary: " }), el("pre", { class: "jh-detail-message", text: valueText(rep.summary) })]));
   if (rep.root_cause != null) parts.push(el("div", {}, [el("strong", { text: "Root cause: " }), el("pre", { class: "jh-detail-message", text: valueText(rep.root_cause) })]));
+  /* #10245: the submitting agent's dated corrections, oldest first as the read gives them, beside the report they correct. The report
+     above is never rewritten. The text reaches the DOM as text, as the report's does; a correction the read withheld says so. */
+  const corrections = Array.isArray(rep.corrections) ? rep.corrections : [];
+  for (const c of corrections) {
+    parts.push(el("div", {}, [
+      el("strong", { text: "Correction, " + localTime(c.corrected_at) + ": " }),
+      el("pre", { class: "jh-detail-message", text: c.withheld != null ? valueText(c.withheld) : valueText(c.text) }),
+    ]));
+  }
   /* #6004: the evidence arrives as verified and inferred lists (items stored before the basis was required are unlabelled);
      a store that sends one list keeps the old block. */
   const evidenceLists = [
