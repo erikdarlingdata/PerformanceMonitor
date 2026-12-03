@@ -445,7 +445,7 @@ public sealed class InvestigationFeedbackExportGateLeakLiveTests
                     new InvestigationFeedbackSubmission(request, "wrong", null, null, "web note", "dana"), ct);
 
                 /* The cases are written and the route sets the download headers, then the first write of the body fails: nothing of the
-                   download has reached the caller, so the answer is a plain 500 and not a download. */
+                   download has reached the caller, so the answer is plain JSON at the status the failure maps to and not a download. */
                 var failed = await Send("GET", withServer, null, null);
                 Assert.True(sent.TryDequeue(out var failedAnswer), "the harness did not hand over the request it sent");
                 Assert.Equal(status, failed.Status);

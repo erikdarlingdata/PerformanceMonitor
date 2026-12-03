@@ -50,7 +50,8 @@ public sealed class InvestigationFeedbackExportLiveTests
     private static readonly DarlingWebSeat ViewerSeat = new("vic@example.test", CanEdit: false);
 
     /* A reported request on (serverId, family) opened hoursAgo hours ago: a brief that holds the secret in a finding, a report that holds it
-       in its root cause. With credential set, the brief, the root cause and queries_run each also hold a credential statement. */
+       in its root cause. With credential set, the brief's finding, the root cause and the report's one evidence item each also hold a
+       credential statement, and the report has no queries_run. */
     internal static async Task<Guid> CaseAsync(
         NpgsqlDataSource owner, InvestigationRequestStore store, int serverId, string serverName, string family, double hoursAgo, CancellationToken ct,
         string? credential = null, string? dedup = null, Action<JsonObject>? shapeBrief = null)
