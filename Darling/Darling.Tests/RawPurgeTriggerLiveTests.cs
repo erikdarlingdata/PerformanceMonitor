@@ -766,10 +766,11 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             }
 
             /* Now make coverage UNKNOWN for THIS pass without touching darling_armed: rename the
-               query_stats_interval_hourly successor CAGG's view out from under the coverage probe, the same
-               shape FrozenRollupLiveTests uses to force MeasureRetentionCoverageAsync's catch branch. */
+               query_stats_io_hourly successor CAGG's view (the slot the gate names, #10226) out from under the
+               coverage probe, the same shape FrozenRollupLiveTests uses to force MeasureRetentionCoverageAsync's
+               catch branch. */
             await using (var rename = new NpgsqlCommand(
-                $"ALTER MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIntervalHourlyView} RENAME TO pin_h1_renamed_away", connection) { CommandTimeout = SetupTimeoutSeconds })
+                $"ALTER MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView} RENAME TO pin_h1_renamed_away", connection) { CommandTimeout = SetupTimeoutSeconds })
             {
                 await rename.ExecuteNonQueryAsync();
             }
@@ -802,7 +803,7 @@ FROM generate_series(24, 240, 12) AS n", connection) { CommandTimeout = SetupTim
             finally
             {
                 await using var restore = new NpgsqlCommand(
-                    $"ALTER MATERIALIZED VIEW collect.pin_h1_renamed_away RENAME TO {TimescaleSupport.QueryStatsIntervalHourlyView}", connection) { CommandTimeout = SetupTimeoutSeconds };
+                    $"ALTER MATERIALIZED VIEW collect.pin_h1_renamed_away RENAME TO {TimescaleSupport.QueryStatsIoHourlyView}", connection) { CommandTimeout = SetupTimeoutSeconds };
                 await restore.ExecuteNonQueryAsync();
             }
 
