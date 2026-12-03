@@ -256,9 +256,39 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         return QueryStoreDailyCopyMarker.Parse(await read.ExecuteScalarAsync(cancellationToken) as string);
     }
 
-    /// <summary>The floor every refresh of the corrected daily is clamped to: the marker's F, or null when no copy has started.</summary>
-    public static async Task<DateTime?> ReadQueryStoreDailyCopyFloorAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
-        => (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.Floor;
+    /// <summary>
+    /// The floor every refresh of the corrected daily is clamped to, or null when no copy has started. It is the marker's F, with one
+    /// exception (#10343): a frozen store (the copy whole and the legacy hourly's policy detached) whose raw table still holds rows
+    /// below F. The legacy daily is the only other holder of the days below F, and a legacy hourly that was rebuilt on a frozen store
+    /// (its CASCADE emptied the legacy daily, and a frozen hourly is never refilled) leaves the copy nothing to heal them from. Those
+    /// days still have source rows, so the floor drops to the day raw's oldest row falls in (or, when the source starts after that
+    /// row, to the first whole day the source holds): a rebuilt corrected daily holds every day raw holds. Reads nothing beyond the marker unless the caller's range
+    /// starts below F (<paramref name="fromUtc"/>), so a refresh above F, or on a store whose raw starts at or above F (the default
+    /// raw retention is far shorter than the corrected hourly's reach, which is what the freeze waits for), clamps to F as before.
+    /// </summary>
+    public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken)
+    {
+        if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
+        {
+            return null;
+        }
+
+        if (fromUtc >= marker.Floor || !marker.IsDone
+            || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
+            || await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is not DateTime raw
+            || raw >= marker.Floor
+            || await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
+        {
+            return marker.Floor;
+        }
+
+        /* A source that reaches raw's oldest row holds every row raw holds, so the day that row falls in is as whole in the source as it
+           is in raw. A source that starts later (its own refill is still running, or its retention is shorter) holds only the days it
+           starts after, and the day it starts in is partial. */
+        var lowest = source <= raw ? raw.Date : CeilDay(source);
+        return lowest < marker.Floor ? lowest : marker.Floor;
+    }
 
     private static async Task WriteQueryStoreDailyCopyStateAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, string key, string value, CancellationToken cancellationToken)

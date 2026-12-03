@@ -562,9 +562,10 @@ AND   ca.user_view_name = '{view}'";
 
     /// <summary>
     /// Every slice and repair refresh runs here. For the Query Store corrected daily (#10227) the range is clamped to start no lower
-    /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync"/>): the days below it are copied from the
-    /// legacy daily and have no source rows, so any refresh over them deletes them. A range wholly below the floor is refused (nothing
-    /// runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
+    /// than the copy's floor (<see cref="TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync"/>): the days below it are copied from the
+    /// legacy daily and have no source rows, so any refresh over them deletes them. A frozen store whose raw table still holds days
+    /// below the copy's floor is the exception (#10343): those days have source rows, so the floor drops to the first of them. A range
+    /// wholly below the floor is refused (nothing runs). The refresh takes the copy's lock (<see cref="TimescaleSupport.QueryStoreDailyCopyLockKey"/>) by try-lock and throws
     /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
     /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
     /// </summary>
@@ -600,7 +601,7 @@ AND   ca.user_view_name = '{view}'";
 
         try
         {
-            if (await TimescaleSupport.ReadQueryStoreDailyCopyFloorAsync(connection, cancellationToken) is DateTime floor && fromUtc < floor)
+            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
             }

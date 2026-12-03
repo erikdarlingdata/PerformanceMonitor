@@ -101,12 +101,40 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             Assert.True(source < floor.AddDays(-5), $"the source must reach well below F for the clamp to bite; it starts {source:O}, F is {floor:O}");
             await FreezeAsync(connection, floor, now);
 
+            /* The clamp the slice runner reads for a range that starts at the source's oldest row: F, as it always was. */
+            Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, source, default));
+
             var slices = await RebuildTheCorrectedDailyAsync(connection);
 
             Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
             var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
             Assert.True(held.Count > 0, "the corrected daily must hold the days from F up");
             Assert.True(held.Keys.All(d => d >= floor), $"the corrected daily must hold nothing below F {floor:O}; it holds {held.Keys.Min():O}");
+        });
+    }
+
+    /// <summary>Raw holds days below F, but the store is not frozen: the copy is whole with the legacy hourly's policy still attached,
+    /// or the policy is detached with the copy still running. The legacy daily may hold the days below F in either, so the clamp stays
+    /// at F, and so does it for a range that starts above F.</summary>
+    [Fact]
+    public async Task TheClamp_OnAStoreThatIsNotFrozen_StaysAtF_WhateverRawHolds()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            var below = now.Date.AddDays(-RawDays);
+
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+            Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+
+            await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyHourly));
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor.AddDays(-3), QueryStoreDailyCopyMarker.Copying));
+            Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+            Assert.Equal(below, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+            Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, floor.AddDays(1), default));
         });
     }
 
@@ -264,18 +292,23 @@ FROM generate_series(1, $2) AS n CROSS JOIN generate_series(1, $3) AS h", connec
     private static async Task FreezeAsync(NpgsqlConnection connection, DateTime floor, DateTime now)
     {
         await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyHourly));
-        await using (var copy = new NpgsqlCommand(
-            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
-            connection))
-        {
-            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
-            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
-            copy.Parameters.AddWithValue(new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done).Serialize());
-            await copy.ExecuteNonQueryAsync();
-        }
+        await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
 
         Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
         Assert.Null(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsDailyView}"));
+    }
+
+    /// <summary>Writes the copy's marker over any marker the store holds.</summary>
+    private static async Task WriteMarkerAsync(NpgsqlConnection connection, QueryStoreDailyCopyMarker marker)
+    {
+        await using var copy = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC') "
+            + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value",
+            connection);
+        copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+        copy.Parameters.AddWithValue(marker.Serialize());
+        await copy.ExecuteNonQueryAsync();
     }
 
     /// <summary>Per day before <paramref name="before"/>, the sum of <paramref name="sumColumn"/>.</summary>
