@@ -68,19 +68,39 @@ BEGIN
 END;
 SELECT @@SPID;";
 
-    private const string SessionFiguresSql = @"
+    /* The user-object and internal-object nets are the product's own expressions (TempDbStatsCollector.UserObjectsNetWithDeferred
+       and InternalObjectsNet, each clamped at zero, #10370), and the held total is clamped at zero over user + internal + task
+       as QuerySnapshotsCollector does, so these figures follow the collectors rather than a copy of them. */
+    private const string SessionFiguresSql = $@"
 SELECT
-    held_mb = CONVERT(decimal(18,2),
-        (
-            (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count)
-            + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
-            + ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
-        ) * 8 / 1024.0),
+    held_mb = CONVERT(decimal(18,2), CASE WHEN p.pages < 0 THEN 0 ELSE p.pages END * 8 / 1024.0),
     lifetime_mb = CONVERT(decimal(18,2), (ssu.user_objects_alloc_page_count + ssu.internal_objects_alloc_page_count) * 8 / 1024.0)
+FROM sys.dm_db_session_space_usage AS ssu
+CROSS APPLY
+(
+    SELECT
+        task_pages = ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
+) AS t
+CROSS APPLY
+(
+    SELECT
+        pages =
+            {TempDbStatsCollector.UserObjectsNetWithDeferred}
+            + {TempDbStatsCollector.InternalObjectsNet}
+            + t.task_pages
+) AS p
+WHERE ssu.session_id = @session_id;";
+
+    /* The pieces of the held figure the failure message names, so a later failure shows which counter moved. */
+    private const string SessionInternalAndTaskPagesSql = @"
+SELECT
+    ssu.internal_objects_alloc_page_count,
+    ssu.internal_objects_dealloc_page_count,
+    task_pages = ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
 FROM sys.dm_db_session_space_usage AS ssu
 WHERE ssu.session_id = @session_id;";
 
-    private const string SessionsHoldingPagesSql = @"
+    private const string SessionsHoldingPagesSql = $@"
 SELECT COUNT_BIG(*)
 FROM
 (
@@ -90,8 +110,8 @@ FROM
         SELECT
             ssu.session_id,
             page_count =
-                (ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count)
-                + (ssu.internal_objects_alloc_page_count - ssu.internal_objects_dealloc_page_count)
+                {TempDbStatsCollector.UserObjectsNetWithDeferred}
+                + {TempDbStatsCollector.InternalObjectsNet}
         FROM sys.dm_db_session_space_usage AS ssu
 
         UNION ALL
@@ -371,6 +391,272 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", dropper) 
     }
 
     /// <summary>
+    /// #10370: a session that keeps dropping temp tables over 8 MB must not read as holding more than it keeps, or a
+    /// negative amount. Measured: on Windows the deferred count carries one IAM page per tempdb data file the table
+    /// spans, so the net alloc - dealloc - deferred reads a few pages low per drop. On Linux the dealloc count is also
+    /// credited a timing-dependent share of the deferred pages, which the deferred count has too, so the unclamped net
+    /// goes far below zero (about -538 MB after 50 drops of 16 MB, SQL Server 2022 on Linux). The session's internal-object
+    /// dealloc also runs past its alloc there (about 2 pages per drop), so that net is clamped at zero too. No formula over
+    /// these counters tells the credited share from the immediate frees, so no figure is exact there and the rule that holds everywhere is a
+    /// bound: the pages kept are at least max(0, alloc - dealloc - deferred) and at most alloc - dealloc. One session
+    /// drops a 16 MB temp table fifty times, waits for the deferred drops to finish, then keeps a 4 MB temp table. The
+    /// session-counter figure (the collectors' own clamped net expressions), <see cref="TempDbStatsCollector"/> and
+    /// <see cref="QuerySnapshotsCollector"/> must each read at least 0 and at most the kept 4 MB plus 0.25 MB. The
+    /// pre-#10349 alloc - dealloc reads about 263 MB here on SQL Server 2022 on Linux, and the unclamped net reads below zero.
+    /// </summary>
+    [Fact]
+    public async Task RepeatedDeferredDrops_DoNotBuildUpAnOffset_InTheHeldFigure_OfTempDbStatsOrQuerySnapshots()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb repeated deferred-drop test.");
+        var ct = TestContext.Current.CancellationToken;
+        var lockResource = $"pm_10370_repeat_{Guid.NewGuid():N}";
+        const int dropCount = 50;
+        const int keepPages = 512;
+        var expectedMb = keepPages * 8m / 1024m;
+
+        await using var session = new SqlConnection(ConnectionString("pm-10370-repeat-session"));
+        await using var locker = new SqlConnection(ConnectionString("pm-10370-repeat-locker"));
+        await using var collector = new SqlConnection(ConnectionString("pm-10370-repeat-collector"));
+        await session.OpenAsync(ct);
+        await locker.OpenAsync(ct);
+        await collector.OpenAsync(ct);
+
+        int sessionSpid;
+        await using (var scmd = new SqlCommand("SELECT @@SPID;", session))
+        {
+            sessionSpid = Convert.ToInt32(await scmd.ExecuteScalarAsync(ct));
+        }
+
+        var userReservedBefore = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+        /* The pages and the count are interpolated rather than passed as SqlParameters: SqlClient executes
+           parameterized commands via sp_executesql, which drops #keep as soon as the batch returns. */
+        await using (var dropCmd = new SqlCommand($@"
+DECLARE @i integer = 0;
+WHILE @i < {dropCount}
+BEGIN
+    SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'd')
+    INTO #deferred
+    FROM sys.all_objects AS a
+    CROSS JOIN sys.all_objects AS b;
+    DROP TABLE #deferred;
+    SET @i += 1;
+END;", session) { CommandTimeout = 300 })
+        {
+            await dropCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var keepCmd = new SqlCommand($@"
+SELECT TOP ({keepPages}) pad = CONVERT(char(8000), N'k')
+INTO #keep
+FROM sys.all_objects AS a
+CROSS JOIN sys.all_objects AS b;", session) { CommandTimeout = 120 })
+        {
+            await keepCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        /* Fifty 16 MB drops leave about 100,000 pages for the background task to reclaim. Wait until the file-level
+           reserved user pages are back to the kept table plus less than half of one dropped table, so no drop is
+           still pending. */
+        var pendingLimit = userReservedBefore + keepPages + (HoldPages / 2);
+        await TestWait.UntilAsync(
+            async () => await ReadTempDbUserObjectReservedPagesAsync(collector, ct) <= pendingLimit,
+            $"tempdb dm_db_file_space_usage.user_object_reserved_page_count to fall to {pendingLimit} pages or fewer (from {userReservedBefore} before the drops) once the deferred drops of session {sessionSpid} finish",
+            TimeSpan.FromSeconds(120),
+            ct);
+
+        var (deferredPages, deallocPages) = await ReadSessionUserDeallocPagesAsync(collector, sessionSpid, ct);
+        var (internalAllocPages, internalDeallocPages, taskPages) = await ReadSessionInternalAndTaskPagesAsync(collector, sessionSpid, ct);
+        var (heldMb, lifetimeMb) = await ReadSessionFiguresAsync(collector, sessionSpid, ct);
+        Assert.True(
+            lifetimeMb >= dropCount * HoldPages * 8m / 1024m * 0.9m,
+            $"session {sessionSpid} allocated {lifetimeMb} MB over its life; the {dropCount} fills did not land");
+        var upperBoundMb = expectedMb + 0.25m;
+
+        /* A session whose clamped hold is 0 is not a consumer (the collector keeps only sessions above zero), so the
+           collector may then name no session (session 0, 0.00 MB) or another one. Nothing else in this class uses
+           tempdb, so whichever session it names, its figure is bounded the same way: 0 to the kept MB plus 0.25. */
+        var tempDbRow = await RunCollectorAsync(collector, ct);
+
+        /* Hold an applock so the session sits in an active request for QuerySnapshotsCollector without any fixed sleep. */
+        await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? blockedRequest = null;
+        try
+        {
+            blockedRequest = Task.Run(async () =>
+            {
+                await using var waitCmd = new SqlCommand(@"
+EXEC sys.sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000;
+EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) { CommandTimeout = 60 };
+                waitCmd.Parameters.AddWithValue("@res", lockResource);
+                await waitCmd.ExecuteNonQueryAsync(ct);
+            }, ct);
+
+            await TestWait.UntilAsync(
+                () => IsSessionWaitingOnLockAsync(collector, sessionSpid, ct),
+                $"session {sessionSpid} to block on applock {lockResource}",
+                TimeSpan.FromSeconds(15),
+                ct);
+
+            var snapshotRows = await RunQuerySnapshotsCollectorAsync(collector, ct);
+            var snapshot = Assert.Single(snapshotRows, r => r.SessionId == sessionSpid);
+            var snapshotMb = snapshot.TempdbCurrentMb ?? 0d;
+
+            /* All three figures are read before any assert, so one failure reports every reading. */
+            var heldInRange = heldMb >= 0m && heldMb <= upperBoundMb;
+            var tempDbInRange = tempDbRow.TopSessionMb >= 0m && tempDbRow.TopSessionMb <= upperBoundMb;
+            var snapshotInRange = snapshotMb >= 0d && snapshotMb <= (double)upperBoundMb;
+            Assert.True(
+                heldInRange && tempDbInRange && snapshotInRange,
+                $"session {sessionSpid} keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, so each figure must read 0 to {upperBoundMb} MB. "
+                + $"Session counters read {heldMb} MB (user deferred_dealloc={deferredPages} pages, user dealloc={deallocPages} pages, internal alloc={internalAllocPages} pages, internal dealloc={internalDeallocPages} pages, task net={taskPages} pages). "
+                + $"TempDbStatsCollector names session {tempDbRow.TopSessionId} at {tempDbRow.TopSessionMb} MB. "
+                + $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for the session.");
+
+            await ReleaseSessionAppLockAsync(locker, lockResource, ct);
+            await blockedRequest;
+            blockedRequest = null;
+        }
+        finally
+        {
+            await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (blockedRequest is not null)
+            {
+                try
+                {
+                    await blockedRequest;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before session is disposed. */
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10370: the clamps on the session row's user-object and internal-object nets matter only when a negative net would
+    /// cancel a positive term, so this test gives the session a positive term. One session runs fifty deferred drops of a
+    /// 16 MB temp table and keeps nothing, which leaves its user net below zero (about -500 MB on Linux, about -3 MB on
+    /// Windows with 8 tempdb files) and its internal net slightly below zero on Linux. Then the same session starts a
+    /// request that fills a 16 MB temp table and blocks on an applock, so those pages sit in
+    /// <c>sys.dm_db_task_space_usage</c>. Unclamped, the session's negative nets cancel the 16 MB task hold, and both
+    /// collectors read well under it (0 on Linux, about 13 MB on Windows). Clamped, each reads the task hold.
+    /// </summary>
+    [Fact]
+    public async Task RepeatedDeferredDrops_DoNotCancel_ARunningRequestsTempTable_InEitherCollector()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb deferred-drop clamp test.");
+        var ct = TestContext.Current.CancellationToken;
+        var lockResource = $"pm_10370_clamp_{Guid.NewGuid():N}";
+        const int dropCount = 50;
+        var taskMb = HoldPages * 8m / 1024m;
+
+        await using var session = new SqlConnection(ConnectionString("pm-10370-clamp-session"));
+        await using var locker = new SqlConnection(ConnectionString("pm-10370-clamp-locker"));
+        await using var collector = new SqlConnection(ConnectionString("pm-10370-clamp-collector"));
+        await session.OpenAsync(ct);
+        await locker.OpenAsync(ct);
+        await collector.OpenAsync(ct);
+
+        int sessionSpid;
+        await using (var scmd = new SqlCommand("SELECT @@SPID;", session))
+        {
+            sessionSpid = Convert.ToInt32(await scmd.ExecuteScalarAsync(ct));
+        }
+
+        var userReservedBefore = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+        /* The count is interpolated rather than passed as a SqlParameter, as in the repeated-drop test above. */
+        await using (var dropCmd = new SqlCommand($@"
+DECLARE @i integer = 0;
+WHILE @i < {dropCount}
+BEGIN
+    SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'd')
+    INTO #deferred
+    FROM sys.all_objects AS a
+    CROSS JOIN sys.all_objects AS b;
+    DROP TABLE #deferred;
+    SET @i += 1;
+END;", session) { CommandTimeout = 300 })
+        {
+            await dropCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The session keeps nothing, so wait until the file-level reserved user pages are back to less than half of
+           one dropped table above where they started, which means no drop is still pending. */
+        var pendingLimit = userReservedBefore + (HoldPages / 2);
+        await TestWait.UntilAsync(
+            async () => await ReadTempDbUserObjectReservedPagesAsync(collector, ct) <= pendingLimit,
+            $"tempdb dm_db_file_space_usage.user_object_reserved_page_count to fall to {pendingLimit} pages or fewer (from {userReservedBefore} before the drops) once the deferred drops of session {sessionSpid} finish",
+            TimeSpan.FromSeconds(120),
+            ct);
+
+        await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? blockedRequest = null;
+        try
+        {
+            /* The fill is inside this batch, so #task_hold's pages are task pages until the batch ends. */
+            blockedRequest = Task.Run(async () =>
+            {
+                await using var taskCmd = new SqlCommand(@"
+SELECT TOP (@pages) pad = CONVERT(char(8000), N't')
+INTO #task_hold
+FROM sys.all_objects AS a
+CROSS JOIN sys.all_objects AS b;
+EXEC sys.sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000;
+EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) { CommandTimeout = 120 };
+                taskCmd.Parameters.AddWithValue("@pages", HoldPages);
+                taskCmd.Parameters.AddWithValue("@res", lockResource);
+                await taskCmd.ExecuteNonQueryAsync(ct);
+            }, ct);
+
+            await TestWait.UntilAsync(
+                () => IsSessionWaitingOnLockAsync(collector, sessionSpid, ct),
+                $"session {sessionSpid} to fill #task_hold and block on applock {lockResource}",
+                TimeSpan.FromSeconds(30),
+                ct);
+
+            var counters = await ReadSessionCountersAsync(collector, sessionSpid, ct);
+            var tempDbRow = await RunCollectorAsync(collector, ct);
+            var snapshotRows = await RunQuerySnapshotsCollectorAsync(collector, ct);
+            var snapshot = Assert.Single(snapshotRows, r => r.SessionId == sessionSpid);
+            var snapshotMb = snapshot.TempdbCurrentMb ?? 0d;
+
+            /* Both figures are read before any assert, so one failure reports both. */
+            var lowerMb = taskMb - 0.5m;
+            var upperMb = taskMb + 0.25m;
+            var tempDbInRange = tempDbRow.TopSessionId == sessionSpid && tempDbRow.TopSessionMb >= lowerMb && tempDbRow.TopSessionMb <= upperMb;
+            var snapshotInRange = snapshotMb >= (double)lowerMb && snapshotMb <= (double)upperMb;
+            Assert.True(
+                tempDbInRange && snapshotInRange,
+                $"session {sessionSpid} holds {taskMb} MB in a running request after {dropCount} deferred drops of 16 MB, so each figure must read {lowerMb} to {upperMb} MB. "
+                + $"TempDbStatsCollector names session {tempDbRow.TopSessionId} at {tempDbRow.TopSessionMb} MB. "
+                + $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for the session. "
+                + $"Session counters: {counters}.");
+
+            await ReleaseSessionAppLockAsync(locker, lockResource, ct);
+            await blockedRequest;
+            blockedRequest = null;
+        }
+        finally
+        {
+            await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (blockedRequest is not null)
+            {
+                try
+                {
+                    await blockedRequest;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before session is disposed. */
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// #10349: allocations made by an active task live in <c>sys.dm_db_task_space_usage</c> until the task completes
     /// and rolls them into <c>sys.dm_db_session_space_usage</c>. <see cref="TempDbStatsCollector"/> must include
     /// <c>dm_db_task_space_usage</c> so an active request holding tempdb pages is attributed while it runs.
@@ -456,8 +742,9 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", worker) {
 
     /// <summary>
     /// #10349: the tempdb log-holder query must filter out transactions with <c>database_transaction_begin_lsn IS NULL</c>
-    /// and order by <c>database_transaction_begin_lsn ASC</c> so an older 0-byte transaction that only touched tempdb
-    /// read-only cannot shadow the real tempdb log writer.
+    /// and order by <c>database_transaction_begin_lsn ASC</c>. A transaction with no begin LSN has written no tempdb log
+    /// records, so it cannot be the log-truncation holder, and the LSN gives an exact order of the log writers where
+    /// <c>database_transaction_begin_time</c> ties or crosses a clock tick.
     /// </summary>
     [Fact]
     public async Task LogHolder_PicksRealTempDbLogWriter_OverZeroByteTransactionWithNullLsn()
@@ -795,6 +1082,35 @@ AND   st.session_id = @spid;", connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
         return (reader.GetDecimal(0), reader.GetDecimal(1));
+    }
+
+    private static async Task<(long InternalAllocPages, long InternalDeallocPages, long TaskPages)> ReadSessionInternalAndTaskPagesAsync(SqlConnection connection, int sessionId, CancellationToken ct)
+    {
+        await using var command = new SqlCommand(SessionInternalAndTaskPagesSql, connection);
+        command.Parameters.AddWithValue("@session_id", (short)sessionId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
+        return (reader.GetInt64(0), reader.GetInt64(1), Convert.ToInt64(reader.GetValue(2)));
+    }
+
+    /* Every counter behind the held figure, for a failure message: the session's user and internal pages and the task net. */
+    private static async Task<string> ReadSessionCountersAsync(SqlConnection connection, int sessionId, CancellationToken ct)
+    {
+        await using var command = new SqlCommand(@"
+SELECT
+    ssu.user_objects_alloc_page_count,
+    ssu.user_objects_dealloc_page_count,
+    ssu.user_objects_deferred_dealloc_page_count,
+    ssu.internal_objects_alloc_page_count,
+    ssu.internal_objects_dealloc_page_count,
+    task_pages = ISNULL((SELECT SUM((tsu.user_objects_alloc_page_count - tsu.user_objects_dealloc_page_count) + (tsu.internal_objects_alloc_page_count - tsu.internal_objects_dealloc_page_count)) FROM sys.dm_db_task_space_usage AS tsu WHERE tsu.session_id = ssu.session_id), 0)
+FROM sys.dm_db_session_space_usage AS ssu
+WHERE ssu.session_id = @session_id;", connection);
+        command.Parameters.AddWithValue("@session_id", (short)sessionId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), $"session {sessionId} has no row in sys.dm_db_session_space_usage");
+        return $"user alloc={reader.GetInt64(0)}, user dealloc={reader.GetInt64(1)}, user deferred={reader.GetInt64(2)}, "
+            + $"internal alloc={reader.GetInt64(3)}, internal dealloc={reader.GetInt64(4)} pages, task net={Convert.ToInt64(reader.GetValue(5))} pages";
     }
 
     private static async Task<long> ReadSessionsHoldingPagesAsync(SqlConnection connection, CancellationToken ct)

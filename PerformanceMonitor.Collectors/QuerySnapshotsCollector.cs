@@ -747,11 +747,35 @@ OUTER APPLY
        renders nothing, and the read gives it the plan that request fetched. */
     private const string SharedPlanState = "CASE WHEN rk.key_state = 0 AND rk.key_ordinal > 1 THEN 4 ELSE rk.key_state END";
 
+    /* #10370: the session row's dealloc, with the user-object part capped at the user-object allocation, so the user-object
+       net (alloc - dealloc - deferred) is clamped at zero, and the internal-object part capped at the internal-object
+       allocation, so that net is clamped at zero too. The task row keeps its sign.
+       Measured on SQL Server 2022 with 16 MB temp tables dropped by one session: on Windows (2019, 2022, 2025)
+       user_objects_dealloc_page_count never credits deferred pages, and the deferred count carries one IAM page per
+       tempdb data file the table spans (up to that many pages low per big drop). On Linux the dealloc count is credited
+       a timing-dependent share of the deferred pages too (97% of them in a fast loop of 50 drops in one batch), the
+       deferred count has them as well, and the net goes below zero (about -538 MB after 50 drops of 16 MB). No formula
+       over the three counters is exact there. The bounds that hold are max(0, alloc - dealloc - deferred) <= pages
+       kept <= alloc - dealloc, so the session row's user-object part is a lower bound, never above the pages the
+       session keeps: low by up to the pages it churned through deferred drops on Linux, and by (data files the table
+       spans x big drops) on Windows. Measured on SQL Server 2022 on Linux, the session's internal-object dealloc also
+       runs past its alloc after deferred drops (about 2 pages per 16 MB drop), so that net is clamped at zero too.
+       A running request keeps a dropped table's pages in its task row until it ends, because
+       sys.dm_db_task_space_usage has no deferred column. The variant without the deferred column does not clamp the
+       user-object part. */
+    private const string InternalDeallocCapped =
+        "CASE WHEN dssu.internal_objects_dealloc_page_count > dssu.internal_objects_alloc_page_count "
+        + "THEN dssu.internal_objects_alloc_page_count "
+        + "ELSE dssu.internal_objects_dealloc_page_count END";
+
     private const string SessionDeallocWithDeferred =
-        "dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count + dssu.internal_objects_dealloc_page_count";
+        "CASE WHEN dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count > dssu.user_objects_alloc_page_count "
+        + "THEN dssu.user_objects_alloc_page_count "
+        + "ELSE dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count END "
+        + "+ " + InternalDeallocCapped;
 
     private const string SessionDeallocWithoutDeferred =
-        "dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count";
+        "dssu.user_objects_dealloc_page_count + " + InternalDeallocCapped;
 
     /// <summary>
     /// Builds the query snapshots SQL with or without live query plan support, the single source for both the
