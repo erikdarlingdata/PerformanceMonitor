@@ -285,17 +285,8 @@ public sealed class AnalysisPassTokenThreadingTests
            partial set rather than prevent it, which is why there is none. */
         Assert.DoesNotContain("ThrowIfCancellationRequested", insertBatch, StringComparison.Ordinal);
 
-        /* #2448: the batch is one transaction, and the rows are enlisted in it. Both halves are pinned
-           because either alone is silently useless — a transaction the rows do not join commits nothing
-           of theirs, and enlisting in a transaction nobody commits writes nothing at all. */
-        Assert.Contains("connection.BeginTransaction();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("transaction.Commit();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("cmd.Transaction = transaction;", store, StringComparison.Ordinal);
-
-        /* The row write states the decision where someone changing it will read it. */
-        Assert.Contains(ExemptionMarker,
-            Between(store, "/// Inserts one finding on an already-open connection", "private static async Task InsertFindingAsync("),
-            StringComparison.Ordinal);
+        /* #2448: the batch is one transaction and the rows join it. That is behaviour-tested by
+           FindingStoreTests.AFaultedBatch_PersistsNothing_RatherThanATruncatedSetThatReadsAsComplete. */
     }
 
     /// <summary>

@@ -428,18 +428,26 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
             Assert.Equal(beforeA, await ScalarAsync(connection, tupleA, ct));
             Assert.Equal(beforeB, await ScalarAsync(connection, tupleB, ct));
 
-            /* B is seen again later under the same names: last_seen moves, so B alone is written. */
+            /* B is seen again under the same names inside the last_seen width (#10228): its stamp is within the width, so it is not
+               written either, and its last_seen stays where it was. */
             await InsertProcAsync(connection, Anchor.AddMinutes(5), "0xSAME_B", "same_b", ct);
-            Assert.Equal(1, await DarlingModuleMap.RefreshRecentAsync(connection, null, Now, ct));
+            Assert.Equal(0, await DarlingModuleMap.RefreshRecentAsync(connection, null, Now, ct));
+            Assert.Equal(beforeB, await ScalarAsync(connection, tupleB, ct));
+            Assert.Equal(Anchor, await ScalarAsync(connection, $"SELECT last_seen FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '0xSAME_B'", ct));
+
+            /* B is seen again past the width: last_seen moves, so B alone is written. */
+            var past = Anchor + DarlingModuleMap.LastSeenWidth + TimeSpan.FromMinutes(1);
+            await InsertProcAsync(connection, past, "0xSAME_B", "same_b", ct);
+            Assert.Equal(1, await DarlingModuleMap.RefreshRecentAsync(connection, null, past.AddMinutes(5), ct));
             Assert.Equal(beforeA, await ScalarAsync(connection, tupleA, ct));
             Assert.NotEqual(beforeB, await ScalarAsync(connection, tupleB, ct));
-            Assert.Equal(Anchor.AddMinutes(5), await ScalarAsync(connection, $"SELECT last_seen FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '0xSAME_B'", ct));
+            Assert.Equal(past, await ScalarAsync(connection, $"SELECT last_seen FROM collect.module_map WHERE server_name = '{Server}' AND sql_handle = '0xSAME_B'", ct));
         });
     }
 
     /// <summary>
     /// #5824: the refresh's only deterministic lock order is the outer <c>ORDER BY n.server_name, n.sql_handle</c> on the
-    /// conflict key (the <c>NOT EXISTS</c> filter now wraps the DISTINCT ON whose sort used to give it), the #1801 rule for a
+    /// conflict key (the stored-row filter wraps the DISTINCT ON whose sort gives that order on its own), the #1801 rule for a
     /// batch upsert. Two refreshes in two connections at once, the 15-minute shape (ten minutes behind the newest rows) and the
     /// daily one (thirty hours behind), over overlapping handle sets: the daily one also reads handles the 15-minute window does
     /// not reach. Every round gives every shared handle a newer row, so both statements write and lock the same rows. Both

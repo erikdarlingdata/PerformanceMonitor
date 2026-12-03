@@ -905,9 +905,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         {
                             /* Resolved and current: if it was carried debt, it is paid, and the cache
                                remembers this exact (id, hash) so the NEXT cycle that still references it
-                               can skip the round trip too. */
+                               can skip the round trip too. The entry counts from the row's own stamp, so
+                               it expires when the touch guard lets the row be written again. */
                             missing.Remove(verdict.Id);
-                            _planProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], context.CollectionTime);
+                            _planProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], verdict.ConfirmedAtUtc(context.CollectionTime));
                         }
                     }
                 }
@@ -1426,8 +1427,10 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                         }
                         else
                         {
+                            /* The plan side's rule: the entry counts from the seen row's own stamp, so it expires when
+                               the touch guard lets the row be written again. */
                             missing.Remove(verdict.Id);
-                            _textProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], context.CollectionTime);
+                            _textProbeCache.Confirm(server.ServerId, databaseName, verdict.Id, hashById[verdict.Id], verdict.ConfirmedAtUtc(context.CollectionTime));
                         }
                     }
                 }

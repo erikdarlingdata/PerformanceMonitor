@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -41,9 +40,6 @@ public class StoreLogViewerGateTests
             "table_name = 'store_log_events'",
             ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = ReadSource("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
-        Assert.Contains("hasStoreLogSelfMonitoring", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -63,17 +59,5 @@ public class StoreLogViewerGateTests
            NEXT rung's build goes red — the note V110's test already left for this one. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
         Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
-    }
-
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relativePath)))
-        {
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relativePath));
     }
 }

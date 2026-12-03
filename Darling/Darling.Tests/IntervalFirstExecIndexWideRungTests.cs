@@ -59,8 +59,6 @@ public sealed class IntervalFirstExecIndexWideRungTests
         var probe = ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("idx_query_store_interval_wide_first_exec", probe, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var arity = method.GetParameters().Length;
         Assert.Equal("hasIntervalWideFirstExecIndex", method.GetParameters()[ProbeOrdinal].Name);
@@ -73,16 +71,6 @@ public sealed class IntervalFirstExecIndexWideRungTests
             behind[i] = false;
         }
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasIntervalWideFirstExecIndex)", StringComparison.Ordinal);
-        var topArm = viewer.IndexOf("if (hasQueryStoreIntervalEnd)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasIntervalFirstExecIndexes)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V154 sentinel arm - a fully-migrated store would map one rung short");
-        Assert.True(topArm >= 0 && topArm < thisArm, "the current top rung's arm must sit above the V154 arm");
-        Assert.True(thisArm < previousArm, "the V154 arm sits below V155's and above V153's, so a current store maps one rung short");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /// <summary>

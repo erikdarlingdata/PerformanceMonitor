@@ -136,7 +136,11 @@ WHERE EXCLUDED.last_seen >= query_store_plan_map.last_seen";
     /// <c>hash_stale</c> is the in-place-rewrite signal: a stored hash that differs from the batch's live
     /// one means the plan kept its id and changed its content, and the caller refetches it. A stored hash
     /// of NULL is never stale — it is adopted from the batch in the same statement (legacy rows from before
-    /// the fetch carried hashes), so the fleet's hash coverage backfills organically with zero refetches.</para>
+    /// the fetch carried hashes), so the fleet's hash coverage backfills organically with zero refetches.
+    /// <c>stamped_at</c> is the map row's <c>last_seen</c> as the statement leaves it: the batch time for a row the
+    /// <c>touched</c> step wrote and the stored stamp for a row the guard left alone. The probe cache counts a
+    /// confirmation from it (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>), so a cached row is probed again at the
+    /// moment the guard lets the touch write it and not a cache lifetime after the process happened to look.</para>
     ///
     /// <para>What this deliberately does NOT do is detect Query Store resets, because nothing needs to any
     /// more: a reset renumbers plans, the new ids come back unresolved, and the fetch list picks them up
@@ -245,13 +249,18 @@ SELECT
     batch.plan_id,
     (m.plan_id IS NOT NULL) AS resolved,
     (m.plan_id IS NOT NULL AND m.plan_hash IS NOT NULL AND batch.plan_hash IS NOT NULL
-        AND m.plan_hash <> batch.plan_hash) AS hash_stale
+        AND m.plan_hash <> batch.plan_hash) AS hash_stale,
+    CASE WHEN t.plan_id IS NOT NULL THEN $5::timestamp ELSE m.last_seen END AS stamped_at
 FROM unnest($1::integer[], $2::text[], $3::bigint[], $4::text[])
      AS batch(server_id, database_name, plan_id, plan_hash)
 LEFT JOIN collect.query_store_plan_map AS m
        ON  m.server_id = batch.server_id
        AND m.database_name = batch.database_name
        AND m.plan_id = batch.plan_id
+LEFT JOIN (SELECT DISTINCT server_id, database_name, plan_id FROM touched) AS t
+       ON  t.server_id = batch.server_id
+       AND t.database_name = batch.database_name
+       AND t.plan_id = batch.plan_id
 ORDER BY batch.server_id, batch.database_name, batch.plan_id";
 
     /// <summary>

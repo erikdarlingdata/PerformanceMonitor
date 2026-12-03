@@ -274,10 +274,10 @@ public sealed class ProcedureStatsTotalsWriterLiveTests
             Assert.Equal(raw, totals);
             Assert.Equal("DbA|700|7|3|60;DbB|800|8|1|45", totals);
 
-            /* An upsert that runs again (a re-attempt) changes nothing. */
+            /* An upsert that runs again (a re-attempt) changes nothing and writes nothing: every stored row already holds the recomputed values. */
             await using (var tx = await rig.Connection.BeginTransactionAsync(ct))
             {
-                Assert.Equal(2, await ProcedureStatsTotalsWriter.UpsertBatchAsync(rig.Connection, tx, serverId, at, 4, 30, null, ct));
+                Assert.Equal(0, await ProcedureStatsTotalsWriter.UpsertBatchAsync(rig.Connection, tx, serverId, at, 4, 30, null, ct));
                 await tx.CommitAsync(ct);
             }
 

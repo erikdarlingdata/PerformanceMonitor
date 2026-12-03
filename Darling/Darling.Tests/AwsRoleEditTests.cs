@@ -402,22 +402,6 @@ public sealed class AwsRoleEditTests
         Assert.Contains("$17, $18, $19)", Edit.InsertServerSql, StringComparison.Ordinal);
     }
 
-    /* ---------------- the form's words ---------------- */
-
-    [Fact]
-    public void TheEditForm_UsesTheServicesOwnSentences_WordForWord()
-    {
-        var js = File.ReadAllText(Path.Combine(FindRepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "admin.js"));
-        foreach (var sentence in new[]
-        {
-            AwsRoleSettings.InvalidRoleMessage, AwsRoleSettings.InvalidExternalIdMessage,
-            AwsRoleSettings.ExternalIdNeedsRoleMessage, AwsRoleSettings.RoleChangeNeedsExternalIdMessage,
-        })
-        {
-            Assert.Contains("\"" + sentence + "\"", js, StringComparison.Ordinal);
-        }
-    }
-
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

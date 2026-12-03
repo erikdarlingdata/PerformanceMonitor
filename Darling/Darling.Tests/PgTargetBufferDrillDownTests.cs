@@ -100,50 +100,18 @@ public sealed class PgTargetBufferDrillDownTests
         Assert.Equal("pg_buffer_composition", PgTargetDrillDownCollector.BufferCompositionSection);
     }
 
+    /// <summary>The live composition test roots only on the pressure key, so the two reads it cannot make stay here:
+    /// the drill-down is not attached on the <c>shared_buffers</c> knob alone, and the cache turnover rate is
+    /// published.</summary>
     [Fact]
-    public void TheDrillDown_AttachesOnThePressureKeyOnly_ReusesTheRootFactFigures_AndRefreezesTheAdvice()
+    public void TheDrillDown_IsNotRootedOnTheKnobAlone_AndCarriesTheCacheTurnoverRate()
     {
         var root = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.cs");
-        Assert.Contains("if (pathKeys.Contains(PgTargetFactKeys.BufferCachePressure))", root, StringComparison.Ordinal);
-        Assert.Contains("await CollectBufferCompositionAsync(finding, context);", root, StringComparison.Ordinal);
         /* NOT on the knob: the shared_buffers advisory rooting alone (0.4) is not enriched. */
         Assert.DoesNotContain("pathKeys.Contains(PgTargetFactKeys.ConfigSharedBuffers)", root, StringComparison.Ordinal);
-        Assert.Contains("private partial Task CollectBufferCompositionAsync(AnalysisFinding finding, AnalysisContext context);", root, StringComparison.Ordinal);
 
         var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Buffer.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(code, @"CommandTimeout = DarlingAnalysisService\.AnalysisCommandTimeoutSeconds").Count);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferCompositionSql, connection)", code, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferLastCaptureSql, connection)", code, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgTargetBufferCacheExtensionSql, connection)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ExecuteReaderAsync()", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReadAsync()", code, StringComparison.Ordinal);
-        /* The pressure figures are the root fact's; never a second read of the counter tables. */
-        Assert.Contains("finding.RootFactMetadata", code, StringComparison.Ordinal);
-        Assert.Contains("miss_share", source, StringComparison.Ordinal);
-        Assert.Contains("hit_ratio_suppressed", source, StringComparison.Ordinal);
-        Assert.Contains("\"evictions\"", source, StringComparison.Ordinal);
-        Assert.Contains("\"buffers_alloc\"", source, StringComparison.Ordinal);
-        Assert.Contains("\"observed_ms\"", source, StringComparison.Ordinal);
         Assert.Contains("cache_turnovers_per_hour", source, StringComparison.Ordinal);
-        /* The fact's per-second quotients are NOT re-published under a per-second key (MeasurementContractCensusTests, rule 6). */
-        Assert.DoesNotContain("_per_sec =", code, StringComparison.Ordinal);
-        /* In CODE and in the SQL consts — the prose may name the tables to say they are NOT read. */
-        var sqlTexts = PgTargetDrillDownCollector.PgTargetBufferCompositionSql + PgTargetDrillDownCollector.PgTargetBufferLastCaptureSql + PgTargetDrillDownCollector.PgTargetBufferCacheExtensionSql;
-        foreach (var counterTable in new[] { "pg_database_stats", "pg_io_stats", "pg_write_stats" })
-        {
-            Assert.DoesNotContain(counterTable, code, StringComparison.Ordinal);
-            Assert.DoesNotContain(counterTable, sqlTexts, StringComparison.Ordinal);
-        }
-        /* One object under one section; the advice re-frozen through the composer, not hand-written here. */
-        Assert.Contains("finding.DrillDown![BufferCompositionSection]", code, StringComparison.Ordinal);
-        Assert.Contains("FactAdvice.TryReadStoryText(finding.StoryText)", code, StringComparison.Ordinal);
-        Assert.Contains("FactAdvice.SerializeForStoryText(PgTargetAdvice.WithBufferComposition(frozen, summary))", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetAdvice.BufferCompositionSentence(summary)", code, StringComparison.Ordinal);
-        /* No DeSkew in CODE (pg_buffer_usage stamps collection_time host-UTC); block size by name, not 8192 in code. */
-        Assert.DoesNotContain("DeSkew", code, StringComparison.Ordinal);
-        Assert.Contains("PgSettingValue.DefaultBlockBytes", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("8192", code, StringComparison.Ordinal);
     }
 
     /* ───────────────────────── the partitions ───────────────────────── */

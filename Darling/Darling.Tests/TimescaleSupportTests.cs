@@ -1278,6 +1278,54 @@ AND   (proc_name LIKE '%compression%' OR proc_name LIKE '%columnstore%')", conne
         }
     }
 
+    /// <summary>Live (#10264): the activity read carries the job's own <c>fixed_schedule</c>, so the clearance
+    /// exception can tell a fixed-schedule job from the #3112 store's finish-to-start one. A job converted with
+    /// <c>alter_job(fixed_schedule => true)</c> reads true, and the read still returns the policy's row.</summary>
+    [Fact]
+    public async Task EndToEnd_CompressionActivity_ReadsTheJobsFixedSchedule_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live compression-activity test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct),
+            "the dev fixture is expected to have TimescaleDB installed");
+
+        const string Table = "tick10264_fixed";
+
+        var bodySucceeded = false;
+        try
+        {
+            await DropTickTableAsync(connection, Table, ct);
+            await CreateTickTableAsync(connection, Table, ct);
+            await AddCompressionPolicyParkedAsync(connection, Table, ct);
+
+            var before = await TimescaleSupport.ReadCompressionActivityAsync(connection, null, ct);
+            var policy = Assert.Single(before, a => string.Equals(a.HypertableName, Table, StringComparison.Ordinal));
+            Assert.NotNull(policy.JobId);
+            Assert.NotNull(policy.JobOnFixedSchedule);
+
+            await ExecAsync(connection,
+                $"SELECT alter_job({policy.JobId}, fixed_schedule => true, initial_start => date_trunc('hour', now()) + INTERVAL '2 hours 17 minutes')", ct);
+
+            var after = await TimescaleSupport.ReadCompressionActivityAsync(connection, null, ct);
+            var fixedJob = Assert.Single(after, a => string.Equals(a.HypertableName, Table, StringComparison.Ordinal));
+            Assert.True(fixedJob.JobOnFixedSchedule);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DropTickTableAsync(cleanup, Table, cleanupCt));
+        }
+    }
+
     /// <summary>
     /// THE REFRESH-WINDOW PIN (#3012), live — the half that reaches already-deployed stores, which is the
     /// only population the incident was reported from.

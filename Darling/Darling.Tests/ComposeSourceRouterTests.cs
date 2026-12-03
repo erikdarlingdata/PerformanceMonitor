@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
@@ -477,8 +478,10 @@ public sealed class ComposeSourceRouterTests
         Assert.DoesNotContain("UNION ALL", covered.CaggFromClause, StringComparison.Ordinal);
     }
 
-    /// <summary>The daily boundary is the first whole day after the successor hourly's first bucket, so the successor
-    /// daily can hold the day before it, which the stitched read leaves to the superseded daily.</summary>
+    /// <summary>The daily boundary is the first whole day after the successor daily's first day, whatever the successor
+    /// hourly holds now (its retention drops old chunks, so its first bucket moves while the superseded daily's last day
+    /// does not). The superseded daily supplies the days before the successor daily and, at most, its partial first day,
+    /// and the route's FROM clause splits at the instant the route carries.</summary>
     [Fact]
     public void AStitchedDailyRoute_CarriesTheBoundaryItSplitsAt()
     {
@@ -491,13 +494,20 @@ public sealed class ComposeSourceRouterTests
                 [TimescaleSupport.QueryStatsIntervalDailyView] = Now.Date.AddDays(-110),
             },
             new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = Now.AddDays(-4) },
-            RollupAvailability.All);
+            RollupAvailability.All)
+        {
+            LastBuckets = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsDailyView] = Now.Date.AddDays(-104) },
+        };
 
         var route = ComposeSourceRouter.Resolve(Plan("query_worker_us"), Now, Now.AddDays(-150), RollupAvailability.All, coverage);
 
+        var boundary = Now.Date.AddDays(-109);
         Assert.Equal(ComposeSourceTier.Daily, route.Tier);
-        Assert.Equal(Now.Date.AddDays(-99), route.StitchBoundaryUtc);
+        Assert.Equal(boundary, route.StitchBoundaryUtc);
         Assert.Contains("UNION ALL", route.CaggFromClause, StringComparison.Ordinal);
+        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        Assert.Contains($"WHERE bucket < {literal}", route.CaggFromClause, StringComparison.Ordinal);
+        Assert.Contains($"WHERE bucket >= {literal}", route.CaggFromClause, StringComparison.Ordinal);
     }
 
     /// <summary>The day-grain daily has no successor, so its clause names the one relation. The data-start probe reads

@@ -81,6 +81,22 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         return _seedConn;
     }
 
+    /// <summary>#10250: one logged run of <paramref name="collector"/>, so a miss reads as a collector that ran and found nothing.</summary>
+    private async Task LogRunAsync(string collector, long logId)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+            VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = logId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-2), DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     private async Task InsertIndexAsync(DateTime capture, DateTime start, string node, int objectId, string table, long seeks, long updates)
     {
         using var readLock = _duckDb.AcquireReadLock();
@@ -351,6 +367,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     [Fact]
     public async Task NothingStored_IsEmpty_NotAnAllClear()
     {
+        await LogRunAsync("index_object_stats", 9_000_101L);
         await InsertIndexAsync(Day(5), StartA, "NODE1", 100, "Orders", 0, 0);
 
         var root = await CallAsync(database: "NoSuchDatabase");

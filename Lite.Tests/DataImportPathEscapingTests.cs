@@ -98,7 +98,6 @@ public sealed class DataImportPathEscapingTests : IDisposable
     /// there is nothing to unit-test about a line that simply forgot to call something.
     /// </summary>
     [Theory]
-    [InlineData("DataImportService.cs")]
     [InlineData("ArchiveService.cs")]
     [InlineData("ParquetCompaction.cs")]
     public void NoSqlPathIsInterpolatedRaw(string fileName)

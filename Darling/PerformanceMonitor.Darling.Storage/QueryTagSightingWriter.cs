@@ -33,6 +33,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// A re-sighting that fills nothing and is not due for that move writes no row at all (#8979), so <c>seen_count</c> is a lower bound (see
 /// <see cref="UpsertSql"/>).</para>
 ///
+/// <para><b>The probe is skipped for what the writer already knows.</b> Both statements decide per identity by reading the sighting row
+/// through the seven-part index, and nearly every identity of a flush is a re-sighting that neither fills nor is due. With a
+/// <see cref="QueryTagSightingSeenCache"/> (#10224) a flush sends the store only the identities the cache does not cover, opens no
+/// connection when it covers all of them, and learns the identities it did send from one read after their writes.</para>
+///
 /// <para><b>The database is part of the identity (V194).</b> One hash seen in two databases is two rows, so the map
 /// builder, which resolves a key against every sighting row it has, tests a database rule against each of them. An
 /// empty caller field, an empty database and a missing one are the same identity, as the unique index reads them.</para>
@@ -241,7 +246,8 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
         ILogger? logger,
         CancellationToken cancellationToken,
         WriteProgress? progress = null,
-        StoreStopNotice? stopNotice = null)
+        StoreStopNotice? stopNotice = null,
+        QueryTagSightingSeenCache? seen = null)
     {
         int written = 0;
         for (int start = 0; start < rows.Count; start += RowsPerStatement)
@@ -249,25 +255,50 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
             int length = Math.Min(RowsPerStatement, rows.Count - start);
             try
             {
+                /* The rows the store is asked about: every row of the statement, or with a seen cache (#10224) the rows it does not cover.
+                   A covered row would be filtered out of both statements below, so it needs no probe and no connection. */
+                IReadOnlyList<CollapsedSighting> part = rows;
+                int partStart = start;
+                int partLength = length;
+                long generation = seen?.Generation ?? 0;
+                if (seen is not null)
+                {
+                    var misses = seen.Misses(rows, start, length);
+                    part = misses;
+                    partStart = 0;
+                    partLength = misses.Count;
+                }
+
+                if (partLength == 0)
+                {
+                    written += length;
+                    if (progress is not null)
+                    {
+                        progress.Written = written;
+                    }
+
+                    continue;
+                }
+
                 await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.QueryTags, cancellationToken).ConfigureAwait(false);
                 await using var command = new NpgsqlCommand(UpsertSql, connection) { CommandTimeout = CommandTimeoutSeconds };
-                var serverIds = new int[length];
-                var counts = new long[length];
-                for (int i = 0; i < length; i++)
+                var serverIds = new int[partLength];
+                var counts = new long[partLength];
+                for (int i = 0; i < partLength; i++)
                 {
-                    serverIds[i] = rows[start + i].ServerId;
-                    counts[i] = rows[start + i].Count;
+                    serverIds[i] = part[partStart + i].ServerId;
+                    counts[i] = part[partStart + i].Count;
                 }
 
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
-                AddText(command, rows, start, length, c => c.Kind);
-                AddText(command, rows, start, length, c => c.Key);
-                AddText(command, rows, start, length, c => c.Database);
-                AddText(command, rows, start, length, c => c.ObjectName);
-                AddText(command, rows, start, length, c => c.Application);
-                AddText(command, rows, start, length, c => c.Login);
-                AddText(command, rows, start, length, c => c.Host);
-                AddText(command, rows, start, length, c => c.TextSample);
+                AddText(command, part, partStart, partLength, c => c.Kind);
+                AddText(command, part, partStart, partLength, c => c.Key);
+                AddText(command, part, partStart, partLength, c => c.Database);
+                AddText(command, part, partStart, partLength, c => c.ObjectName);
+                AddText(command, part, partStart, partLength, c => c.Application);
+                AddText(command, part, partStart, partLength, c => c.Login);
+                AddText(command, part, partStart, partLength, c => c.Host);
+                AddText(command, part, partStart, partLength, c => c.TextSample);
                 command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = counts });
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
@@ -284,19 +315,19 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
                     if (await gate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
                     {
                         await using var stamp = new NpgsqlCommand(QueryTagSightingStamps.StampSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
-                        stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
-                        AddText(stamp, rows, start, length, c => c.Kind);
-                        AddText(stamp, rows, start, length, c => c.Key);
-                        AddText(stamp, rows, start, length, c => c.Database);
-                        AddText(stamp, rows, start, length, c => c.Application);
-                        AddText(stamp, rows, start, length, c => c.Login);
-                        AddText(stamp, rows, start, length, c => c.Host);
+                        AddIdentityParameters(stamp, part, partStart, partLength);
                         stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingBackdate });
                         stamp.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = ReSightingRefreshWidth });
                         await stamp.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                     }
 
                     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                /* The batch's writes are committed: the store now says which of its identities a later flush can leave alone, and until when. */
+                if (seen is not null)
+                {
+                    await seen.LearnAsync(connection, part, partStart, partLength, generation, logger, cancellationToken).ConfigureAwait(false);
                 }
 
                 written += length;
@@ -321,6 +352,27 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// Adds the identity columns of <paramref name="length"/> rows as the arrays the stamp statement and the seen cache's read take:
+    /// server ids, then kind, key, database, application, login and host (<c>$1..$7</c>).
+    /// </summary>
+    internal static void AddIdentityParameters(NpgsqlCommand command, IReadOnlyList<CollapsedSighting> rows, int start, int length)
+    {
+        var serverIds = new int[length];
+        for (int i = 0; i < length; i++)
+        {
+            serverIds[i] = rows[start + i].ServerId;
+        }
+
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+        AddText(command, rows, start, length, c => c.Kind);
+        AddText(command, rows, start, length, c => c.Key);
+        AddText(command, rows, start, length, c => c.Database);
+        AddText(command, rows, start, length, c => c.Application);
+        AddText(command, rows, start, length, c => c.Login);
+        AddText(command, rows, start, length, c => c.Host);
     }
 
     private static void AddText(NpgsqlCommand command, IReadOnlyList<CollapsedSighting> rows, int start, int length, Func<CollapsedSighting, string?> select)

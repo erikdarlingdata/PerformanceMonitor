@@ -451,12 +451,18 @@ public static class DarlingRetention
     /// a pass goes on from the key the pass before it stopped at, and after a restart from the key the last finished pass
     /// stopped at. Null starts every table at its first key and keeps no cursor in the store.
     /// </param>
+    /// <param name="sightings">
+    /// The service's query-tag sightings buffer (#10224). The pass clears its seen cache before it moves the expired sightings and again
+    /// when the move ends, whether it finishes, fails or is cancelled, so an identity the pass moved out is probed, and inserted again,
+    /// by its next sighting. Null (every test that does not hold a buffer) leaves nothing to clear.
+    /// </param>
     public static async Task<PurgeSummary> PurgeAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
         Func<string, int>? retentionDaysFor = null, int planContentRetentionDays = 0,
         int livenessTouchedTablePruneRowCap = LivenessTouchedTablePruneRowCap, bool paceWal = false,
         string? runLabel = null, ICollectionPressure? collectionPressure = null, TimeSpan? wallBudget = null,
-        QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null)
+        QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null,
+        QueryTagSightingBuffer? sightings = null)
     {
         /* #10112: the hourly relation-size measurement waits while a purge runs. */
         using var maintenanceBusy = StoreMaintenanceBusy.Enter();
@@ -473,7 +479,7 @@ public static class DarlingRetention
 
         return await PurgeWithPacerAsync(
             postgres, timescaleAvailable, logger, cancellationToken, retentionDaysFor, planContentRetentionDays,
-            livenessTouchedTablePruneRowCap, walPacer, runLabel, queryTextPruneGate, livenessAdopt);
+            livenessTouchedTablePruneRowCap, walPacer, runLabel, queryTextPruneGate, livenessAdopt, sightings);
     }
 
     /// <summary>
@@ -485,7 +491,8 @@ public static class DarlingRetention
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
         Func<string, int>? retentionDaysFor = null, int planContentRetentionDays = 0,
         int livenessTouchedTablePruneRowCap = LivenessTouchedTablePruneRowCap, RetentionWalPacer? walPacer = null,
-        string? runLabel = null, QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null)
+        string? runLabel = null, QueryTextPruneGate? queryTextPruneGate = null, LivenessAdoptState? livenessAdopt = null,
+        QueryTagSightingBuffer? sightings = null)
     {
         /* No state handed in: one for this pass alone, from the first key of every table, kept in memory only. */
         livenessAdopt ??= new LivenessAdoptState(
@@ -728,16 +735,33 @@ public static class DarlingRetention
                (ExecuteSightingsMoveSliceAsync), and the DELETE inside the move runs under #9796's scan setting so it plans as a bitmap heap
                scan. #9956: a drain starts where the last slice moved through while that bound holds (ReadSightingsDrainStartAsync), caps
                its slices by rows over a backlog, and stops at its share of the pass's budget (SightingsDrainBudgetShare). */
-            var sightingsRetentionDays = QueryTagSightingsRetentionDays(widestFactRetentionDays, retentionDaysFor);
-            var sightingsDeleted = await PurgeOneAsync(
-                postgres, "collect.query_tag_sightings",
-                QueryTagSlimSightings.MoveSliceSql,
-                utcNow.AddDays(-sightingsRetentionDays), logger, cancellationToken,
-                pacer: walPacer,
-                sliceStatement: (sliceConnection, sliceCutoff, sliceLowerBound, sliceToken) =>
-                    ExecuteSightingsMoveSliceAsync(sliceConnection, sliceCutoff, sliceLowerBound, logger, sliceToken),
-                sliceDrainStart: ReadSightingsDrainStartAsync,
-                sliceDrainBudgetShare: SightingsDrainBudgetShare);
+            /* #10224: the writer's seen cache holds identities whose sighting row it knows is there, so it is cleared before the pass
+               moves any row and again when the move ends, however it ends: a move that finishes, one that fails (PurgeOneAsync reports
+               it and returns null) and one that is cancelled or hits a fault the table's isolation does not catch all leave the cache
+               empty, so an identity learned while the move ran is never held across it. A flush that straddles either clear learns
+               nothing (QueryTagSightingSeenCache.Clear). An identity the pass moved out is then probed and inserted again by its next
+               sighting. The clear reads and writes no store, so it cannot throw over the exception that ended the move. */
+            sightings?.InvalidateSeen();
+            int sightingsRetentionDays;
+            int? sightingsDeleted;
+            try
+            {
+                sightingsRetentionDays = QueryTagSightingsRetentionDays(widestFactRetentionDays, retentionDaysFor);
+                sightingsDeleted = await PurgeOneAsync(
+                    postgres, "collect.query_tag_sightings",
+                    QueryTagSlimSightings.MoveSliceSql,
+                    utcNow.AddDays(-sightingsRetentionDays), logger, cancellationToken,
+                    pacer: walPacer,
+                    sliceStatement: (sliceConnection, sliceCutoff, sliceLowerBound, sliceToken) =>
+                        ExecuteSightingsMoveSliceAsync(sliceConnection, sliceCutoff, sliceLowerBound, logger, sliceToken),
+                    sliceDrainStart: ReadSightingsDrainStartAsync,
+                    sliceDrainBudgetShare: SightingsDrainBudgetShare);
+            }
+            finally
+            {
+                sightings?.InvalidateSeen();
+            }
+
             if (sightingsDeleted is not null)
             {
                 tablesPurged++;

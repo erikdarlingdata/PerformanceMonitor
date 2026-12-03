@@ -682,8 +682,10 @@ WHERE tqp.query_plan IS NOT NULL;";
     /// <summary>
     /// #8567: holds one server's waiting rows to what the claim can serve, before the claim reads them. Four
     /// statements, each its own transaction: remove the rows an older build dropped and held more than <see cref="DroppedRowHold"/>
-    /// ago, remove the drop counts older than that (#8691), drop every never-tried row last sighted before the newest sighting of
-    /// its query, then drop the least recently sighted never-tried rows past <see cref="PendingRowsPerServerCap"/>. A drop deletes
+    /// ago, remove the drop counts older than that (#8691), drop every never-tried row last sighted more than
+    /// <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/> before the newest sighting of its query (a stored
+    /// <c>last_seen_at</c> trails a plan's latest sighting by up to that width, so a smaller gap is not a supersede), then drop the
+    /// least recently sighted never-tried rows past <see cref="PendingRowsPerServerCap"/>. A drop deletes
     /// the row and adds it to the hour's count in the same statement (#8691), so the read counts the day's drops without the
     /// rows, and a later sighting of the plan inserts it again.
     ///
