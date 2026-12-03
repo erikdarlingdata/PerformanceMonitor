@@ -58,7 +58,9 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(PlanRegressionHoldPrice.MaxFactor, pricing.PriceFactor);
             Assert.True(DuckDbFactCollector.FitsOneHold(pricing.ListedRows, spent, HoldTarget));
             Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(pricing.ListedRows, spent, HoldTarget, pricing.PriceFactor));
-            Assert.Equal(["Db3"], Assert.NotNull(batches[0]));
+            var firstBatch = batches[0];
+            Assert.NotNull(firstBatch);
+            Assert.Equal(["Db3"], firstBatch);
             Assert.True(read.Statements > 1);
             /* Not vacuous: the one statement finds the regressed queries of all three databases. */
             Assert.Equal(["Db1", "Db2", "Db3"], read.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
