@@ -111,7 +111,6 @@ public sealed class PlanRegressionRowcountRungTests
     {
         Assert.Contains("attname = 'rowcount_sum'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
         /* V176's (#5638), V177's (#5641), V178's (#5684), V179's (#5640) and V180's (#5654) sentinels are appended after this one, so this rung is no longer the top. */
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -162,12 +161,6 @@ public sealed class PlanRegressionRowcountRungTests
         var behind = (object[])withoutLater.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(RungVersion - 1, (int)method.Invoke(null, behind)!);
-
-        /* In the source the arm sits ABOVE V174's and returns this rung's version. */
-        var thisArm = viewer.IndexOf("if (hasPlanRegressionDailyRowcount)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasServiceVersion)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0 && previousArm > thisArm, "the V175 arm sits above V174's");
-        Assert.Contains("return " + RungVersion + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     [Fact]

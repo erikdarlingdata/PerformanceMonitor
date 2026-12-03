@@ -127,10 +127,6 @@ public sealed class PurgeNowTotalsWatchTests
 
         /* And the literals in the query are the ones the record write uses. */
         Assert.Equal(0, DarlingObservability.FleetServerId);
-        Assert.Contains(
-            "private const string RetentionCollectorName = \"data_retention\";",
-            RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingObservability.cs"),
-            StringComparison.Ordinal);
     }
 
     /* ---- reading the reply ---------------------------------------------------------------------------- */

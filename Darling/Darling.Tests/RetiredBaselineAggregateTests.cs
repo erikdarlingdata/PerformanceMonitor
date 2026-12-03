@@ -74,12 +74,10 @@ public sealed class RetiredBaselineAggregateTests
 
         /* #3817: both calls moved into the shared convergence list, so their ORDER is now the list's order
            (pinned in StoreObjectConvergenceTests, where the one-order claim lives) and their REACHABILITY is
-           the ungated segment call's. Both halves of the original property are still asserted here — the drop
-           runs, and it runs before the ensure — because this file is where a reader looks for the retirement
-           drop's placement; what changed is that "before the ensure" is read off the list the product
-           iterates rather than off two adjacent awaits. */
+           the ungated segment call's. The drop's call and its reach are asserted here, because this file is
+           where a reader looks for the retirement drop's placement. The order against the ensure is hygiene,
+           not correctness (the ensure list no longer contains the retired names), so it is not asserted. */
         var dropAt = worker.IndexOf("TimescaleSupport.DropRetiredBaselineAggregatesAsync(", StringComparison.Ordinal);
-        var ensureAt = worker.IndexOf("TimescaleSupport.EnsureBaselineFallbackViewsAsync(", StringComparison.Ordinal);
         var plainModeAt = worker.IndexOf("StoreObjectConvergenceStage.Ungated, startupConvergence, stoppingToken);", StringComparison.Ordinal);
 
         Assert.True(dropAt > 0, "the worker must run the retirement drop");
@@ -88,8 +86,6 @@ public sealed class RetiredBaselineAggregateTests
            retired names exist in both implementations in the field. */
         Assert.True(plainModeAt > 0,
             "the retirement drop must be run by the UNGATED convergence segment — after the TimescaleDB block, on every path");
-        Assert.True(ensureAt > dropAt,
-            "drop retired names before the ensure sweep runs (order is hygiene, not correctness — the ensure list no longer contains them)");
     }
 
     private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
