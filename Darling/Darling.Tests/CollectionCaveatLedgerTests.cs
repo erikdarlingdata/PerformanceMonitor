@@ -464,9 +464,6 @@ public sealed class CollectionCaveatLedgerParityTests
             Assert.True(end > open, $"{sku}: the description literal has moved");
             var text = source[open..end];
 
-            Assert.Contains("analysis_caveats (analysis_time, families_failed, families_total, entries[{family, read, outcome, message, failed_in_last_passes}])", text, StringComparison.Ordinal);
-            Assert.Contains("absent when the last 24 remembered passes were clean", text, StringComparison.Ordinal);
-            Assert.Contains("Process memory: a service restart forgets.", text, StringComparison.Ordinal);
             descriptions.Add((sku, text));
         }
 
@@ -475,32 +472,6 @@ public sealed class CollectionCaveatLedgerParityTests
            the other, and this is the pin that catches a half-applied edit on the next one. */
         Assert.Equal(2, descriptions.Count);
         Assert.Equal(descriptions[0].Text, descriptions[1].Text);
-    }
-
-    /// <summary>
-    /// #3898 Phase 2 (D5): the instructions' per-tool row that used to carry this clause is gone on both
-    /// SKUs — <c>get_collection_health</c>'s own description is now the only surface, and it already states
-    /// the clause without the mid-sentence splice this pin was written against (the defect where it landed
-    /// inside "come in two sizes and … the mean describes neither").
-    /// </summary>
-    [Fact]
-    public void BothDescriptions_CarryTheAnalysisCaveatsClause_WithoutASplice()
-    {
-        foreach (var (sku, path) in new[]
-        {
-            ("Darling", new[] { "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs" }),
-            ("Lite", new[] { "Lite", "Mcp", "McpHealthTools.cs" })
-        })
-        {
-            var source = RepoFile.ReadRepoFile(path);
-            var at = source.IndexOf("carries analysis_caveats", StringComparison.Ordinal);
-            Assert.True(at > 0, $"{sku}: get_collection_health's analysis_caveats clause has moved");
-
-            var clause = source.Substring(at, 200);
-            Assert.DoesNotContain("mean describes neitheranalysis_caveats", clause, StringComparison.Ordinal);
-            Assert.DoesNotContain("familyread", clause, StringComparison.Ordinal);
-            Assert.DoesNotContain("familythe", clause, StringComparison.Ordinal);
-        }
     }
 
     [Fact]

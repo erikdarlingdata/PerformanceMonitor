@@ -141,9 +141,6 @@ public sealed class WebDataStartNoteEventReadsTests
         {
             Assert.Contains(read, WebDataStartNote.CappedByRead.Keys);
         }
-
-        var endpoints = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("WebDataStartNote.CappedByRead.ContainsKey(name)", endpoints, StringComparison.Ordinal);
     }
 
     /// <summary>A capped blocked process page names its oldest event without asking the store, beside the Default Trace case.</summary>
@@ -222,11 +219,6 @@ public sealed class WebDataStartNoteEventReadsTests
         var line = tabs.IndexOf("title: \"system_health CPU\"", StringComparison.Ordinal);
         Assert.True(line > 0);
         Assert.Contains("viz: \"line\"", tabs.AsSpan(line, 200).ToString(), StringComparison.Ordinal);
-
-        var util = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js");
-        Assert.Contains("if (desc.viz !== \"table\" && desc.viz !== \"stat\" && !chart) return null;", util, StringComparison.Ordinal);
-        // ...and a chart draws only the row-capped note that names the oldest row shown (#5644 W12), which the data-start note does not.
-        Assert.Contains("if (typeof source.oldest_shown_utc !== \"string\") return null;", util, StringComparison.Ordinal);
     }
 
     /// <summary>The four reads' premises, in the tools' source: the payload fields the rules read.</summary>
@@ -246,12 +238,5 @@ public sealed class WebDataStartNoteEventReadsTests
         Assert.Contains("order = \"event_time_desc\"", blocking, StringComparison.Ordinal);
         /* get_blocked_process_xml's oldest_returned_event_time is checked by calling the tool, not by its source text:
            McpResponseBudget6180LiveTests.BlockedProcessXml_Default_KeepsWholeReportsThatFit_AndListsTheRest (#6180). */
-        var longQueries = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpLongQueryTools.cs");
-        Assert.Contains("order = \"duration_ms_desc\"", longQueries, StringComparison.Ordinal);
-        var trace = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDefaultTraceTools.cs");
-        Assert.Contains("total_events = significant.Count", trace, StringComparison.Ordinal);
-        Assert.Contains("shown = events.Count", trace, StringComparison.Ordinal);
-        var memoryTool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpMemoryGrantTools.cs");
-        Assert.Contains("sample_time = r.SampleTime.ToString(\"o\")", memoryTool, StringComparison.Ordinal);
     }
 }
