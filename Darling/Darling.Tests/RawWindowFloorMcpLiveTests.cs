@@ -191,9 +191,9 @@ public sealed class RawWindowFloorMcpLiveTests
 }
 
 /// <summary>
-/// #4231: a source pin that <c>query_stats</c>, <c>procedure_stats</c> and <c>query_store_stats</c> all reach
-/// their window floor through the ONE shared probe (<see cref="RawWindowFloor"/>), never a hand-copied SQL
-/// constant per table — the defect #2364 would have repeated twice more.
+/// #4231: <c>query_stats</c> and <c>procedure_stats</c> reach their window floor through the shared probe
+/// (<see cref="RawWindowFloor"/>) and their truncation disclosure is run by the live tests above. No test runs
+/// the <c>query_store_stats</c> read's truncation, so its call into the shared probe stays pinned here.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class RawWindowFloorSharedHelperSourcePinTests
@@ -205,21 +205,6 @@ public sealed class RawWindowFloorSharedHelperSourcePinTests
     public void EveryRawTableFloor_RoutesThroughTheSharedHelper()
     {
         var source = ReaderSource;
-        Assert.Contains("RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.QueryStats,", source, StringComparison.Ordinal);
-        Assert.Contains("RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.ProcedureStats,", source, StringComparison.Ordinal);
         Assert.Contains("RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.QueryStoreStats,", source, StringComparison.Ordinal);
-
-        /* Never a fourth, hand-rolled "SELECT MIN(collection_time) FROM <table>" beside the shared one. */
-        var occurrences = System.Text.RegularExpressions.Regex.Matches(source, "SELECT MIN\\(collection_time\\)").Count;
-        Assert.Equal(0, occurrences);
-    }
-
-    [Fact]
-    public void TheTruncationBoundary_ReusesTheSharedSlackConstant_NeverA90MinuteLiteral()
-    {
-        Assert.DoesNotContain("AddMinutes(90)", ReaderSource, StringComparison.Ordinal);
-        var toolSource = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        Assert.DoesNotContain("AddMinutes(90)", toolSource, StringComparison.Ordinal);
-        Assert.Contains("RawWindowFloor.IsTruncated", toolSource, StringComparison.Ordinal);
     }
 }

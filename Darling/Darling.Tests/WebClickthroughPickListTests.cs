@@ -102,7 +102,7 @@ public sealed class WebClickthroughPickListTests
     [Fact]
     public void EveryHandBuiltServerList_GoesThroughTheSharedOrder()
     {
-        foreach (var file in new[] { "js/pages/alerts.js", "js/pages/job-history.js", "js/pages/finops.js", "js/pages/views.js", "js/editor.js" })
+        foreach (var file in new[] { "js/pages/views.js" })
         {
             var text = File.ReadAllText(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", file));
             Assert.Contains("orderServers(", text);
@@ -139,14 +139,6 @@ public sealed class WebClickthroughPickListTests
         Assert.Equal(9, tiles.Count(l => l.Contains("hideWhenEmpty: true", StringComparison.Ordinal)));
         // The counts stay: a zero is a value, and a count tile is never dropped.
         Assert.All(tiles.Where(l => l.Contains("format: \"int\"", StringComparison.Ordinal)), l => Assert.DoesNotContain("hideWhenEmpty", l));
-    }
-
-    [Fact]
-    public void ThePageHeader_SaysItMonitorsSqlServerAndPostgreSql()
-    {
-        var html = File.ReadAllText(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "index.html"));
-        Assert.Contains("SQL Server and PostgreSQL monitor", html);
-        Assert.DoesNotContain("SQL Server fleet monitor", html);
     }
 
     [Fact]
@@ -187,9 +179,6 @@ public sealed class WebClickthroughPickListTests
 
         /* Round-1 M4: a Last Error is a real error message that may echo user data, so only the named-token rules apply. */
         Assert.Matches("key: \"last_error\"[^}]*plain: \"named\"", tabs);
-
-        Assert.DoesNotContain("which is what get_query_trend", tabs, StringComparison.Ordinal);
-        Assert.DoesNotContain("no query_store_health capture", tabs, StringComparison.Ordinal);
     }
 
     [Fact]

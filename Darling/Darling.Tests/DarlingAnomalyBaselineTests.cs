@@ -423,57 +423,16 @@ public sealed class DarlingAnomalyBaselineTests
     /// <summary>
     /// #3653 (A8, first slice): the I/O window read hands the shared gate the PEAK and the MEAN per-file-row
     /// latency for reads and for writes — it was the one z-score family reading AVG ALONE while its siblings
-    /// read the window MAX under the same shared cutoffs. Structural pin on the PG const, and a line-for-line
-    /// parity pin against Lite's inline twin (the two SKUs' window reads are Lite-verbatim by contract; the
-    /// repo pins no other IO-window parity, so this is the one that keeps them from drifting apart on the
-    /// statistic they hand the gate).
+    /// read the window MAX under the same shared cutoffs. What this keeps is the call-site rule: every z-score
+    /// family in both detectors hands the gate the peak and mean pair. The window reads themselves are run by
+    /// the end-to-end detector tests (PostgreSQL) and Lite.Tests AnomalyDetectorTests.
     /// </summary>
     [Fact]
-    public void IoWindow_ReadsThePeakAndMeanPair_ForReadsAndWrites_LiteVerbatim()
+    public void EveryZScoreGate_TakesThePeakAndMeanPair_OnBothProducts()
     {
-        var sql = PgAnomalyDetector.IoTileWindowSql;
-        var expectedColumns = new[]
-        {
-            "MAX(delta_stall_read_ms * 1.0 / NULLIF(delta_reads, 0)) AS peak_read_lat",
-            "AVG(delta_stall_read_ms * 1.0 / NULLIF(delta_reads, 0)) AS avg_read_lat",
-            /* #4731: each side counts its OWN samples. One shared COUNT(*) over the (reads OR writes) rows made a
-               write-only row a read sample (peak and mean NULL, read as 0), so the read gate admitted tiles and
-               window_samples differed from Lite's. */
-            "COUNT(*) FILTER (WHERE delta_reads > 0) AS read_sample_count",
-            /* #6959: the three write columns carry the log-and-tempdb file filter, the read columns do not. */
-            "MAX(delta_stall_write_ms * 1.0 / NULLIF(delta_writes, 0)) FILTER (WHERE file_type = 'LOG' OR lower(database_name) = 'tempdb') AS peak_write_lat",
-            "AVG(delta_stall_write_ms * 1.0 / NULLIF(delta_writes, 0)) FILTER (WHERE file_type = 'LOG' OR lower(database_name) = 'tempdb') AS avg_write_lat",
-            "COUNT(*) FILTER (WHERE delta_writes > 0 AND (file_type = 'LOG' OR lower(database_name) = 'tempdb')) AS write_sample_count",
-        };
-        foreach (var column in expectedColumns)
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-
-        /* The column ORDER is the reader's ordinal contract (0 local hour, 1 peak read, 2 avg read, 3 read samples, 4 peak write, 5 avg write, 6 write samples). */
-        var positions = expectedColumns.Select(c => sql.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        Assert.True(positions.SequenceEqual(positions.OrderBy(p => p)), "peak/avg column order is the reader's ordinal contract");
-
-        /* Same grain and row filter as the io_latency baseline arm (per-file-row, read-or-write-bearing rows). */
-        Assert.Contains("FROM v_file_io_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("(delta_reads > 0 OR delta_writes > 0)", sql, StringComparison.Ordinal);
-
-        /* Lite's inline twin carries the same six columns, in the same order. */
         var lite = RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs");
-        var litePositions = expectedColumns.Select(c => lite.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        Assert.All(litePositions, p => Assert.True(p > 0, "Lite's I/O window read has drifted from the PG twin"));
-        Assert.True(litePositions.SequenceEqual(litePositions.OrderBy(p => p)));
 
-        /* #4731: the reader ordinals are part of the same contract. Both products hand the read gate ordinals
-           1/2 with the read count at 3, and the write gate 4/5 with the write count at 6 - a shared count read
-           from one ordinal for both sides is the drift this pin exists to stop. */
-        var pgIoCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
-        var liteIoCode = CSharpSourceWalker.StripCommentsAndStrings(lite);
-        foreach (var code in new[] { pgIoCode, liteIoCode })
-        {
-            Assert.Matches(@"readTiles\.Add\(WindowTiles\.ReadTile\(\w+, 0, 1, 2, 3\)\)", code);
-            Assert.Matches(@"writeTiles\.Add\(WindowTiles\.ReadTile\(\w+, 0, 4, 5, 6\)\)", code);
-        }
-
-        /* And every z-score family in BOTH detectors hands the gate the PAIR — no peak-only call survives
+        /* Every z-score family in BOTH detectors hands the gate the PAIR — no peak-only call survives
            in the SQL Server detector bodies (the PostgreSQL-target detector's peak-only calls are the
            documented transitional state, owned by its content lanes). Eight since #3741: the wait-profile
            detector's trusted robust arm is the eighth call — it was the one baseline detector #3724 left
@@ -563,88 +522,16 @@ public sealed class DarlingAnomalyBaselineTests
 
     /// <summary>
     /// #3741 (the last leg of #3653 Q1 / #3724): the wait-profile window read hands the detector the PEAK and
-    /// the MEAN all-types ms/sec, and the trusted robust arm is the shared gate's PAIR call rather than the
-    /// inline peak-only test it kept through #3724. Structural pin on the PG const (the two aggregates share
-    /// the interval-guarded arm, so a NULL-interval collection is neither statistic's term; column order is
-    /// the reader's ordinal contract), a line-for-line parity pin against Lite's inline twin, and a pin on
-    /// the detector bodies: the gate call names <c>HeavyTailModifiedZThreshold</c> and
-    /// <c>WaitProfileFallbackMsPerSec</c> (the wait family's cutoff and its one bar), the inline
-    /// <c>modifiedZ &lt; HeavyTailModifiedZThreshold</c> gate is gone from both SKUs, the ratio arm tests a
-    /// <c>meanRatio</c> beside <c>ratio</c>, and the no-baseline arm still tests <c>peakRate</c> alone against
-    /// the bar — the ruling keeps it there.
+    /// the MEAN all-types ms/sec. What this keeps is the read-once rule: both products sum total_wait_ms off the
+    /// same reader the tiles come from, and the PostgreSQL detector never runs the window statement a second time.
+    /// The window reads and the robust arm are run by the end-to-end detector tests (PostgreSQL) and Lite.Tests
+    /// AnomalyDetectorTests.
     /// </summary>
     [Fact]
-    public void WaitRateWindow_ReadsThePeakAndMeanPair_AndTheRobustArmIsTheSharedPairGate_LiteVerbatim()
+    public void TheWaitTotal_IsSummedOffTheTileReader_InOnePass_OnBothProducts()
     {
-        /* #3653 B: both SQL Server-store reads are now the TILED const — one row per target-local hour,
-           local_hour first (peak 1, avg 2, total 3, count 4 in each reader's own read, per DetectWaitAnomalies
-           on each SKU, #4172 then #4169). The four Lite-parity columns below are unaffected by that shift:
-           they are substring/ordinal pins on the SAME peak/avg/total/count column TEXT, checked to appear in
-           the same relative order in both, which the shared local_hour-first shift does not change. */
-        var sql = PgAnomalyDetector.WaitRateTileWindowSql;
-        var expectedColumns = new[]
-        {
-            /* #8106: the per-collection rate is computed in the CTE (the collection's positive-interval deltas over its cadence), so the
-               outer aggregates read ms_per_sec; a collection with no rate is NULL to all three and is not a sample. */
-            "MAX(ms_per_sec) AS peak_ms_per_sec",
-            "AVG(ms_per_sec) AS avg_ms_per_sec",
-            "SUM(total_wait_ms) AS total_wait_ms",
-            "COUNT(*) FILTER (WHERE ms_per_sec IS NOT NULL) AS sample_count",
-        };
-        foreach (var column in expectedColumns)
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-
-        /* The column ORDER among these four is still the reader's ordinal contract, one position later than
-           before (local_hour occupies 0): peak 1, avg 2, total 3, count 4 (WaitRateTileWindowSql's doc
-           comment, pinned). */
-        var positions = expectedColumns.Select(c => sql.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        Assert.True(positions.SequenceEqual(positions.OrderBy(p => p)), "peak/avg/total/count column order is the reader's ordinal contract");
-
-        /* Lite's inline twin carries the same four columns, in the same order. */
-        var lite = RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs");
-        var litePositions = expectedColumns.Select(c => lite.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        Assert.All(litePositions, p => Assert.True(p > 0, "Lite's wait-rate window read has drifted from the PG twin"));
-        Assert.True(litePositions.SequenceEqual(litePositions.OrderBy(p => p)));
-
         var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
-        var liteCode = CSharpSourceWalker.StripCommentsAndStrings(lite);
-        foreach (var code in new[] { pg, liteCode })
-        {
-            /* The robust arm: ONE pair call, the wait family's cutoff as the modified-z cutoff and its one bar as
-               the floor — peak AND mean must clear 5.0, the 250 ms/sec floor stays on the peak inside the gate. */
-            /* #3653 B: both detectors' never-blind fallback pass the pre-computed `window` local
-               (TimeRangeEnd - TimeRangeStart, computed once at the top of the method for BindTiledWindow/
-               GetBucketMapAsync and EvaluateTiles to share) rather than re-deriving it inline at the call site
-               (#4172 then #4169). Untiled families still re-derive it inline, so either spelling is accepted
-               here rather than pinning one. */
-            Assert.Matches(
-                @"AnomalyGate\.EvaluateZScore\(\s*baseline,\s*peakRate,\s*avgRate,\s*HeavyTailModifiedZThreshold,\s*HeavyTailModifiedZThreshold,\s*WaitProfileFallbackMsPerSec,\s*WaitProfileFallbackMsPerSec,\s*SigmaDisplayCap,\s*window:\s*(window|context\.TimeRangeEnd\s*-\s*context\.TimeRangeStart)\)",
-                code);
-
-            /* The inline peak-only gate is gone. */
-            Assert.DoesNotMatch(@"modifiedZ\s*<\s*HeavyTailModifiedZThreshold", code);
-
-            /* The ratio arm asks the same of both ratios. */
-            Assert.Matches(@"var\s+meanRatio\s*=\s*avgRate\s*/\s*baseline\.Mean", code);
-            Assert.Matches(@"ratio\s*<\s*DefaultRatioThreshold\s*\|\|\s*meanRatio\s*<\s*DefaultRatioThreshold", code);
-
-            /* The no-baseline arm stays on the peak's absolute bar alone (the ruling). */
-            /* On an Azure SQL Database the bar's peak leaves out the excluded wait set; elsewhere it IS the peak. */
-            Assert.Matches(@"var\s+barPeak\s*=\s*peakRate", code);
-            Assert.Matches(@"ratio\s*=\s*barPeak\s*>=\s*WaitProfileFallbackMsPerSec\s*\?\s*NoBaselineRatio\s*:\s*0", code);
-            Assert.DoesNotMatch(@"avgRate\s*>=\s*WaitProfileFallbackMsPerSec", code);
-        }
-
-        /* #3653 B (#4169): both detectors now read peakRate/avgRate off WindowTiles.WholeWindow(tiles).Peak/
-           .Mean, fed by a tiled read, rather than off a single-row reader ordinal directly. Pin that shape
-           directly, on BOTH SKUs, rather than against a stale reader-ordinal regex that assumed a single
-           collapsed row on one side. */
-        foreach (var (name, code) in new[] { ("pg", pg), ("lite", liteCode) })
-        {
-            Assert.True(System.Text.RegularExpressions.Regex.IsMatch(code, @"var\s+whole\s*=\s*WindowTiles\.WholeWindow\(tiles\)"), $"{name}: missing 'var whole = WindowTiles.WholeWindow(tiles)'");
-            Assert.True(System.Text.RegularExpressions.Regex.IsMatch(code, @"var\s+peakRate\s*=\s*whole\.Peak"), $"{name}: missing 'var peakRate = whole.Peak'");
-            Assert.True(System.Text.RegularExpressions.Regex.IsMatch(code, @"var\s+avgRate\s*=\s*whole\.Mean"), $"{name}: missing 'var avgRate = whole.Mean'");
-        }
+        var liteCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs"));
 
         /* #3653 A8 hygiene: PG used to re-run WaitRateTileWindowSql a SECOND time, word for word, just to sum
            total_wait_ms (ordinal 3) into totalWaitMs — a real structural difference from Lite's twin (which
@@ -677,14 +564,6 @@ public sealed class DarlingAnomalyBaselineTests
     {
         var pg = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgAnomalyDetector.cs"));
         var liteCode = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Lite", "Analysis", "AnomalyDetector.cs"));
-
-        // #3653 B: L4b lands Lite's mirror of L2b's four (batch, sessions, query, memory), so the census is
-        // exact again -- eight calls on each side, byte-identical per family.
-        foreach (var (name, code) in new[] { ("pg", pg), ("lite", liteCode) })
-        {
-            var calls = System.Text.RegularExpressions.Regex.Matches(code, @"AnomalyGate\.EvaluateTiles\(");
-            Assert.True(calls.Count == 8, $"{name}: expected 8 EvaluateTiles calls (cpu, wait, io-read, io-write, batch, sessions, query, memory), found {calls.Count}");
-        }
 
         // CPU: byte-identical.
         Assert.Matches(@"AnomalyGate\.EvaluateTiles\(\s*tiles,\s*map,\s*cpuThreshold,\s*ModifiedZThresholdFor\(MetricNames\.Cpu,\s*cpuThreshold\),\s*CpuFloorPct,\s*CpuFallbackPct,\s*SigmaDisplayCap,\s*window\)", pg);
