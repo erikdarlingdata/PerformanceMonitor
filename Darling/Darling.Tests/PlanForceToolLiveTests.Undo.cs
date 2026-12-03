@@ -50,17 +50,24 @@ public sealed partial class PlanForceToolLiveTests
     /// <summary>
     /// Journals a call by hand, as the tool would, with the state the agent read before it wrote. <paramref name="result"/> is done, failed or none (unknown).
     /// <paramref name="queryHash"/> is the query's hash in that before image; null leaves it out, as a row journaled before the image carried one.
+    /// <paramref name="planHash"/> is the named plan's <c>query_plan_hash</c> (its <c>requested_plan</c>) and <paramref name="forcedPlanHash"/> the forced plan's; null leaves each out.
     /// </summary>
-    private static async Task<long> SeedCallAsync(Ctx c, string kind, long queryId, long planId, long? beforePlan, string beforeType, string result, string? queryHash = null)
+    private static async Task<long> SeedCallAsync(Ctx c, string kind, long queryId, long planId, long? beforePlan, string beforeType, string result, string? queryHash = null,
+        string? planHash = null, string? forcedPlanHash = null)
     {
         var request = await PgScalarAsync(c.Connection, "SELECT request_id FROM config.investigation_requests LIMIT 1", c.Ct);
+        var forced = beforePlan is null ? null : new JsonObject { ["plan_id"] = beforePlan, ["forcing_type"] = beforeType };
+        if (forced is not null && forcedPlanHash is not null)
+            forced["query_plan_hash"] = forcedPlanHash;
         var before = new JsonObject
         {
             ["database"] = c.Sql.Database, ["query_id"] = queryId, ["plan_id"] = planId,
-            ["forced_plan"] = beforePlan is null ? null : new JsonObject { ["plan_id"] = beforePlan, ["forcing_type"] = beforeType },
+            ["forced_plan"] = forced,
         };
         if (queryHash is not null)
             before["query_hash"] = queryHash;
+        if (planHash is not null)
+            before["requested_plan"] = new JsonObject { ["plan_id"] = planId, ["is_forced"] = kind != ForceKind, ["query_plan_hash"] = planHash };
         var detail = new JsonObject
         {
             ["tool"] = kind == ForceKind ? "force_query_store_plan" : "unforce_query_store_plan", ["kind"] = kind,
@@ -451,6 +458,82 @@ public sealed partial class PlanForceToolLiveTests
             Assert.Equal(PlanUndoAnswer.Confirm, shown.Status);
             Assert.Equal(PlanForceStatement.For(c.Sql.Database, query, planA, force: false), shown.Statement);
             Assert.Equal("0", await RefusedRowsAsync(c, PlanQueryChanged));
+        });
+    }
+
+    /// <summary>
+    /// The undo of an unforce forces the plan again. Its before image journaled the plan with hash H1, and the server's plan behind the same plan_id now has H2 (a
+    /// database restored since reused the plan_id; the query is the same, so the query_hash check passes). Refused as plan_hash_changed at the first step and on a
+    /// confirm, naming both hashes, and no plan is forced.
+    /// </summary>
+    [Fact]
+    public async Task UndoOfAnUnforce_WhoseJournaledPlanHashIsNotTheServers_IsRefusedAsPlanHashChanged_AndForcesNothing()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            var (query, planA, _) = await c.Sql.TwoPlansAsync("pu11", c.Ct);
+            var live = await c.Sql.PlanHashAsync(planA, c.Ct);
+            Assert.NotNull(live);
+            var called = await SeedCallAsync(c, UnforceKind, query, planA, planA, "MANUAL", "done", await c.Sql.QueryHashAsync(query, c.Ct), planHash: OtherPlanHash);
+
+            var shown = await UndoAsync(c, called, confirm: false);
+            Assert.Equal(PlanUndoAnswer.RefusedStatus, shown.Status);
+            Assert.Equal(PlanHashChanged, shown.Code);
+            Assert.Contains(live, shown.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(OtherPlanHash, shown.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(shown.Statement);
+
+            var confirmed = await RawUndoAsync(c, called, confirm: true, "alice", PlanForceStatement.For(c.Sql.Database, query, planA, force: true));
+            Assert.Equal(PlanHashChanged, confirmed.Code);
+            Assert.Null(await c.Sql.ForcedPlanAsync(query, c.Ct));
+            Assert.Empty(await RowsAsync(c, "action_undone"));
+            Assert.Equal("1", await RefusedRowsAsync(c, PlanHashChanged));
+        });
+    }
+
+    /// <summary>
+    /// The undo of a force that replaced another plan forces the replaced plan again. The image journaled that plan with H1, and the server's plan behind its plan_id
+    /// has H2 now: refused as plan_hash_changed, and the agent's plan stays forced.
+    /// </summary>
+    [Fact]
+    public async Task UndoOfAForce_ThatReplacedAPlanWhoseJournaledHashIsNotTheServers_IsRefusedAsPlanHashChanged_AndLeavesTheForce()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            var (query, planA, planB) = await c.Sql.TwoPlansAsync("pu12", c.Ct);
+            await c.Sql.ForceDirectlyAsync(query, planB, c.Ct);
+            var live = await c.Sql.PlanHashAsync(planA, c.Ct);
+            Assert.NotNull(live);
+            var called = await SeedCallAsync(c, ForceKind, query, planB, planA, "MANUAL", "done", await c.Sql.QueryHashAsync(query, c.Ct), forcedPlanHash: OtherPlanHash);
+
+            var shown = await UndoAsync(c, called, confirm: true);
+            Assert.Equal(PlanUndoAnswer.RefusedStatus, shown.Status);
+            Assert.Equal(PlanHashChanged, shown.Code);
+            Assert.Contains($"Plan {planA}", shown.Message, StringComparison.Ordinal);
+            Assert.Contains(live, shown.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(planB, await c.Sql.ForcedPlanAsync(query, c.Ct));
+            Assert.Empty(await RowsAsync(c, "action_undone"));
+        });
+    }
+
+    /// <summary>The image journaled the replaced plan with the server's own hash: the undo forces it again, as before the check.</summary>
+    [Fact]
+    public async Task UndoOfAForce_ThatReplacedAPlanWhoseJournaledHashIsTheServers_ForcesItAgain()
+    {
+        await RunAsync(Without.Nothing, async c =>
+        {
+            var (query, planA, planB) = await c.Sql.TwoPlansAsync("pu13", c.Ct);
+            await c.Sql.ForceDirectlyAsync(query, planA, c.Ct);
+            Assert.Equal("done", (string?)Parse(await c.Tool(force: true, query, planB, dryRun: false))["status"]);
+            var called = await LastCalledIdAsync(c);
+            var journaled = await PgScalarAsync(c.Connection,
+                "SELECT detail->'before'->'forced_plan'->>'query_plan_hash' FROM config.investigation_journal WHERE journal_id = " + called.ToString(CultureInfo.InvariantCulture), c.Ct);
+            Assert.Equal(await c.Sql.PlanHashAsync(planA, c.Ct), journaled, StringComparer.OrdinalIgnoreCase);
+
+            var answer = await UndoAsync(c, called, confirm: true);
+            Assert.Equal("undone", answer.Status);
+            Assert.Equal(planA, await c.Sql.ForcedPlanAsync(query, c.Ct));
+            Assert.Equal("0", await RefusedRowsAsync(c, PlanHashChanged));
         });
     }
 }

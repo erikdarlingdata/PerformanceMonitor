@@ -121,6 +121,7 @@
     <Compile Include="..\tools\ui-smoke-wpf\LiteSeedGuard.cs" Link="LiteSeedGuard.cs" />
     <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
     <Compile Include="..\tests\Shared\StatusWordParity.cs" Link="StatusWordParity.cs" />
+    <Compile Include="..\tests\Shared\EvidenceTargetsFixture.cs" Link="EvidenceTargetsFixture.cs" />
   </ItemGroup>
 
   <ItemGroup>

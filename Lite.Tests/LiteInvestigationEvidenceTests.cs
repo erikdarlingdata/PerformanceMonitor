@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitor.TestsShared;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Investigations;
 using Xunit;
@@ -600,6 +601,78 @@ VALUES ({++id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {query}, {plan}, 'Regula
             Assert.Equal(10L * q + 2, target["bad_plan_id"]!.GetValue<long>());
             Assert.Equal($"0xHASH2_{q}", target["bad_plan_hash"]!.GetValue<string>());
         }
+    }
+
+    /// <summary>
+    /// #10260: a plan_id whose rows carry two hashes is two plans, and the target names them as the two sides. Plan 1 ran 100 us a call under
+    /// 0xGOOD1 and, in a newer interval, 1,000 us a call under 0xBAD1: the target is plan 1 against plan 1 by hash, a factor of 10, and each side
+    /// reads the compiled values of its own stored plan.
+    /// </summary>
+    [Fact]
+    public async Task RegressionTargetsSection_NamesAPlanIdsTwoHashesAsTheTwoSides_EachReadFromItsOwnPlan()
+    {
+        var opened = await Open("Query Slow", InvestigationFamily.QueryPerformance);
+        var seen = T0.AddMinutes(-5);
+        static string PlanXml(string compiled) =>
+            "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements>" +
+            "<StmtSimple StatementText=\"SELECT 1\" StatementType=\"SELECT\"><QueryPlan><ParameterList>" +
+            "<ColumnReference Column=\"@p\" ParameterDataType=\"int\" ParameterCompiledValue=\"(" + compiled + ")\" />" +
+            "</ParameterList></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+        void Plan(int id, int interval, long avgCpu, long executions, string hash, int lastMinutes, string compiled) =>
+            Exec($@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, runtime_stats_interval_id, query_plan_text)
+VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, 1, 'Regular', '{Ts(seen.AddHours(-1))}', '{Ts(seen.AddMinutes(lastMinutes))}', {executions}, {avgCpu}, {avgCpu}, '{hash}', {interval}, '{PlanXml(compiled)}')");
+        Plan(1, 1, 100, 50, "0xGOOD1", 1, "71");
+        Plan(2, 2, 1000, 40, "0xBAD1", 2, "19");
+        CollectorRan("query_store", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var ready = Assert.Single(await _store.ReadEvidenceAsync(opened.RequestId, Ct));
+        var target = OnlyRow(JsonNode.Parse(ready.ContentJson!)!);
+        Assert.Equal(7L, target["query_id"]!.GetValue<long>());
+        Assert.Equal(1L, target["good_plan_id"]!.GetValue<long>());
+        Assert.Equal("0xGOOD1", target["good_plan_hash"]!.GetValue<string>());
+        Assert.Equal(1L, target["bad_plan_id"]!.GetValue<long>());
+        Assert.Equal("0xBAD1", target["bad_plan_hash"]!.GetValue<string>());
+        Assert.Equal(10.0, target["regression_factor"]!.GetValue<double>(), 3);
+        Assert.Equal(100.0, target["good_cpu_per_exec_us"]!.GetValue<double>(), 3);
+        Assert.Equal(1000.0, target["bad_cpu_per_exec_us"]!.GetValue<double>(), 3);
+        Assert.Contains("71", Assert.Single(target["good_compiled"]!.AsArray())!["compiled_value"]!.GetValue<string>());
+        Assert.Contains("19", Assert.Single(target["bad_compiled"]!.AsArray())!["compiled_value"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// #10260: the rows both products' evidence reads are run over (<see cref="EvidenceTargetsFixture"/>: the shapes of the equivalence queries 12, 13 and 20, a group with no hash,
+    /// one hash under two plan_ids, groups of one execution, and a hash under an id another hash holds). Darling's test reads the same rows and asserts the same targets, so the
+    /// two reads give one candidate set.
+    /// </summary>
+    [Fact]
+    public async Task RegressionTargetsSection_OnTheFixtureDarlingsReadAlsoRuns_NamesTheSameCandidates()
+    {
+        var opened = await Open("Query Slow", InvestigationFamily.QueryPerformance);
+        var seen = T0.AddMinutes(-5);
+        var id = 0;
+        foreach (var r in EvidenceTargetsFixture.Rows)
+        {
+            Exec($@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, runtime_stats_interval_id)
+VALUES ({++id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', {r.Query}, {r.Plan}, 'Regular', '{Ts(seen.AddHours(-1))}', '{Ts(seen.AddMinutes(r.Rank))}', {r.Executions}, {r.CpuUs}, {r.CpuUs}, {(r.Hash is null ? "NULL" : "'" + r.Hash + "'")}, {r.Interval})");
+        }
+
+        CollectorRan("query_store", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var ready = Assert.Single(await _store.ReadEvidenceAsync(opened.RequestId, Ct));
+        var targets = JsonNode.Parse(ready.ContentJson!)!["rows"]!.AsArray().Select(r => r!.AsObject())
+            .Select(t => string.Join("|",
+                t["query_id"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture),
+                t["good_plan_id"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture),
+                t["good_plan_hash"]!.GetValue<string>(),
+                t["bad_plan_id"]!.GetValue<long>().ToString(CultureInfo.InvariantCulture),
+                t["bad_plan_hash"]!.GetValue<string>()))
+            .OrderBy(t => t, StringComparer.Ordinal)
+            .ToList();
+        Assert.Equal(EvidenceTargetsFixture.Expected, targets);
     }
 
     [Fact]

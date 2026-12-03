@@ -416,18 +416,17 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     /// </summary>
     internal const int PlanRegressionSkewMarginDays = PlanRegressionDaily.PlanRegressionSkewMarginDays;
 
-    /* PG port: a plan_id's query_plan_hash is the second element of the largest (time text, hash) pair, a plain max(text[]), the twin of
-       DuckDB's arg_max(query_plan_hash, (COALESCE(last_execution_time, '-infinity'::TIMESTAMP), query_plan_hash)) in Lite's reads (#10200):
-       the newest row's hash, a NULL time ranked last, ties on the hash, a NULL hash never picked. The time is to_char(..., 'YYYYMMDDHH24MISSUS'),
-       a fixed-width digit string that sorts as the time does ('' for a NULL time, below every date), and the hash carries COLLATE "C", which
-       sets the array's comparison, so a tie breaks on the hash's bytes as DuckDB compares it. A plain aggregate adds no sort keyed on the pick: an
-       ordered array_agg would make plan_agg a sort on the time and hash plus a GroupAggregate, and that known order lets the planner run the two
-       candidate lookups as a merge join over the whole CTE. The daily and interval table reads' plan_agg is a HashAggregate with no output order,
-       and the raw read's may stream over the plan-key order its deduped CTE already has. The raw and interval table reads aggregate in two levels: the inner level sums the intervals
-       of one plan_id and hash with plain aggregates, and the outer level recombines them per plan_id and runs the pick over those rows, so the
-       pick runs once per plan_id and hash, not once per interval row (the max over text[] costs far more per row than a sum). The daily read's
-       plan_agg input is already one row per plan_id and hash per built day or live group, so it has the outer level only. Every source column is
-       timestamp (no zone) and text, so the pick reads no session setting. The interval table read runs with enable_sort and
+    /* plan_agg is keyed by (plan_id, query_plan_hash) in every variant of the read, with replica_role and the query: one row per plan_id and hash,
+       each with its own executions and cost, and no pick of a hash for a plan_id. One plan_id can carry two hashes: Query Store renumbers its ids
+       from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two generations share a (database,
+       query_id, plan_id), and a plan can change its content under its id. Each hash is then its own plan in the compare, costed on its own
+       executions, where a plan_id's rows summed under one hash would blend a cheap plan and an expensive one into a single cost. plan_dedup sums
+       the rows that share a hash, and the latest_plan and best_plan lookups return a plan_id from the plan_agg rows of the hash they name,
+       preferring one that no other hash group of the query holds. A NULL hash is a group of its own in plan_agg (GROUP BY puts NULLs together)
+       and plan_dedup leaves it out, so it can neither be the newest nor the cheapest plan of a query. The final SELECT ends with the two hashes
+       the compare named (latest_hash, best_hash), which the plan input check reads against each stored plan's own hash. The raw and interval
+       table reads aggregate their interval rows in one level, and the
+       daily read aggregates its built days and live rows in one level. The interval table read runs with enable_sort and
        enable_incremental_sort off (PlanRegressionTableReadSettingsSql says why); the raw and daily reads keep the server's settings. */
     public const string PlanRegressionSql = PlanRegressionRawPrefix + PlanRegressionSuffix;
 
@@ -516,56 +515,32 @@ WITH deduped AS
 ),
 plan_agg AS
 (
-    -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
+    -- Execution-weighted per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
-    -- Two levels (#10200): the inner SELECT sums the intervals of one plan_id and hash with plain aggregates, and the outer SELECT
-    -- recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once per interval row: a plan_id
-    -- usually has one hash, so the outer level sees about one row per plan_id.
+    -- The hash is in the grain too (#10260, the block comment above PlanRegressionSql says why): a plan_id that carries two hashes is two
+    -- rows, each summed over its own intervals, and a NULL hash is a row of its own.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash (#10200), as Lite's reads pick it (arg_max over
-        -- (last_execution_time, query_plan_hash), a NULL time ranked last); a NULL hash is skipped. One plan_id can carry two hashes: Query
-        -- Store renumbers its ids from the start after a clear, a restore or a drop and recreate of a same-named database, so rows of two
-        -- generations share a (database, query_id, plan_id), and a plan can change its content under its id. plan_dedup groups by this
-        -- value, so an arbitrary pick would move the plan's executions between its hash groups from run to run. The pick is a plain max over
-        -- (time text, hash), so plan_agg adds no sort keyed on the pick: it hashes, or streams over the order deduped's own ordered
-        -- aggregates leave on the plan key (the block comment above PlanRegressionSql says why not an ordered aggregate).
-        -- A hash group's time is the newest last_execution_time of its rows. A group with a NULL hash still adds its sums to the plan_id.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        SUM(execution_count::DOUBLE PRECISION) AS execs,
+        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
+        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
-             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
+             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
+        MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM
-    (
-        SELECT
-            database_name, query_id, plan_id, replica_role, query_plan_hash,
-            SUM(execution_count::DOUBLE PRECISION) AS execs,
-            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
-            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
-            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
-            COUNT(*) AS interval_rows,
-            COUNT(avg_rowcount) AS rowcount_rows,
-            MAX(last_execution_time) AS last_exec,
-            bool_or(is_forced_plan) AS is_forced_plan,
-            MAX(force_failure_count) AS force_failure_count
-        FROM deduped
-        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
-    ) AS h
-    GROUP BY database_name, query_id, plan_id, replica_role
+    FROM deduped
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -591,60 +566,42 @@ WITH plan_agg AS
     -- cumulative, so if any passes the maximal one does, and the maximal one is the table's row. $4 bounds the
     -- table's partitioning column (first_execution_time) for chunk exclusion, bare for #2387's reason; it is
     -- implied by last_execution_time >= $2, because one Query Store interval spans at most a day.
-    -- Execution-weighted per-exec cost per plan_id, per replica. Keeping replica_role in the grain all
+    -- Execution-weighted per-exec cost per plan_id and plan hash, per replica. Keeping replica_role in the grain all
     -- the way down is what makes the wider dedup key an improvement rather than a blend: were it dropped
     -- here, both replicas' rows would survive the dedup and then be summed into one number, and primary
     -- and secondary workload would be indistinguishable in the output.
     --
-    -- Two levels (#10200), as the raw twin's plan_agg has them: the inner SELECT sums the intervals of one plan_id and hash with plain
-    -- aggregates, and the outer SELECT recombines them per plan_id and picks the hash. The pick runs once per plan_id and hash, not once
-    -- per interval row, and a plan_id usually has one hash, so the outer level sees about one row per plan_id. The collector runs this read
+    -- The hash is in the grain too (#10260), as the raw twin's plan_agg has it, so the two reads agree: a plan_id that carries two hashes
+    -- is two rows, each summed over its own intervals, and a NULL hash is a row of its own. The collector runs this read
     -- with enable_sort and enable_incremental_sort off (PlanRegressionTableReadSettingsSql): the planner estimates the (plan key, hash) groups
-    -- far above the real count, costs both hash levels as spilling, and takes a sorted path (Merge Append, Incremental Sort and two
-    -- GroupAggregates) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off both levels hash.
+    -- far above the real count, costs the hash aggregate as spilling, and takes a sorted path (Merge Append, Incremental Sort and a
+    -- GroupAggregate) whose ordered plan_agg turns the two candidate lookups into merge joins; with both sorts off it hashes.
     SELECT
         database_name,
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row, ties on the hash: the raw twin's pick (#10200), so the two reads agree. A hash group's
-        -- time is the newest last_execution_time of its rows; a group with a NULL hash still adds its sums to the plan_id.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        query_plan_hash,
         -- #8570: every sum in double precision, as the daily read takes them (PlanRegressionDailySql's plan_agg says why).
-        SUM(execs) AS execs,
-        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
-        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
+        SUM(execution_count::DOUBLE PRECISION) AS execs,
+        SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS cpu_per_exec,
+        SUM(avg_duration_us::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0) AS dur_per_exec,
         -- #5631: rows returned per call, execution-weighted over the same intervals as cpu_per_exec. NULL when any
         -- interval has no avg_rowcount, so a missing count can never read as a small one.
-        CASE WHEN SUM(interval_rows) = SUM(rowcount_rows)
-             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
+        CASE WHEN COUNT(*) = COUNT(avg_rowcount)
+             THEN SUM(avg_rowcount::DOUBLE PRECISION * execution_count) / NULLIF(SUM(execution_count::DOUBLE PRECISION), 0)
         END AS rows_per_exec,
-        MAX(last_exec) AS last_exec,
+        MAX(last_execution_time) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
-    FROM
-    (
-        SELECT
-            database_name, query_id, plan_id, replica_role, query_plan_hash,
-            SUM(execution_count::DOUBLE PRECISION) AS execs,
-            SUM(avg_cpu_time_us::DOUBLE PRECISION * execution_count) AS cpu_us_sum,
-            SUM(avg_duration_us::DOUBLE PRECISION * execution_count) AS dur_us_sum,
-            SUM(avg_rowcount::DOUBLE PRECISION * execution_count) AS rowcount_sum,
-            COUNT(*) AS interval_rows,
-            COUNT(avg_rowcount) AS rowcount_rows,
-            MAX(last_execution_time) AS last_exec,
-            bool_or(is_forced_plan) AS is_forced_plan,
-            MAX(force_failure_count) AS force_failure_count
-        FROM query_store_interval_latest
-        WHERE server_id = $1
-        AND   last_execution_time >= $2
-        AND   collection_time >= $3
-        AND   first_execution_time >= $4
+    FROM query_store_interval_latest
+    WHERE server_id = $1
+    AND   last_execution_time >= $2
+    AND   collection_time >= $3
+    AND   first_execution_time >= $4
 ";
 
-    private const string PlanRegressionTableTail = @"        GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
-    ) AS h
-    GROUP BY database_name, query_id, plan_id, replica_role
+    private const string PlanRegressionTableTail = @"    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -659,7 +616,7 @@ WITH plan_agg AS
     /// <see cref="PlanRegressionTableSql"/> for a pass anchored at an instant. $5 is the window's end. The table holds one snapshot
     /// of each interval, the newest, so an interval whose snapshot was stored after the window's end is left out whole.
     /// </summary>
-    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"        AND   collection_time <= $5
+    internal const string PlanRegressionTableAsOfSql = PlanRegressionTableHead + @"    AND   collection_time <= $5
 " + PlanRegressionTableTail + PlanRegressionSuffix;
 
     /// <summary>
@@ -734,9 +691,9 @@ WITH plan_agg AS
         query_id,
         plan_id,
         replica_role,
-        -- The hash of the plan_id's newest row (the row's last_exec), ties on the hash: the raw twin's pick (#10200). Each row here is one
-        -- plan_id and hash, so a plan_id that carries two hashes has a row per hash, and the newest row names the plan's hash.
-        (max(ARRAY[COALESCE(to_char(last_exec, 'YYYYMMDDHH24MISSUS'), ''), query_plan_hash COLLATE ""C""]) FILTER (WHERE query_plan_hash IS NOT NULL))[2] AS query_plan_hash,
+        -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
+        -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
+        query_plan_hash,
         SUM(execs) AS execs,
         SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
         SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
@@ -812,7 +769,7 @@ WITH plan_agg AS
         AND   l.first_execution_time >= COALESCE(($6::timestamp[])[array_position($3::date[], l.last_execution_time::date)], '-infinity'::timestamp)
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash
     ) AS u
-    GROUP BY database_name, query_id, plan_id, replica_role
+    GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash
 ),
 ";
 
@@ -851,6 +808,18 @@ WITH plan_agg AS
     /// the read, so nothing else runs under these settings.
     /// </summary>
     internal const string PlanRegressionTableReadSettingsSql = "SET LOCAL enable_sort = off; SET LOCAL enable_incremental_sort = off";
+
+    /// <summary>
+    /// The planner setting of the daily read (<see cref="PlanRegressionDailySql"/> and its block and as-of forms), set with a transaction-local
+    /// <c>set_config</c> in the snapshot transaction it runs in, so it ends with it. Lower-only: a store already tuned at or under 0.02 keeps its own value. <c>plan_agg</c> groups the built days' rows and the live rows by (plan_id, hash), about
+    /// two million rows into more than a hundred thousand groups. The planner costs a Gather of the workers' partial groups (its estimate of the
+    /// groups, times the workers, times <c>parallel_tuple_cost</c>) above what a serial hash aggregate saves over the cheap per-row sums, and at the
+    /// default 0.1 it plans the serial aggregate over a single scan. At 0.02 it plans the parallel scan with a partial aggregate in each worker. On
+    /// a plant of 123,600 plans over 15 built days the read took about 1,450 ms at the default and about 980 ms at 0.02. With no parallel workers
+    /// (<c>max_parallel_workers_per_gather</c> 0) the setting changes nothing.
+    /// </summary>
+    internal const string PlanRegressionDailyReadSettingsSql =
+        "SELECT set_config('parallel_tuple_cost', '0.02', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.02";
 
     /// <summary>
     /// M: the start of the day the comparison window's exact edge (<paramref name="rawWindowStart"/>) falls in (#5448).
@@ -981,6 +950,9 @@ WITH plan_agg AS
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
     FROM plan_agg
+    -- #10260: a NULL hash is not a plan to compare. A NULL group that ran 25 times could otherwise be the newest or the cheapest of the
+    -- query, and the compare below needs two different hashes, so it would leave the query with no candidate.
+    WHERE query_plan_hash IS NOT NULL
     /*SEC*/
     GROUP BY database_name, query_id, replica_role, query_plan_hash
     HAVING SUM(execs) >= 25
@@ -988,11 +960,12 @@ WITH plan_agg AS
 ranked AS
 (
     -- Rank WITHIN a replica: a regression means this replica's current plan is worse than the best plan
-    -- this replica has run, never a cross-replica comparison of two different workloads.
+    -- this replica has run, never a cross-replica comparison of two different workloads. A tie breaks on the
+    -- hash, as the evidence read's does, so both apps pick the same plan from the same rows.
     SELECT
         *,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC) AS recency,
-        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC) AS cheapness
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY last_exec DESC NULLS LAST, query_plan_hash DESC) AS recency,
+        ROW_NUMBER() OVER (PARTITION BY database_name, query_id, replica_role ORDER BY cpu_per_exec ASC, query_plan_hash) AS cheapness
     FROM plan_dedup
 ),
 compared AS
@@ -1079,35 +1052,52 @@ candidates AS
     ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", database_name, query_id, replica_role NULLS LAST
     LIMIT 100
 ),
-latest_plan AS
+cand_plans AS
 (
-    -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. The group's
-    -- newest-run plan stands for the latest group, its most-executed plan for the best group; ties break on plan_id so
-    -- the pick is the same on every read. #8570: picked here, from plan_agg, for the 100 candidates at most. It was an
-    -- ordered array_agg inside plan_dedup, which sorted and ran a per-group tuplesort for every hash group of the window
-    -- (113,000 on a busy primary) to keep 100. A candidate is one row per (database, query, replica), so DISTINCT ON
-    -- with the same ORDER BY returns the plan_id the aggregate returned, NULLs first on a DESC sort in both.
+    -- #10260: the plan_agg rows of the candidates' queries only, each with the number of hash groups its plan_id appears in within its
+    -- (database, query, replica). A plan_id that carries two hashes names the same id on both sides of a compare, and the input check
+    -- reads one stored plan per id, so the two lookups below prefer a plan_id that no other hash group holds. COUNT of the hash column
+    -- counts the groups that have a hash: a NULL group is not a plan to compare, so it does not make its plan_id shared.
+    SELECT a.database_name, a.query_id, a.replica_role, a.plan_id, a.query_plan_hash, a.execs, a.last_exec,
+           COUNT(a.query_plan_hash) OVER (PARTITION BY a.database_name, a.query_id, a.replica_role, a.plan_id) AS plan_hashes
+    FROM plan_agg AS a
+    WHERE EXISTS (SELECT 1 FROM candidates AS c
+                  WHERE c.database_name = a.database_name
+                    AND c.query_id = a.query_id
+                    AND c.replica_role IS NOT DISTINCT FROM a.replica_role)
+),
+latest_plan AS MATERIALIZED
+(
+    -- #5630: one plan_id per hash group, so the caller can read the two plans' compiled parameter values. A plan_id that no other
+    -- hash group holds comes first (#10260), then the group's newest-run plan stands for the latest group and its most-executed plan
+    -- for the best group; ties break on plan_id so the pick is the same on every read. #8570: picked here, from the plan_agg rows
+    -- of the 100 candidates at most, and not by an ordered array_agg inside plan_dedup, which would sort and run a per-group
+    -- tuplesort for every hash group of the window to keep 100. A candidate is one row per (database, query, replica), so one
+    -- DISTINCT ON row per candidate is its plan_id. A NULL last_exec is the oldest (NULLS LAST on the DESC order), as in Lite's reads.
+    -- MATERIALIZED, here and in best_plan: each is referenced once, so it would otherwise run as a subquery on the inner side of
+    -- the join to the candidates, which the planner estimates at one row, and so once per candidate, each run joining every candidate
+    -- to its plans. Materialized, it runs once.
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c
-    JOIN plan_agg AS a
+    JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.latest_hash
-    ORDER BY c.database_name, c.query_id, c.replica_role, a.last_exec DESC, a.plan_id DESC
+    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.last_exec DESC NULLS LAST, a.plan_id DESC
 ),
-best_plan AS
+best_plan AS MATERIALIZED
 (
     SELECT DISTINCT ON (c.database_name, c.query_id, c.replica_role)
         c.database_name, c.query_id, c.replica_role, a.plan_id
     FROM candidates AS c
-    JOIN plan_agg AS a
+    JOIN cand_plans AS a
       ON  a.database_name = c.database_name
       AND a.query_id = c.query_id
       AND a.replica_role IS NOT DISTINCT FROM c.replica_role
       AND a.query_plan_hash = c.best_hash
-    ORDER BY c.database_name, c.query_id, c.replica_role, a.execs DESC, a.plan_id DESC
+    ORDER BY c.database_name, c.query_id, c.replica_role, (a.plan_hashes > 1), a.execs DESC, a.plan_id DESC
 )
 SELECT
     c.query_id,
@@ -1130,7 +1120,10 @@ SELECT
     x.query_sql_text,
     -- #5631: appended for the same reason. Rows per call of the newer and the cheaper plan; NULL when unknown.
     c.latest_rows,
-    c.best_rows
+    c.best_rows,
+    -- #10260: appended for the same reason. The two hash groups the compare named, which the input check reads each plan's own hash against.
+    c.latest_hash,
+    c.best_hash
 FROM candidates AS c
 LEFT JOIN latest_plan AS lp
   ON  lp.database_name = c.database_name
@@ -1240,9 +1233,17 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     await snapshot.DisposeAsync();
                     snapshot = null;
                 }
-                else if (TestOnlyAfterBuiltDaysRead.Value is { } afterBuiltDays)
+                else
                 {
-                    await afterBuiltDays(context.CancellationToken);
+                    await using (var dailySettings = new NpgsqlCommand(PlanRegressionDailyReadSettingsSql, connection, snapshot) { CommandTimeout = FactCommandTimeoutSeconds })
+                    {
+                        await dailySettings.ExecuteNonQueryAsync(context.CancellationToken);
+                    }
+
+                    if (TestOnlyAfterBuiltDaysRead.Value is { } afterBuiltDays)
+                    {
+                        await afterBuiltDays(context.CancellationToken);
+                    }
                 }
             }
 
@@ -1356,7 +1357,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             /* #5558: Query Store on a secondary copy is the primary's content, and rows from the days this node was
                primary stay in the window, so the read skips those databases. The marker sits in the suffix all three
                variants share, so they cannot drift; bound after every other parameter. */
-            PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name", "WHERE");
+            PgSecondaryReplicaScope.Apply(cmd, context, "PLAN_REGRESSION", "database_name", "AND");
 
             /* #5630: read the candidates first (the worst 100 by factor), then judge them, because judging reads plans
                and a second command cannot run while this reader is open. */
@@ -1411,7 +1412,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                             BestPlanId: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
                             StatementText: reader.IsDBNull(12) ? null : reader.GetString(12),
                             LatestRows: reader.IsDBNull(13) ? null : Convert.ToDouble(reader.GetValue(13)),
-                            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14))));
+                            BestRows: reader.IsDBNull(14) ? null : Convert.ToDouble(reader.GetValue(14)),
+                            LatestHash: reader.IsDBNull(15) ? null : reader.GetString(15),
+                            BestHash: reader.IsDBNull(16) ? null : reader.GetString(16)));
                     }
                 }
 
@@ -1455,7 +1458,7 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             var judgements = new Dictionary<int, PlanInputJudgement>();
             var planReads = new PlanReadFailures();
             /* Two replica rows of one query can be two candidates over the same two plans: one read and one comparison, as Lite's. */
-            var planOutcomes = new Dictionary<(string Database, long Latest, long Best), PlanInputOutcome>();
+            var planOutcomes = new Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome>();
             for (var i = 0; i < candidates.Count; i++)
             {
                 if (kept.Count >= PlanRegressionMaxOffenders)
@@ -1642,7 +1645,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         double? LatestRows,
         double? BestRows,
         bool Unverified = false,
-        int InputBasis = 0);
+        int InputBasis = 0,
+        string? LatestHash = null,
+        string? BestHash = null);
 
     /// <summary>The plan reads of one PLAN_REGRESSION pass that failed: how many, and the first exception (#5630).</summary>
     private sealed class PlanReadFailures
@@ -1668,11 +1673,12 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
     /// <summary>
     /// The stored plan XML for two plan_ids of one database (#5630): the plan map reaches the plan dimension, which holds
-    /// text or gzip bytes. A plan the map or the dimension does not hold is absent from the result.
+    /// text or gzip bytes. A plan the map or the dimension does not hold is absent from the result. The fourth column is the map's
+    /// <c>plan_hash</c> (#10260), the hash the map last stored for the plan_id, which the input check reads when the plan text carries none.
     /// $1 server_id, $2 database_name, $3 plan_ids.
     /// </summary>
     internal const string PlanRegressionPlansSql = @"
-SELECT m.plan_id, d.query_plan_xml, d.query_plan_gz
+SELECT m.plan_id, d.query_plan_xml, d.query_plan_gz, m.plan_hash
 FROM collect.query_store_plan_map AS m
 LEFT JOIN query_plan_dim AS d
   ON d.digest = m.digest
@@ -1693,7 +1699,7 @@ AND   m.plan_id = ANY($3)";
     /// </summary>
     private async Task<PlanInputJudgement> JudgePlanRegressionInputsAsync(
         NpgsqlConnection connection, AnalysisContext context, PlanRegressionCandidate candidate, PlanReadFailures planReads,
-        Dictionary<(string Database, long Latest, long Best), PlanInputOutcome> planOutcomes)
+        Dictionary<(string Database, long Latest, long Best, string? LatestHash, string? BestHash), PlanInputOutcome> planOutcomes)
     {
         var text = candidate.StatementText;
         var textUnknown = string.IsNullOrWhiteSpace(text) || WithheldStatementMarker.IsMarker(text);
@@ -1706,12 +1712,20 @@ AND   m.plan_id = ANY($3)";
         if (candidate.LatestPlanId is not long latestId || candidate.BestPlanId is not long bestId)
             return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
 
-        var pairKey = (candidate.DatabaseName, latestId, bestId);
+        /* #10260: one plan_id on both sides names one stored plan (the map holds one per id), so the two sides cannot be told apart and the
+           pair is not compared; reading the same plan twice would answer "same inputs" for a pair the check never saw. */
+        if (latestId == bestId)
+            return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
+
+        /* The hashes are in the key: the same two plan_ids under another hash pair are another comparison. Case-folded, as the compare below is. */
+        var pairKey = (candidate.DatabaseName, latestId, bestId, candidate.LatestHash?.ToUpperInvariant(), candidate.BestHash?.ToUpperInvariant());
         if (planOutcomes.TryGetValue(pairKey, out var cachedOutcome))
             return JudgementFor(cachedOutcome);
 
         string? latestXml = null;
         string? bestXml = null;
+        string? latestMapHash = null;
+        string? bestMapHash = null;
         try
         {
             using var cmd = new NpgsqlCommand(PlanRegressionPlansSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -1729,10 +1743,18 @@ AND   m.plan_id = ANY($3)";
                 var xml = PayloadDimensions.ResolveContent(
                     reader.IsDBNull(1) ? null : reader.GetString(1),
                     reader.IsDBNull(2) ? null : (byte[])reader.GetValue(2));
+                var mapHash = reader.IsDBNull(3) ? null : reader.GetString(3);
                 if (planId == latestId)
+                {
                     latestXml = xml;
+                    latestMapHash = mapHash;
+                }
+
                 if (planId == bestId)
+                {
                     bestXml = xml;
+                    bestMapHash = mapHash;
+                }
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -1746,7 +1768,12 @@ AND   m.plan_id = ANY($3)";
             return new PlanInputJudgement(PlanInputOutcome.KeepUnverified, Unverified: true);
         }
 
-        var outcome = PlanInputComparison.JudgePlans(latestXml, bestXml);
+        /* #10260: a side whose stored plan is known to carry another hash than the one the compare named is not that plan: the id was reused,
+           or the map moved on. The pair is kept unverified, never dropped on a plan it did not compare. */
+        var outcome = PlanInputComparison.IsComparedPlan(latestXml, latestMapHash, candidate.LatestHash)
+            && PlanInputComparison.IsComparedPlan(bestXml, bestMapHash, candidate.BestHash)
+            ? PlanInputComparison.JudgePlans(latestXml, bestXml)
+            : PlanInputOutcome.KeepUnverified;
         planOutcomes[pairKey] = outcome;
         return JudgementFor(outcome);
 
