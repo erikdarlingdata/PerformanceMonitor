@@ -506,6 +506,176 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         }
     }
 
+    private static async Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            $"Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10227 {what} test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10227 tests need TimescaleDB.");
+            await body(connection, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The copy runs on its own budget inside the pass. Its budget runs out after one batch: the step returns (it does not throw into
+    /// the pass), the marker stays at batch 1's low edge, and the steps after the copy run on the same connection in the same pass (the
+    /// freeze reads NotReached and attaches nothing, the router still reads the legacy daily alone). With the batch cap already spent a
+    /// pass runs one batch and starts no second one, and the next pass with a whole budget resumes from the marker and finishes.
+    /// </summary>
+    [Fact]
+    public Task TheCopysBudget_SpentAfterOneBatch_LeavesTheMarkerThere_TheStepsAfterItRun_AndTheNextPassResumes()
+        => RunLiveAsync("copy budget", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
+
+            /* The budget runs out once batch 1 has committed: the next batch's start is cancelled and the step catches it. */
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct, afterBatch: n =>
+                    {
+                        if (n == 1)
+                        {
+                            copyBudget.Cancel();
+                        }
+                    }));
+            }
+
+            var mid = await MarkerAsync(connection, ct);
+            Assert.Equal(D0.AddDays(-17), mid!.Low);
+            Assert.False(mid.IsDone);
+            Assert.Equal(147, (await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct)).Count);
+
+            /* The steps after the copy, on the same connection: the freeze waits and the router reads the legacy daily alone. */
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(1L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Equal(LegacyDaily, await DeepRouteAsync(connection, ct));
+
+            /* The batch cap already spent: one batch (days -18 to -47) and no second. */
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached, copyBudget, TimeSpan.Zero, ct));
+            }
+
+            Assert.Equal(D0.AddDays(-47), (await MarkerAsync(connection, ct))!.Low);
+
+            /* The next pass resumes from the marker and finishes. */
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct));
+            }
+
+            Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
+            Assert.Equal(CorrectedDaily, await DeepRouteAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// The freeze is latched. Frozen, then the corrected hourly's oldest bucket moves an hour inside the hourly tier's horizon (an outage
+    /// that ages out at the edge): the store stays Frozen and the freeze attaches nothing. With the corrected hourly empty the milestone
+    /// fails at any clock, and the ensure sweep (on the real clock) still does not attach the legacy hourly's policy.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStore_StaysFrozen_WhenTheMilestoneSlips()
+        => RunLiveAsync("freeze latch", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(40), ct);
+            var oldest = (await FloorAsync(connection, CorrectedHourly, ct))!.Value;
+            var slipped = oldest + TimescaleSupport.HourlyRetentionSpan - TimeSpan.FromHours(1);
+            Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(oldest, slipped));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, slipped, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(131), ct);
+            Assert.Null(await FloorAsync(connection, CorrectedHourly, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
+    /// After the freeze the corrected daily's source ages out below day 60, and the corrected daily is dropped and rebuilt: it holds only
+    /// days 60 on. The next pass heals below F and also above it, from the legacy daily, for the days below the source's floor, so a
+    /// deep window reads the corrected daily alone and returns the legacy daily's days, as dev's router (which reads the legacy daily
+    /// alone for it) does.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_ARebuiltCorrectedDaily_HealsAboveTheFloorFromTheLegacyDaily()
+        => RunLiveAsync("heal above the floor", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            await RollAsync(connection, IntervalHourly, D0.AddDays(60), ct);
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{CorrectedDaily} CASCADE", connection))
+            {
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            await RefreshAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(130), ct);
+            Assert.Equal(D0.AddDays(60), await FloorAsync(connection, CorrectedDaily, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
+            Assert.Equal(CorrectedDaily, await DeepRouteAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// The cut and day D. The legacy daily lacks day 12, the corrected daily's first day, and the corrected daily's source has aged out
+    /// past it with an invalidation left over day 12 (the source's rows below day 13 deleted). The cut refresh stops below day 12, so
+    /// the corrected day 12 is kept, and the copy fills the legacy days below it.
+    /// </summary>
+    [Fact]
+    public Task TheCut_StopsBelowDayD_WhenTheLegacyDailyLacksIt_AndItsSourceHasAgedOut()
+        => RunLiveAsync("cut and day D", async (connection, ct) =>
+        {
+            for (var day = -40; day <= 129; day++)
+            {
+                await InsertRowAsync(connection, D0.AddDays(day).AddHours(6).AddMinutes(30), 2000 + day, ct);
+            }
+
+            await RefreshLegacyAsync(connection, D0.AddDays(-42), D0.AddDays(6), ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(100), D0.AddDays(130), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(12), D0.AddDays(130), ct);
+            var dayD = await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct);
+            Assert.Single(dayD);
+            Assert.Empty(await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct));
+
+            await RollAsync(connection, IntervalHourly, D0.AddDays(13), ct);
+            Assert.Equal(D0.AddDays(13).AddHours(6), await FloorAsync(connection, IntervalHourly, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(D0.AddDays(13), (await MarkerAsync(connection, ct))!.Floor);
+            Assert.Equal(dayD, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct));
+            Assert.Equal(D0.AddDays(-40), await FloorAsync(connection, CorrectedDaily, ct));
+            Assert.Equal(46 + 118, (await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct)).Count);
+        });
+
     /// <summary>
     /// A copy the service role may not run (no DML on the corrected daily's materialization) is refused on every pass, logs an error from
     /// the third refused pass on, and the freeze waits: the verdict stays NotReached and the legacy hourly keeps its policy.

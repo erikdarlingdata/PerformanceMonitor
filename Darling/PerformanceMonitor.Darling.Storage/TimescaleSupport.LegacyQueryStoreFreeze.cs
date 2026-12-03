@@ -58,9 +58,9 @@ public enum LegacyQueryStoreFreeze
 /// parent leaves it with no new day, and the router reads the legacy daily alone for a window that starts before the corrected
 /// daily's first day. So the first detach waits until the legacy daily's older days are copied into the corrected daily
 /// (<see cref="TimescaleSupport.CopyLegacyQueryStoreDailyAsync"/>, whose marker says when the copy is whole). From then on the corrected
-/// daily reaches as far back as the legacy daily and the router reads it alone for every window. A store whose policy is detached and
-/// that is at the milestone stays <see cref="LegacyQueryStoreFreeze.Frozen"/> whatever the marker says, so a lost marker never
-/// re-attaches the policy; a marker that cannot be read is <see cref="LegacyQueryStoreFreeze.Unknown"/>.</para>
+/// daily reaches as far back as the legacy daily and the router reads it alone for every window. A store whose policy is detached
+/// stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done or the milestone holds, so neither a milestone that
+/// slips nor a lost marker re-attaches the policy; a marker that cannot be read is <see cref="LegacyQueryStoreFreeze.Unknown"/>.</para>
 ///
 /// <para><b>What the freeze changes, and where.</b> The refresh policy is detached through the same call the
 /// <see cref="FrozenRollupAggregates"/> use (<see cref="RemoveFrozenRollupRefreshPolicySql"/>), by the ensure sweep on
@@ -125,9 +125,10 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
 
     /// <summary>
     /// Has this store reached the freeze point (<see cref="LegacyQueryStoreHourlyFreezes"/>)? Reads the corrected hourly's oldest
-    /// bucket, the same <c>min(bucket)</c> the superseded-rollup coverage line reads (<see cref="BaselineCoverageOldestSql"/>). At the
-    /// milestone the store is <see cref="LegacyQueryStoreFreeze.Frozen"/> when the legacy hourly's policy is already detached or the
-    /// corrected daily copy's marker is done, and <see cref="LegacyQueryStoreFreeze.NotReached"/> while the copy is not whole.
+    /// bucket, the same <c>min(bucket)</c> the superseded-rollup coverage line reads (<see cref="BaselineCoverageOldestSql"/>). Before
+    /// the first detach the store is <see cref="LegacyQueryStoreFreeze.Frozen"/> at the milestone once the corrected daily copy's marker
+    /// is done, and <see cref="LegacyQueryStoreFreeze.NotReached"/> while the copy is not whole. Once the legacy hourly's policy is
+    /// detached it stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done or the milestone holds.
     /// <see cref="LegacyQueryStoreFreeze.NotReached"/> when the store has no TimescaleDB or lacks any of the four views (nothing
     /// to freeze, or nothing to stitch to). <see cref="LegacyQueryStoreFreeze.Unknown"/> when a read fails: an answer that cannot
     /// be measured is not an answer, and no consumer acts on it. A cancelled read throws.
@@ -152,22 +153,20 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
                 }
             }
 
-            var correctedHourly = await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken);
-            if (!LegacyQueryStoreHourlyFreezes(correctedHourly, utcNow))
-            {
-                return LegacyQueryStoreFreeze.NotReached;
-            }
+            var milestone = LegacyQueryStoreHourlyFreezes(
+                await ReadOldestBucketAsync(connection, QueryStoreStatsCorrectedHourlyView, cancellationToken), utcNow);
+            var copyDone = (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.IsDone == true;
 
-            /* The marker gates only the first detach: a detached policy at the milestone stays Frozen, so losing the marker never
-               re-attaches it. Before the detach the copy must be whole, so the router never reads a legacy daily that stopped. */
+            /* The freeze is latched: once the policy is detached the store stays Frozen while the copy's marker is done or the milestone
+               holds, so a milestone that slips (an outage that ages out at the horizon) never re-attaches the policy, and neither does a
+               lost marker. The milestone and the whole copy together gate only the first detach, so the router never reads a legacy
+               daily that stopped. */
             if (await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false)
             {
-                return LegacyQueryStoreFreeze.Frozen;
+                return copyDone || milestone ? LegacyQueryStoreFreeze.Frozen : LegacyQueryStoreFreeze.NotReached;
             }
 
-            return (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.IsDone == true
-                ? LegacyQueryStoreFreeze.Frozen
-                : LegacyQueryStoreFreeze.NotReached;
+            return milestone && copyDone ? LegacyQueryStoreFreeze.Frozen : LegacyQueryStoreFreeze.NotReached;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
