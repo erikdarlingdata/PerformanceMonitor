@@ -1286,6 +1286,54 @@ public sealed class ChangeWatchRestartLiveTests
     }
 
     /// <summary>
+    /// A request open that fails on every pass (the request table refuses the row) is logged the same way: attempts 1 to 4 each log that the request could not be opened
+    /// and is tried again, and the fifth, which closes the watch as failed, logs the close at the cap alone.
+    /// </summary>
+    [Fact]
+    public async Task ARequestOpenThatKeepsFailing_SaysItIsTriedAgainBelowTheCap_AndTheFifthLogsOnlyTheCloseAsFailed()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var logger = new CapturingTestLogger();
+            var clock = h.Now;
+            var pass = h.NewPassLogged(() => clock, logger);
+            var change = h.Now.AddMinutes(-150);
+            await SeedPlanCacheAsync(h.Connection, change, "0xA1", 1_000, 4_000, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await OnTimeRunsAsync(h, ct);
+            var watchId = (await TextAsync(h.Connection, "SELECT watch_id::text FROM config.change_watches", ct))!;
+            await ExecuteAsync(h.Connection,
+                "CREATE FUNCTION config.refuse_request() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the request row was refused'; END $$", ct);
+            await ExecuteAsync(h.Connection,
+                "CREATE TRIGGER refuse_request BEFORE INSERT ON config.investigation_requests FOR EACH ROW EXECUTE FUNCTION config.refuse_request()", ct);
+            var prefix = "Warning: Change watch " + watchId + " on " + ServerName;
+
+            for (var attempt = 1; attempt < ChangeWatchStore.MaxAttempts; attempt++)
+            {
+                clock = h.Now.AddMinutes(11 * (attempt - 1));
+                h.SetStoreNow(clock);
+                var seen = logger.Lines.Count;
+                await pass.EvaluateDueAsync(ct);
+
+                Assert.Equal($"evaluating:{attempt}", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches", ct));
+                var line = Assert.Single(logger.Lines.Skip(seen), l => l.StartsWith(prefix, StringComparison.Ordinal));
+                Assert.StartsWith(prefix + ": the request could not be opened; it is tried again", line, StringComparison.Ordinal);
+            }
+
+            clock = h.Now.AddMinutes(11 * (ChangeWatchStore.MaxAttempts - 1));
+            h.SetStoreNow(clock);
+            var before = logger.Lines.Count;
+            await pass.EvaluateDueAsync(ct);
+
+            Assert.Equal($"failed:{ChangeWatchStore.MaxAttempts}", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches", ct));
+            var closed = Assert.Single(logger.Lines.Skip(before), l => l.StartsWith(prefix, StringComparison.Ordinal));
+            Assert.StartsWith(prefix + $" is closed as failed at the cap of {ChangeWatchStore.MaxAttempts} attempts: ", closed, StringComparison.Ordinal);
+            Assert.DoesNotContain("tried again", closed, StringComparison.Ordinal);
+            Assert.Equal(0, await CountAsync(h.Connection, "SELECT count(*) FROM config.investigation_requests", ct));
+        });
+    }
+
+    /// <summary>
     /// Both collectors that read the start time run every 12 hours, and nothing has read it since the window ended. A change made a minute after the window's end is held
     /// back behind the open watch, and detect reads no further back than its look-back. The watch waits at most <see cref="ChangeWatchPass.StartTimeMaxWait"/> (the
     /// look-back less the mark slack) and closes as not checked while the change is still readable, so the change is recorded; a wait of a day, or of the whole look-back
