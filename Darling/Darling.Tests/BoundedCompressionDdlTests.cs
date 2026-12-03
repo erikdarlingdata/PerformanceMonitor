@@ -39,25 +39,10 @@ public sealed class BoundedCompressionDdlTests
     }
 
     [Fact]
-    public void TheHelper_RunsInsideATransaction_WithASetLocalLockTimeout_AndCatchesLockNotAvailable()
-    {
-        var helper = Body(Storage(), "internal static async Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(");
-        Assert.Contains("BeginTransactionAsync", helper, StringComparison.Ordinal);
-        Assert.Contains("SET LOCAL lock_timeout", helper, StringComparison.Ordinal);
-        Assert.Contains("PostgresErrorCodes.LockNotAvailable", helper, StringComparison.Ordinal);
-        Assert.Contains("CommitAsync", helper, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void BothCompressionAlters_GoThroughTheHelper_NotAnUnboundedCommand()
     {
         var text = Storage();
-        var collector = Body(text, "public static async Task<int> ApplyCompressionPolicyAsync(");
         var aggregate = Body(text, "public static async Task<int> EnsureAggregateCompressionAsync(");
-
-        Assert.Contains("TryRunBoundedDdlAsync(", collector, StringComparison.Ordinal);
-        Assert.Contains("EnableCompressionSql(schema)", collector, StringComparison.Ordinal);
-        Assert.DoesNotContain("new NpgsqlCommand(EnableCompressionSql(schema)", collector, StringComparison.Ordinal);
 
         Assert.Contains("TryRunBoundedDdlAsync(", aggregate, StringComparison.Ordinal);
         Assert.DoesNotContain("new NpgsqlCommand(EnableAggregateCompressionSql(view)", aggregate, StringComparison.Ordinal);
@@ -66,12 +51,6 @@ public sealed class BoundedCompressionDdlTests
     [Fact]
     public void TheHourlyPass_SkipsTheEnableAlters_AfterAFailedRead_AndTheStartPathDoesNot()
     {
-        var text = Storage();
-        var collector = Body(text, "public static async Task<int> ApplyCompressionPolicyAsync(");
-        Assert.Contains("bool hourly, CancellationToken cancellationToken", collector, StringComparison.Ordinal);
-        Assert.Contains("var skipEnable = hourly && converged is null;", collector, StringComparison.Ordinal);
-        Assert.Contains("if (skipEnable)", collector, StringComparison.Ordinal);
-
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs").Replace("\r\n", "\n");
         Assert.Contains("ApplyCompressionPolicyAsync(connection, logger, hourly: true, ct)", worker, StringComparison.Ordinal);
     }

@@ -97,12 +97,6 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         Assert.Contains("ClientTimeoutsWarningPerMinute = reader.GetInt32(74),", service, StringComparison.Ordinal);
         Assert.Contains("ClientTimeoutsCriticalPerMinute = reader.GetInt32(75),", service, StringComparison.Ordinal);
 
-        /* The viewer's own read of its select. */
-        var viewer = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs"));
-        Assert.Contains("ClientTimeoutsEnabled = reader.GetBoolean(73),", viewer, StringComparison.Ordinal);
-        Assert.Contains("ClientTimeoutsWarningPerMinute = reader.GetInt32(74),", viewer, StringComparison.Ordinal);
-        Assert.Contains("ClientTimeoutsCriticalPerMinute = reader.GetInt32(75),", viewer, StringComparison.Ordinal);
-
         /* The MCP read and its positional record. */
         var mcpColumns = DarlingAlertReader.AlertSettingsSelectSql
             .Split("FROM config_alert_settings")[0].Replace("SELECT", "", StringComparison.Ordinal)

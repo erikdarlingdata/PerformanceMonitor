@@ -65,22 +65,18 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
     /* ───────────────────────── source pin ───────────────────────── */
 
     /// <summary>
-    /// Fails on the pre-#4239 shape: a bare <c>query_plan, live_query_plan</c> select in any of the three
-    /// reads. Written against the SOURCE text, not a fixture result, because a fixture assertion on
+    /// Fails on the pre-#4239 shape: a bare <c>query_plan, live_query_plan</c> select in either of the two
+    /// WaitStats reads (the Blocking read is measured by
+    /// <see cref="Benchmark_OldPayloadRead_Vs_NewFlagRead_Over3500PlanBearingRows"/>). Written against the SOURCE text, not a fixture result, because a fixture assertion on
     /// <c>QueryPlan == null</c> would pass just as well whether the SQL never selected the payload (the fix)
     /// or selected it and the row simply had none (not the fix) — only the source proves WHICH one happened.
     /// </summary>
     [Fact]
     public void ThreeSnapshotReads_SelectPresenceFlags_NotPlanPayload()
     {
-        var blocking = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "LocalDataService.Blocking.cs"));
         var waitStats = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Services", "LocalDataService.WaitStats.cs"));
 
-        Assert.DoesNotContain("    query_plan,\n    live_query_plan,", blocking);
         Assert.DoesNotContain("    q.query_plan,\n    q.live_query_plan,", waitStats);
-
-        Assert.Contains("query_plan IS NOT NULL AS has_query_plan", blocking);
-        Assert.Contains("live_query_plan IS NOT NULL AS has_live_query_plan", blocking);
 
         /* GetQuerySnapshotsByWaitTypeAsync AND GetAllQuerySnapshotsInRangeAsync — both, not just one. */
         var flagOccurrences = CountOccurrences(waitStats, "q.query_plan IS NOT NULL AS has_query_plan");

@@ -187,7 +187,8 @@ public sealed class SharedBaselineCacheTests : IClassFixture<SharedDuckDbFixture
 
     /// <summary>
     /// Every production site that builds a baseline provider hands it the store's tier — the scheduler's per-pass
-    /// service, the MCP host's, the Recommendations tab's and the overview lanes' — or a site that forgot would keep a
+    /// service, the Recommendations tab's and the overview lanes' (the MCP host's is run by
+    /// <c>AnalyzeServerPerCallAnalysisServiceTests</c>) — or a site that forgot would keep a
     /// private cache and quietly reopen the gap. Comments are stripped, so the prose explaining the wiring may name it.
     /// </summary>
     [Fact]
@@ -196,9 +197,8 @@ public sealed class SharedBaselineCacheTests : IClassFixture<SharedDuckDbFixture
         foreach (var (file, tier) in new[]
                  {
                      (@"Lite\Services\CollectionBackgroundService.cs", "BaselineCache.For(_duckDb)"),
-                     /* #4726: the MCP host registers its per-call service in RegisterAnalysisService, which is handed the host's
-                        store (AnalyzeServerPerCallAnalysisServiceTests pins that call), so it names the parameter, not the field. */
-                     (@"Lite\Mcp\McpHostService.cs", "BaselineCache.For(duckDb)"),
+                     /* The MCP host's site is not listed: AnalyzeServerPerCallAnalysisServiceTests resolves the host's own
+                        registration and asserts the service holds the store's shared tier. */
                      (@"Lite\Controls\RecommendationsTab.xaml.cs", "BaselineCache.For(_duckDb)"),
                      (@"Lite\Services\LocalDataService.Baselines.cs", "BaselineCache.For(_duckDb)"),
                  })

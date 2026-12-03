@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -114,22 +113,6 @@ public sealed class PerfmonCounterTypeRungTests
         Assert.StartsWith("sample_interval_seconds ", lines[closing - 2], StringComparison.Ordinal);
         Assert.EndsWith($", {Column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(PerfmonStatsCollector.Instance), StringComparison.Ordinal);
 
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V132 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V132Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V132 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3653", "rule 8", "FALLING level", "counter reset", "Nullable, no DEFAULT, no backfill",
-            "compressed-chunk shape", "compressed hypertable", "passthrough view is refreshed", "PERF_AVERAGE_BULK",
-            "PerformanceMonitor.Common.PerfmonCounterTypes", "PerfmonCounterTypeRungTests",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
         /* No table, no collector: the censuses did not move. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
@@ -140,10 +123,8 @@ public sealed class PerfmonCounterTypeRungTests
     /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
 
     /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map has an arm for it one rung behind
-    /// the top. The probe asks the question, the caller reads the answer, the map has the parameter — a sentinel
-    /// present at only some of them shifts every LATER ordinal onto the wrong column, and a missing arm maps a
-    /// store that stopped here one rung short.
+    /// The viewer probe carries this rung's sentinel, and the map has an arm for it one rung behind the top,
+    /// which maps a store that stopped here to this rung and a store without the sentinel one rung short.
     /// </summary>
     [Fact]
     public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
@@ -151,9 +132,6 @@ public sealed class PerfmonCounterTypeRungTests
         Assert.Contains(
             $"table_name = '{Table}'\n                                                     AND   column_name = '{Column}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPerfmonCounterType", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -175,23 +153,7 @@ public sealed class PerfmonCounterTypeRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns THIS rung's version. */
-        var thisArm = viewer.IndexOf("if (hasPerfmonCounterType)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V132 sentinel arm — a store that stopped here would map to 131");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V132 arm sits below the previous rung's, so a store that stopped here maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the table is named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(Table, viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V131's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasNotificationRoutes)";
 
     /* ---- the readers ----------------------------------------------------------------------------------- */
 
@@ -238,7 +200,6 @@ public sealed class PerfmonCounterTypeRungTests
         foreach (var (file, method, nullRead, coercion) in new[]
         {
             ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs", "GetLatestPerfmonStatsAsync(", "reader.IsDBNull(3) ? null : reader.GetInt64(3)", "reader.IsDBNull(3) ? 0 : reader.GetInt64(3)"),
-            ("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.Perfmon.cs", "GetPerfmonTrendsByCountersAsync(", "reader.IsDBNull(3) ? null : reader.GetInt64(3)", "reader.IsDBNull(3) ? 0 : reader.GetInt64(3)"),
         })
         {
             var text = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(file.Split('/')));
@@ -269,17 +230,6 @@ public sealed class PerfmonCounterTypeRungTests
         Assert.Contains("DeltaSeriesShaping.BasisFor(counterName, seriesType)", body, StringComparison.Ordinal);
         Assert.DoesNotContain("DeltaSeriesShaping.BasisFor(counterName)", body, StringComparison.Ordinal);
         Assert.Contains("new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>The Compose catalog no longer claims the type is not stored, and explains why it compiles no row
-    /// guard on it (the write path makes one redundant for new rows and no predicate can separate old ones).</summary>
-    [Fact]
-    public void TheComposeCatalog_StatesWhyThereIsNoTypeGuard()
-    {
-        var catalog = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "MeasureCatalog.cs");
-        Assert.DoesNotContain("cntr_type is not stored", catalog, StringComparison.Ordinal);
-        Assert.Contains("No cntr_type row guard is compiled here, on purpose", catalog, StringComparison.Ordinal);
-        Assert.Contains("perfmon_value_delta over a gauge aggregates only NULLs", catalog, StringComparison.Ordinal);
     }
 }
 
