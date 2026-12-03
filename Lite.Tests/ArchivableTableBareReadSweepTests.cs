@@ -60,6 +60,13 @@ public class ArchivableTableBareReadSweepTests
            archive; no such row sends the read to v_server_properties. The probe itself must be on the hot table. */
         [("LocalDataService.FinOps.Utilization.cs", "server_properties")] = 1,
 
+        /* #10353: hot-first short-circuit for the retention-truncation probe in find_hotspots / analyze_window.
+           If the hot table already has a row at or before windowStartUtc, retention covers the window without
+           opening Parquet archives; otherwise GetHotspotEarliestTimeAsync falls back to v_tempdb_stats /
+           v_query_snapshots so archived history still counts. */
+        [("LocalDataService.Hotspots.cs", "tempdb_stats")] = 1,
+        [("LocalDataService.Hotspots.cs", "query_snapshots")] = 1,
+
         /* The newest AG snapshot. The alert path skips a snapshot that is not fresh, so an empty hot table right
            after a reset reads as "no data yet", not as healthy. */
         [("LocalDataService.AgTopology.cs", "ag_replica_states")] = 2,

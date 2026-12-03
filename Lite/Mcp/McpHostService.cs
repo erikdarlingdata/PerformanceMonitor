@@ -336,6 +336,8 @@ public sealed class McpHostService : BackgroundService
             .WithGeminiCompatibleTools<McpQueryTagUsageTools>()
             /* #6114 get_cpu_by_database, get_load_by_caller and get_query_pileups; twins of Darling's DarlingMcpWhoDroveItTools (#6072). */
             .WithGeminiCompatibleTools<McpWhoDroveItTools>()
+            /* #10353 find_hotspots and analyze_window; twins of Darling's DarlingMcpHotspotTools (#10346). */
+            .WithGeminiCompatibleTools<McpHotspotTools>()
             .WithGeminiCompatibleTools<McpClientTimeoutTools>()
             .WithGeminiCompatibleTools<McpQueryTools>()
             .WithGeminiCompatibleTools<McpCpuTools>()

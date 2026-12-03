@@ -268,7 +268,8 @@ public sealed class DefaultTraceEventRow
         long? integerData,
         int? severity,
         int? errorNumber,
-        string? textData)
+        string? textData,
+        string? filename = null)
     {
         EventTimeUtc = eventTimeUtc;
         EventTimeLocal = SystemEventRowFormat.StoredWallClock(eventTimeUtc);
@@ -280,6 +281,8 @@ public sealed class DefaultTraceEventRow
         HostName = hostName;
         ApplicationName = applicationName;
         Spid = spid;
+        DurationUs = durationUs;
+        IntegerData = integerData;
         /* Duration (ms) is meaningful for the auto-grow/shrink stalls; growth (MB) is the 8-KB page count on
            those (IntegerData) converted, and only meaningful for that category. */
         DurationMs = durationUs.HasValue ? durationUs.Value / 1000.0m : (decimal?)null;
@@ -289,6 +292,7 @@ public sealed class DefaultTraceEventRow
         Severity = severity;
         ErrorNumber = errorNumber;
         TextData = textData;
+        Filename = filename;
     }
 
     /// <summary>Raw naive-UTC event time (de-skewed server-local StartTime) for the MCP layer's ISO output.</summary>
@@ -302,11 +306,14 @@ public sealed class DefaultTraceEventRow
     public string? HostName { get; }
     public string? ApplicationName { get; }
     public int? Spid { get; }
+    public long? DurationUs { get; }
+    public long? IntegerData { get; }
     public decimal? DurationMs { get; }
     public decimal? GrowthMb { get; }
     public int? Severity { get; }
     public int? ErrorNumber { get; }
     public string? TextData { get; }
+    public string? Filename { get; }
 }
 
 public partial class LocalDataService
@@ -1051,7 +1058,8 @@ ORDER BY event_time DESC";
                 reader.IsDBNull(9) ? (long?)null : reader.GetInt64(9),  /* integer_data */
                 severity,
                 reader.IsDBNull(11) ? (int?)null : reader.GetInt32(11), /* error_number */
-                reader.IsDBNull(12) ? null : reader.GetString(12)));    /* text_data */
+                reader.IsDBNull(12) ? null : reader.GetString(12),      /* text_data */
+                reader.IsDBNull(13) ? null : reader.GetString(13)));    /* filename */
         }
 
         return rows;
