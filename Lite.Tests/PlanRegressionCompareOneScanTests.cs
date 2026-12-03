@@ -310,8 +310,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            writers and parks at once (a park tail as long as its budget), so it gets the lock where that hold ends and the next batch
            waits for it. A read over every database in one hold lets it in only after the read's last statement, however long that takes. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
-        /* #10330: a hold's fixed cost counts as none, so the split is the shorter answer and the read splits. */
+        /* #10330: a hold's fixed cost and the park tail a remainder is set against count as none, so the read splits into the batches
+           its target sizes. */
         DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(TimeSpan.Zero);
         var budget = TimeSpan.FromSeconds(5);
         _duckDb.WriteLockParkTail = budget;
         var holds = 0;
@@ -345,17 +347,82 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         Assert.True(holds > holdsWhenTheWriterGotIn, $"the writer got the lock only after the pair read's last hold ({holds} holds)");
     }
 
-    [Fact]
-    public async Task ABudgetedWriterThatArrivesAtTheStartOfAPairReadPastTheParkTail_GetsTheLockBetweenItsHolds_AtTheProductionFixedCost()
+    /// <summary>
+    /// The lab's 6,062,585 listed rows, which a host at <paramref name="microsPerRow"/> a row reads in that many microseconds each past
+    /// <paramref name="fixedCost"/> a hold: a hold's time over this store's rows, scaled to the lab's (#10330).
+    /// </summary>
+    private static Func<long, long, TimeSpan> LabScaledHost(TimeSpan fixedCost, double microsPerRow) =>
+        (rows, listed) => fixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow * 6_062_585.0 / Math.Max(1, listed));
+
+    [Theory]
+    [InlineData(250, 2.0, 13, 3)]
+    [InlineData(950, 2.5, 36, 1)]
+    public async Task APairReadOnASlowHost_TakesNoHoldEstimatedPastTheParkTail_AndSplits_AtTheProductionFixedCost(
+        int fixedMs, double microsPerRow, int expectedHolds, int secondHoldDatabases)
     {
-        /* #10330: the production target and each path's own fixed cost a hold, where a read past its one-hold limit is projected to take
-           longer split than in one hold. The first hold counts the writers' park tail as already spent when its statement starts, so the
-           one hold is estimated past the tail and the read splits: the smallest database under the hold that listed them, then the rest.
-           The writer arrives inside that first hold with the 5 s budget of the housekeeping writers and parks at once, so it gets the
-           lock where the first hold ends and the next hold waits for it. */
+        /* #10330: forty databases of equal rows, the lab's count, and a host whose rows cost the slow-host lab regime's rate scaled to
+           the lab's rows: 2 us a row on the derived path and 2.5 us with every derived file removed, at each path's own fixed cost a hold.
+           The first hold has spent its one-hold limit when its statement starts, so it reads the smallest database alone. What is left
+           is estimated past the writers' park tail at the rate that hold measured, so the read splits, each next hold sized from that
+           rate less the fixed cost for the production target (3 databases derived, 1 raw), until what is left is estimated inside the
+           tail. Every hold, at the rate it measured, ends inside the tail. */
+        Seed(Regresses.InBoth, queries: 40, databases: 40);
+        var fixedCost = TimeSpan.FromMilliseconds(fixedMs);
+        var host = LabScaledHost(fixedCost, microsPerRow);
+        var longest = TimeSpan.Zero;
+        /* Each hold's rows, as it is reported and as the next hold is sized from it: two entries a hold. */
+        var holdRows = new List<long>();
+        DuckDbFactCollector.SetHoldFixedCostForTests(fixedCost);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
+        {
+            holdRows.Add(rows);
+            var held = host(rows, listed);
+            if (held > longest) longest = held;
+            return held;
+        });
+        var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
+        var holds = 0;
+        var paired = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            InPlanRegressionComparePairHoldForTests = () => Interlocked.Increment(ref holds),
+        };
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+        }
+
+        Assert.Equal(expectedHolds, holds);
+        Assert.Equal(2 * expectedHolds, holdRows.Count);
+        Assert.Equal(secondHoldDatabases * holdRows[0], holdRows[2]);
+        Assert.True(longest <= DuckDbFactCollector.PlanRegressionOneHoldCeiling, $"a hold took {longest} at the host's rate");
+        var first = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
+        Assert.Contains("splits the rest after hold 1, decided by the measured rate", first, StringComparison.Ordinal);
+        Assert.Contains($"at {fixedMs} ms a hold", first, StringComparison.Ordinal);
+        Assert.Contains("past the writers' park tail of 4000 ms", first, StringComparison.Ordinal);
+        Assert.Contains(lines, l => l.Contains($"reads the rest in one hold after hold {expectedHolds - 1},", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ABudgetedWriterThatArrivesAtTheStartOfASlowHostsPairRead_GetsTheLockBetweenItsHolds_AtTheProductionFixedCost()
+    {
+        /* #10330: the production target and the derived path's own fixed cost a hold, on a host whose rows cost the slow-host lab
+           regime's 2 us each, scaled to the lab's rows. The first hold has spent its one-hold limit when its statement starts, so it
+           reads the smallest database alone, and what is left is estimated past the writers' park tail at the rate that hold measured,
+           so the read splits. The writer arrives inside that first hold with the 5 s budget of the housekeeping writers and parks at
+           once, so it gets the lock where the first hold ends and the next hold waits for it. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
         DuckDbFactCollector.SetHoldFixedCostForTests(null);
-        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionOneHoldCeiling);
+        DuckDbFactCollector.SetHoldTimeForTests(LabScaledHost(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 2.0));
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
         var budget = TimeSpan.FromSeconds(5);
         _duckDb.WriteLockParkTail = budget;
         var holds = 0;
@@ -386,6 +453,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
         finally
         {
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
         }
 
         Assert.NotNull(writer);

@@ -8,12 +8,14 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// #10330: a compare's read past its one-hold limit takes one hold only while that hold is estimated inside the writers' park tail and
-/// the split is projected longer than the one hold, and the holds after a split's first are sized from the statement's own time per
-/// row. Every time is injected or counted, never measured.
+/// #10330: a compare's read past its one-hold limit splits, and what is left after a hold goes in one final hold only while that hold,
+/// at the time per row the hold before it measured on this host, is estimated inside the writers' park tail. The holds after a split's
+/// first are sized from the statement's own time per row. Every time is injected or counted, never measured.
 /// </summary>
 public sealed partial class PlanRegressionReducedSourceTests
 {
+    private const long LabListedRows = 6_062_585;
+
     private async Task<PerformanceMonitorLite.Database.DuckDbInitializer> ThreeDatabaseArchiveStoreAsync(bool derivedFiles = true)
     {
         var store = await NewStoreAsync();
@@ -28,167 +30,144 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// A read past its one-hold limit (a zero target) whose split is projected longer, at the path's own fixed cost a hold, with nothing
-    /// held before its statement, takes one hold, logs that the projection decided, reads the archive no more often than the read that
-    /// fits one hold, and returns its rows.
+    /// A hold's time on a host whose rows cost <paramref name="microsPerRow"/> each past <paramref name="fixedCost"/> a hold, over this
+    /// store's rows scaled to the lab's <see cref="LabListedRows"/>.
+    /// </summary>
+    private static Func<long, long, TimeSpan> LabScaledHost(TimeSpan fixedCost, double microsPerRow) =>
+        (rows, listed) => fixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow * LabListedRows / Math.Max(1, listed));
+
+    private static async Task<PairRead> ReadPairPastTheLimitAsync(PerformanceMonitorLite.Database.DuckDbInitializer store, TimeSpan fixedCost, double microsPerRow)
+    {
+        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
+        DuckDbFactCollector.SetHoldTimeForTests(LabScaledHost(fixedCost, microsPerRow));
+        try
+        {
+            return await ReadPairInTheListHoldAsync(store, TimeSpan.Zero, pathHoldFixedCost: true);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+        }
+    }
+
+    /// <summary>
+    /// A read past its one-hold limit (a zero target) on a host at the lab build box's 0.29 us a row, at the derived path's own fixed
+    /// cost a hold: its first hold reads the smallest database, and what is left, at the rate that hold measured, is estimated inside
+    /// the writers' park tail, so it is one final hold. Two statements with the lock let go between them, a line that names the rule and
+    /// its figures, and the rows of the read that fits one hold.
     /// </summary>
     [Fact]
-    public async Task APastLimitReadWhoseSplitIsLonger_TakesOneHold_LogsTheLimit_AndReturnsTheOneHoldRows()
+    public async Task APastLimitReadAtTheLabHostsRate_ReadsTheRestInOneHold_WithTheLockLetGoBetween_AndReturnsTheOneHoldRows()
     {
         var store = await ThreeDatabaseArchiveStoreAsync();
         var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
         var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
-        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
 
-        var past = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero, pathHoldFixedCost: true);
+        var past = await ReadPairPastTheLimitAsync(store, DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 0.29);
 
         Assert.False(past.HotOnly);
         Assert.Equal(1, one.Statements);
-        Assert.Equal(1, past.Statements);
-        Assert.Equal(0, past.LockReleases);
-        var limit = Assert.Single(lines, l => l.Contains("is estimated past its one-hold limit", StringComparison.Ordinal));
-        Assert.Contains("takes one hold, decided by the projection", limit, StringComparison.Ordinal);
-        Assert.Contains("a split into 3 holds", limit, StringComparison.Ordinal);
-        Assert.Contains("at 250 ms a hold", limit, StringComparison.Ordinal);
-        /* The issue's count: the read past the limit reads the archive no more times than the read that fits one hold. Not vacuous: the
-           one hold reads the derived files. */
-        Assert.True(one.Tally.DerivedFileReads > 0, "the one-hold read read no derived file");
-        Assert.Equal(one.Tally.Builds, past.Tally.Builds);
-        Assert.Equal(one.Tally.DerivedFileReads, past.Tally.DerivedFileReads);
+        Assert.Equal(2, past.Statements);
+        Assert.Equal(1, past.LockReleases);
+        var rest = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
+        Assert.Contains("reads the rest in one hold after hold 1, decided by the measured rate: ", rest, StringComparison.Ordinal);
+        Assert.Contains("at 250 ms a hold", rest, StringComparison.Ordinal);
+        Assert.Contains("inside the writers' park tail of 4000 ms", rest, StringComparison.Ordinal);
         Assert.Equal(one.Rows, past.Rows);
         Assert.Equal(past.Full, past.Rows);
     }
 
     /// <summary>
-    /// The same read with every derived file removed: its source reads the archive file whole
-    /// (<see cref="PerformanceMonitorLite.Database.QueryStoreReducedSource.ReadsRawArchiveFiles"/>), so its holds are priced at the raw
-    /// archive's fixed cost, the split is projected longer at that cost, and the read takes one hold that builds one source and reads no
-    /// derived file, and returns the rows of the read that fits one hold.
+    /// The same read with every derived file removed: its source reads every archive file whole
+    /// (<see cref="PerformanceMonitorLite.Database.QueryStoreReducedSource.ReadsOnlyRawArchiveFiles"/>), so what is left is set against
+    /// the park tail at the raw archive's fixed cost and no less, and at the lab's rate it is one final hold. The source reads no derived
+    /// file, and the rows are the read that fits one hold's.
     /// </summary>
     [Fact]
-    public async Task APastLimitReadOfTheRawArchive_IsPricedAtTheRawArchivesFixedCost_AndTakesOneHold()
+    public async Task APastLimitReadOfTheRawArchive_IsSetAgainstTheParkTailAtTheRawArchivesFixedCost_AndReadsTheRestInOneHold()
     {
         var store = await ThreeDatabaseArchiveStoreAsync(derivedFiles: false);
         var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
         var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
-        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
 
-        var past = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero, pathHoldFixedCost: true);
+        var past = await ReadPairPastTheLimitAsync(store, DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost, 0.29);
 
         Assert.False(past.HotOnly);
-        Assert.Equal(1, past.Statements);
-        Assert.Equal(0, past.LockReleases);
-        var limit = Assert.Single(lines, l => l.Contains("is estimated past its one-hold limit", StringComparison.Ordinal));
-        Assert.Contains("takes one hold, decided by the projection", limit, StringComparison.Ordinal);
-        Assert.Contains($"at {(long)DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost.TotalMilliseconds} ms a hold", limit, StringComparison.Ordinal);
-        /* Counted, not timed: the one hold builds one source, as the read that fits one hold does, and no derived file is there to read. */
-        Assert.Equal(1, past.Tally.Builds);
-        Assert.Equal(one.Tally.Builds, past.Tally.Builds);
+        Assert.Equal(2, past.Statements);
+        Assert.Equal(1, past.LockReleases);
+        var rest = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
+        Assert.Contains("reads the rest in one hold after hold 1", rest, StringComparison.Ordinal);
+        Assert.Contains($"at {(long)DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost.TotalMilliseconds} ms a hold", rest, StringComparison.Ordinal);
         Assert.Equal(0, past.Tally.DerivedFileReads);
         Assert.Equal(one.Rows, past.Rows);
         Assert.Equal(past.Full, past.Rows);
     }
 
     /// <summary>
-    /// The same read at the production target and the path's own fixed cost, whose first hold has already spent the writers' park tail
-    /// when its statement starts: its one hold is estimated past the park tail, so it splits into more than one statement, with the lock
-    /// let go between them, logs that the park tail decided, and returns the rows of the read that fits one hold.
+    /// The lab shapes (6,062,585 listed rows, a 1.3 s target): the first hold reads the 840,000 rows its price allows. At the lab build
+    /// box's 0.29 us a row the rest is estimated about 2.52 s on the derived path and 3.22 s on the raw archive's, inside the writers'
+    /// 4 s park tail, so the read is 2 holds. At the slow-host regime's 2 us (derived) and 2.5 us (raw) the rest is estimated past the
+    /// tail and splits, and the next hold, sized from that rate, ends at the target, inside the tail.
     /// </summary>
     [Fact]
-    public async Task APastParkTailReadAtTheProductionFixedCost_Splits_WithTheLockLetGoBetweenItsHolds()
+    public void TheLabShapes_ReadTheRestInOneHoldAtTheLabHostsRate_AndSplitAtTheSlowHostsRate()
     {
-        var store = await ThreeDatabaseArchiveStoreAsync();
-        var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
-        var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
-        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionOneHoldCeiling);
-
-        var past = await ReadPairInTheListHoldAsync(store, DuckDbFactCollector.PlanRegressionComparePairHoldTarget, pathHoldFixedCost: true);
-
-        Assert.True(past.Statements > 1, $"the read past the park tail took {past.Statements} statement(s)");
-        Assert.Equal(past.Statements - 1, past.LockReleases);
-        var tail = Assert.Single(lines, l => l.Contains("is estimated past its one-hold limit", StringComparison.Ordinal));
-        Assert.Contains("splits, decided by the park tail", tail, StringComparison.Ordinal);
-        Assert.Contains($"past the writers' park tail of {(long)DuckDbFactCollector.PlanRegressionOneHoldCeiling.TotalMilliseconds} ms", tail, StringComparison.Ordinal);
-        Assert.Equal(one.Rows, past.Rows);
-        Assert.Equal(past.Full, past.Rows);
-    }
-
-    /// <summary>
-    /// The same read with a fixed cost of none a hold is projected shorter split, so it splits, a hold a database, logs no limit line,
-    /// and returns the rows of the read that fits one hold, for the same window pair.
-    /// </summary>
-    [Fact]
-    public async Task APastLimitReadWhoseSplitIsShorter_Splits_AndReturnsTheOneHoldRows()
-    {
-        var store = await ThreeDatabaseArchiveStoreAsync();
-        var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
-        var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
-        DuckDbFactCollector.SetFirstHoldSpentForTests(TimeSpan.Zero);
-
-        var split = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
-
-        Assert.Equal(3, split.Statements);
-        Assert.Equal(2, split.LockReleases);
-        Assert.DoesNotContain(lines, l => l.Contains("is estimated past its one-hold limit", StringComparison.Ordinal));
-        Assert.Equal(one.Rows, split.Rows);
-        Assert.Equal(split.Full, split.Rows);
-    }
-
-    /// <summary>
-    /// The lab shapes: the probe's read (6,062,585 listed rows over 40 databases, a 1.3 s target) is estimated inside the writers' 4 s
-    /// park tail on both paths, about 2.98 s derived and 3.68 s raw, so the projection decides, and the split is projected longer than
-    /// its one hold on both, 8 holds derived and 22 raw. A raw read of 1.3 times those rows, or a lab-size read at twice the price, is
-    /// estimated past the park tail and splits. With a fixed cost of none the split is the shorter answer.
-    /// </summary>
-    [Fact]
-    public void TheLabShapes_AreEstimatedInsideTheParkTail_AndTheirSplitsAreProjectedLonger()
-    {
-        const long Listed = 6_062_585;
         var target = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;
         var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
         var derivedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
         var rawCost = DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost;
-        var oneHold = DuckDbFactCollector.EstimatedStatement(Listed);
         Assert.Equal(TimeSpan.FromSeconds(4), ceiling);
 
-        Assert.Equal(2_978, (long)DuckDbFactCollector.OneHoldCeilingEstimate(Listed, derivedCost).TotalMilliseconds);
-        Assert.Equal(3_678, (long)DuckDbFactCollector.OneHoldCeilingEstimate(Listed, rawCost).TotalMilliseconds);
-        Assert.True(DuckDbFactCollector.OneHoldCeilingEstimate((long)(Listed * 1.3), derivedCost) <= ceiling);
-        Assert.True(DuckDbFactCollector.OneHoldCeilingEstimate((long)(Listed * 1.3), rawCost) > ceiling);
-        Assert.True(DuckDbFactCollector.OneHoldCeilingEstimate(Listed, derivedCost, priceFactor: 2.0) > ceiling);
+        var first = DuckDbFactCollector.FirstBatchRows(LabListedRows, TimeSpan.Zero, target);
+        Assert.Equal(840_000, first);
+        var rest = LabListedRows - first;
+        TimeSpan Held(TimeSpan fixedCost, double microsPerRow, long rows) => fixedCost + TimeSpan.FromMicroseconds(rows * microsPerRow);
 
-        var derived = DuckDbFactCollector.ProjectedSplit(Listed, 40, target, derivedCost);
-        Assert.Equal(8, derived.Holds);
-        Assert.True(derived.Total > oneHold, $"derived split {derived.Total} against one hold {oneHold}");
+        var derivedLab = DuckDbFactCollector.RemainderCeilingEstimate(rest, first, Held(derivedCost, 0.29, first), derivedCost, derivedCost);
+        Assert.InRange((long)derivedLab.TotalMilliseconds, 2_521, 2_522);
+        Assert.True(DuckDbFactCollector.RemainderTakesOneHold(derivedLab, ceiling));
+        var rawLab = DuckDbFactCollector.RemainderCeilingEstimate(rest, first, Held(rawCost, 0.29, first), rawCost, rawCost);
+        Assert.InRange((long)rawLab.TotalMilliseconds, 3_221, 3_222);
+        Assert.True(DuckDbFactCollector.RemainderTakesOneHold(rawLab, ceiling));
 
-        var raw = DuckDbFactCollector.ProjectedSplit(Listed, 40, target, rawCost);
-        Assert.Equal(22, raw.Holds);
-        Assert.True(raw.Total > oneHold, $"raw split {raw.Total} against one hold {oneHold}");
-
-        var free = DuckDbFactCollector.ProjectedSplit(Listed, 40, target, TimeSpan.Zero);
-        Assert.True(free.Total < oneHold, $"split at no fixed cost {free.Total} against one hold {oneHold}");
-
-        Assert.Equal(derivedCost, DuckDbFactCollector.HoldFixedCost(null));
+        foreach (var (cost, micros) in new[] { (derivedCost, 2.0), (rawCost, 2.5) })
+        {
+            var held = Held(cost, micros, first);
+            Assert.True(held <= ceiling, $"the first hold at {micros} us a row took {held}");
+            var slow = DuckDbFactCollector.RemainderCeilingEstimate(rest, first, held, cost, cost);
+            Assert.False(DuckDbFactCollector.RemainderTakesOneHold(slow, ceiling), $"the rest at {micros} us a row is estimated {slow}");
+            var next = DuckDbFactCollector.NextBatchRows(first, held, target, cost, cost, floorRows: 0);
+            var nextHeld = Held(cost, micros, next);
+            Assert.InRange(nextHeld, target - TimeSpan.FromMilliseconds(1), target);
+        }
     }
 
     /// <summary>
-    /// At either path's fixed cost the split is projected longer than one hold for any rows and any number of databases from two, at any
-    /// price: holds, at least two, times a fixed cost of at least the statement's own is more than the one hold's fixed cost. So under the
-    /// park tail a compare's read past the limit takes one hold, and past it the park tail alone makes it split.
+    /// The estimate of one final hold over what is left: the path's fixed cost and every row left at the hold before's own time per row
+    /// times the margin, the longer of the two ends of a mixed source's fixed cost, the whole hold's rate when the hold took no longer
+    /// than its fixed cost, and past any ceiling when the hold read no row. A final hold estimated at the park tail itself is one hold.
     /// </summary>
     [Fact]
-    public void AtEitherPathsFixedCost_TheSplitIsProjectedLongerThanOneHold_ForAnyRowsAndDatabases()
+    public void TheRemaindersEstimate_IsTheMeasuredRateTimesTheMargin_AndAHoldAtTheParkTailIsOneHold()
     {
-        var target = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;
-        foreach (var cost in new[] { DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost })
-        foreach (var rows in new long[] { 1, 1_000, 1_360_000, 6_062_585, 100_000_000 })
-        foreach (var databases in new[] { 2, 3, 40, 1_000 })
-        foreach (var factor in new[] { 1.0, 2.5 })
-        {
-            var (_, split) = DuckDbFactCollector.ProjectedSplit(rows, databases, target, cost, factor);
-            var oneHold = DuckDbFactCollector.EstimatedStatement(rows, factor);
-            Assert.True(split > oneHold, $"{rows} rows over {databases} databases at {cost} a hold, factor {factor}: split {split} against one hold {oneHold}");
-        }
+        var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        var derived = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var raw = DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost;
+        Assert.Equal(1.5, DuckDbFactCollector.PlanRegressionRemainderRateMargin);
+
+        /* 1,000 rows in 1,250 ms, 1 ms a row past the 250 ms: 2,000 rows left at 1.5 ms each and 250 ms, 3,250 ms. */
+        Assert.Equal(TimeSpan.FromMilliseconds(3_250), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(1_250), derived, derived));
+        /* A mixed source: at 950 ms the rate is 0.3 ms a row, 950 + 900 = 1,850 ms, shorter than the derived end's 3,250 ms. */
+        Assert.Equal(TimeSpan.FromMilliseconds(3_250), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(1_250), raw, derived));
+        /* A hold no longer than its fixed cost: its whole 900 ms is the rate's, 0.9 ms a row, 950 + 2,000 x 1.35 = 3,650 ms. */
+        Assert.Equal(TimeSpan.FromMilliseconds(3_650), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(900), raw, raw));
+        Assert.False(DuckDbFactCollector.RemainderTakesOneHold(DuckDbFactCollector.RemainderCeilingEstimate(2_000, 0, TimeSpan.FromSeconds(1), derived, derived), ceiling));
+
+        Assert.True(DuckDbFactCollector.RemainderTakesOneHold(ceiling, ceiling));
+        Assert.False(DuckDbFactCollector.RemainderTakesOneHold(ceiling + TimeSpan.FromTicks(1), ceiling));
+        /* 2,500 rows left at 1 ms a row: 250 + 3,750 = 4,000 ms, the park tail itself. */
+        Assert.True(DuckDbFactCollector.RemainderTakesOneHold(
+            DuckDbFactCollector.RemainderCeilingEstimate(2_500, 1_000, TimeSpan.FromMilliseconds(1_250), derived, derived), ceiling));
     }
 
     /// <summary>
@@ -228,7 +207,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var target = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;
         var derived = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
         var raw = DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost;
-        Assert.Equal(derived, DuckDbFactCollector.LowestHoldFixedCost);
+        Assert.Equal(derived, DuckDbFactCollector.LowestHoldFixedCost(null));
 
         Assert.Equal(1_400, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(1_000), target, raw, derived, floorRows: 10));
         Assert.Equal(333, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(2_000), target, raw, derived, floorRows: 10));

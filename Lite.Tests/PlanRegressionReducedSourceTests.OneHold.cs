@@ -22,14 +22,16 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// The pair read of the windows ending two hours ago and now, as the compare makes it (the first batch under the list's hold),
-    /// beside one statement over every raw row of every database. Each hold's fixed cost counts as none, so a read past its one-hold
-    /// limit splits (#10330), unless <paramref name="pathHoldFixedCost"/> asks for the fixed cost of the path in use, as in production.
+    /// beside one statement over every raw row of every database. Each hold's fixed cost and the park tail a remainder is set against
+    /// count as none, so a read past its one-hold limit splits into the batches its target sizes (#10330), unless
+    /// <paramref name="pathHoldFixedCost"/> asks for the fixed cost of the path in use and the writers' park tail, as in production.
     /// </summary>
     private static async Task<PairRead> ReadPairInTheListHoldAsync(
         DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, bool pathHoldFixedCost = false)
     {
         var token = TestContext.Current.CancellationToken;
         DuckDbFactCollector.SetHoldFixedCostForTests(pathHoldFixedCost ? null : TimeSpan.Zero);
+        DuckDbFactCollector.SetRemainderCeilingForTests(pathHoldFixedCost ? null : TimeSpan.Zero);
         var context = Context(Now);
         var first = Scan(Now.AddHours(-2));
         var second = Scan(Now);

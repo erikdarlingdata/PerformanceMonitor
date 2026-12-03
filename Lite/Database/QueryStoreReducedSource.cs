@@ -71,6 +71,13 @@ internal sealed class QueryStoreReducedSource
     /// </summary>
     internal bool ReadsRawArchiveFiles => _rawUnmatched.Count > 0;
 
+    /// <summary>
+    /// Whether every archive file a statement over this source reads is read whole, with no derived file among them (#10330): a hold
+    /// over it carries the raw archive's fixed cost and no less
+    /// (<see cref="PerformanceMonitorLite.Analysis.DuckDbFactCollector.LowestHoldFixedCost"/>).
+    /// </summary>
+    internal bool ReadsOnlyRawArchiveFiles => _rawUnmatched.Count > 0 && _derived.Count == 0;
+
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
         IReadOnlyList<string> derived, IReadOnlyList<string> rawUnmatched, IReadOnlyList<string> rawStraddling,
