@@ -743,7 +743,18 @@ SELECT EXISTS (
                 warnings?.LockDeferralsEnded(target.View);
                 marked.Remove(target.View);
                 completed++;
-                logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
+                if (probe.SourceOldestUtc is null)
+                {
+                    /* A source with no rows (a frozen legacy Query Store hourly under the legacy daily, or an empty raw table) leaves
+                       nothing to refill, and the view holds no history to speak of. */
+                    logger?.LogInformation(
+                        "Rebuilt rollup refill: {View}'s source {Source} holds no rows, so there is nothing to refill and the marker is deleted.",
+                        target.View, target.Source);
+                }
+                else
+                {
+                    logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
+                }
             }
             catch (Exception ex) when (ex is PostgresException { SqlState: RollupBackfill.ConcurrentRefreshSqlState } or QueryStoreDailyCopyLockHeldException)
             {
