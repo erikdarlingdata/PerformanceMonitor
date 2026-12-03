@@ -29,11 +29,12 @@ public static class TempDbAutoGrowsDropped
     /// as <c>tempdb_autogrows_note</c>.
     /// </summary>
     public const string Note =
-        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. tempdb_autogrows_dropped is how many the cap dropped in this window, so add it to the stored tempdb auto-grows for the full count.";
+        "Stored sub-second tempdb auto-grows are capped at 50 per collection cycle. tempdb_autogrows_dropped is how many the cap dropped in this window, so add it to the stored tempdb auto-grows for the full count. by_event counts every database, so read it with database_name = tempdb for the stored tempdb figure.";
 
     /// <summary>
     /// The notes of the cycles in a window that dropped tempdb auto-grows. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
-    /// the window on <c>collection_time</c> (naive UTC, both sides inclusive). The collector name is the whole of
+    /// the window on <c>collection_time</c> (naive UTC, start exclusive and end inclusive, the window edge every instant-row read here keeps, so
+    /// a cycle stamped exactly on the start is counted once across back-to-back windows). The collector name is the whole of
     /// the key's prefix, so on Darling <c>idx_collection_log_watermark (server_id, collector_name, collection_time
     /// DESC)</c> serves the range, and on Lite the <c>(server_id, collection_time)</c> index serves it with the
     /// collector name narrowing the rows compared. The window is the cycle's own collection time, not the event
@@ -45,7 +46,7 @@ public static class TempDbAutoGrowsDropped
         + "FROM collection_log\n"
         + "WHERE server_id = $1\n"
         + "AND   collector_name = '" + DefaultTraceEventsCollector.Instance.Name + "'\n"
-        + "AND   collection_time >= $2\n"
+        + "AND   collection_time > $2\n"
         + "AND   collection_time <= $3\n"
         + "AND   error_message LIKE '%" + DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement + "=%'";
 
