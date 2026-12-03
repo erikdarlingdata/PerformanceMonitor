@@ -27,8 +27,9 @@ namespace Darling.Tests;
 /// <summary>
 /// #9993: the Viewer's heat map read groups the window by hash and has no window function. The statement that numbers the rows of
 /// each cell (<see cref="RowNumberSql"/>, kept here whole) is the oracle: over one seed the two must return the same cells, for every
-/// metric and with and without a database filter. The MCP reader's copy numbers rows too, so it runs over the same seed as a
-/// second witness, which is what holds the two hand-copied statements to one answer.
+/// metric and with and without a database filter. The MCP reader's raw statement is the same two aggregates (it binds the bin width and the cap and
+/// orders its cells newest first), so it runs over the same seed as a second witness, which is what holds the two hand-copied statements to one answer.
+/// A tie on the execution count is decided by the hash bytes, so the two aggregate statements answer one row whatever their plans.
 /// </summary>
 public sealed class ViewerQueryHeatmapOracleLiveTests
 {
@@ -388,8 +389,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint, $9::bigint, $10::bigint, $11::bi
     });
 
     /// <summary>
-    /// A tie for the most-executed row: PostgreSQL does not order it, and the statements have different plans, so each may answer a
-    /// different tied row. Each must answer one of the tied rows, with the hash and the text of that one row, and the same count.
+    /// A tie for the most-executed row: PostgreSQL does not order the row-number oracle's tie, so the oracle may answer any tied row, with the hash and
+    /// the text of that one row and the same count. The aggregated statement and the reader's raw statement decide the tie by the hash bytes (the array's
+    /// second element), so each answers the largest tied hash and that row's own text, whatever its plan.
     /// </summary>
     [Theory]
     [InlineData(HeatmapMetric.Duration)]
@@ -427,6 +429,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint, $9::bigint, $10::bigint, $11::bi
             Assert.True(cell.Count == 4, $"{name}: {cell.Count} queries in the cell");
             Assert.True(cell.Hash is not null && tiedTextByHash.ContainsKey(cell.Hash), $"{name}: top hash {cell.Hash} is not a tied row's");
             Assert.True(tiedTextByHash[cell.Hash!] == cell.Text, $"{name}: {cell.Hash} came back with the text '{cell.Text}'");
+            if (name != "oracle")
+            {
+                Assert.True(cell.Hash == "0xTIEC", $"{name}: the largest tied hash answers, not {cell.Hash}");
+            }
         }
     });
 }
