@@ -992,7 +992,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
     /// <summary>One raw row an hour over <see cref="RawHours"/> hours. Returns the hour-aligned "now" the rows were placed against.</summary>
     private static async Task<DateTime> SeedRawAsync(NpgsqlConnection connection)
     {
-        var now = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1));
+        var now = TimescaleSupport.AlignDown(LiveClock.Now(), TimeSpan.FromHours(1));
         await SeedRawHoursAsync(connection, now, 1, RawHours);
         return now;
     }
