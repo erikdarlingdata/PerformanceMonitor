@@ -774,10 +774,10 @@ WHERE after.hit IS NULL";
             int? attempt = null;
             try
             {
-                /* #10253: a setting the last detect of this server held, captured at or before the window's end, belongs in this watch. The watch waits for it the way it
-                   waits for the start time: not claimed, no attempt counted. The hold ends within MarkSlack of the capture, the detect then records the setting into the
-                   watch, and a detect that fails ends the wait (_heldServers). */
-                if (_heldServers.TryGetValue(watch.ServerId, out var heldFrom) && heldFrom <= watch.WindowEndsUtc)
+                /* #10253: a setting the last detect of this server held, captured at or before the window's end, belongs in this open watch. The watch waits for it the
+                   way it waits for the start time: not claimed, no attempt counted. The hold ends within MarkSlack of the capture, the detect then records the setting into
+                   the watch, and a detect that fails ends the wait (_heldServers). A watch already claimed takes no new change, so it does not wait. */
+                if (watch.State == "open" && _heldServers.TryGetValue(watch.ServerId, out var heldFrom) && heldFrom <= watch.WindowEndsUtc)
                 {
                     _logger.LogDebug("Change watch {WatchId} on {Server} waits: a setting captured at {Capture:u}, inside its window, is held for the restart row", watch.WatchId, watch.ServerName, heldFrom);
                     waiting.Add(watch.ServerId);
