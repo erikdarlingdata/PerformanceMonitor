@@ -619,7 +619,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// How many rows the first batch may read when it runs under the hold that listed the databases (#9994). Every listed row when the
     /// whole read <see cref="FitsOneHold"/>. Otherwise the rows whose statement, scaled by <paramref name="priceFactor"/>, is expected
     /// to end inside <paramref name="target"/>, counted from the start of the hold. Zero when even the fixed cost does not fit: the
-    /// batch is then the largest database alone.
+    /// batch is then the smallest database alone (<see cref="TakeBatch"/>).
     /// </summary>
     internal static long FirstBatchRows(long listedRows, TimeSpan heldSoFar, TimeSpan target, double priceFactor = 1.0)
     {
@@ -641,10 +641,21 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <summary>
     /// Takes the next batch off <paramref name="pending"/> (largest database first): databases while their rows fit
     /// <paramref name="budget"/>, and always at least one. With <paramref name="foldRemainder"/> every database that is left when they
-    /// all <see cref="RemainderFitsOneHold"/>, so what is left of a read that split is one final hold.
+    /// all <see cref="RemainderFitsOneHold"/>, so what is left of a read that split is one final hold. With
+    /// <paramref name="smallestWhenNoRoom"/> a budget of zero takes the smallest database alone: a priced first hold with no room for
+    /// even the fixed cost (<see cref="FirstBatchRows"/>) runs past its target with any statement, and a database is never split, so
+    /// the smallest database is the least it can read, where the largest would hold the lock for as long as its rows take.
     /// </summary>
-    internal static (List<string> Databases, long Rows) TakeBatch(List<PlanRegressionDatabase> pending, long budget, bool foldRemainder)
+    internal static (List<string> Databases, long Rows) TakeBatch(
+        List<PlanRegressionDatabase> pending, long budget, bool foldRemainder, bool smallestWhenNoRoom = false)
     {
+        if (smallestWhenNoRoom && budget <= 0)
+        {
+            var smallest = pending[^1];
+            pending.RemoveAt(pending.Count - 1);
+            return ([smallest.Name], smallest.Rows);
+        }
+
         var batch = new List<string>();
         long batchRows = 0;
         var everything = foldRemainder && RemainderFitsOneHold(pending.Sum(d => d.Rows), budget);
@@ -756,7 +767,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// for each row (<see cref="EstimatedStatement"/>), not from the list's time: every database goes into it, as one statement with no
     /// database predicate, when the read is expected to end within <see cref="PlanRegressionOneHoldTolerance"/> times the target
     /// (<see cref="FitsOneHold"/>). A read that does not fit takes databases, largest first, while their rows fit
-    /// <see cref="FirstBatchRows"/>, and always at least one. What is left goes in one final hold when its rows are within that
+    /// <see cref="FirstBatchRows"/>, and always at least one, or the smallest database alone when they leave no room for a row. What is
+    /// left goes in one final hold when its rows are within that
     /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
     /// each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A
     /// hold that runs past the target logs its estimate and its actual time (<see cref="DescribeHoldPastTarget"/>).
@@ -798,8 +810,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         (List<string>? Databases, long Rows) NextBatch()
         {
             if (!readBatches) return (null, 0);
-            /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget. */
-            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first);
+            /* #9994: what is left of a compare's read goes in one final hold when it nearly fits the budget, and the compare's priced
+               first batch with no room for a row is the smallest database alone. */
+            return TakeBatch(pending, budget, foldRemainder: firstBatchInListHold && !first, smallestWhenNoRoom: firstBatchInListHold && first);
         }
 
         /* #9994: a hold of a compare's read that ran past its target says so, with the time it was estimated to take, in a line that

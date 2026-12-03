@@ -131,7 +131,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var holds = new List<long>();
 
         var budget = DuckDbFactCollector.FirstBatchRows(listed, heldBeforeStatement, HoldTarget);
-        var (_, firstRows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false);
+        var (_, firstRows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, smallestWhenNoRoom: true);
         holds.Add(firstRows);
         var held = heldBeforeStatement + DuckDbFactCollector.EstimatedStatement(firstRows);
         budget = DuckDbFactCollector.NextBatchRows(firstRows, held, HoldTarget);
@@ -167,7 +167,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         /* A read that does not fit takes the rows that end inside the target, not inside 1.5 times it. */
         var first = DuckDbFactCollector.FirstBatchRows(10 * edge, spent, HoldTarget);
         Assert.InRange(first, RowsFor(HoldTarget - spent) - 1000, RowsFor(HoldTarget - spent) + 1000);
-        /* No room for even the fixed cost, or a target of zero: no rows, so the largest database alone. */
+        /* No room for even the fixed cost, or a target of zero: no rows, so the smallest database alone. */
         Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(1000, TimeSpan.Zero, TimeSpan.Zero));
         Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(10 * edge, HoldTarget, HoldTarget));
         Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(10 * edge, TimeSpan.Zero, DuckDbFactCollector.PlanRegressionStatementFixedCost / 2));

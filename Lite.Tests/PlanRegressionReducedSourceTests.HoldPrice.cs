@@ -32,10 +32,50 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
+    /// At the largest factor, with the first hold's statement starting a second into the compare's 1.3 s target, the read fits one
+    /// hold at the price of its rows and leaves no room for a row at four times it. The first hold is then the smallest database alone
+    /// (Db3 holds one query, the other two hold two each), the largest is left for the holds after it, and the read returns the rows,
+    /// in the order, of one statement over every raw row.
+    /// </summary>
+    [Fact]
+    public async Task AtTheLargestFactor_AFirstHoldWithNoRoomForARow_ReadsTheSmallestDatabaseAlone_AndReturnsTheOneStatementRows()
+    {
+        var store = await NewStoreOfThreeDatabasesAsync();
+        var spent = TimeSpan.FromSeconds(1);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(spent);
+        try
+        {
+            var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
+            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), overran: true, firstHold: true));
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), overran: true, firstHold: true));
+
+            var batches = new List<IReadOnlyList<string>?>();
+            /* Every hold of the read counts as having run no time, so no hold of it is an overrun whatever a loaded host makes it take. */
+            DuckDbFactCollector.SetHoldActualForTests(TimeSpan.Zero);
+            var read = await ReadPairInTheListHoldAsync(store, HoldTarget, batches);
+
+            var pricing = Assert.NotNull(read.Time.FirstBatch);
+            Assert.Equal(PlanRegressionHoldPrice.MaxFactor, pricing.PriceFactor);
+            Assert.True(DuckDbFactCollector.FitsOneHold(pricing.ListedRows, spent, HoldTarget));
+            Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(pricing.ListedRows, spent, HoldTarget, pricing.PriceFactor));
+            Assert.Equal(["Db3"], Assert.NotNull(batches[0]));
+            Assert.True(read.Statements > 1);
+            /* Not vacuous: the one statement finds the regressed queries of all three databases. */
+            Assert.Equal(["Db1", "Db2", "Db3"], read.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
+            Assert.Equal(read.Full, read.Rows);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldActualForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
+    }
+
+    /// <summary>
     /// Two holds in a row that overran (each ended past its target times the tolerance, with its statement slower than its price) make
     /// the next call's first hold take fewer rows, and holds that fit move the factor back. The first call is priced at 1 and takes
-    /// every database in one statement. After two overruns recorded at 3.5 times the price, the same read's first hold takes the
-    /// largest database alone, with the same rows in the end. A read whose holds all fit takes the factor one step back toward 1 for
+    /// every database in one statement. After two overruns recorded at 3.5 times the price, the same read's first hold has no room for
+    /// a row and takes the smallest database alone, with the same rows in the end. A read whose holds all fit takes the factor one step back toward 1 for
     /// its one hold, and never below it. The store's price reads a clock the test holds still, so the factor is read to the digit.
     /// </summary>
     [Fact]

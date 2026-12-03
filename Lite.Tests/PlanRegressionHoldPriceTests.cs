@@ -209,11 +209,12 @@ public sealed class PlanRegressionHoldPriceTests
     /// <summary>
     /// At the largest factor, a first hold that has already spent the target less four fixed costs (300 ms of a compare's 1.3 s) has no
     /// room for a row: the first batch's row budget is zero, and one millisecond less leaves room for a few rows. A batch is whole
-    /// databases and always at least one, so a budget of zero bounds nothing: the batch is the largest database alone, however many
-    /// rows it has.
+    /// databases, so the priced first batch with no room is the smallest database alone, and the hold is estimated to end inside the
+    /// one hold limit (the target times the tolerance), where the largest database would run far past it. The largest is left for the
+    /// holds after it, which take it first.
     /// </summary>
     [Fact]
-    public void AtTheLargestFactor_AFirstHoldThatHasSpentTheTargetLessFourFixedCosts_HasNoRowBudget_AndTakesTheLargestDatabaseAlone()
+    public void AtTheLargestFactor_AFirstHoldThatHasSpentTheTargetLessFourFixedCosts_HasNoRowBudget_AndTakesTheSmallestDatabaseAlone()
     {
         var spent = Target - PlanRegressionHoldPrice.MaxFactor * DuckDbFactCollector.PlanRegressionStatementFixedCost;
         Assert.Equal(TimeSpan.FromMilliseconds(300), spent);
@@ -229,11 +230,19 @@ public sealed class PlanRegressionHoldPriceTests
             new("middle", 40),
             new("smallest", 1),
         };
-        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false);
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false, smallestWhenNoRoom: true);
 
-        Assert.Equal("largest", Assert.Single(databases));
-        Assert.Equal(5_000_000_000, rows);
-        Assert.Equal(2, pending.Count);
+        Assert.Equal("smallest", Assert.Single(databases));
+        Assert.Equal(1, rows);
+        Assert.Equal(["largest", "middle"], pending.Select(d => d.Name));
+        var limit = Target * DuckDbFactCollector.PlanRegressionOneHoldTolerance;
+        Assert.True(spent + DuckDbFactCollector.EstimatedStatement(rows, PlanRegressionHoldPrice.MaxFactor) <= limit);
+        Assert.True(spent + DuckDbFactCollector.EstimatedStatement(5_000_000_000, PlanRegressionHoldPrice.MaxFactor) > limit);
+
+        /* The holds after the first are not priced: they take the largest database first, and always at least one. */
+        var (next, nextRows) = DuckDbFactCollector.TakeBatch(pending, 0, foldRemainder: true);
+        Assert.Equal("largest", Assert.Single(next));
+        Assert.Equal(5_000_000_000, nextRows);
     }
 
     /// <summary>A read that nearly fits at the price of its rows is split once the price is raised, and a read well inside it stays whole.</summary>
