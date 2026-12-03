@@ -162,9 +162,11 @@ public sealed class QuerySnapshotsLiveSqlTests
                     }
                 }
 
+                /* The update changes each row, so the holder's transaction has logged a change on every page it holds a row lock on and a reader has to
+                   take that lock. An update that sets a column to its own value changes nothing, and a read-committed scan can pass such a page without waiting. */
                 await holder.OpenAsync(ct);
                 await using (var hold = new SqlCommand(
-                    "BEGIN TRANSACTION; " + string.Concat(tables.Select(t => "UPDATE " + pileup.Table(t) + " SET c = c WHERE c = 1;")), holder))
+                    "BEGIN TRANSACTION; " + string.Concat(tables.Select(t => "UPDATE " + pileup.Table(t) + " SET c = c + 1 WHERE c = 1;")), holder))
                 {
                     await hold.ExecuteNonQueryAsync(ct);
                 }
