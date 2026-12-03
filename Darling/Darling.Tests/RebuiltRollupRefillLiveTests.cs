@@ -831,18 +831,24 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
         return RowsRead(plan.RootElement[0].GetProperty("Plan"));
     }
 
+    /// <summary>The rows the plan's scans read: each leaf node's rows over its loops, plus what its filter removed. Inner nodes are not
+    /// counted, so a row passing up through an append or a subquery is read once, whatever plan shape the host's planner picks.</summary>
     private static long RowsRead(JsonElement node)
     {
-        var rows = (long)Math.Ceiling(node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble());
         if (node.TryGetProperty("Plans", out var children))
         {
+            long read = 0;
             foreach (var child in children.EnumerateArray())
             {
-                rows += RowsRead(child);
+                read += RowsRead(child);
             }
+
+            return read;
         }
 
-        return rows;
+        var loops = node.GetProperty("Actual Loops").GetDouble();
+        var removed = node.TryGetProperty("Rows Removed by Filter", out var filtered) ? filtered.GetDouble() : 0;
+        return (long)Math.Ceiling((node.GetProperty("Actual Rows").GetDouble() + removed) * loops);
     }
 
     /// <summary>The refill's own estimate for <paramref name="view"/>: its probe and the verb's plan.</summary>
