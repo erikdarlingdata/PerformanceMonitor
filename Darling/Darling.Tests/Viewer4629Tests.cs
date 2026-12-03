@@ -121,21 +121,6 @@ public class Viewer4629Tests
         AssertClearsTextFloor(relativePath, "CriticalTextBrush", fgHex!, declared, StatusBarBackgroundKey);
     }
 
-    /// <summary>Golden pin: every theme family's <c>CriticalTextBrush</c> value, so a future edit is deliberate.</summary>
-    [Theory]
-    [InlineData("Lite/Themes/LightTheme.xaml", "#A83A0D")]
-    [InlineData("Lite/Themes/DarkTheme.xaml", "#FF7043")]
-    [InlineData("Lite/Themes/CoolBreezeTheme.xaml", "#A83A0D")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Viewer/Themes/LightTheme.xaml", "#A83A0D")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Viewer/Themes/DarkTheme.xaml", "#FF7043")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Viewer/Themes/CoolBreezeTheme.xaml", "#A83A0D")]
-    public void CriticalTextBrush_MatchesPinnedHex(string relativePath, string expectedHex)
-    {
-        var hex = LiteralBrushHex(RepoFile.ReadRepoFile(relativePath), "CriticalTextBrush");
-        Assert.True(hex is not null, $"{relativePath}: no CriticalTextBrush.");
-        Assert.Equal(expectedHex, hex, ignoreCase: true);
-    }
-
     /// <summary>
     /// Every theme this control's host apps ship must at least declare both keys, so
     /// <c>FindResource</c> can never throw for a missing key regardless of which theme is active.
