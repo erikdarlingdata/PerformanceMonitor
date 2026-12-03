@@ -35,11 +35,12 @@ namespace Darling.Tests;
 /// below a floor. It takes the fastest run of each size, so a burst that slows four of the five big runs and spares one
 /// does not fail it: only a slowdown of every big run does, which a real superlinear cost is and a host's bursts are rarely.</item>
 /// <item>The second-largest of the five pairs' ratios (each big run over the base run beside it, same floor) is more than
-/// 1.5, so at least two pairs read as growth. A load that starts after the first base run and stays slows every later run
+/// 2.0, so at least two pairs read as growth. A load that starts after the first base run and stays slows every later run
 /// alike. The first base run is then the fastest, so the first rule alone reads the load as growth, but the two runs of
-/// every pair after the step slow together and every ratio but the one straddling the step stays near 1. The veto fails
-/// nothing by itself. It reads the second-largest ratio and not the median, so bursts that hit base runs (three of five
-/// pull a median under 1.5) cannot hide a real growth.</item>
+/// every pair after the step slow together and every ratio but the one straddling the step stays near 1. A loaded host
+/// also spreads each run's time, so a pair after the step can read 1.6 from noise alone, and the veto sits at 2.0, over
+/// that spread and under the 2.5 limit. The veto fails nothing by itself. It reads the second-largest ratio and not the
+/// median, so bursts that hit base runs (three of five pull a median under the veto) cannot hide a real growth.</item>
 /// </list>
 /// <para>A judge or collector that goes quadratic on a big buffer makes every 4 MB run about four times as slow per
 /// megabyte as the 1 MB run beside it, so the fastest big run and every pair's ratio are all about 4. The 2.5 limit sits
@@ -66,8 +67,9 @@ public sealed class StatementScrubBlockingTimingTests
 
     /// <summary>The second-largest pair ratio a failure needs to exceed. A load step leaves the pairs after it linear, so all
     /// their ratios read about 1 and at most the pair straddling the step reads higher, and a real growth reads about its
-    /// own size in every pair.</summary>
-    private const double StepLoadVetoRatio = 1.5;
+    /// own size in every pair. The per-run spread a loaded host adds can lift a pair after the step to about 1.6, so the
+    /// veto is 2.0, over that and under the limit.</summary>
+    private const double StepLoadVetoRatio = 2.0;
 
     /// <summary>
     /// A base run under this many seconds per megabyte is divided as this, because a 1 MB run under 20 ms is about one
@@ -443,6 +445,22 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.True(FastestRate(baselines, bigs) > RateGrowthLimit);
     }
 
+    /// <summary>A load step on a contended host that also spreads every loaded run: the clean first base run makes the
+    /// fastest big run x3.43 of the fastest base run, and the per-run spread lifts a pair after the step to 1.61, so the
+    /// second-largest pair ratio reads 1.61. A correct product, so the check passes it.</summary>
+    [Fact]
+    public void ALoadStepWhoseLoadedRunsSpreadLiftsAPairTo1Point61_DoesNotFailTheRateCheck()
+    {
+        var baselines = Runs(1, 0.030, 0.1106, 0.135, 0.081, 0.195);
+        var bigs = Runs(4, 3.98 * 0.030, 0.93 * 0.1106, 1.61 * 0.135, 1.40 * 0.081, 0.64 * 0.195);
+
+        Assert.Equal(new[] { 3.98, 0.93, 1.61, 1.40, 0.64 }, PairRatios(baselines, bigs).Select(r => Math.Round(r, 2)));
+        Assert.Equal(3.43, Math.Round(FastestRate(baselines, bigs), 2), 9);
+        Assert.Equal(1.61, Math.Round(SecondLargestPairRatio(baselines, bigs), 2), 9);
+        Assert.True(FastestRate(baselines, bigs) > RateGrowthLimit);
+        Assert.Null(RateFailure("reports", baselines, bigs));
+    }
+
     /// <summary>Two pairs split unequally move the verdict neither into a failure nor out of one.</summary>
     [Fact]
     public void TwoPairsSplitUnequally_MoveTheVerdictNeitherIntoAFailureNorOutOfOne()
@@ -483,22 +501,22 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.NotNull(RateFailure("reports", baselines, bigs));
     }
 
-    /// <summary>The veto is the second-largest pair ratio against 1.5: with the fastest big run at x3.0 of the fastest base
-    /// run, a second-largest of 1.4 is a load step and one of 1.6 is growth. The pair that straddles a step may read high
+    /// <summary>The veto is the second-largest pair ratio against 2.0: with the fastest big run at x3.0 of the fastest base
+    /// run, a second-largest of 1.9 is a load step and one of 2.1 is growth. The pair that straddles a step may read high
     /// alone, but two pairs that read as growth fail the run even when three base runs a burst hit pull the median to 1.</summary>
     [Fact]
-    public void TheVetoReadsTheSecondLargestPairRatioAgainstOnePointFive()
+    public void TheVetoReadsTheSecondLargestPairRatioAgainstTwo()
     {
         var baselines = Runs(1, 0.1, 0.2, 0.2, 0.2, 0.2);
 
-        var step = Runs(4, 0.30, 0.28, 0.28, 0.28, 0.28);
+        var step = Runs(4, 0.30, 0.38, 0.38, 0.38, 0.38);
         Assert.True(FastestRate(baselines, step) > RateGrowthLimit);
-        Assert.Equal(1.4, SecondLargestPairRatio(baselines, step), 9);
+        Assert.Equal(1.9, SecondLargestPairRatio(baselines, step), 9);
         Assert.Null(RateFailure("reports", baselines, step));
 
-        var growth = Runs(4, 0.30, 0.32, 0.32, 0.32, 0.32);
+        var growth = Runs(4, 0.30, 0.42, 0.42, 0.42, 0.42);
         Assert.True(FastestRate(baselines, growth) > RateGrowthLimit);
-        Assert.Equal(1.6, SecondLargestPairRatio(baselines, growth), 9);
+        Assert.Equal(2.1, SecondLargestPairRatio(baselines, growth), 9);
         Assert.NotNull(RateFailure("reports", baselines, growth));
 
         // A quadratic whose three later base runs a burst slowed to its own 4 MB rate: ratios 4, 4, 1, 1, 1, so the median reads 1.0.
@@ -701,7 +719,8 @@ public sealed class StatementScrubBlockingTimingTests
     /// exponential jitter (the host only ever adds time). Four things are modeled: a burst that slows each big run with
     /// probability p by a factor of 3 to 6 and spares the base runs (the big runs are four times longer, so they are the
     /// ones a burst finds); the same burst on every run, base and big alike; a load step that starts at a random moment and
-    /// stays, slowing every run after it; and no host interference at all, for the rate at which a true growth is caught.
+    /// stays, slowing every run after it, and one that starts after the first run on a host that spreads every loaded run
+    /// by 20% or 30%; and no host interference at all, for the rate at which a true growth is caught.
     /// The same model is run for a three-run rule (three 1 MB runs, then three 4 MB runs, the fastest of each side over
     /// the 2.5 limit and 0.02 s/MB floor, as literals so the verdict rule's constants cannot move them) and for the median
     /// of five pair ratios over the same limit, on separate seeded streams.
@@ -726,8 +745,18 @@ public sealed class StatementScrubBlockingTimingTests
         public sealed record Noise(string Name, double Sigma, double JitterSeconds);
 
         /// <summary>One scenario: the share of trials each rule fails. <paramref name="FalseFail"/> says the product is
-        /// correct, so lower is better; otherwise the rate is a detection and higher is better.</summary>
-        public sealed record Row(string Scenario, bool FalseFail, double ThreeRun, double MedianOfFive, double Rule);
+        /// correct, so lower is better; otherwise the rate is a detection and higher is better. A row with a
+        /// <paramref name="RuleCeiling"/> also holds the verdict rule under that share, whatever the three-run rule reads.</summary>
+        public sealed record Row(string Scenario, bool FalseFail, double ThreeRun, double MedianOfFive, double Rule, double? RuleCeiling = null);
+
+        /// <summary>A load of <paramref name="Factor"/> that starts the moment the first run ends and stays, on a host that
+        /// spreads every loaded run by a lognormal noise of <paramref name="Sigma"/> (the first run keeps the host's own noise).</summary>
+        public sealed record NoisyStep(double Factor, double Sigma);
+
+        /// <summary>The share of trials the verdict rule may fail a correct product in under a load step whose loaded runs
+        /// spread by 20% or 30%: a veto of 2.0 keeps every such row under it, and a veto of 1.5 does not (the x5 step with
+        /// a 30% spread fails nearly half its trials at 1.5).</summary>
+        public const double NoisyStepFalseFailCeiling = 0.25;
 
         public static readonly Noise[] Levels =
         {
@@ -742,9 +771,10 @@ public sealed class StatementScrubBlockingTimingTests
 
         /// <summary>The runs of one trial, in the order they are timed: three base then three big for the three-run rule, five
         /// alternating pairs for the verdict rule. A burst hits every run when <paramref name="burstsHitBases"/>, else only
-        /// the big ones.</summary>
+        /// the big ones. A <paramref name="noisyStep"/> loads and spreads every run after the first.</summary>
         private static (List<TimedRun> Bases, List<TimedRun> Bigs) Generate(
-            Random rng, Noise noise, double growth, double burstProbability, bool burstsHitBases, double? stepFactor, bool threeRunOrder)
+            Random rng, Noise noise, double growth, double burstProbability, bool burstsHitBases, double? stepFactor, bool threeRunOrder,
+            NoisyStep? noisyStep)
         {
             var sizes = threeRunOrder
                 ? new double[] { 1, 1, 1, 4, 4, 4 }
@@ -757,8 +787,15 @@ public sealed class StatementScrubBlockingTimingTests
             foreach (var mb in sizes)
             {
                 var big = mb > 1;
-                var seconds = (TrueBaseRate * (big ? growth : 1) * mb * Math.Exp(noise.Sigma * Gauss(rng)))
+                var loadedAfterTheFirstRun = noisyStep is not null && bases.Count + bigs.Count > 0;
+                var sigma = loadedAfterTheFirstRun ? noisyStep!.Sigma : noise.Sigma;
+                var seconds = (TrueBaseRate * (big ? growth : 1) * mb * Math.Exp(sigma * Gauss(rng)))
                     + Exponential(rng, noise.JitterSeconds);
+                if (loadedAfterTheFirstRun)
+                {
+                    seconds *= noisyStep!.Factor;
+                }
+
                 if ((big || burstsHitBases) && rng.NextDouble() < burstProbability)
                 {
                     seconds *= BurstFactorLow + (rng.NextDouble() * (BurstFactorHigh - BurstFactorLow));
@@ -786,7 +823,8 @@ public sealed class StatementScrubBlockingTimingTests
             Median(bigs.Select((big, i) => big.SecondsPerMegabyte / Math.Max(bases[i].SecondsPerMegabyte, ThreeRunFloor))) > ThreeRunLimit;
 
         private static Row Cell(
-            string scenario, bool falseFail, double growth, double burst, bool burstsHitBases, double? stepFactor, Noise noise, int seed)
+            string scenario, bool falseFail, double growth, double burst, bool burstsHitBases, double? stepFactor, Noise noise, int seed,
+            NoisyStep? noisyStep = null, double? ruleCeiling = null)
         {
             var ruleRng = new Random(seed);
             var threeRunRng = new Random(seed + 7919);
@@ -795,7 +833,7 @@ public sealed class StatementScrubBlockingTimingTests
             var rule = 0;
             for (var trial = 0; trial < Trials; trial++)
             {
-                var (bases, bigs) = Generate(ruleRng, noise, growth, burst, burstsHitBases, stepFactor, threeRunOrder: false);
+                var (bases, bigs) = Generate(ruleRng, noise, growth, burst, burstsHitBases, stepFactor, threeRunOrder: false, noisyStep);
                 if (MedianOfFiveFails(bases, bigs))
                 {
                     medianOfFive++;
@@ -806,14 +844,14 @@ public sealed class StatementScrubBlockingTimingTests
                     rule++;
                 }
 
-                var (threeBases, threeBigs) = Generate(threeRunRng, noise, growth, burst, burstsHitBases, stepFactor, threeRunOrder: true);
+                var (threeBases, threeBigs) = Generate(threeRunRng, noise, growth, burst, burstsHitBases, stepFactor, threeRunOrder: true, noisyStep);
                 if (ThreeRunRuleFails(threeBases, threeBigs))
                 {
                     threeRun++;
                 }
             }
 
-            return new Row(scenario, falseFail, threeRun / (double)Trials, medianOfFive / (double)Trials, rule / (double)Trials);
+            return new Row(scenario, falseFail, threeRun / (double)Trials, medianOfFive / (double)Trials, rule / (double)Trials, ruleCeiling);
         }
 
         public static List<Row> Rows(Noise noise, int seedBase)
@@ -844,6 +882,16 @@ public sealed class StatementScrubBlockingTimingTests
                 }
             }
 
+            foreach (var factor in new[] { 3.5, 5.0 })
+            {
+                foreach (var sigma in new[] { 0.2, 0.3 })
+                {
+                    rows.Add(Cell(
+                        $"false-fail, correct product, a x{F(factor, "F1")} load starts after the first run and stays, every loaded run spread by {F(sigma * 100, "F0")}% noise",
+                        true, 1.0, 0.0, false, null, noise, seed++, new NoisyStep(factor, sigma), NoisyStepFalseFailCeiling));
+                }
+            }
+
             return rows;
         }
     }
@@ -851,7 +899,9 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>
     /// The verdict rule is held to both bars of a three-run rule under the seeded model: a correct product fails no more
     /// often than under the fastest-of-three rule at every burst probability and load step, and a true growth is caught no
-    /// less often at every growth, including growth whose runs a burst hit, base runs and big runs alike. The median of five
+    /// less often at every growth, including growth whose runs a burst hit, base runs and big runs alike. Under a load step
+    /// whose loaded runs spread by 20% or 30%, the verdict rule also fails a correct product in no more than
+    /// <see cref="BurstModel.NoisyStepFalseFailCeiling"/> of trials. The median of five
     /// pair ratios (no veto) is in the table too, and the test requires that the model sees its exposure to bursts and the
     /// three-run rule's to a load step, so a model that cannot tell the rules apart fails here. The table goes to the
     /// run's diagnostics.
@@ -874,6 +924,11 @@ public sealed class StatementScrubBlockingTimingTests
                 if (!met)
                 {
                     violations.Add($"{noise.Name}: {row.Scenario}: the verdict rule {F(row.Rule, "F4")} against the three-run rule {F(row.ThreeRun, "F4")}");
+                }
+
+                if (row.RuleCeiling is { } ceiling && row.Rule > ceiling)
+                {
+                    violations.Add($"{noise.Name}: {row.Scenario}: the verdict rule fails a correct product in {F(row.Rule, "F4")} of trials, over the ceiling of {F(ceiling, "F2")}");
                 }
 
                 if (row.FalseFail && row.Scenario.Contains("burst", StringComparison.Ordinal) && row.MedianOfFive <= row.ThreeRun)
