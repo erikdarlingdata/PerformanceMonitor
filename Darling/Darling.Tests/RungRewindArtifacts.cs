@@ -1085,6 +1085,8 @@ END $$;"),
         // V330 (#10262): the query_hash column on collect.plan_regression_daily and collect.plan_regression_block. The daily table's column is the probe's newest sentinel.
         // The rewind drops both, so a re-run of V330 adds them back, NULL.
         new(330, "hasPlanRegressionDailyQueryHash", "ALTER TABLE IF EXISTS collect.plan_regression_daily DROP COLUMN IF EXISTS query_hash; ALTER TABLE IF EXISTS collect.plan_regression_block DROP COLUMN IF EXISTS query_hash;"),
+        // V332 (#10245): the report corrections table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V332 makes it again, empty.
+        new(332, "hasInvestigationReportCorrections", "DROP TABLE IF EXISTS config.investigation_report_corrections;"),
     ];
 
     /// <summary>

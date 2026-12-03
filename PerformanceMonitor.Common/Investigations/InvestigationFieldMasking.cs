@@ -98,7 +98,26 @@ internal static class InvestigationFieldMasking
                 var copy = (JsonObject)item.DeepClone();
                 foreach (var (key, _) in freeText)
                     copy[key] = null;
+                /* #10245: an earlier report's corrections hold free text of their own, masked as the report's root_cause is. */
+                var corrections = section == "earlier_reports" && copy["corrections"] is JsonArray c ? c : null;
+                if (corrections is not null)
+                    copy.Remove("corrections");
                 items[i] = Mask(copy, masker, freeText);
+                if (corrections is not null && items[i] is JsonObject masked && !masked.ContainsKey("withheld"))
+                {
+                    var maskedCorrections = new JsonArray();
+                    foreach (var correction in corrections)
+                    {
+                        if (correction is not JsonObject correctionObject)
+                            continue;
+                        var text = correctionObject["text"] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
+                        var correctionCopy = (JsonObject)correctionObject.DeepClone();
+                        correctionCopy["text"] = null;
+                        maskedCorrections.Add(Mask(correctionCopy, masker, ("text", text)));
+                    }
+
+                    masked["corrections"] = maskedCorrections;
+                }
             }
         }
 

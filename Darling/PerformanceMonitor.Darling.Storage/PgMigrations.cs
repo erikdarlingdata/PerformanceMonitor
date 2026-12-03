@@ -4192,6 +4192,10 @@ END $$;";
            budget. A day it leaves keeps a NULL query_hash, which the daily read takes as a key of its own. An older build writes the days it builds without the hash:
            see the rollback list. */
         new Migration(PlanRegressionDailyQueryHash.Version, "plan-regression-daily-query-hash", PlanRegressionDailyQueryHash.MigrationSql),
+        /* V332 (#10245): config.investigation_report_corrections, the append-only dated corrections the agent that submitted a report adds to it after its request
+           closes. A new table with a cascading key to the report, so no row moves and a correction lives as long as its report. An older build neither reads nor writes
+           it: see the rollback list. */
+        new Migration(InvestigationReportCorrections.Version, "investigation-report-corrections", InvestigationReportCorrections.CreateSql),
     };
 
     /// <summary>

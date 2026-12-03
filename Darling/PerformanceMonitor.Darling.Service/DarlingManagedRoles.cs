@@ -2167,6 +2167,14 @@ REVOKE ALL ON {config}.investigation_change_windows FROM PUBLIC, {admin}, {viewe
 GRANT SELECT ON {config}.investigation_change_windows TO {admin}, {viewer}, {web};
 GRANT SELECT ON {config}.investigation_change_windows TO {mcp};
 
+-- 10e9. The dated corrections an agent adds to its own report (V332, #10245), append-only. Every role reads them, mcp alone inserts (the correct tool runs as that
+--       login), and no role may change or remove a row: REVOKE ALL ... CASCADE takes every privilege the default privileges gave, then SELECT goes back to all four
+--       and INSERT to mcp. provision-roles.sql step 3j9 does the same.
+REVOKE ALL ON {config}.investigation_report_corrections FROM PUBLIC, {admin}, {viewer}, {web}, {mcp} CASCADE;
+GRANT SELECT ON {config}.investigation_report_corrections TO {admin}, {viewer}, {web};
+GRANT SELECT ON {config}.investigation_report_corrections TO {mcp};
+GRANT INSERT ON {config}.investigation_report_corrections TO {mcp};
+
 -- 10f. Phase C tables (V193, #5997): the evidence of a request, the daily deadlock signature counts and the signature
 --     merges. Only the store owner (the service) writes them. The default privileges would give admin INSERT/UPDATE/DELETE
 --     on a table made after them, so REVOKE ALL ... CASCADE (which also takes TRIGGER and REFERENCES) takes every privilege

@@ -881,6 +881,17 @@ public sealed class InvestigationBriefComposer
         if (report.SameRootCause)
             node["same_root_cause"] = true;
         node["labels"] = new JsonArray(InvestigationRules.EarlierReportLabels.Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
+        /* #10245: the submitting agent's dated corrections, oldest first, absent when there are none so a report without one keeps its shape.
+           Each text is masked as the report's root_cause is. A report whose own node is withheld keeps its corrections withheld the same way. */
+        if (report.Corrections is { Count: > 0 } corrections)
+        {
+            node["corrections"] = new JsonArray(corrections.OrderBy(c => c.CorrectedAtUtc).Select(c => (JsonNode?)Masked(new JsonObject
+            {
+                ["corrected_at"] = Time(c.CorrectedAtUtc),
+                ["text"] = null,
+            }, masker, cut, ("text", c.Text))).ToArray());
+        }
+
         return node;
     }
 

@@ -227,6 +227,7 @@ public static partial class DarlingWebEndpoints
         "claim_investigation_request",
         "submit_investigation_report",
         "post_investigation_message",
+        "correct_investigation_report",
         "delete_notification_route",
         "create_mute_rule",
         "update_mute_rule",
