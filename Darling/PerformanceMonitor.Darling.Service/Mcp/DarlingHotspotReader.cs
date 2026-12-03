@@ -106,7 +106,7 @@ internal static class DarlingHotspotReader
         ORDER BY file_type_desc, file_name
         """;
 
-    public const int MaxCollapsedQuerySnapshotRows = 20_000;
+    public const int MaxCollapsedQuerySnapshotRows = HotspotPayloads.MaxCollapsedQuerySnapshotRows;
 
     public const string TempDbVersionRatesSql = """
         SELECT
@@ -128,7 +128,7 @@ internal static class DarlingHotspotReader
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
     /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
     /// </summary>
-    public const string CollapsedQuerySnapshotsSql = $"""
+    public static readonly string CollapsedQuerySnapshotsSql = $"""
         WITH ranked AS (
             SELECT
                 collection_time,
@@ -183,7 +183,7 @@ internal static class DarlingHotspotReader
         FROM ranked
         WHERE rn = 1
         ORDER BY collection_time, session_id
-        LIMIT 20000
+        LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}
         """;
 
     public static async Task<List<HotspotPayloads.TempDbHotspotSample>> GetTempDbSamplesAsync(

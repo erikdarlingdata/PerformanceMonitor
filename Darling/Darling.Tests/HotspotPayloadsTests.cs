@@ -308,4 +308,204 @@ public sealed class HotspotPayloadsTests
         Assert.DoesNotContain("kill", combinedJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("terminate", combinedJson, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void W1_SixHourWindow_AutoWidensBucketsWithoutDroppingNewestEnd_AndNextCallEmitsBucketMinutes()
+    {
+        var start = AnchorEnd.AddHours(-6);
+        var samples = new List<HotspotPayloads.TempDbHotspotSample>();
+        for (int m = 1; m <= 360; m++)
+        {
+            /* Mild-to-severe pressure throughout the entire 6h window, peaking in the final minute. */
+            double reserved = m == 360 ? 950 : 600;
+            samples.Add(Sample(start.AddMinutes(m), reservedMb: reserved, unallocatedMb: 1000 - reserved));
+        }
+
+        /* 1. find_hotspots merges the 6h episode and emits sized bucket_minutes in next_call. */
+        var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+        var bucket = Assert.Single(buckets);
+
+        var findJson = HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", start, AnchorEnd, start.AddHours(-24),
+            bucketMinutes: 5, focus: "DATA",
+            totalTempDbSnapshots: samples.Count, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null,
+            buckets);
+
+        using (var doc = JsonDocument.Parse(findJson))
+        {
+            var nextArgs = doc.RootElement.GetProperty("hotspots")[0].GetProperty("next_call").GetProperty("arguments");
+            Assert.True(nextArgs.TryGetProperty("bucket_minutes", out var nextBucketProp));
+            Assert.True(nextBucketProp.GetInt32() >= 6, $"Expected sized bucket_minutes >= 6 for 6h window, got {nextBucketProp.GetInt32()}");
+        }
+
+        /* 2. analyze_window at default 1-min bucket auto-widens instead of dropping newest timeline points or crushing attribution. */
+        var snapshots = Enumerable.Range(51, 5)
+            .Select(spid => new HotspotPayloads.TempDbQuerySnapshotRow(
+                AnchorEnd.AddMinutes(-1), spid, "AppDb", "u", "h", "a", "running", "PAGELATCH_UP",
+                null, 5000, 1000, 200 + spid, 250 + spid, 10, 1, $"0xH{spid}", $"SELECT {spid}"))
+            .ToList();
+
+        var analysis = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "DATA",
+            bucketMinutes: HotspotPayloads.DefaultAnalyzeBucketMinutes, top: 20,
+            samples, [], [], [], snapshots, [],
+            earliestTempDbUtc: start.AddHours(-24), earliestQuerySnapshotUtc: start.AddHours(-24));
+
+        var bytes = Encoding.UTF8.GetByteCount(analysis.ToJsonString(McpHelpers.JsonOptions));
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"Expected <= 32 KB, got {bytes} bytes");
+
+        int effectiveBucket = analysis["bucket_minutes"]!.GetValue<int>();
+        Assert.True(effectiveBucket > 1, $"Expected auto-widened bucket_minutes > 1, got {effectiveBucket}");
+
+        var tl = analysis["capacity_timeline"]!.AsArray();
+        Assert.True(tl.Count <= HotspotPayloads.AnalyzeTimelineTargetPoints);
+        /* The newest point (950 MB peak in the final minute) MUST still be present in the last timeline bucket. */
+        var lastPoint = tl[^1]!.AsObject();
+        Assert.Equal(950.0, lastPoint["peak_total_reserved_mb"]!.GetValue<double>());
+        Assert.Equal(5, analysis["active_requests"]!.AsArray().Count);
+        Assert.Equal(5, analysis["concurrent_statements"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public void W2_QuerySnapshotsCap_SetsFlagAndNoteWhenOverLimit()
+    {
+        var start = AnchorEnd.AddMinutes(-30);
+        var samples = new[] { Sample(start.AddMinutes(5), reservedMb: 850, unallocatedMb: 150) };
+
+        /* Simulate reader returning MaxCollapsedQuerySnapshotRows + 1 rows (LIMIT Max + 1). */
+        int count = HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1;
+        var snapshots = new List<HotspotPayloads.TempDbQuerySnapshotRow>(count);
+        for (int i = 0; i < count; i++)
+        {
+            snapshots.Add(new HotspotPayloads.TempDbQuerySnapshotRow(
+                start.AddSeconds(i % 1800), 50 + (i % 10), "AppDb", "u", "h", "a", "running", null,
+                null, 1000, 100, 100, 100, 10, 1, "0xCAP", "SELECT 1"));
+        }
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "DATA", bucketMinutes: 1, top: 20,
+            samples, [], [], [], snapshots, [],
+            earliestTempDbUtc: start.AddHours(-12), earliestQuerySnapshotUtc: start.AddHours(-12));
+
+        var coverage = obj["coverage"]!.AsObject();
+        Assert.Equal(HotspotPayloads.MaxCollapsedQuerySnapshotRows, coverage["query_snapshots_in_window"]!.GetValue<int>());
+        Assert.True(coverage["query_snapshots_capped"]!.GetValue<bool>());
+        Assert.Contains("20,000", obj["query_snapshots_capped_note"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void W3_DurationBonus_MildSixHourPlateauRanksBelowShortRealCrunch()
+    {
+        var start = AnchorEnd.AddHours(-8);
+        var samples = new List<HotspotPayloads.TempDbHotspotSample>();
+
+        /* 6-hour mild plateau at 45% free (550 MB reserved, 450 MB unallocated -> base tier 10). */
+        for (int m = 1; m <= 360; m += 5)
+        {
+            samples.Add(Sample(start.AddMinutes(m), reservedMb: 550, unallocatedMb: 450));
+        }
+
+        /* Separate 5-minute real crunch at 8% free (920 MB reserved, 80 MB unallocated -> base tier 30). */
+        samples.Add(Sample(start.AddMinutes(420), reservedMb: 920, unallocatedMb: 80));
+
+        var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        Assert.Equal(2, buckets.Count);
+        /* Short 8% free crunch (score 30) MUST outrank 6h 45% free plateau (10 + min(30, 10) = 20). */
+        Assert.Equal(8.0, buckets[0].MinDataFreePct);
+        Assert.Equal(30, buckets[0].SeverityScore);
+        Assert.Equal(45.0, buckets[1].MinDataFreePct);
+        Assert.Equal(20, buckets[1].SeverityScore);
+        Assert.Equal(10, buckets[1].SeverityBreakdown["duration_bonus"]);
+    }
+
+    [Fact]
+    public void W4_EarliestQuerySnapshotAfterEndUtc_ClampsEffectiveStartAndEmitsClearNote()
+    {
+        var start = AnchorEnd.AddDays(-10);
+        var end = start.AddMinutes(30);
+        var samples = new[] { Sample(start.AddMinutes(10), reservedMb: 850, unallocatedMb: 150) };
+
+        /* query_snapshots retention only goes back 7 days, so its earliest row is 3 days AFTER end_utc. */
+        var earliestQs = AnchorEnd.AddDays(-7);
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, end, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 20,
+            samples, [], [], [], [], [],
+            earliestTempDbUtc: AnchorEnd.AddDays(-30),
+            earliestQuerySnapshotUtc: earliestQs);
+
+        var effectiveStart = DateTime.Parse(obj["effective_start_utc"]!.GetValue<string>(), null, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.True(effectiveStart <= end, $"effective_start_utc {effectiveStart:O} must not be after end_utc {end:O}");
+        Assert.True(obj["window_truncated"]!.GetValue<bool>());
+        var note = obj["truncation_note"]!.GetValue<string>();
+        Assert.Contains("No query_snapshots rows exist in this window", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("available from that point forward", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void W5_DatabaseSizeContext_FortyFilesStaysStrictlyUnder32Kb()
+    {
+        var start = AnchorEnd.AddMinutes(-15);
+        var samples = Enumerable.Range(1, 15)
+            .Select(m => Sample(start.AddMinutes(m), reservedMb: 850, unallocatedMb: 150))
+            .ToList();
+
+        /* 40 tempdb files in BOTH before_or_start and after_or_end brackets (80 entries total) + log file. */
+        var beforeFiles = new List<HotspotPayloads.TempDbFileGrowthState>();
+        var afterFiles = new List<HotspotPayloads.TempDbFileGrowthState>();
+        for (int i = 1; i <= 39; i++)
+        {
+            beforeFiles.Add(new HotspotPayloads.TempDbFileGrowthState(
+                start.AddMinutes(-5), $"tempdev_{i:D2}", "ROWS", 1024, 900, 256, 2048, false, null, "T:\\", 100_000, 50_000));
+            afterFiles.Add(new HotspotPayloads.TempDbFileGrowthState(
+                AnchorEnd.AddMinutes(5), $"tempdev_{i:D2}", "ROWS", 1024, 950, 256, 1024, false, null, "T:\\", 100_000, 50_000));
+        }
+        beforeFiles.Add(new HotspotPayloads.TempDbFileGrowthState(
+            start.AddMinutes(-5), "templog", "LOG", 2048, 1800, 512, 2048, false, null, "L:\\", 50_000, 20_000));
+        afterFiles.Add(new HotspotPayloads.TempDbFileGrowthState(
+            AnchorEnd.AddMinutes(5), "templog", "LOG", 2048, 1900, 512, 2048, false, null, "L:\\", 50_000, 20_000));
+
+        var snapshots = Enumerable.Range(100, 30)
+            .Select(spid => new HotspotPayloads.TempDbQuerySnapshotRow(
+                start.AddMinutes(5), spid, "AppDb", "user_" + spid, "host_" + spid, "app_" + spid,
+                "running", "PAGELATCH_UP", null, 8000, 2000, 400 + spid, 500 + spid, 50, 1,
+                $"0xH{spid}", new string('Q', 1200) + $" -- {spid}"))
+            .ToList();
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 30,
+            samples, beforeFiles, afterFiles, [], snapshots, [],
+            earliestTempDbUtc: start.AddHours(-12), earliestQuerySnapshotUtc: start.AddHours(-12));
+
+        var bytes = Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions));
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"Expected <= 32 KB with 40 files x 2 brackets, got {bytes} bytes");
+        Assert.True(obj["budget_trimmed"]!.GetValue<bool>());
+        Assert.NotNull(obj["database_size_context_summary"]);
+        Assert.Equal(80, obj["database_size_context_summary"]!["total_file_entries"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void W7_BoundarySampleAtWindowEndUtc_DoesNotCreateZeroLengthBucket()
+    {
+        var start = AnchorEnd.AddMinutes(-30);
+        /* 30-minute window divides evenly by 5-minute buckets; sample lands at exact AnchorEnd. */
+        var samples = new[]
+        {
+            Sample(AnchorEnd, reservedMb: 900, unallocatedMb: 100),
+        };
+
+        var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        var b = Assert.Single(buckets);
+        Assert.Equal(AnchorEnd.AddMinutes(-5), b.BucketStartUtc);
+        Assert.Equal(AnchorEnd, b.BucketEndUtc);
+        Assert.True(b.BucketEndUtc > b.BucketStartUtc, "Boundary sample must map into the last non-empty bucket, not a zero-length bucket.");
+    }
 }

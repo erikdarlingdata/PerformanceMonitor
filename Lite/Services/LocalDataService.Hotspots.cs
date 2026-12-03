@@ -127,7 +127,7 @@ ORDER BY collection_time";
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
     /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
     /// </summary>
-    internal const string HotspotCollapsedQuerySnapshotsSql = $@"
+    internal static readonly string HotspotCollapsedQuerySnapshotsSql = $@"
 WITH ranked AS (
     SELECT
         collection_time,
@@ -182,7 +182,7 @@ SELECT
 FROM ranked
 WHERE rn = 1
 ORDER BY collection_time, session_id
-LIMIT 20000";
+LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
 
     internal async Task<List<HotspotPayloads.TempDbHotspotSample>> GetHotspotTempDbSamplesAsync(
         int serverId, DateTime startUtc, DateTime endUtc)

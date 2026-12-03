@@ -8,12 +8,10 @@
 
 using System;
 using System.ComponentModel;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
@@ -46,7 +44,7 @@ public sealed class DarlingMcpHotspotTools
                 DarlingWebEndpoints.QueryInt(c, "pad_minutes", null, HotspotPayloads.DefaultPadMinutes),
                 DarlingWebEndpoints.QueryInt(c, "data_pressure_free_pct", null, HotspotPayloads.DefaultPressureFreePct),
                 DarlingWebEndpoints.QueryInt(c, "log_pressure_free_pct", null, HotspotPayloads.DefaultPressureFreePct),
-                ParseBool(c, "auto_analyze_single", true),
+                DarlingWebEndpoints.QueryBool(c, "auto_analyze_single", true),
                 c.RequestAborted),
             new(
                 DarlingWebEndpoints.CatAnalysis,
@@ -65,14 +63,6 @@ public sealed class DarlingMcpHotspotTools
                     DarlingWebEndpoints.PInt("log_pressure_free_pct", HotspotPayloads.DefaultPressureFreePct),
                     DarlingWebEndpoints.PBool("auto_analyze_single", true),
                 }));
-
-        private static bool ParseBool(HttpContext context, string key, bool def)
-        {
-            var raw = DarlingWebEndpoints.Str(context, key);
-            if (string.IsNullOrWhiteSpace(raw)) return def;
-            if (bool.TryParse(raw, out var b)) return b;
-            return raw == "1" || (raw != "0" && def);
-        }
     }
 
     /// <summary>Web read registration for <c>analyze_window</c> (#9477).</summary>
@@ -86,7 +76,7 @@ public sealed class DarlingMcpHotspotTools
                 DarlingWebEndpoints.Str(c, "start_utc") ?? string.Empty,
                 DarlingWebEndpoints.Str(c, "end_utc") ?? string.Empty,
                 DarlingWebEndpoints.Str(c, "server") ?? DarlingWebEndpoints.Str(c, "server_name"),
-                ParseOptionalInt(c, "session_id"),
+                DarlingWebEndpoints.QueryNullableInt(c, "session_id"),
                 DarlingWebEndpoints.Str(c, "focus") ?? "BOTH",
                 DarlingWebEndpoints.QueryInt(c, "bucket_minutes", null, HotspotPayloads.DefaultAnalyzeBucketMinutes),
                 DarlingWebEndpoints.Rows(c, "top", HotspotPayloads.DefaultTop),
@@ -105,9 +95,6 @@ public sealed class DarlingMcpHotspotTools
                     DarlingWebEndpoints.PInt("bucket_minutes", HotspotPayloads.DefaultAnalyzeBucketMinutes),
                     DarlingWebEndpoints.PTop(HotspotPayloads.DefaultTop),
                 }));
-
-        private static int? ParseOptionalInt(HttpContext context, string key) =>
-            int.TryParse(DarlingWebEndpoints.Str(context, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : null;
     }
 
     /* ───────────────────────── find_hotspots ───────────────────────── */

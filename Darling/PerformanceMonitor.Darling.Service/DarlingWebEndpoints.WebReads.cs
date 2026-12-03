@@ -1103,7 +1103,8 @@ public static partial class DarlingWebEndpoints
     internal static readonly string[] IntegerQueryKeys =
     [
         "hours", "hours_back", "days_back", "trend_hours_back", "baseline_hours_back", "limit", "top",
-        "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back"
+        "bucket_minutes", "min_dop", "worst_count", "statements", "min_sessions", "offset", "wal_hours_back",
+        "session_id", "pad_minutes", "data_pressure_free_pct", "log_pressure_free_pct"
     ];
 
     /// <summary>
@@ -1192,7 +1193,7 @@ public static partial class DarlingWebEndpoints
 
     /// <summary>A knob whose omitted value is derived from another knob (#5633 item 12: compare_analysis's baseline follows
     /// hours_back), so a missing or unparseable value is null, not a fixed default.</summary>
-    private static int? QueryNullableInt(HttpContext context, string key) =>
+    internal static int? QueryNullableInt(HttpContext context, string key) =>
         int.TryParse(First(context, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
 
     /// <summary>
@@ -1209,7 +1210,7 @@ public static partial class DarlingWebEndpoints
     /// <summary>PURE row-count clamp to [1, <see cref="MaxRowLimit"/>] — the abuse bound the row-knob binding applies.</summary>
     internal static int ClampRows(int requested) => Math.Clamp(requested, 1, MaxRowLimit);
 
-    private static bool QueryBool(HttpContext context, string key, bool def) => ParseBool(First(context, key), def);
+    internal static bool QueryBool(HttpContext context, string key, bool def) => ParseBool(First(context, key), def);
 
     private static double QueryDouble(HttpContext context, string key, double def) => ParseDouble(First(context, key), def);
 

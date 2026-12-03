@@ -40,8 +40,71 @@ public static class HotspotPayloads
     public const int MaxBucketMinutes = 1440;
     public const int MaxMergedEpisodeMinutes = 360;
     public const int MaxAutoAnalyzeMinutes = 60;
+    public const int MaxCollapsedQuerySnapshotRows = 20_000;
+    public const int AnalyzeTimelineTargetPoints = 60;
     public const int DefaultQueryTextPreviewLength = 400;
     public const int CompactQueryTextPreviewLength = 160;
+
+    private static readonly int[] CleanBucketSteps = [1, 2, 5, 10, 15, 30, 60, 120, 240, 360, 720, 1440];
+
+    /// <summary>
+    /// Snaps a minimum bucket width (in minutes) up to a clean step so a window of <paramref name="spanMinutes"/>
+    /// fits within <paramref name="targetPoints"/> buckets without silently dropping the newest end.
+    /// </summary>
+    public static int ChooseCleanBucketMinutes(double spanMinutes, int minBucketMinutes = 1, int targetPoints = AnalyzeTimelineTargetPoints)
+    {
+        int floor = Math.Max(1, minBucketMinutes);
+        if (spanMinutes <= 0 || targetPoints <= 0)
+        {
+            return Math.Min(floor, MaxBucketMinutes);
+        }
+
+        int needed = Math.Max(floor, (int)Math.Ceiling(spanMinutes / targetPoints));
+        foreach (var step in CleanBucketSteps)
+        {
+            if (step >= needed)
+            {
+                return step;
+            }
+        }
+
+        return Math.Min(needed, MaxBucketMinutes);
+    }
+
+    private static int NextCoarserBucketMinutes(int current, double windowSpanMinutes)
+    {
+        int maxUseful = Math.Max(1, (int)Math.Ceiling(windowSpanMinutes));
+        if (current >= maxUseful)
+        {
+            return current;
+        }
+
+        foreach (var step in CleanBucketSteps)
+        {
+            if (step > current)
+            {
+                return Math.Min(step, maxUseful);
+            }
+        }
+
+        return Math.Min(current * 2, maxUseful);
+    }
+
+    /// <summary>
+    /// Maps a sample timestamp into a valid bucket index in <c>[0, bucketCount - 1]</c> over
+    /// <c>(windowStartUtc, windowEndUtc]</c>, preventing a boundary sample at <paramref name="windowEndUtc"/>
+    /// from creating a zero-length trailing bucket when the span divides evenly by <paramref name="bucketMinutes"/>.
+    /// </summary>
+    private static long BucketIndex(DateTime sampleUtc, DateTime windowStartUtc, DateTime windowEndUtc, int bucketMinutes)
+    {
+        var spanMinutes = Math.Max(0.0, (windowEndUtc - windowStartUtc).TotalMinutes);
+        long bucketCount = Math.Max(1L, (long)Math.Ceiling(spanMinutes / bucketMinutes));
+        var minutesFromStart = (sampleUtc - windowStartUtc).TotalMinutes;
+        var idx = (long)Math.Floor(minutesFromStart / bucketMinutes);
+        if (idx < 0) return 0;
+        if (idx >= bucketCount) return bucketCount - 1;
+        return idx;
+    }
 
     /// <summary>Minimum version store MB (or share of reserved) before version store perfmon rates are surfaced.</summary>
     public const double ElevatedVersionStoreMb = 100.0;
@@ -459,9 +522,7 @@ public static class HotspotPayloads
         var grouped = new SortedDictionary<long, List<TempDbHotspotSample>>();
         foreach (var s in samples)
         {
-            var minutesFromStart = (s.CollectionTimeUtc - windowStartUtc).TotalMinutes;
-            var idx = (long)Math.Floor(minutesFromStart / bucketMinutes);
-            if (idx < 0) idx = 0;
+            var idx = BucketIndex(s.CollectionTimeUtc, windowStartUtc, windowEndUtc, bucketMinutes);
             if (!grouped.TryGetValue(idx, out var list))
             {
                 list = [];
@@ -706,7 +767,7 @@ public static class HotspotPayloads
             }
 
             var mergedBreakdown = new Dictionary<string, int>(peakBucket.SeverityBreakdown, StringComparer.Ordinal);
-            int durationBonus = Math.Min(30, (durationBuckets - 1) * 5);
+            int durationBonus = Math.Min(30, Math.Min((durationBuckets - 1) * 5, peakBucket.SeverityScore));
             if (durationBonus > 0)
             {
                 mergedBreakdown["duration_bonus"] = durationBonus;
@@ -773,41 +834,51 @@ public static class HotspotPayloads
             ? Math.Round(Math.Abs((windowEndUtc - nearestDbSizeStatsUtc.Value).TotalMinutes), 1)
             : null;
 
-        object[] BuildBucketItems(int count) => buckets.Take(count).Select(b => (object)new
+        object[] BuildBucketItems(int count) => buckets.Take(count).Select(b =>
         {
-            bucket_start_utc = FormatUtc(b.BucketStartUtc),
-            bucket_end_utc = FormatUtc(b.BucketEndUtc),
-            padded_start_utc = FormatUtc(b.PaddedStartUtc),
-            padded_end_utc = FormatUtc(b.PaddedEndUtc),
-            severity_score = b.SeverityScore,
-            severity_breakdown = b.SeverityBreakdown,
-            duration_buckets = b.DurationBuckets,
-            samples = b.Samples,
-            peak_metrics = new
+            var paddedSpanMinutes = (b.PaddedEndUtc - b.PaddedStartUtc).TotalMinutes;
+            var nextArgs = new JsonObject
             {
-                min_unallocated_mb = b.MinUnallocatedMb,
-                min_data_free_pct = b.MinDataFreePct,
-                peak_total_reserved_mb = b.PeakTotalReservedMb,
-                peak_version_store_mb = b.PeakVersionStoreMb,
-                peak_log_used_percent = b.PeakLogUsedPercent,
-                peak_log_used_mb = b.PeakLogUsedMb,
-                log_growth_mb = b.LogGrowthMb,
-                peak_sessions_using_tempdb = b.PeakSessionsUsingTempDb,
-                has_log_holder = b.HasLogHolder,
-                log_reuse_wait_desc = b.LogReuseWaitDesc,
-            },
-            next_call = new
+                ["area"] = area,
+                ["server_name"] = serverDisplayName,
+                ["start_utc"] = FormatUtc(b.PaddedStartUtc),
+                ["end_utc"] = FormatUtc(b.PaddedEndUtc),
+                ["focus"] = focus,
+            };
+            if (paddedSpanMinutes > AnalyzeTimelineTargetPoints)
             {
-                tool = "analyze_window",
-                arguments = new
+                nextArgs["bucket_minutes"] = ChooseCleanBucketMinutes(paddedSpanMinutes);
+            }
+
+            return (object)new
+            {
+                bucket_start_utc = FormatUtc(b.BucketStartUtc),
+                bucket_end_utc = FormatUtc(b.BucketEndUtc),
+                padded_start_utc = FormatUtc(b.PaddedStartUtc),
+                padded_end_utc = FormatUtc(b.PaddedEndUtc),
+                severity_score = b.SeverityScore,
+                severity_breakdown = b.SeverityBreakdown,
+                duration_buckets = b.DurationBuckets,
+                samples = b.Samples,
+                peak_metrics = new
                 {
-                    area,
-                    server_name = serverDisplayName,
-                    start_utc = FormatUtc(b.PaddedStartUtc),
-                    end_utc = FormatUtc(b.PaddedEndUtc),
-                    focus,
+                    min_unallocated_mb = b.MinUnallocatedMb,
+                    min_data_free_pct = b.MinDataFreePct,
+                    peak_total_reserved_mb = b.PeakTotalReservedMb,
+                    peak_version_store_mb = b.PeakVersionStoreMb,
+                    peak_log_used_percent = b.PeakLogUsedPercent,
+                    peak_log_used_mb = b.PeakLogUsedMb,
+                    log_growth_mb = b.LogGrowthMb,
+                    peak_sessions_using_tempdb = b.PeakSessionsUsingTempDb,
+                    has_log_holder = b.HasLogHolder,
+                    log_reuse_wait_desc = b.LogReuseWaitDesc,
                 },
-            },
+                next_call = new
+                {
+                    tool = "analyze_window",
+                    arguments = nextArgs,
+                },
+            };
         }).ToArray();
 
         string Serialize(int bucketCount, JsonNode? analysisNode, bool budgetTrimmed, string? budgetNote)
@@ -933,33 +1004,54 @@ public static class HotspotPayloads
         int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         /* Determine effective_start_utc and window_truncated across tempdb_stats and query_snapshots. */
+        bool tempDbTruncated = earliestTempDbUtc.HasValue && earliestTempDbUtc.Value > startUtc;
+        bool querySnapshotsTruncated = earliestQuerySnapshotUtc.HasValue && earliestQuerySnapshotUtc.Value > startUtc;
+        bool tempDbAfterWindow = earliestTempDbUtc.HasValue && earliestTempDbUtc.Value > endUtc;
+        bool querySnapshotsAfterWindow = earliestQuerySnapshotUtc.HasValue && earliestQuerySnapshotUtc.Value > endUtc;
+
         DateTime? latestRetentionFloor = null;
-        if (earliestTempDbUtc.HasValue && earliestTempDbUtc.Value > startUtc)
+        if (tempDbTruncated)
         {
-            latestRetentionFloor = earliestTempDbUtc.Value;
+            latestRetentionFloor = earliestTempDbUtc!.Value;
         }
-        if (earliestQuerySnapshotUtc.HasValue && earliestQuerySnapshotUtc.Value > startUtc)
+        if (querySnapshotsTruncated)
         {
-            if (latestRetentionFloor is null || earliestQuerySnapshotUtc.Value > latestRetentionFloor.Value)
+            if (latestRetentionFloor is null || earliestQuerySnapshotUtc!.Value > latestRetentionFloor.Value)
             {
-                latestRetentionFloor = earliestQuerySnapshotUtc.Value;
+                latestRetentionFloor = earliestQuerySnapshotUtc!.Value;
             }
         }
 
         bool windowTruncated = latestRetentionFloor.HasValue;
-        DateTime effectiveStartUtc = windowTruncated ? latestRetentionFloor!.Value : startUtc;
+        DateTime effectiveStartUtc = latestRetentionFloor.HasValue
+            ? (latestRetentionFloor.Value > endUtc ? endUtc : latestRetentionFloor.Value)
+            : startUtc;
+
         string? truncationNote = null;
-        if (windowTruncated)
+        if (tempDbTruncated && querySnapshotsTruncated)
         {
-            if (earliestQuerySnapshotUtc.HasValue && earliestQuerySnapshotUtc.Value > startUtc)
-            {
-                truncationNote = $"query_snapshots retention starts at {FormatUtc(earliestQuerySnapshotUtc.Value)}, later than requested start_utc {FormatUtc(startUtc)}; active request attribution is only available from that point forward.";
-            }
-            else
-            {
-                truncationNote = $"tempdb_stats retention starts at {FormatUtc(earliestTempDbUtc!.Value)}, later than requested start_utc {FormatUtc(startUtc)}.";
-            }
+            truncationNote = querySnapshotsAfterWindow
+                ? $"tempdb_stats retention starts at {FormatUtc(earliestTempDbUtc!.Value)} (later than requested start_utc {FormatUtc(startUtc)}); no query_snapshots rows exist in this window because query_snapshots retention starts at {FormatUtc(earliestQuerySnapshotUtc!.Value)}, later than end_utc {FormatUtc(endUtc)}."
+                : $"tempdb_stats retention starts at {FormatUtc(earliestTempDbUtc!.Value)} and query_snapshots retention starts at {FormatUtc(earliestQuerySnapshotUtc!.Value)}, both later than requested start_utc {FormatUtc(startUtc)}; combined coverage begins at {FormatUtc(effectiveStartUtc)}.";
         }
+        else if (querySnapshotsTruncated)
+        {
+            truncationNote = querySnapshotsAfterWindow
+                ? $"No query_snapshots rows exist in this window because query_snapshots retention starts at {FormatUtc(earliestQuerySnapshotUtc!.Value)}, later than requested end_utc {FormatUtc(endUtc)}; active request attribution is unavailable for this window."
+                : $"query_snapshots retention starts at {FormatUtc(earliestQuerySnapshotUtc!.Value)}, later than requested start_utc {FormatUtc(startUtc)}; active request attribution is only available from that point forward.";
+        }
+        else if (tempDbTruncated)
+        {
+            truncationNote = tempDbAfterWindow
+                ? $"No tempdb_stats rows exist in this window because tempdb_stats retention starts at {FormatUtc(earliestTempDbUtc!.Value)}, later than requested end_utc {FormatUtc(endUtc)}."
+                : $"tempdb_stats retention starts at {FormatUtc(earliestTempDbUtc!.Value)}, later than requested start_utc {FormatUtc(startUtc)}.";
+        }
+
+        /* Enforce query_snapshots row cap loudly (readers query LIMIT MaxCollapsedQuerySnapshotRows + 1). */
+        bool querySnapshotsCapped = collapsedQuerySnapshots.Count > MaxCollapsedQuerySnapshotRows;
+        IReadOnlyList<TempDbQuerySnapshotRow> effectiveQuerySnapshots = querySnapshotsCapped
+            ? collapsedQuerySnapshots.Take(MaxCollapsedQuerySnapshotRows).ToList()
+            : collapsedQuerySnapshots;
 
         /* 1. Global summary (NEVER filtered by session_id). */
         double peakReserved = 0, peakUser = 0, peakInternal = 0, peakVersion = 0;
@@ -1020,78 +1112,83 @@ public static class HotspotPayloads
         bool versionStoreElevated = peakVersion >= ElevatedVersionStoreMb
             || (peakReserved > 0 && (peakVersion / peakReserved) >= ElevatedVersionStoreShare);
 
-        /* 2. Global capacity timeline (NEVER filtered by session_id). */
-        var versionRatesByBucket = new Dictionary<long, (double GenDelta, long GenSeconds, double CleanDelta, long CleanSeconds)>();
-        if (versionStoreElevated && versionRates.Count > 0)
-        {
-            foreach (var r in versionRates)
-            {
-                if (DeltaSeriesShaping.BasisFor(r.CounterName, r.CntrType) != DeltaBasis.PerSecond
-                    || r.DeltaCntrValue is not { } delta
-                    || r.SampleIntervalSeconds is not > 0)
-                {
-                    continue;
-                }
+        /* 2. Global capacity timeline (NEVER filtered by session_id; auto-widens bucket_minutes for long windows). */
+        double windowSpanMinutes = Math.Max(0.0, (endUtc - startUtc).TotalMinutes);
+        int effectiveBucketMinutes = windowSpanMinutes > 0 && (windowSpanMinutes / bucketMinutes) > AnalyzeTimelineTargetPoints
+            ? ChooseCleanBucketMinutes(windowSpanMinutes, bucketMinutes, AnalyzeTimelineTargetPoints)
+            : bucketMinutes;
 
-                var idx = (long)Math.Floor((r.CollectionTimeUtc - startUtc).TotalMinutes / bucketMinutes);
-                if (idx < 0) idx = 0;
-                versionRatesByBucket.TryGetValue(idx, out var acc);
-                if (r.CounterName.Contains("Generation", StringComparison.OrdinalIgnoreCase))
+        List<JsonObject> BuildTimeline(int tlBucketMinutes)
+        {
+            var versionRatesByBucket = new Dictionary<long, (double GenDelta, long GenSeconds, double CleanDelta, long CleanSeconds)>();
+            if (versionStoreElevated && versionRates.Count > 0)
+            {
+                foreach (var r in versionRates)
                 {
-                    acc = (acc.GenDelta + delta, acc.GenSeconds + r.SampleIntervalSeconds.Value, acc.CleanDelta, acc.CleanSeconds);
+                    if (DeltaSeriesShaping.BasisFor(r.CounterName, r.CntrType) != DeltaBasis.PerSecond
+                        || r.DeltaCntrValue is not { } delta
+                        || r.SampleIntervalSeconds is not > 0)
+                    {
+                        continue;
+                    }
+
+                    var idx = BucketIndex(r.CollectionTimeUtc, startUtc, endUtc, tlBucketMinutes);
+                    versionRatesByBucket.TryGetValue(idx, out var acc);
+                    if (r.CounterName.Contains("Generation", StringComparison.OrdinalIgnoreCase))
+                    {
+                        acc = (acc.GenDelta + delta, acc.GenSeconds + r.SampleIntervalSeconds.Value, acc.CleanDelta, acc.CleanSeconds);
+                    }
+                    else if (r.CounterName.Contains("Cleanup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        acc = (acc.GenDelta, acc.GenSeconds, acc.CleanDelta + delta, acc.CleanSeconds + r.SampleIntervalSeconds.Value);
+                    }
+                    versionRatesByBucket[idx] = acc;
                 }
-                else if (r.CounterName.Contains("Cleanup", StringComparison.OrdinalIgnoreCase))
-                {
-                    acc = (acc.GenDelta, acc.GenSeconds, acc.CleanDelta + delta, acc.CleanSeconds + r.SampleIntervalSeconds.Value);
-                }
-                versionRatesByBucket[idx] = acc;
             }
+
+            return tempDbSamples
+                .GroupBy(s => BucketIndex(s.CollectionTimeUtc, startUtc, endUtc, tlBucketMinutes))
+                .OrderBy(g => g.Key)
+                .Select(g =>
+                {
+                    var bStart = startUtc.AddMinutes(g.Key * tlBucketMinutes);
+                    var list = g.ToList();
+                    versionRatesByBucket.TryGetValue(g.Key, out var vr);
+
+                    var pt = new JsonObject
+                    {
+                        ["bucket_start_utc"] = FormatUtc(bStart),
+                        ["samples"] = list.Count,
+                        ["user_objects_mb"] = Math.Round(list.Average(x => x.UserObjectReservedMb), 2),
+                        ["internal_objects_mb"] = Math.Round(list.Average(x => x.InternalObjectReservedMb), 2),
+                        ["version_store_mb"] = Math.Round(list.Average(x => x.VersionStoreReservedMb), 2),
+                        ["total_reserved_mb"] = Math.Round(list.Average(x => x.TotalReservedMb), 2),
+                        ["peak_total_reserved_mb"] = Math.Round(list.Max(x => x.TotalReservedMb), 2),
+                        ["unallocated_mb"] = Math.Round(list.Min(x => x.UnallocatedMb), 2),
+                        ["sessions_using_tempdb"] = list.Max(x => x.TotalSessionsUsingTempDb),
+                    };
+
+                    var logPcts = list.Where(x => x.LogUsedPercent.HasValue).Select(x => x.LogUsedPercent!.Value).ToList();
+                    var logMbs = list.Where(x => x.LogUsedMb.HasValue).Select(x => x.LogUsedMb!.Value).ToList();
+                    var logTotals = list.Where(x => x.LogTotalMb.HasValue).Select(x => x.LogTotalMb!.Value).ToList();
+                    if (logPcts.Count > 0) pt["peak_log_used_percent"] = Math.Round(logPcts.Max(), 1);
+                    if (logMbs.Count > 0) pt["peak_log_used_mb"] = Math.Round(logMbs.Max(), 2);
+                    if (logTotals.Count > 0) pt["log_total_mb"] = Math.Round(logTotals.Max(), 2);
+                    var nonNothing = list.Select(x => x.LogReuseWaitDesc?.Trim()).FirstOrDefault(w => !IsNothingWait(w));
+                    if (nonNothing != null) pt["log_reuse_wait_desc"] = nonNothing;
+
+                    if (versionStoreElevated)
+                    {
+                        if (vr.GenSeconds > 0) pt["version_generation_kb_per_sec"] = Math.Round(vr.GenDelta / vr.GenSeconds, 1);
+                        if (vr.CleanSeconds > 0) pt["version_cleanup_kb_per_sec"] = Math.Round(vr.CleanDelta / vr.CleanSeconds, 1);
+                    }
+
+                    return pt;
+                })
+                .ToList();
         }
 
-        var timeline = tempDbSamples
-            .GroupBy(s =>
-            {
-                var idx = (long)Math.Floor((s.CollectionTimeUtc - startUtc).TotalMinutes / bucketMinutes);
-                return idx < 0 ? 0L : idx;
-            })
-            .OrderBy(g => g.Key)
-            .Select(g =>
-            {
-                var bStart = startUtc.AddMinutes(g.Key * bucketMinutes);
-                var list = g.ToList();
-                versionRatesByBucket.TryGetValue(g.Key, out var vr);
-
-                var pt = new JsonObject
-                {
-                    ["bucket_start_utc"] = FormatUtc(bStart),
-                    ["samples"] = list.Count,
-                    ["user_objects_mb"] = Math.Round(list.Average(x => x.UserObjectReservedMb), 2),
-                    ["internal_objects_mb"] = Math.Round(list.Average(x => x.InternalObjectReservedMb), 2),
-                    ["version_store_mb"] = Math.Round(list.Average(x => x.VersionStoreReservedMb), 2),
-                    ["total_reserved_mb"] = Math.Round(list.Average(x => x.TotalReservedMb), 2),
-                    ["peak_total_reserved_mb"] = Math.Round(list.Max(x => x.TotalReservedMb), 2),
-                    ["unallocated_mb"] = Math.Round(list.Min(x => x.UnallocatedMb), 2),
-                    ["sessions_using_tempdb"] = list.Max(x => x.TotalSessionsUsingTempDb),
-                };
-
-                var logPcts = list.Where(x => x.LogUsedPercent.HasValue).Select(x => x.LogUsedPercent!.Value).ToList();
-                var logMbs = list.Where(x => x.LogUsedMb.HasValue).Select(x => x.LogUsedMb!.Value).ToList();
-                var logTotals = list.Where(x => x.LogTotalMb.HasValue).Select(x => x.LogTotalMb!.Value).ToList();
-                if (logPcts.Count > 0) pt["peak_log_used_percent"] = Math.Round(logPcts.Max(), 1);
-                if (logMbs.Count > 0) pt["peak_log_used_mb"] = Math.Round(logMbs.Max(), 2);
-                if (logTotals.Count > 0) pt["log_total_mb"] = Math.Round(logTotals.Max(), 2);
-                var nonNothing = list.Select(x => x.LogReuseWaitDesc?.Trim()).FirstOrDefault(w => !IsNothingWait(w));
-                if (nonNothing != null) pt["log_reuse_wait_desc"] = nonNothing;
-
-                if (versionStoreElevated)
-                {
-                    if (vr.GenSeconds > 0) pt["version_generation_kb_per_sec"] = Math.Round(vr.GenDelta / vr.GenSeconds, 1);
-                    if (vr.CleanSeconds > 0) pt["version_cleanup_kb_per_sec"] = Math.Round(vr.CleanDelta / vr.CleanSeconds, 1);
-                }
-
-                return pt;
-            })
-            .ToList();
+        var timeline = BuildTimeline(effectiveBucketMinutes);
 
         /* 3. Historical log holders (distinct (holder_session_id, holder_begin_time), filtered by session_id if provided). */
         var logHolders = tempDbSamples
@@ -1145,8 +1242,8 @@ public static class HotspotPayloads
         }
 
         var filteredSnapshots = sessionId.HasValue
-            ? collapsedQuerySnapshots.Where(q => q.SessionId == sessionId.Value).ToList()
-            : collapsedQuerySnapshots;
+            ? effectiveQuerySnapshots.Where(q => q.SessionId == sessionId.Value).ToList()
+            : effectiveQuerySnapshots;
 
         List<JsonObject> BuildActiveRequests(int maxRows, int previewLen)
         {
@@ -1279,6 +1376,32 @@ public static class HotspotPayloads
             dbSizeContext.Add(fileObj);
         }
 
+        JsonArray BuildCondensedDbSizeContext(int maxEntries)
+        {
+            var condensed = new JsonArray();
+            if (maxEntries <= 0)
+            {
+                return condensed;
+            }
+
+            string bracketLabel = afterOrEndFiles.Count > 0 ? "after_or_end" : "before_or_start";
+            var prioritized = newestBracketFiles
+                .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) || f.GrowthWillFail())
+                .OrderByDescending(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(f => f.GrowthWillFail())
+                .ThenBy(f => f.FileName, StringComparer.OrdinalIgnoreCase)
+                .Take(maxEntries);
+
+            foreach (var f in prioritized)
+            {
+                var fileObj = MapFileState(f);
+                fileObj["bracket"] = bracketLabel;
+                condensed.Add(fileObj);
+            }
+
+            return condensed;
+        }
+
         /* 7. Global default_trace_events for tempdb (never filtered by session_id). */
         var traceEvents = defaultTraceEvents
             .Take(top)
@@ -1299,7 +1422,18 @@ public static class HotspotPayloads
             ? Math.Round(positiveLogGrowthMb, 2)
             : (firstLogTotalMb.HasValue && lastLogTotalMb.HasValue ? 0.0 : null);
 
-        JsonObject Assemble(int reqCount, int stmtCount, int timelineCount, int traceCount, int holderCount, int previewLen, bool trimmed, string? note)
+        JsonObject Assemble(
+            int reqCount,
+            int stmtCount,
+            List<JsonObject> currentTimeline,
+            int currentBucketMinutes,
+            int traceCount,
+            int holderCount,
+            int previewLen,
+            JsonArray currentDbSizeContext,
+            bool dbSizeCondensed,
+            bool trimmed,
+            string? note)
         {
             var summaryObj = new JsonObject
             {
@@ -1341,13 +1475,14 @@ public static class HotspotPayloads
                 ["window_truncated"] = windowTruncated,
                 ["session_id"] = sessionId,
                 ["focus"] = focus,
-                ["bucket_minutes"] = bucketMinutes,
+                ["bucket_minutes"] = currentBucketMinutes,
                 ["summary"] = summaryObj,
                 ["coverage"] = JsonSerializer.SerializeToNode(new
                 {
                     tempdb_snapshots = tempDbSamples.Count,
                     snapshots_with_log_holder = snapshotsWithHolder,
-                    query_snapshots_in_window = collapsedQuerySnapshots.Count,
+                    query_snapshots_in_window = effectiveQuerySnapshots.Count,
+                    query_snapshots_capped = querySnapshotsCapped,
                     default_trace_growth_events = defaultTraceEvents.Count,
                     nearest_database_size_stats_utc = nearestDbSizeUtc.HasValue ? FormatUtc(nearestDbSizeUtc.Value) : null,
                     nearest_database_size_stats_age_minutes = nearestDbSizeAgeMinutes,
@@ -1355,13 +1490,31 @@ public static class HotspotPayloads
                 }, McpHelpers.JsonOptions),
                 ["tran_log_used_mb_note"] = "peak_all_databases_tran_log_used_mb reflects sys.dm_tran_database_transactions across ALL databases on the instance, not tempdb alone.",
                 ["default_trace_scope_note"] = "default_trace_growth_events are server-wide tempdb file events and are not attributed to individual sessions.",
-                ["capacity_timeline"] = new JsonArray(timeline.Take(timelineCount).Select(n => n.DeepClone()).ToArray()),
+                ["capacity_timeline"] = new JsonArray(currentTimeline.Select(n => n.DeepClone()).ToArray()),
                 ["log_holders"] = JsonSerializer.SerializeToNode(logHolders.Take(holderCount).ToList(), McpHelpers.JsonOptions),
                 ["active_requests"] = new JsonArray(BuildActiveRequests(reqCount, previewLen).Select(n => (JsonNode)n).ToArray()),
                 ["concurrent_statements"] = new JsonArray(BuildConcurrentStatements(stmtCount, previewLen).Select(n => (JsonNode)n).ToArray()),
-                ["database_size_context"] = dbSizeContext.DeepClone(),
+                ["database_size_context"] = currentDbSizeContext.DeepClone(),
                 ["default_trace_growth_events"] = new JsonArray(traceEvents.Take(traceCount).Select(n => n.DeepClone()).ToArray()),
             };
+
+            if (dbSizeCondensed)
+            {
+                root["database_size_context_summary"] = new JsonObject
+                {
+                    ["condensed_for_budget"] = true,
+                    ["total_file_entries"] = dbSizeContext.Count,
+                    ["before_or_start_files"] = beforeOrStartFiles.Count,
+                    ["after_or_end_files"] = afterOrEndFiles.Count,
+                    ["files_with_growth_will_fail"] = newestBracketFiles.Count(f => f.GrowthWillFail()),
+                };
+            }
+
+            if (querySnapshotsCapped)
+            {
+                root["query_snapshots_capped_note"] =
+                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; newer snapshots in this window were omitted. Narrow start_utc..end_utc or filter by session_id for complete attribution.";
+            }
 
             if (truncationNote != null)
             {
@@ -1377,53 +1530,107 @@ public static class HotspotPayloads
             return root;
         }
 
-        /* Enforce 32 KB response budget progressively. */
+        /* Enforce 32 KB response budget progressively (coarsen timeline buckets instead of dropping newest points). */
         int reqCap = top;
         int stmtCap = top;
-        int tlCap = timeline.Count;
         int trCap = traceEvents.Count;
         int holderCap = logHolders.Count;
         int preview = DefaultQueryTextPreviewLength;
+        JsonArray activeDbSizeContext = dbSizeContext;
+        bool dbSizeCondensed = false;
+        int currentBucketMinutes = effectiveBucketMinutes;
+        var currentTimeline = timeline;
 
-        var obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, false, null);
-        if (Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
+        static int ByteCount(JsonObject node) => Encoding.UTF8.GetByteCount(node.ToJsonString(McpHelpers.JsonOptions));
+
+        var obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, false, null);
+        if (ByteCount(obj) <= budgetBytes)
         {
             return obj;
         }
 
         /* Step 1: tighten statement text preview length. */
         preview = CompactQueryTextPreviewLength;
-        obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Statement previews were shortened to fit the 32 KB response budget.");
-        if (Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) <= budgetBytes)
+        obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Statement previews were shortened to fit the 32 KB response budget.");
+        if (ByteCount(obj) <= budgetBytes)
         {
             return obj;
         }
 
-        /* Step 2: trim concurrent_statements, active_requests, timeline, log_holders, then trace events. */
-        while (stmtCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
+        /* Step 2: coarsen timeline buckets (preserving full window coverage including newest end) before trimming attribution arrays. */
+        while (currentTimeline.Count > 16 && ByteCount(obj) > budgetBytes)
+        {
+            int nextBucket = NextCoarserBucketMinutes(currentBucketMinutes, windowSpanMinutes);
+            if (nextBucket == currentBucketMinutes)
+            {
+                break;
+            }
+
+            currentBucketMinutes = nextBucket;
+            currentTimeline = BuildTimeline(currentBucketMinutes);
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Timeline buckets were coarsened to fit the 32 KB response budget.");
+        }
+
+        /* Step 3: trim concurrent_statements, active_requests, log_holders, then trace events. */
+        while (stmtCap > 1 && ByteCount(obj) > budgetBytes)
         {
             stmtCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
-        while (reqCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
+        while (reqCap > 1 && ByteCount(obj) > budgetBytes)
         {
             reqCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
-        while (tlCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
-        {
-            tlCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
-        }
-        while (holderCap > 1 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
+        while (holderCap > 1 && ByteCount(obj) > budgetBytes)
         {
             holderCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
-        while (trCap > 0 && Encoding.UTF8.GetByteCount(obj.ToJsonString(McpHelpers.JsonOptions)) > budgetBytes)
+        while (trCap > 0 && ByteCount(obj) > budgetBytes)
         {
             trCap /= 2;
-            obj = Assemble(reqCap, stmtCap, tlCap, trCap, holderCap, preview, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
+        }
+
+        /* Step 4: condense database_size_context to log file + growth_will_fail files + file count summary. */
+        if (ByteCount(obj) > budgetBytes && dbSizeContext.Count > 0)
+        {
+            dbSizeCondensed = true;
+            int dbCap = 8;
+            while (ByteCount(obj) > budgetBytes)
+            {
+                activeDbSizeContext = BuildCondensedDbSizeContext(dbCap);
+                obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays and database_size_context were condensed to fit the 32 KB response budget.");
+                if (dbCap == 0)
+                {
+                    break;
+                }
+                dbCap = dbCap > 1 ? dbCap / 2 : 0;
+            }
+        }
+
+        /* Step 5: coarsen timeline further (down to a single full-window bucket, never dropping the newest end). */
+        while (currentTimeline.Count > 1 && ByteCount(obj) > budgetBytes)
+        {
+            int nextBucket = NextCoarserBucketMinutes(currentBucketMinutes, windowSpanMinutes);
+            if (nextBucket == currentBucketMinutes)
+            {
+                break;
+            }
+
+            currentBucketMinutes = nextBucket;
+            currentTimeline = BuildTimeline(currentBucketMinutes);
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed and timeline buckets were coarsened to fit the 32 KB response budget.");
+        }
+
+        /* Step 6: last-resort zeroing of attribution arrays to uphold the hard 32 KB response budget. */
+        if (ByteCount(obj) > budgetBytes && (stmtCap > 0 || reqCap > 0 || holderCap > 0))
+        {
+            stmtCap = 0;
+            reqCap = 0;
+            holderCap = 0;
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Detail arrays were trimmed to fit the 32 KB response budget.");
         }
 
         return obj;
