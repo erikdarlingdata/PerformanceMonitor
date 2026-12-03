@@ -1296,7 +1296,7 @@ SELECT EXISTS (SELECT 1 FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND d
         // place (that plan stays forced until it is unforced), and an unforce undo leaves nothing forced (the plan the person means is forced by its hash).
         var wayOut = facts.IsForce
             ? $"Plan {facts.PlanId} stays forced. To remove that force, call {UnforceToolName} for plan {facts.PlanId}, or unforce it by hand in {database} with Query Store's unforce procedure."
-            : $"No plan is forced for query {facts.QueryId}. To force the plan you mean, call {ForceToolName} with its plan_id and its expected_plan_hash.";
+            : $"The unforce left no plan forced for query {facts.QueryId}. To force the plan you mean, call {ForceToolName} with its plan_id and its expected_plan_hash.";
         return new AgentActionRefusal(PlanHashChanged,
             $"Plan {step.PlanId} for query {facts.QueryId} in {database} on {facts.ServerName} is not the plan this change acted on: the server's query_plan_hash is {live.QueryPlanHash ?? "none"}, and the change was journaled with {journaled}. Query Store reuses a plan_id after its ids restart, so the same plan_id now names another plan. Nothing was written. {wayOut}");
     }

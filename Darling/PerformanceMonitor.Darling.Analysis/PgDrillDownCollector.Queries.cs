@@ -1584,10 +1584,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 /* #3953: when the best plan last ran (naive UTC), appended so the ordinals above are untouched.
                    The force-plan bot's age gate and the advice's age read it. */
                 best_plan_last_seen = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13),
-                /* #10260: whether the best plan has a force target, and when it has none why (plan_id_reused or plan_hash_moved), appended so
-                   the ordinals above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared is true when another plan_id of
-                   the best hash is also the id of a different plan, so the card can say the id it names was picked from among them. */
-                best_plan_forceable = reader.IsDBNull(16) || reader.GetBoolean(16),
+                /* #10260: whether the best plan has a force target, and when it has none why (plan_id_reused, plan_hash_moved or
+                   plan_id_unconfirmed), appended so the ordinals above are untouched. best_plan_id is 0 when there is none. best_plan_id_shared
+                   is true when another plan_id of the best hash is also the id of a different plan, so the card can say the id it names was
+                   picked from among them. A NULL is not a force target, as in Lite's drill-down. */
+                best_plan_forceable = !reader.IsDBNull(16) && reader.GetBoolean(16),
                 best_plan_withheld_reason = reader.IsDBNull(17) ? "" : reader.GetString(17),
                 best_plan_id_shared = !reader.IsDBNull(18) && reader.GetBoolean(18)
             });

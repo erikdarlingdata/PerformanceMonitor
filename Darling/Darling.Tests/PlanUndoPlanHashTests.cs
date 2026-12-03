@@ -52,7 +52,7 @@ public sealed class PlanUndoPlanHashTests
         var refusal = DarlingMcpPlanForceTools.UndoPlanHashRefusal(Unforce(H1), Force(20), Live(20, H2), "db");
 
         Assert.NotNull(refusal);
-        Assert.Contains("No plan is forced for query 10", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("The unforce left no plan forced for query 10", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("call force_query_store_plan", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("expected_plan_hash", refusal.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("stays forced", refusal.Message, StringComparison.Ordinal);
