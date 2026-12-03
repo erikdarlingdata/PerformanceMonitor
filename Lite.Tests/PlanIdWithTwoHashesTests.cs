@@ -203,12 +203,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
     }
 
     /// <summary>
-    /// The drill-down breaks the cost read's ties the same way, so the card names the fact's plans (Darling's rows 800 and 810, in its live test). Query 800's two cheapest
+    /// The drill-down breaks the cost read's ties the same way, so the card names the fact's hashes (Darling's rows 800 and 810, in its live test). Query 800's two cheapest
     /// groups (0xC81, 0xC82) both cost 100 us a call and query 820's (0xC91, 0xC92) too, the lower hash the best: in 800 the best is the lower plan_id, in 820 the higher. Query
     /// 810's two newest groups (0xR81, 0xR82) share one last execution and query 830's (0xR91, 0xR92) too, the higher hash the latest: in 810 the latest is the higher plan_id,
     /// in 830 the lower. Each winner is seeded second. So an order that follows the plan_id, or the order the rows were written, leaves at least one query's pick wrong.
     /// In 800 and 820 the best group is the newer of the two, so query 840's best (0xD91, the higher plan_id, seeded second) is the older, and its latest hash (0x0A9)
-    /// sorts first: an order that follows the last execution leaves 840's pick wrong. Each row below is <c>query|latest hash|best hash|best plan_id</c>.
+    /// sorts first: an order that follows the last execution leaves 840's pick wrong. Each row below is <c>query|latest hash|best hash|best plan_id</c>. Each hash here is
+    /// held by one plan_id, so the best plan_id agrees too; where one hash is held by more than one plan_id the fact names its busiest plan_id and the drill-down its newest
+    /// unshared one, and this test does not compare those. A reversed tie break fails this test; a removed one fails only through the order DuckDB happens to give
+    /// equal sort keys, which it does not promise, so a removal's failure is not a guarantee.
     /// </summary>
     [Fact]
     public async Task TheRegressedQueriesDrillDown_BreaksATieBetweenTwoHashGroupsAsTheCostReadDoes()

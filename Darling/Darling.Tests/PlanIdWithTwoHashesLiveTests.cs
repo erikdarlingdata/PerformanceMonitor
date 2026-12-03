@@ -230,6 +230,8 @@ public sealed class PlanIdWithTwoHashesLiveTests
     /// same ties with the plan_ids the other way round: in 800 the best is the lower plan_id and in 820 the higher, in 810 the latest is the higher plan_id and in 830 the
     /// lower. Each winner is seeded second. So an order that follows the plan_id, or the order the rows were written, leaves at least one query's pick wrong. Query 840 is
     /// 820's cheapest tie with a costly latest hash (0x0A9) that sorts before the tied ones, so a route whose rows reach the sort in hash order still has to sort them.
+    /// A reversed tie break fails this test on every route; a removed one fails only through the order PostgreSQL happens to give equal sort keys, which it does not
+    /// promise, so a removal's failure is not a guarantee.
     /// </summary>
     [Fact]
     public async Task TheThreePlanRegressionReads_BreakATieBetweenTwoHashGroupsOnTheHash()
@@ -270,7 +272,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.Equal(expected, Summarize(await TableRowsAsync(connection, ct)));
         Assert.Equal(expected, Summarize(await DailyRowsAsync(connection, ct)));
 
-        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's plans. */
+        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's hashes. */
         static string Hashes(JsonElement r) => string.Join("|",
             r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
             r.GetProperty("latest_plan_hash").GetString(),
