@@ -1603,7 +1603,8 @@ VALUES ($2, $1, 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD', 7, 9, 'Regul
         await cut.CancelAsync();
     }
 
-    /// <summary>Returns once the refill's CALL shows (<paramref name="waiting"/>) or no longer shows waiting on the raw lock.</summary>
+    /// <summary>Returns once the refill's CALL shows (<paramref name="waiting"/>) or no longer shows waiting on the raw lock. One look
+    /// that finds no Lock wait is not the end of a wait: the deadlock check clears the wait event for a moment (#10381).</summary>
     private static async Task WaitForTheCallAsync(NpgsqlConnection watcher, int refillPid, bool waiting)
     {
         for (var look = 0; look < 30_000; look++)
@@ -1625,9 +1626,12 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
 
     /// <summary>One pass of the dropped hourly's first slice under a raw lock its session gives up after <paramref name="lockTimeout"/>, so
     /// the CALL answers 55P03 and the runner waits 5 s before it tries again. The pass's clock is the test's: it reads zero until the cut,
-    /// then <paramref name="cutAt"/>, so the budget never runs out under a slow host. <paramref name="cutInTheRetry"/> cuts the pass once
-    /// the retried CALL waits, otherwise once the runner has read the first 55P03 (its second clock read in the slice, the wait's budget
-    /// check), so the cut lands in the 5 s wait after it (a shutdown mid-wait) and never before the runner hears the 55P03.</summary>
+    /// then <paramref name="cutAt"/>, so the budget never runs out under a slow host. The runner reads the first 55P03 at its second clock
+    /// read in the slice (the wait's budget check), and the cut never lands before it. Without <paramref name="cutInTheRetry"/> the cut
+    /// comes right then, in the 5 s wait after it (a shutdown mid-wait). With it the cut waits for that read and then for the retried CALL
+    /// to show waiting on the raw lock. A waiting, not waiting, waiting look at the CALL could read the deadlock-check moment of the first
+    /// CALL (a lock sleep clears its wait event for it, at deadlock_timeout) as the end of its wait, and cut about 1 s into the first
+    /// attempt, before the runner heard the 55P03 (#10381). After the runner has the 55P03 the first CALL is over, so a Lock wait seen then is the retry.</summary>
     private static async Task CutAroundAConcurrentRefreshAsync(
         NpgsqlConnection connection, string connectionString, ListLogger logger, TimeSpan budget, string lockTimeout, bool cutInTheRetry, TimeSpan cutAt)
     {
@@ -1669,7 +1673,7 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
                         await WaitForTheCallAsync(watcher, refillPid, waiting: true);
                         if (cutInTheRetry)
                         {
-                            await WaitForTheCallAsync(watcher, refillPid, waiting: false);
+                            await read55P03.Task.WaitAsync(TimeSpan.FromSeconds(60));
                             await WaitForTheCallAsync(watcher, refillPid, waiting: true);
                         }
                         else
