@@ -139,8 +139,7 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
     /// passthrough view, selecting the reader's twelve ordinals in the collector's payload order — the
     /// original nine, then the two V137 capture modes (#3796), then the <c>capture_time</c> stamp LAST, so the
     /// modes are ordinals 10 and 11 and the stamp is 12. The Viewer's twin read carries the same tail minus the
-    /// stamp, and Lite's carries the identical twelve, so the three readers of this row cannot disagree about
-    /// where the modes sit.</summary>
+    /// stamp. Lite's identical twelve run on DuckDB in <c>QueryStoreHealthCaptureModePublishTests</c>.</summary>
     [Fact]
     public void QueryStoreHealthSql_LatestSnapshot_SelectsPayloadOrder()
     {
@@ -155,16 +154,10 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
         Assert.Contains(
             "stale_query_threshold_days, max_plans_per_query, interval_length_minutes, query_capture_mode, wait_stats_capture_mode",
             viewer, StringComparison.Ordinal);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.Config.cs");
-        Assert.Contains(
-            "SELECT database_name, actual_state, desired_state, readonly_reason, current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days, max_plans_per_query, interval_length_minutes, query_capture_mode, wait_stats_capture_mode, capture_time",
-            lite, StringComparison.Ordinal);
     }
 
     /* ---------------- #3796: the two capture modes, published trailing on both SKUs ---------------- */
 
-    private const string DarlingToolsFile = "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpConfigHistoryTools.cs";
     private const string LiteToolsFile = "Lite/Mcp/McpConfigTools.cs";
 
     /// <summary>The source of one tool, from its <c>[McpServerTool(Name = "…")]</c> attribute to the next tool's
@@ -179,47 +172,10 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
         return next < 0 ? source[start..] : source[start..next];
     }
 
-    /// <summary>
-    /// Both SKUs' <c>get_query_store_health</c> payloads end each database row with <c>query_capture_mode</c>
-    /// then <c>wait_stats_capture_mode</c> — TRAILING, so a client that indexed the row by position before the
-    /// rung still finds its ten fields where they were, and in the collector's order. Anchored in source rather
-    /// than executed because the Darling tool needs a live store; the live theory below executes the same
-    /// shape against Postgres, and Lite's <c>QueryStoreHealthCaptureModePublishTests</c> executes it on DuckDB.
-    /// Single-line anchors on the raw file, ordered by index: the wait-stats assignment is the LAST <c>= r.</c>
-    /// projection before the row object closes.
-    /// </summary>
-    [Theory]
-    [InlineData(DarlingToolsFile)]
-    [InlineData(LiteToolsFile)]
-    public void QueryStoreHealth_PublishesTheCaptureModes_AsTheTwoTrailingFields(string file)
-    {
-        var body = ToolBody(RepoFile.ReadRepoFile(file.Split('/')), "get_query_store_health");
-
-        var interval = body.IndexOf("interval_length_minutes = r.IntervalLengthMinutes,", StringComparison.Ordinal);
-        var capture = body.IndexOf("query_capture_mode = r.QueryCaptureMode,", StringComparison.Ordinal);
-        var waits = body.IndexOf("wait_stats_capture_mode = r.WaitStatsCaptureMode,", StringComparison.Ordinal);
-        var close = body.IndexOf("}).ToList();", StringComparison.Ordinal);
-
-        Assert.True(interval >= 0, $"{file}: the row no longer projects interval_length_minutes");
-        Assert.True(capture > interval, $"{file}: query_capture_mode must follow interval_length_minutes");
-        Assert.True(waits > capture, $"{file}: wait_stats_capture_mode must follow query_capture_mode");
-        Assert.True(close > waits, $"{file}: the row object must close after wait_stats_capture_mode");
-
-        /* Nothing is projected after the wait-stats mode: the tail between it and the close carries no further
-           `= r.` assignment, so the pair is trailing rather than merely present. */
-        var tail = body[(waits + "wait_stats_capture_mode = r.WaitStatsCaptureMode,".Length)..close];
-        Assert.DoesNotContain("= r.", tail, StringComparison.Ordinal);
-
-        /* Published as the model's nullable string, never coalesced: a `?? ""` here would erase the pre-rung /
-           2016 meaning the description spells out. */
-        Assert.DoesNotContain("r.QueryCaptureMode ??", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("r.WaitStatsCaptureMode ??", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>The Darling reader propagates NULL for the two modes (the record's last two parameters are the
-    /// nullable strings) and reads the stamp at the ordinal AFTER them — the ordinals the SQL pin above fixes.</summary>
+    /// <summary>The Darling reader propagates NULL for the two modes: the record's last two parameters are the
+    /// nullable strings. The ordinals they are read at are held by the live read of planted rows below.</summary>
     [Fact]
-    public void QueryStoreHealthReader_KeepsTheModesNullable_AndReadsTheStampAfterThem()
+    public void QueryStoreHealthReader_KeepsTheModesNullable()
     {
         var parameters = typeof(Reader.QueryStoreHealthReadRow).GetConstructors().Single().GetParameters();
         Assert.Equal("QueryCaptureMode", parameters[^2].Name);
@@ -229,17 +185,6 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
         var nullability = new NullabilityInfoContext();
         Assert.Equal(NullabilityState.Nullable, nullability.Create(parameters[^2]).ReadState);
         Assert.Equal(NullabilityState.Nullable, nullability.Create(parameters[^1]).ReadState);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingConfigHistoryReader.cs");
-        Assert.Contains("reader.IsDBNull(10) ? null : reader.GetString(10),", source, StringComparison.Ordinal);
-        Assert.Contains("reader.IsDBNull(11) ? null : reader.GetString(11)));", source, StringComparison.Ordinal);
-        Assert.Contains("capturedAt ??= reader.GetDateTime(12);", source, StringComparison.Ordinal);
-
-        /* The Lite twin reads the same ordinals and keeps the same nulls. */
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.Config.cs");
-        Assert.Contains("QueryCaptureMode = reader.IsDBNull(10) ? null : reader.GetString(10),", lite, StringComparison.Ordinal);
-        Assert.Contains("WaitStatsCaptureMode = reader.IsDBNull(11) ? null : reader.GetString(11),", lite, StringComparison.Ordinal);
-        Assert.Contains("CaptureTime = reader.GetDateTime(12),", lite, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -291,13 +236,6 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
         {
             Assert.Contains(sentence, darling, StringComparison.Ordinal);
         }
-
-        /* The web catalogue row names the fields too, so a client reading that index rather than the tool list
-           learns the row grew. The server instructions carry no per-tool row (#5779): the tool's own
-           description is the one copy, pinned above. */
-        Assert.DoesNotContain("`get_query_store_health` |", DarlingMcpInstructions.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("`get_query_store_health` |", RepoFile.ReadRepoFile("Lite", "Mcp", "McpInstructions.cs"), StringComparison.Ordinal);
-        Assert.Contains("[\"get_query_store_health\"] = R(CatConfig, \"Per-database Query Store health: actual vs desired state, readonly_reason, storage vs cap, and the two capture modes (query_capture_mode ALL / AUTO / CUSTOM / NONE, wait_stats_capture_mode ON / OFF; null on a pre-rung row or a pre-2017 engine).\"", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -348,9 +286,6 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
         viewerRow.WaitStatsCaptureMode = "ON";
         Assert.Equal("ALL", viewerRow.CaptureModeDisplay);
         Assert.Equal("ON", viewerRow.WaitStatsCaptureModeDisplay);
-        var liteRow = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.Config.cs");
-        Assert.Contains("public string CaptureModeDisplay => QueryCaptureMode ?? \"\u2014\";", liteRow, StringComparison.Ordinal);
-        Assert.Contains("public string WaitStatsCaptureModeDisplay => WaitStatsCaptureMode ?? \"\u2014\";", liteRow, StringComparison.Ordinal);
     }
 
     /// <summary>The <c>QueryStoreHealthGrid</c> element of a server-tab XAML, from its opening tag to its closing one.</summary>

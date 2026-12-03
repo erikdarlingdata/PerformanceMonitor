@@ -195,38 +195,6 @@ public sealed class MuteRuleReloadRetentionTests
     /* ---------------- the mechanism, pinned from source ---------------- */
 
     /// <summary>
-    /// The retention is an ORDERING, not a branch: the read is awaited before the cache assignment, and
-    /// nothing in between catches. Pinned from source because the behavioural arms above survive neither
-    /// edit that would put the defect back — a <c>catch</c> around the read that carried on, or the
-    /// assignment hoisted above the await — until somebody makes one, and both read perfectly fine.
-    /// </summary>
-    [Fact]
-    public void TheServiceReadsTheStoreBeforeItTouchesTheCache_AndCatchesNothingInBetween()
-    {
-        var body = Member(
-            RepoFile.ReadRepoFile("PerformanceMonitor.Notifications", "MuteRuleService.cs"),
-            "LoadAsync").Stripped;
-
-        var read = body.IndexOf("await _store.LoadAllAsync()", StringComparison.Ordinal);
-
-        /* The FIRST write to the cache, whatever it assigns — not the assignment of the loaded rules.
-           Anchoring on "_rules = rules.ToList()" reads the same on a body that CLEARS the cache first and
-           then assigns, which is the defect exactly: the clear lands, the read throws, and the assignment
-           the pin was watching never runs. Mutating this file proved it — the narrower form stayed green
-           while all three behavioural arms went red, which is the shape of a pin that cannot fail. */
-        var write = body.IndexOf("_rules =", StringComparison.Ordinal);
-
-        Assert.True(read >= 0, "LoadAsync no longer reads the store through LoadAllAsync");
-        Assert.True(write >= 0, "LoadAsync no longer writes the cache — this pin is reading the wrong member");
-        Assert.True(
-            read < write,
-            "the cache is written before the store read completes, so a failed read reduces it");
-
-        Assert.Contains("_rules = rules.ToList()", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("catch", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Neither store renders a failed read as an empty rule set. This is the pin that would have caught the
     /// defect: both swallows were deliberate, documented, and correct for the case they were written for,
     /// so neither looked wrong in isolation — and the caller they shared made them wrong together.

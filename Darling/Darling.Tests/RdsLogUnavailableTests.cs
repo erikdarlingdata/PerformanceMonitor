@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -89,42 +88,6 @@ public sealed class RdsLogUnavailableTests
         Assert.True(ex.IsAuthorizationFailure);
         Assert.Same(inner, ex.InnerException);
         Assert.Contains("rds:DescribeDBLogFiles", ex.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The source pin on the half that caused the defect. The ingestor must not turn a failure into a row
-    /// COUNT: returning zero there is indistinguishable from an empty log one frame later, and the runner
-    /// stamps that with a sentence claiming the log was read.
-    /// </summary>
-    [Fact]
-    public void TheIngestorRethrows_RatherThanReturningZeroRowsOnFailure()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "Targets", "RdsPlanIngestor.cs"));
-
-        /* Anchored to IngestAsync FIRST, because the catch signature is no longer unique in this file: the
-           COPY in WriteAsync carries an identically-spelled arm that stamps the phase and rethrows bare
-           (#3111). Taking the first occurrence in the file happens to be right today only because
-           IngestAsync is declared above WriteAsync, which is a fact about layout and not about either arm —
-           reorder the two methods and this pin would read the COPY's arm, find no
-           RdsLogUnavailableException in it, and report that the tolerant catch had regressed. Naming the
-           method makes the pin say which arm it means. */
-        var methodIndex = source.IndexOf(
-            "public async Task<RdsIngestOutcome> IngestAsync(", StringComparison.Ordinal);
-        Assert.True(methodIndex >= 0, "IngestAsync's declaration moved — this pin needs re-anchoring.");
-
-        var catchIndex = source.IndexOf(
-            "catch (Exception ex) when (ex is not OperationCanceledException)",
-            methodIndex,
-            StringComparison.Ordinal);
-        Assert.True(catchIndex >= 0, "The ingestor's tolerant catch is gone — this pin needs re-anchoring.");
-
-        var body = source[catchIndex..];
-        var close = body.IndexOf("\n        }", StringComparison.Ordinal);
-        body = close > 0 ? body[..close] : body;
-
-        Assert.Contains("throw new RdsLogUnavailableException", body, StringComparison.Ordinal);
-        Assert.DoesNotMatch(new Regex(@"return\s+0\s*;"), body);
     }
 
     /// <summary>

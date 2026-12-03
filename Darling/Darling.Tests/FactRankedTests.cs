@@ -176,26 +176,14 @@ public sealed class FactRankedTests
         }
     }
 
-    /// <summary>The carry-through is in memory on BOTH SKUs' finding stores and on the engine, beside the root
-    /// metadata it mirrors — and no store SQL mentions it, which is what "no migration rung" means here.</summary>
+    /// <summary>Lite's finding store carries the root fact's ranked list from the story to the finding. Nothing in
+    /// <c>Lite.Tests</c> runs that path, so the carry-through line stays pinned here. The engine and the Darling store
+    /// are covered by <c>PgTargetVacuumLiveTests</c>, which runs the real engine through the store.</summary>
     [Fact]
-    public void TheRootFactsRankedList_RidesInMemoryOnBothStores_AndNoStoreWritesIt()
+    public void TheRootFactsRankedList_RidesInMemoryOnLitesFindingStore()
     {
-        var engine = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "InferenceEngine.cs");
-        Assert.Contains("RootFactRanked = rootFact?.Ranked ?? []", engine, StringComparison.Ordinal);
-
-        foreach (var (name, source) in new[]
-        {
-            ("PgFindingStore", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgFindingStore.cs")),
-            ("FindingStore", RepoFile.ReadRepoFile("Lite", "Analysis", "FindingStore.cs")),
-        })
-        {
-            Assert.Contains("RootFactRanked = story.RootFactRanked", source, StringComparison.Ordinal);
-            /* No column, no parameter, no INSERT list entry: the seam is ephemeral by construction. */
-            var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-            Assert.DoesNotContain("root_fact_ranked", code, StringComparison.Ordinal);
-            Assert.DoesNotContain($"ranked{name}", code, StringComparison.Ordinal);
-        }
+        var source = RepoFile.ReadRepoFile("Lite", "Analysis", "FindingStore.cs");
+        Assert.Contains("RootFactRanked = story.RootFactRanked", source, StringComparison.Ordinal);
     }
 
     /* ── helpers ── */

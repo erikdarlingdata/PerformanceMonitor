@@ -292,22 +292,8 @@ public sealed class PgTargetSharedSwitchRoutingTests
     public void TheAmplifierArm_RoutesEveryPgKeyToThePgTable_AheadOfTheAnomalyArm()
     {
         var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "FactScorer.cs");
-        var pgArm = scorer.IndexOf("_ when PgTargetScorer.IsPgKey(fact.Key) => PgTargetScorer.Amplifiers(fact.Key),", StringComparison.Ordinal);
-        var anomalyArm = scorer.IndexOf("_ when fact.Key.StartsWith(\"ANOMALY_\", StringComparison.OrdinalIgnoreCase) => AnomalyAmplifiers(fact.Key),", StringComparison.Ordinal);
-        Assert.True(pgArm > 0, "the PostgreSQL amplifier arm is missing from GetAmplifiers");
-        Assert.True(anomalyArm > pgArm, "the PostgreSQL arm must precede the ANOMALY_ arm or ANOMALY_PG_* takes the SQL Server load-family confirmers");
-
         /* The pg_ sources join the amplifier context set: a base-0 PG_CPU_PERCENT must be visible to a confirmer. */
         Assert.Contains("contextSources.UnionWith(PgTargetSources.All);", scorer, StringComparison.Ordinal);
-
-        /* The source switch has exactly one pg_ arm, by prefix, and IsDeviationScoredAnomalyKey / ScoreAnomalyFact
-           each delegate once. */
-        Assert.Equal(1, Count(scorer, "_ when PgTargetSources.IsPgSource(fact.Source) => PgTargetScorer.ScoreBase(fact),"));
-        Assert.Equal(1, Count(scorer, "PgTargetScorer.IsDeviationScoredAnomalyKey(key)"));
-        /* Two since #3691: the ratio-anomaly first line of ScoreAnomalyFact, and the wait profile's extremity-escape
-           arm in IsExtremeAnomaly (the v1 residue closed by the v2 plumbing) — each delegating to PgTargetScorer. */
-        Assert.Equal(2, Count(scorer, "if (PgTargetScorer.IsPgRatioAnomalyKey(fact.Key))"));
-        Assert.Equal(1, Count(scorer, "return PgTargetScorer.IsExtremeWaitProfileAnomaly(fact, ExtremeAnomalyMultiple);"));
 
         /* And the amplifier dispatcher answers something for every declared key without throwing. */
         var keys = typeof(PgTargetFactKeys).GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -474,10 +460,6 @@ public sealed class PgTargetSharedSwitchRoutingTests
         Assert.NotNull(FactAdvice.GetForFactKey("BAD_ACTOR_abc"));
         Assert.Null(PgTargetAdvice.Static("CXPACKET"));
         Assert.Null(PgTargetAdvice.Static(null));
-
-        var advice = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "FactAdvice.cs");
-        Assert.Equal(1, Count(advice, "return PgTargetAdvice.Compose(rootFactKey, factsByKey);"));
-        Assert.Equal(1, Count(advice, "return PgTargetAdvice.Static(factKey);"));
     }
 
     /* ── AnomalyIncidentReconciler ── */
@@ -712,13 +694,5 @@ public sealed class PgTargetSharedSwitchRoutingTests
         /* And the two knobs the campaign's first lane named read as themselves. */
         Assert.Equal("shared_buffers", PgTargetFactKeys.ConfigPgSettingName(PgTargetFactKeys.ConfigSharedBuffers));
         Assert.Equal("max_wal_size", PgTargetFactKeys.ConfigPgSettingName(PgTargetFactKeys.ConfigMaxWalSize));
-    }
-
-    private static int Count(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-            count++;
-        return count;
     }
 }

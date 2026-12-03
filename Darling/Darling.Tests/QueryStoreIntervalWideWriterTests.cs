@@ -42,7 +42,7 @@ public sealed class QueryStoreIntervalWideWriterTests
 
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /* ---- the oracle: every column the wide table stores (57), reused for both sides of the comparison ------- */
+    /* ---- the oracle: every column the wide table stores (58), reused for both sides of the comparison ------- */
 
     private static readonly string[] WideColumns =
     {
@@ -59,6 +59,7 @@ public sealed class QueryStoreIntervalWideWriterTests
         "min_tempdb_space_used", "max_tempdb_space_used", "plan_type", "plan_forcing_type", "is_forced_plan",
         "force_failure_count", "last_force_failure_reason", "compatibility_level", "query_plan_hash",
         "replica_role", "runtime_stats_interval_id", "interval_start_time_utc",
+        "interval_end_time_utc",
     };
 
     private static string TableRowsSql =>
@@ -115,6 +116,9 @@ ORDER BY
             ForceFailureCount = 0,
             ReplicaRole = role,
             RuntimeStatsIntervalId = intervalId,
+            /* A value, not NULL: a wide writer that drops this column writes NULL, and the oracle's EXCEPT treats
+               NULL = NULL as equal, so a NULL seed could not tell a dropped column from a carried one. */
+            IntervalEndTimeUtc = last.AddHours(1),
         };
 
     private static ServerRuntime Server() => new()
