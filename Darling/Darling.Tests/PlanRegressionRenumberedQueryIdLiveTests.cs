@@ -272,6 +272,66 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         Assert.Equal("500|5002|5001|SELECT newer", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
     }
 
+    /// <summary>
+    /// A real renumbering restarts the plan ids too: query 500's statement 0xQE runs plan 5001 (0xE1, 400 us) then plan 5002 (0xX1, 1,000 us), and
+    /// after the clear statement 0xQF runs plan 5001 again (0xF1, 400 us) then plan 5002 again (0xX2, 1,200 us). Each statement is its own row with
+    /// its own latest and best plan_id on every route, and the drill-down lists each statement once with its own two plan hashes. The older statement's
+    /// best plan_id now stands for the newer statement's plan, so it is never offered as that row's force target.
+    /// </summary>
+    [Theory]
+    [InlineData("raw")]
+    [InlineData("table")]
+    [InlineData("daily")]
+    public async Task TwoStatementsUnderOneRenumberedQueryId_ReusingThePlanIds_AreTwoRows_AndNoSharedPlanIdIsAForceTarget(string route)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10262 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAndBuildAsync(connection, postgres,
+        [
+            (1, 500, "0xQE", 5001, "0xE1", 600, 400), (2, 500, "0xQE", 5001, "0xE1", 600, 400),
+            (3, 500, "0xQE", 5002, "0xX1", 20000, 1000), (4, 500, "0xQE", 5002, "0xX1", 20000, 1000),
+            (7, 500, "0xQF", 5001, "0xF1", 600, 400), (8, 500, "0xQF", 5001, "0xF1", 600, 400),
+            (9, 500, "0xQF", 5002, "0xX2", 20000, 1200), (10, 500, "0xQF", 5002, "0xX2", 20000, 1200),
+        ], ct);
+
+        /* query, latest plan_id, best plan_id, latest hash, best hash: the dearer statement leads. */
+        var rows = await FactRowsAsync(connection, route, ct);
+        Assert.Equal(["500|5002|5001|0xX2|0xF1", "500|5002|5001|0xX1|0xE1"], rows.Select(r => r.Split('|')).Select(c => $"{c[0]}|{c[10]}|{c[11]}|{c[15]}|{c[16]}"));
+
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsil-10262-host",
+            TimeRangeStart = TimeRangeStart,
+            TimeRangeEnd = TimeRangeStart.AddHours(4),
+            ServerUtcOffset = TimeSpan.Zero,
+            PlanRegressionOffenders = [new PlanRegressionOffender("qsA", 500)],
+            PlanRegressionReadsIntervalTable = route != "raw",
+            PlanRegressionWindowStart = route == "daily" ? PgFactCollector.PlanRegressionWindowFloor(WindowStart) : null,
+        };
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+        Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
+        var listed = JsonSerializer.SerializeToElement(raw).EnumerateArray()
+            .Select(r => string.Join("|",
+                r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("best_plan_hash").GetString(),
+                r.GetProperty("latest_plan_hash").GetString(),
+                r.GetProperty("best_plan_forceable").GetBoolean() ? "forceable" : "withheld"))
+            .OrderBy(r => r, StringComparer.Ordinal)
+            .ToList();
+        Assert.Equal(2, listed.Count);
+        Assert.Equal("500|0xE1|0xX1|withheld", listed[0]);
+        Assert.StartsWith("500|0xF1|0xX2|", listed[1], StringComparison.Ordinal);
+    }
+
     /// <summary>The seed with each statement hash under <paramref name="prefix"/> (0xQA becomes prefix + "A"), or with query 300's statement hash NULL when it is null.</summary>
     private static IReadOnlyList<(int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)> Statements(string? prefix) =>
         [.. Seeds.Select(s => s with { QueryHash = prefix is null && s.Query == 300 ? null : (prefix ?? "0xQ") + s.QueryHash![3..] })];
