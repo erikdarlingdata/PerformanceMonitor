@@ -730,11 +730,12 @@ SELECT EXISTS (
                 completed++;
                 logger?.LogInformation("Rebuilt rollup refill: {View} holds its source's history again.", target.View);
             }
-            catch (PostgresException ex) when (ex.SqlState == RollupBackfill.ConcurrentRefreshSqlState)
+            catch (Exception ex) when (ex is PostgresException { SqlState: RollupBackfill.ConcurrentRefreshSqlState } or QueryStoreDailyCopyLockHeldException)
             {
-                /* A lock the rollup's work needs (its probe's reads, or a slice's refresh that its own policy may be running) was not
-                   taken before the wait for it ended (the session's lock_timeout, or the slice runner's retries running out of the
-                   pass's budget): not now, next pass, at the width this pass learned. */
+                /* A lock the rollup's work needs (its probe's reads, a slice's refresh that its own policy may be running, or the
+                   corrected daily copy's lock a corrected daily slice takes) was not taken before the wait for it ended (the session's
+                   lock_timeout, the slice runner's retries running out of the pass's budget, or the copy holding its lock): not now,
+                   next pass, at the width this pass learned. */
                 deferred++;
                 if (width > 0 && width != startWidth)
                 {

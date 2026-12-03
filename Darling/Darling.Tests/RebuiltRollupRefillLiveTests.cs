@@ -725,6 +725,8 @@ public sealed class RebuiltRollupRefillLiveTests
                         Assert.Equal(0, summary.SlicesRun);
                         var said = logger.Warnings.Where(w => w.Contains("passes since a pass last ran one of its slices", StringComparison.Ordinal)).ToList();
                         Assert.True(said.Count == 0, $"{what}, deferral {n} must not warn; warned: {string.Join(" | ", logger.Warnings)}");
+                        Assert.True(logger.Informations.Any(i => i.Contains($"{Dropped} could not take a lock it needs this pass", StringComparison.Ordinal)),
+                            $"{what}, deferral {n} must say the hourly could not take its lock; said: {string.Join(" | ", logger.Informations)}");
                     }
                 }
                 finally
@@ -1014,20 +1016,7 @@ public sealed class RebuiltRollupRefillLiveTests
         await RunAsync(async (connection, _) =>
         {
             var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
-
-            /* The freeze as #10227 leaves it: the refresh policy detached and the corrected daily copy whole. */
-            await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyQueryStoreHourly));
-            await using (var copy = new NpgsqlCommand(
-                "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
-                connection))
-            {
-                copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
-                copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
-                copy.Parameters.AddWithValue(new QueryStoreDailyCopyMarker(now.Date, now.Date, now.Date, QueryStoreDailyCopyMarker.Done).Serialize());
-                await copy.ExecuteNonQueryAsync();
-            }
-
-            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+            await FreezeTheLegacyQueryStoreHourlyAsync(connection, now);
 
             var sliced = new List<string>();
             var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
@@ -1064,6 +1053,88 @@ public sealed class RebuiltRollupRefillLiveTests
             Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
             Assert.Equal(now.AddHours(-RawHours), await TimescaleSupport.RebuiltRollupRefillFloorAsync(connection, LegacyQueryStoreHourly, default));
         });
+    }
+
+    /// <summary>#10335: on a store that froze the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds rows
+    /// writes it no marker, and the pass after it runs no slice on it.</summary>
+    [Fact]
+    public async Task TheSweepRecreatingTheFrozenLegacyQueryStoreHourly_WritesItNoMarker_AndAPassRunsNoSliceOnIt()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await FreezeTheLegacyQueryStoreHourlyAsync(connection, now);
+
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{LegacyQueryStoreHourly} CASCADE");
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
+            Assert.True(await ScalarAsync(connection, $"SELECT to_regclass('collect.{LegacyQueryStoreHourly}') IS NOT NULL") is true, "the sweep must recreate the dropped legacy Query Store hourly");
+
+            var markers = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default);
+            Assert.False(markers.Contains(LegacyQueryStoreHourly),
+                $"the sweep must write no marker for the frozen legacy Query Store hourly it recreated; markers [{string.Join(", ", markers.OrderBy(v => v, StringComparer.Ordinal))}]");
+
+            var sliced = 0;
+            await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                beforeSlice: (view, _, _) => sliced += view == LegacyQueryStoreHourly ? 1 : 0, utcNow: now);
+            Assert.Equal(0, sliced);
+            Assert.Null(await TimescaleSupport.RebuiltRollupRefillFloorAsync(connection, LegacyQueryStoreHourly, default));
+        });
+    }
+
+    /// <summary>#10335: a corrected daily slice that finds the corrected daily copy's lock held (#10227) is a lock deferral, not a failure:
+    /// the marker stays, and only the sixth such pass in a row warns, as for a 55P03. The day is the test's.</summary>
+    [Fact]
+    public async Task ACorrectedDailySliceThatFindsTheCopysLockHeld_IsALockDeferral_AndOnlyTheSixthPassWarns()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            const string Daily = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+            await SeedRawAsync(connection);
+            await ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{Dropped}', NULL, NULL)");
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, Daily, default);
+
+            await using var copy = new NpgsqlConnection(connectionString);
+            await copy.OpenAsync();
+            await using (var take = new NpgsqlCommand("SELECT pg_advisory_lock($1)", copy))
+            {
+                take.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+                await take.ExecuteNonQueryAsync();
+            }
+
+            var warnings = new RebuiltRollupRefillWarnings(() => new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc));
+            for (var n = 1; n <= TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning; n++)
+            {
+                var logger = new ListLogger();
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings);
+                Assert.True(summary.Failures == 0 && summary.Deferred == 1 && summary.SlicesRun == 0,
+                    $"pass {n}: a held copy lock must defer the corrected daily, not fail it; slices {summary.SlicesRun}, deferred {summary.Deferred}, failures {summary.Failures}; warned: {string.Join(" | ", logger.Warnings)}");
+                var said = logger.Warnings.Count(w => w.Contains($"{Daily} has been deferred on a lock by {n} passes", StringComparison.Ordinal));
+                Assert.True(said == (n == TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning ? 1 : 0),
+                    $"pass {n} must warn of the lock deferrals only on pass {TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning}; warned: {string.Join(" | ", logger.Warnings)}");
+            }
+
+            Assert.Contains(Daily, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    /// <summary>The freeze as #10227 leaves a store: the legacy Query Store hourly's refresh policy detached and the corrected daily copy
+    /// whole, so the freeze reads Frozen at any instant.</summary>
+    private static async Task FreezeTheLegacyQueryStoreHourlyAsync(NpgsqlConnection connection, DateTime now)
+    {
+        await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyQueryStoreHourly));
+        await using (var copy = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
+            connection))
+        {
+            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+            copy.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+            copy.Parameters.AddWithValue(new QueryStoreDailyCopyMarker(now.Date, now.Date, now.Date, QueryStoreDailyCopyMarker.Done).Serialize());
+            await copy.ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
     }
 
     /// <summary>Raw rows over <see cref="RawHours"/> hours and a refill marker, at the starting width, on the empty legacy Query Store

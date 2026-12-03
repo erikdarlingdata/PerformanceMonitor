@@ -7480,7 +7480,11 @@ WITH NO DATA";
                 /* Isolated from the policy attach below: a failed marker write leaves the refill to --backfill-rollups, never the rollup without its policy. */
                 try
                 {
-                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken))
+                    /* #10335: a legacy Query Store hourly this store froze (#10227) is not refreshed, so it gets no marker. Read after the
+                       CREATE: the recreated view has no policy, so a store whose copy is whole reads Frozen. */
+                    if (createsRefillTarget && await RawHoldsRowsAsync(connection, refillTarget!.RawTable, cancellationToken)
+                        && !(IsLegacyQueryStoreHourly(view)
+                            && await ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken) == LegacyQueryStoreFreeze.Frozen))
                     {
                         await MarkRebuiltRollupAsync(connection, view, cancellationToken);
                         logger?.LogInformation(
