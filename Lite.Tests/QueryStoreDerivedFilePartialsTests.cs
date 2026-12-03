@@ -128,6 +128,60 @@ public sealed class QueryStoreDerivedFilePartialsTests : IDisposable
         Assert.NotEqual(oldPartial, Assert.Single(PartialFiles()));
     }
 
+    /// <summary>A derived row of the same shape as <see cref="Row"/> with no plan hash.</summary>
+    private static string RowWithoutHash(long query, long interval, string collected, long count, long cid, long cpu, string lastExecution) =>
+        $"(1, 'db1', {query}, 1, NULL, {interval}, TIMESTAMP '2026-10-01 00:00:00', 'Regular', TIMESTAMP '{collected}', {count}, {cid}, NULL, {cpu}, 5, 6, " +
+        $"TIMESTAMP '{lastExecution}', false, 0)";
+
+    /// <summary>
+    /// The aggregate row of a plan's partial carries the time and hash of the newest row that has a hash: a newer row with no hash does not
+    /// move the time, so the time stays the one the hash was collected at and the best of the parts' bests is the row the plain read picks.
+    /// </summary>
+    [Fact]
+    public async Task TheAggregateRowOfAPlan_CarriesTheTimeOfTheNewestRowThatHasAHash()
+    {
+        /* The first and last rows are the file's edges (unclaimed); the two rows between them are claimed slots of one plan. */
+        WriteSource("202610_query_store_stats.parquet",
+            Row(99, 1, "2026-10-01 08:00:00", 5, 1, 100, "2026-10-01 07:50:00"),
+            Row(7, 2, "2026-10-01 10:00:00", 5, 2, 100, "2026-10-01 09:50:00"),
+            RowWithoutHash(7, 3, "2026-10-01 11:00:00", 5, 3, 100, "2026-10-01 10:50:00"),
+            Row(99, 4, "2026-10-01 12:00:00", 5, 4, 100, "2026-10-01 11:50:00"));
+        await PassAsync();
+        var partial = Path.Combine(QueryStoreDerivedFiles.PartialFolderFor(_archive), Assert.Single(PartialFiles())).Replace("\\", "/");
+
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText =
+            $"SELECT pt, ph, n FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(partial)}') WHERE kind = {QueryStoreDerivedFiles.AggregateKind} AND query_id = 7";
+        using var reader = cmd.ExecuteReader();
+
+        Assert.True(reader.Read(), "the partial has no aggregate row of the plan");
+        Assert.Equal(2, Convert.ToInt64(reader.GetValue(2)));
+        Assert.Equal("h2", reader.GetString(1));
+        Assert.Equal(new DateTime(2026, 10, 1, 9, 50, 0), reader.GetDateTime(0));
+        Assert.False(reader.Read(), "the partial has more than one aggregate row of the plan");
+    }
+
+    /// <summary>A partial of the retired version (<c>pa2</c>) is an orphan no derived file names: the pass sweeps it and leaves the current partial.</summary>
+    [Fact]
+    public async Task APartialOfARetiredVersion_IsSweptAsAnOrphan_AtTheNextPass()
+    {
+        WriteSource("202610_query_store_stats.parquet", Row(1, 10, "2026-10-01 10:00:00", 5, 1, 100, "2026-10-01 09:50:00"));
+        await PassAsync();
+        var current = Assert.Single(PartialFiles());
+        var retired = current.Replace("." + QueryStoreDerivedFiles.PartialVersion + ".parquet", ".pa2.parquet", StringComparison.Ordinal);
+        Assert.NotEqual(current, retired);
+        File.WriteAllBytes(Path.Combine(QueryStoreDerivedFiles.PartialFolderFor(_archive), retired), [1, 2, 3]);
+        Assert.Equal(2, PartialFiles().Count);
+
+        var result = await PassAsync();
+
+        Assert.Equal(1, result.PartialsSwept);
+        Assert.Equal(0, result.PartialsBuilt);
+        Assert.Equal(current, Assert.Single(PartialFiles()));
+    }
+
     /// <summary>
     /// A derived file that cannot be read (overwritten or cut short) has a partial that cannot be built: the pass counts the failure, sweeps
     /// the partial built for the earlier content, leaves the derived file where it is, and goes on to build the partial of the next one.
