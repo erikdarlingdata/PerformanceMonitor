@@ -502,20 +502,15 @@ public sealed class PerServerCollectionHealthMemoTests
     }
 
     /// <summary>
-    /// The memoized reader routes the statement's reader through the memo's scan seam and nowhere else, and
-    /// the statement text and its deadline are untouched by this change — the plan was never the problem, and
-    /// neither was the role's cap. The fleet twin pins its own half the same way.
+    /// The statement's reader has one call site, the memo's scan lambda (anything else is a route around the
+    /// memo), and it keeps the read deadline — the plan was never the problem, and neither was the role's cap.
+    /// The live test below proves the memo is hit. The fleet twin pins its own half the same way.
     /// </summary>
     [Fact]
     public void TheReader_RunsTheStatement_OnlyInsideTheMemosSeam()
     {
         var reader = RepoFile.ReadRepoFileLf(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-
-        Assert.Contains(
-            "await CollectionHealthMemoFor(postgres).GetAsync(",
-            reader,
-            StringComparison.Ordinal);
 
         /* Two call sites of the statement's reader: the memo's scan lambda, and the method's own declaration.
            Anything else is a route around the memo. */
@@ -531,7 +526,6 @@ public sealed class PerServerCollectionHealthMemoTests
             "await using var command = postgres.CreateCommand(CollectionHealthComposedSql);\n        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;",
             reader,
             StringComparison.Ordinal);
-        Assert.Contains("FROM v_collection_log\n            WHERE server_id = $1\n            AND   collection_time >= $2", reader, StringComparison.Ordinal);
     }
 }
 

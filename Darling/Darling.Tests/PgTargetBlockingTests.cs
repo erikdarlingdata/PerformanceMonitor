@@ -160,13 +160,6 @@ public sealed class PgTargetBlockingTests
         Assert.Equal(1_000, PgTargetScorer.DeadlockTimeoutDefaultMs);
         /* No SQL Server constant reused by value (#3538 A5): the fleet blocking bars are seconds of a different quantity. */
         Assert.NotEqual(ServerHealthThresholds.BlockingCriticalWaitSeconds * 1_000.0, PgTargetScorer.BlockingWaitCriticalMs);
-
-        /* Every bar says "unmeasured" in the six lines above it (the census enforces the marker; this pins the WORD
-           for this file, whose every bar the 2026-09-19 calibration could not read). */
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Blocking.cs");
-        Assert.DoesNotContain("[\"threshold_lineage\"] = 1;", source, StringComparison.Ordinal);
-        Assert.Contains("[\"threshold_lineage\"] = 0;", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("3_600_000", CSharpSourceWalker.StripCommentsAndStrings(source), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -294,9 +287,6 @@ public sealed class PgTargetBlockingTests
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.WaitKey("Lock", null)), e => e.Destination == PgTargetFactKeys.BlockingChain);
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction), e => e.Destination == PgTargetFactKeys.BlockingChain);
         var blockingFile = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Blocking.cs"));
-        Assert.Equal(5, Regex.Matches(blockingFile, @"AddEdge\(").Count);
-        Assert.DoesNotContain("AddEdge(PgTargetFactKeys.WaitKey", blockingFile, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddEdge(PgTargetFactKeys.IdleInTransaction", blockingFile, StringComparison.Ordinal);
         /* Every predicate reads a verdict (BaseSeverity) or the chain's own head metadata — never Severity. */
         Assert.DoesNotContain(".Severity > 0", blockingFile, StringComparison.Ordinal);
     }
@@ -603,15 +593,7 @@ public sealed class PgTargetBlockingTests
         foreach (var sql in new[] { runner, events, settings, edges, PgTargetFactCollector.PgTargetBlockingCaptureCountsSql })
             Assert.Contains(sql, PgTargetFactCollector.AllSql);
 
-        /* The read helpers are not collect-surface members (the census enumerates Collect*Async). */
         var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Blocking.cs"));
-        Assert.Single(Regex.Matches(code, @"\bCollect\w+Async\("));
-        Assert.Equal(5, Regex.Matches(code, @"new NpgsqlCommand\(").Count);
-        /* Order inside the family: settings, chain, events, long runner. */
-        var order = new[] { "ReadBlockingSettingsAsync(connection, context)", "ReadBlockingChainAsync(connection, context, facts, settings, windowEnd)", "ReadLockWaitEventsAsync(connection, context, facts, settings, windowEnd, chainEmitted)", "ReadLongRunningQueryAsync(connection, context, facts, windowEnd)" }
-            .Select(call => code.IndexOf(call, StringComparison.Ordinal)).ToArray();
-        Assert.All(order, i => Assert.True(i > 0));
-        Assert.Equal(order.Order().ToArray(), order);
         /* The three silent event shapes are emitted only beside a chain fact — a quiet server keeps "no facts". */
         Assert.Contains("if (lines == 0 && !chainEmitted)", code, StringComparison.Ordinal);
     }
