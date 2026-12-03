@@ -838,6 +838,37 @@ public sealed partial class DarlingWorker
                 }
             }
 
+            /* #10320: a rollup the ensure sweep rebuilt WITH NO DATA while raw held rows is refilled from its source here, before the
+               coverage sweep, so a rollup that reaches raw again this pass lets the gate release in the same tick. Its own child budget
+               and a slice cap, the seam repair's shape: a budget cut leaves the marker and the floor inside refreshed ground, and the
+               next pass resumes from the measured floor. */
+            using (var refillBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
+            {
+                refillBudget.CancelAfter(s_rebuiltRollupRefillBudget);
+                try
+                {
+                    var refill = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, _logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, refillBudget.Token);
+                    if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
+                    {
+                        _logger.LogInformation(
+                            "Retention re-evaluation: rebuilt rollup refill ran {Slices} slice(s), finished {Completed} rollup(s), left {Left} for a later pass, {Failures} isolated failure(s).",
+                            refill.SlicesRun, refill.Completed, refill.MarkersLeft, refill.Failures);
+                    }
+                }
+                catch (OperationCanceledException) when (refillBudget.IsCancellationRequested && !budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogInformation(
+                        "Retention re-evaluation: rebuilt rollup refill paused at the {BudgetSeconds}-second budget; resumes next pass from the measured floor.",
+                        (long)s_rebuiltRollupRefillBudget.TotalSeconds);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(
+                        "Retention re-evaluation: the rebuilt rollup refill could not run this pass; a later pass retries it: {Message}",
+                        ex.Message);
+                }
+            }
+
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,
                 otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);
