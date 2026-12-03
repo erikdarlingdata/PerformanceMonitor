@@ -121,6 +121,7 @@ FROM generate_series(24, 240) AS n", connection) { CommandTimeout = SetupTimeout
 
         await RefreshAsync(TimescaleSupport.QueryStatsIntervalHourlyView);
         await RefreshAsync(TimescaleSupport.QueryStatsDbIntervalHourlyView);
+        await RefreshAsync(TimescaleSupport.QueryStatsIoHourlyView);
         await RefreshAsync(TimescaleSupport.QueryStatsBaselineView);
     }
 

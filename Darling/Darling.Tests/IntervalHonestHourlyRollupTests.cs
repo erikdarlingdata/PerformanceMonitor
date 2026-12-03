@@ -160,8 +160,8 @@ public sealed class IntervalHonestHourlyRollupTests
             ?? throw new InvalidOperationException($"{TimescaleSupport.ProcedureStatsHourlyView} must be in {nameof(TimescaleSupport.SupersededHourlyRollups)}.");
         var dbSuccessor = TimescaleSupport.SuccessorOf(TimescaleSupport.QueryStatsDbHourlyView)
             ?? throw new InvalidOperationException($"{TimescaleSupport.QueryStatsDbHourlyView} must be in {nameof(TimescaleSupport.SupersededHourlyRollups)}.");
-        Assert.Equal(new[] { querySuccessor, dbSuccessor }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "query_stats").Coverage);
-        Assert.Equal(new[] { procedureSuccessor }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "procedure_stats").Coverage);
+        Assert.Equal(new[] { querySuccessor, dbSuccessor, TimescaleSupport.QueryStatsIoHourlyView }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "query_stats").Coverage);
+        Assert.Equal(new[] { procedureSuccessor, TimescaleSupport.ProcedureStatsIoHourlyView }, TimescaleSupport.RawTierCoverage.Single(t => t.Relation == "procedure_stats").Coverage);
         /* dbSuccessor belongs in "query_stats"'s own row (asserted above) and nowhere else — it has no
            RawTierCoverage row of its own to gate. */
         Assert.All(TimescaleSupport.RawTierCoverage.Where(t => t.Relation != "query_stats"), tier => Assert.DoesNotContain(dbSuccessor, tier.Coverage));

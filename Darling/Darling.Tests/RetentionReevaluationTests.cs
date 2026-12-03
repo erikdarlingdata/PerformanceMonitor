@@ -631,6 +631,7 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
               unchanged total-3). This mirrors what the original code did with the legacy daily. ── */
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
 

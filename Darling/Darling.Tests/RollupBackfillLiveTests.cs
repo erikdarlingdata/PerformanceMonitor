@@ -197,6 +197,12 @@ public sealed class RollupBackfillLiveTests
             await dbRefresh.ExecuteNonQueryAsync(ct);
         }
 
+        using (var ioRefresh = new NpgsqlCommand(TimescaleSupport.RefreshContinuousAggregateSql(TimescaleSupport.QueryStatsIoHourlyView, force: true), connection))
+        {
+            ioRefresh.Parameters.AddWithValue(dbRefreshFrom);
+            await ioRefresh.ExecuteNonQueryAsync(ct);
+        }
+
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
 
         /* #4299 (d′): query_stats is a raw relation now — its armed verdict is config->>'darling_armed'
@@ -944,6 +950,12 @@ WHERE NOT EXISTS (SELECT 1 FROM collect.{view} AS h WHERE h.bucket = src.b)",
         {
             dbRefresh.Parameters.AddWithValue(dbRefreshFrom);
             await dbRefresh.ExecuteNonQueryAsync(ct);
+        }
+
+        using (var ioRefresh = new NpgsqlCommand(TimescaleSupport.RefreshContinuousAggregateSql(TimescaleSupport.QueryStatsIoHourlyView, force: true), connection))
+        {
+            ioRefresh.Parameters.AddWithValue(dbRefreshFrom);
+            await ioRefresh.ExecuteNonQueryAsync(ct);
         }
 
         await TimescaleSupport.EnsureRetentionPoliciesAsync(connection, null, ct);
