@@ -230,14 +230,14 @@ public sealed class InvestigationFeedbackExportLimitsLiveTests
             Assert.DoesNotContain(Credential, body, StringComparison.Ordinal);
 
             /* The body holds two cases, one per line: the harness case and this one. The placeholder is in this case's line, in each of
-               the three fields that held the statement (the root cause, the first query run and the first finding's story), and the
-               other case's line carries none. */
+               the three fields that held the statement (the root cause, the first evidence item the case writes it into, and the first
+               finding's story), and the other case's line carries none. */
             bool IsRisky(string line) => string.Equals((string?)JsonNode.Parse(line)?["request_id"], risky.ToString(), StringComparison.Ordinal);
             var lines = body.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             var riskyLine = JsonNode.Parse(Assert.Single(lines, line => IsRisky(line)))!;
             var otherLine = Assert.Single(lines, line => !IsRisky(line));
             Assert.Contains(SensitiveStatements.PlaceholderText, (string)riskyLine["report"]!["root_cause"]!, StringComparison.Ordinal);
-            Assert.Contains(SensitiveStatements.PlaceholderText, (string)riskyLine["report"]!["queries_run"]![0]!, StringComparison.Ordinal);
+            Assert.Contains(SensitiveStatements.PlaceholderText, riskyLine["report"]!["evidence_unlabelled"]![0]!.ToJsonString(), StringComparison.Ordinal);
             Assert.Contains(SensitiveStatements.PlaceholderText, (string)riskyLine["brief"]!["findings"]![0]!["story"]!, StringComparison.Ordinal);
             Assert.DoesNotContain(SensitiveStatements.PlaceholderText, otherLine, StringComparison.Ordinal);
             await InvestigationFeedbackLiveTests.ExportGateIsFreeAsync(gate, ct);
