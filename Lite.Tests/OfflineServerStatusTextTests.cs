@@ -85,6 +85,62 @@ public sealed class OfflineServerStatusTextTests
     }
 
     /// <summary>
+    /// #10317: the status shows whole when its text and the four counters measure wider than the bar holds side by side, which is
+    /// what a longer server name or larger text does at 900x600 with the sidebar open. The counters give way, and the bar stays one
+    /// line inside the window.
+    /// </summary>
+    [Theory]
+    [InlineData("SQL2022-PRODUCTION-01", 0.0)]
+    [InlineData("SQL2022-PRODUCTION-01", 1.0)]
+    public void AnOfflineServersStatus_ShowsWhole_WhenTheBarCannotHoldEveryPartWhole(string serverName, double pointsLarger)
+    {
+        var text = MainWindow.OfflineStatusText(serverName);
+        var (natural, actual, needed, bar, lines, rightEdge, hostWidth, sidebar) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = text;
+            ((TextBlock)w.FindName("CollectorHealthText")).Text = "Collectors: 40 erroring";
+            ((TextBlock)w.FindName("DatabaseSizeText")).Text = "Database: 48.2 MB";
+            ((TextBlock)w.FindName("CollectionStatusText")).Text = "Collection: 32s ago";
+            ((TextBlock)w.FindName("ServerCountText")).Text = "Servers: 4";
+            var parts = new[] { "CollectorHealthText", "DatabaseSizeText", "CollectionStatusText", "ServerCountText" }.Select(n => (TextBlock)w.FindName(n)).ToArray();
+            foreach (var t in parts.Append(status))
+            {
+                t.FontSize += pointsLarger * 96.0 / 72.0;
+            }
+
+            var host = HostOf(w);
+            host.Width = 900;
+            host.Height = 600;
+            StaTestThread.WaitForIdle(host.Dispatcher, StaTestThread.IdleLimit);
+            var column = (ColumnDefinition)w.FindName("SidebarColumn");
+            if (column.ActualWidth < 100)
+            {
+                ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                host.UpdateLayout();
+            }
+
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            var one = Measure(status, "Xg");
+            var whole = parts.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right);
+            var servers = parts[^1];
+            var right = servers.TransformToAncestor((Visual)host.Content).TransformBounds(new Rect(servers.RenderSize)).Right;
+            return (Measure(status, status.Text).WidthIncludingTrailingWhitespace, status.ActualWidth, whole, row.ActualWidth,
+                status.ActualHeight / one.Height, right, ((FrameworkElement)host.Content).ActualWidth, column.ActualWidth);
+        });
+
+        Assert.True(sidebar >= 100, $"the sidebar is {sidebar:F0} wide, not open");
+        Assert.True(natural + needed > bar, $"\"{text}\" ({natural:F0}) and the counters ({needed:F0}) fit the {bar:F0} wide bar side by side, so nothing has to give way");
+        Assert.True(natural <= actual + 0.5, $"\"{text}\" needs {natural:F0} but the status bar gives it {actual:F0} of {bar:F0} at 900x600 with the sidebar open, so it is cut");
+        Assert.True(lines < 1.5, $"the status text is {lines:F1} lines high");
+        Assert.True(rightEdge <= hostWidth + 0.5, $"the server count ends at {rightEdge:F0}, past the {hostWidth:F0} wide window");
+    }
+
+    private static FormattedText Measure(TextBlock t, string text) =>
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch),
+            t.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(t).PixelsPerDip);
+
+    /// <summary>
     /// The wiring: a server tab is selected, its cached connection status flips, and the connection check the 30-second timer
     /// runs re-words the status bar. The bar follows the check in both directions while the tab stays selected.
     /// </summary>
