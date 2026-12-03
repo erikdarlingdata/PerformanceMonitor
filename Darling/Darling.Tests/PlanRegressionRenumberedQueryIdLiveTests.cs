@@ -241,7 +241,8 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     /// <summary>
     /// The stored statement text is one row per query_id, so after a renumbering it holds the newer statement. Query 500's statement 0xQE regresses
     /// (plan 5001 at 400 us, then plan 5002 at 1,000 us), the Query Store is cleared, and 0xQF runs steadily under the same query_id, whose text the
-    /// store now holds. 0xQE's row carries no text, never 0xQF's; with the text row's hash 0xQE it carries the text.
+    /// store now holds. 0xQE's row carries no text, never 0xQF's, in the fact and in the regressed-queries drill-down; with the text row's hash
+    /// 0xQE it carries the text in both.
     /// </summary>
     [Theory]
     [InlineData("raw")]
@@ -271,10 +272,36 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
 
         var row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|<null>", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
+        Assert.Equal(["500|0xX1|"], await DrillDownTextsAsync(postgres, route, ct));
 
         await ExecAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0xQE' WHERE server_id = @s", ct);
         row = Assert.Single(await FactRowsAsync(connection, route, ct)).Split('|');
         Assert.Equal("500|5002|5001|SELECT newer", $"{row[0]}|{row[10]}|{row[11]}|{row[12]}");
+        Assert.Equal(["500|0xX1|SELECT newer"], await DrillDownTextsAsync(postgres, route, ct));
+    }
+
+    /// <summary>The regressed-queries drill-down for query 500's statement 0xQE of database qsA on one route, as the fact names it: a line per row, the query, the latest plan hash and the text.</summary>
+    private static async Task<List<string>> DrillDownTextsAsync(NpgsqlDataSource postgres, string route, CancellationToken ct)
+    {
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsil-10262-host",
+            TimeRangeStart = TimeRangeStart,
+            TimeRangeEnd = TimeRangeStart.AddHours(4),
+            ServerUtcOffset = TimeSpan.Zero,
+            PlanRegressionOffenders = [new PlanRegressionOffender("qsA", 500, "0xQE")],
+            PlanRegressionReadsIntervalTable = route != "raw",
+            PlanRegressionWindowStart = route == "daily" ? PgFactCollector.PlanRegressionWindowFloor(WindowStart) : null,
+        };
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+        Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
+        return [.. JsonSerializer.SerializeToElement(raw).EnumerateArray()
+            .Select(r => string.Join("|",
+                r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+                r.GetProperty("latest_plan_hash").GetString(),
+                r.GetProperty("query_text").GetString()))];
     }
 
     /// <summary>

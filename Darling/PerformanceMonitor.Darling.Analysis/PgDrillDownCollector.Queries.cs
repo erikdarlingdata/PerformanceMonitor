@@ -1024,6 +1024,9 @@ scored AS
       ON  x.server_id = $1
       AND x.database_name = l.database_name
       AND x.query_id = l.query_id
+      -- #10262: as the fact's text join. After a renumbering the text row holds the newer statement, so a row of another known statement
+      -- hash takes no text from it.
+      AND (x.query_hash IS NULL OR l.query_hash IS NULL OR x.query_hash = l.query_hash)
     WHERE l.query_plan_hash <> b.query_plan_hash
 ),
 top_five AS
@@ -1439,6 +1442,8 @@ LEFT JOIN query_store_text AS x
   ON  x.server_id = $1
   AND x.database_name = t.database_name
   AND x.query_id = t.query_id
+  -- #10262: as the fact's text join, on the row's statement hash (NULL while a built day it reads is marked, as the fact's is).
+  AND (x.query_hash IS NULL OR t.query_hash IS NULL OR x.query_hash = t.query_hash)
 -- #9353: the top five's tail again, so the rows leave in the order the five were cut by.
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 
