@@ -871,7 +871,8 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     /// <summary>
     /// The work after the copy's batches runs on its own budget, not the pass's. The pass that makes the copy whole, on a pass token of its
     /// own and a finish budget that is already spent, returns Done without throwing, keeps the [Low, F) ANALYZE pending in the marker, and
-    /// the freeze after it still runs on the pass token. The next pass analyzes the pending chunks (the oldest copied chunk gets its
+    /// the freeze after it still runs on the pass token. Its batches committed, so the pass is recorded on the short write timeout though
+    /// the finish budget is spent, and the failure count clears. The next pass analyzes the pending chunks (the oldest copied chunk gets its
     /// statistics), clears the pending edge and stamps the heal check, and the pass after that takes the done shortcut.
     /// </summary>
     [Fact]
@@ -879,9 +880,11 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         => RunLiveAsync("finish budget", async (connection, ct) =>
         {
             await SeedDeeperLegacyAsync(connection, ct);
+            await SetFailuresAsync(connection, 2, ct);
             using var pass = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
                 connection, null, Reached, ct, passToken: pass.Token, finishBudget: TimeSpan.Zero));
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             var cut = (await MarkerAsync(connection, ct))!;
             Assert.True(cut.IsDone);
             Assert.True(cut.Low < cut.Floor);
@@ -1289,6 +1292,167 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
             Assert.Equal(marker.Floor, finished.Floor);
         });
 
+    /// <summary>
+    /// A finish budget the copy's 30 s lock timeout cannot beat, so a held chunk is cut the way the default settings cut it: the finish
+    /// budget cancels the ANALYZE during its lock wait. The budget starts after the batches, and before the first ANALYZE only the
+    /// heal check's compare and the chunk list run, so 20 s leaves a loaded host far more than that work takes, and the lock timeout,
+    /// which starts only at the ANALYZE, cannot fire first.
+    /// </summary>
+    private static readonly TimeSpan BudgetBelowTheLockTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// The cut the default settings make: the finish budget cancels the ANALYZE of the oldest pending chunk while it waits on a lock
+    /// another session holds. The first such pass records the cut in that chunk and nothing is warned, and the pass is recorded on the
+    /// short write timeout (the cut moved the copy on), so the failure count clears. The second skips the chunk with one Warning and
+    /// moves the pending range to its upper edge. With the lock gone the next pass analyzes the chunks after it and stamps.
+    /// </summary>
+    [Fact]
+    public Task APendingAnalyze_CutByTheFinishBudget_IsRecordedOnce_ThenTheChunkIsSkipped()
+        => RunLiveAsync("pending analyze budget cut", async (connection, connectionString, ct) =>
+        {
+            var (marker, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await SetFailuresAsync(connection, 2, ct);
+            var first = new CapturingTestLogger();
+            var second = new CapturingTestLogger();
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, first, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                var once = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(marker.Low, once.AnalyzeFrom);
+                Assert.Equal(chunks[0].Start, once.AnalyzeCut);
+                Assert.Null(once.HealedDay);
+                Assert.Equal(0, first.CountAtLevel(LogLevel.Warning));
+                Assert.Equal(0L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+                Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, second, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+            }
+
+            var skipped = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(chunks[0].End, skipped.AnalyzeFrom);
+            Assert.Null(skipped.AnalyzeCut);
+            Assert.Null(skipped.HealedDay);
+            Assert.Equal(1, second.CountAtLevel(LogLevel.Warning));
+            Assert.Contains(chunks[0].Name, second.Joined, StringComparison.Ordinal);
+            Assert.Contains("two passes in a row", second.Joined, StringComparison.Ordinal);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.AnalyzeFrom);
+            Assert.Equal(Reached.Date, finished.HealedDay);
+            Assert.Equal(0L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[1].Name, ct));
+        });
+
+    /// <summary>
+    /// Skipping the last pending chunk leaves nothing pending. Another session holds the newest chunk of [Low, F), so on two passes the
+    /// finish budget cuts its ANALYZE: the first analyzes the chunks before it and records the cut, the second skips it with one Warning
+    /// that says it was the last copied chunk, clears the pending edge and stamps the heal check on the short write timeout (the finish
+    /// budget is spent by then). With the lock gone the next pass takes the done shortcut.
+    /// </summary>
+    [Fact]
+    public Task APendingAnalyze_LastChunkCutTwiceInARow_IsSkipped_AndTheHealCheckIsStamped()
+        => RunLiveAsync("pending analyze last chunk skipped", async (connection, connectionString, ct) =>
+        {
+            var (marker, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            Assert.True(chunks[^1].End >= marker.Floor);
+            var skips = new CapturingTestLogger();
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[^1].Name, ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, skips, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                var once = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(chunks[^1].Start, once.AnalyzeFrom);
+                Assert.Equal(chunks[^1].Start, once.AnalyzeCut);
+                Assert.Equal(0, skips.CountAtLevel(LogLevel.Warning));
+
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, skips, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+            }
+
+            var done = (await MarkerAsync(connection, ct))!;
+            Assert.Null(done.AnalyzeFrom);
+            Assert.Null(done.AnalyzeCut);
+            Assert.Equal(Reached.Date, done.HealedDay);
+            Assert.Equal(1, skips.CountAtLevel(LogLevel.Warning));
+            Assert.Contains("It was the last copied chunk left to analyze", skips.Joined, StringComparison.Ordinal);
+            Assert.Contains(chunks[^1].Name, skips.Joined, StringComparison.Ordinal);
+            Assert.Equal(0L, await AnalyzeCountAsync(connection, chunks[^1].Name, ct));
+
+            var next = new CapturingTestLogger();
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, next, Reached.AddHours(1), ct, finishBudget: TimeSpan.FromMinutes(10)));
+            Assert.Contains("so this pass checks nothing", next.Joined, StringComparison.Ordinal);
+        });
+
+    /// <summary>
+    /// The skip Warning is logged once its marker write lands. Another session holds the oldest pending chunk on three passes. On the
+    /// second, the one that skips the chunk, a third session holds the marker row past the short write timeout, so the write is cut:
+    /// the cut stays recorded as it was and nothing is warned. On the third the write lands, the chunk is skipped and the Warning is
+    /// logged once.
+    /// </summary>
+    [Fact]
+    public Task ASkipWhoseMarkerWriteTimesOut_IsWarnedOnce_WhenTheNextPassSkips()
+        => RunLiveAsync("pending analyze skip write cut", async (connection, connectionString, ct) =>
+        {
+            var (marker, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            var warned = new CapturingTestLogger();
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                Assert.Equal(chunks[0].Start, (await MarkerAsync(connection, ct))!.AnalyzeCut);
+
+                await using (var row = await HoldMarkerRowAsync(connectionString, ct))
+                {
+                    Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                        connection, warned, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                }
+
+                var cutWrite = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(marker.Low, cutWrite.AnalyzeFrom);
+                Assert.Equal(chunks[0].Start, cutWrite.AnalyzeCut);
+                Assert.Contains("could not write where its ANALYZE of the copied chunks stopped", warned.Joined, StringComparison.Ordinal);
+                Assert.Equal(0, warned.CountAtLevel(LogLevel.Warning));
+
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, warned, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+            }
+
+            var skipped = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(chunks[0].End, skipped.AnalyzeFrom);
+            Assert.Null(skipped.AnalyzeCut);
+            Assert.Equal(1, warned.CountAtLevel(LogLevel.Warning));
+        });
+
+    private static async Task SetFailuresAsync(NpgsqlConnection connection, int count, CancellationToken ct)
+    {
+        await using (var failures = new NpgsqlCommand(TimescaleSupport.UpsertQueryStoreDailyCopyStateSql, connection))
+        {
+            failures.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyFailuresKey);
+            failures.Parameters.AddWithValue(count.ToString(CultureInfo.InvariantCulture));
+            await failures.ExecuteNonQueryAsync(ct);
+        }
+
+        Assert.Equal(count, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+    }
+
+    /// <summary>A second session that holds the copy's marker row FOR UPDATE, so a write of the marker waits until the session is disposed
+    /// (plain reads of the row do not wait).</summary>
+    private static async Task<NpgsqlConnection> HoldMarkerRowAsync(string connectionString, CancellationToken ct)
+    {
+        var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var hold = new NpgsqlCommand(
+            $"BEGIN; SELECT state_value FROM collect.collector_state WHERE server_id = 0 AND collector_name = '{TimescaleSupport.QueryStoreDailyCopyOwner}' AND state_key = '{TimescaleSupport.QueryStoreDailyCopyKey}' FOR UPDATE",
+            holder);
+        await hold.ExecuteNonQueryAsync(ct);
+        return holder;
+    }
+
     /// <summary>True once the session <paramref name="pid"/> waits for a lock on <paramref name="chunk"/>, read from a session of its own
     /// every 50 ms. False when <paramref name="run"/> ends first, or after 1200 reads (about a minute).</summary>
     private static async Task<bool> WaitUntilAnalyzeWaitsAsync(string connectionString, int pid, string chunk, Task run, CancellationToken ct)
@@ -1370,6 +1534,27 @@ LIMIT 1", connection);
             HealedMaterialization: before, HealedFloor: D0.AddDays(-60), HealedDay: Reached.Date);
         Assert.True(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, before));
         Assert.False(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, "_timescaledb_internal._materialized_hypertable_9"));
+    }
+
+    /// <summary>A marker whose cut names no materialization reads no cut, and the rest of the marker reads as written.</summary>
+    [Fact]
+    public void AMarkerCut_WithoutItsMaterialization_ReadsAsNoCut()
+    {
+        const string mat = "_timescaledb_internal._materialized_hypertable_7";
+        var marker = new QueryStoreDailyCopyMarker(
+            D0.AddDays(13), D0.AddDays(-60), D0.AddDays(-60), QueryStoreDailyCopyMarker.Done,
+            AnalyzeFrom: D0.AddDays(-60), AnalyzeCut: D0.AddDays(-50), AnalyzeCutMaterialization: mat);
+        var written = marker.Serialize();
+        Assert.Equal(marker, QueryStoreDailyCopyMarker.Parse(written));
+
+        var noMat = QueryStoreDailyCopyMarker.Parse(written.Replace($";analyze_cut_mat={mat}", string.Empty, StringComparison.Ordinal))!;
+        Assert.Null(noMat.AnalyzeCut);
+        Assert.Null(noMat.AnalyzeCutMaterialization);
+        Assert.Equal(marker with { AnalyzeCut = null, AnalyzeCutMaterialization = null }, noMat);
+
+        var emptyMat = QueryStoreDailyCopyMarker.Parse(written.Replace($";analyze_cut_mat={mat}", ";analyze_cut_mat=", StringComparison.Ordinal))!;
+        Assert.Null(emptyMat.AnalyzeCut);
+        Assert.Null(emptyMat.AnalyzeCutMaterialization);
     }
 
     /// <summary>

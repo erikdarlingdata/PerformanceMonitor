@@ -520,23 +520,28 @@ LIMIT $3";
     private static string MaterializationIdentity((string Schema, string Name) mat) => $"{mat.Schema}.{mat.Name}";
 
     /// <summary>The pass record on the finish budget: a record the budget cut is skipped (the next pass records its own outcome), and a
-    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced or skipped a chunk) records
-    /// on a short timeout of its own (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so its outcome
-    /// still clears the failure count. A Refused or NotDue outcome returned
+    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced, recorded a cut or skipped a
+    /// chunk) records on a short timeout of its own (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so
+    /// its outcome still clears the failure count, and a record that timeout cuts is logged as such. A Refused or NotDue outcome returned
     /// before the batches never starts the finish budget, so its record runs on the pass's token.</summary>
     private static async Task RecordFinishedPassAsync(
         NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyOutcome outcome, string? cause, bool progressed,
         CancellationTokenSource finish, CancellationToken pass)
     {
-        try
+        if (progressed && finish.IsCancellationRequested)
         {
-            if (progressed && finish.IsCancellationRequested)
+            using var shortWait = AfterCutTimeout(pass);
+            if (!await RunOnFinishBudgetAsync(() => RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, shortWait.Token), shortWait, pass))
             {
-                using var shortWait = AfterCutTimeout(pass);
-                await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, shortWait.Token);
-                return;
+                logger?.LogInformation("The Query Store corrected daily copy (#10227) could not record the pass within its {Seconds:F0} s write timeout (outcome {Outcome}).",
+                    QueryStoreDailyCopyAfterCutTimeout.TotalSeconds, outcome);
             }
 
+            return;
+        }
+
+        try
+        {
             await RecordQueryStoreDailyCopyPassAsync(connection, logger, outcome, cause, finish.Token);
         }
         catch (OperationCanceledException) when (finish.IsCancellationRequested && !pass.IsCancellationRequested)
@@ -860,18 +865,6 @@ LIMIT 1";
                 skippedLast = left is null;
                 cutStart = null;
                 progressed = true;
-                if (left is DateTime rest)
-                {
-                    logger?.LogWarning(
-                        "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. The copied chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on later passes.",
-                        range.CutIn, rest, marker.Floor);
-                }
-                else
-                {
-                    logger?.LogWarning(
-                        "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. It was the last copied chunk left to analyze.",
-                        range.CutIn);
-                }
             }
 
             marker = marker with
@@ -892,6 +885,25 @@ LIMIT 1";
                     return (healed ? QueryStoreDailyCopyOutcome.Healed : QueryStoreDailyCopyOutcome.Done, null, progressed);
                 }
             }
+
+            /* The skip is logged once its marker is written: a write the short timeout cuts leaves the cut recorded as it was, so the
+               next pass skips the chunk again and logs it then. */
+            if (skipped && left is DateTime rest)
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. The copied chunks from {From:yyyy-MM-dd} to {Floor:yyyy-MM-dd} are analyzed on later passes.",
+                    range.CutIn, rest, marker.Floor);
+            }
+            else if (skipped)
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy (#10227) could not analyze the chunk {Chunk} within its finish budget on two passes in a row, so it skips that chunk: autovacuum covers its statistics. It was the last copied chunk left to analyze.",
+                    range.CutIn);
+            }
+
+            /* A cut written into the marker moved the copy on (the next cut in that chunk skips it), so the pass is recorded on the
+               short timeout too once the finish budget is spent. */
+            progressed |= marker.AnalyzeCut is not null;
 
             if (left is not null)
             {
@@ -924,7 +936,11 @@ LIMIT 1";
         if (marker.IsDone && complete && skippedLast)
         {
             using var shortWait = AfterCutTimeout(pass);
-            await RunOnFinishBudgetAsync(() => StampAsync(shortWait.Token), shortWait, pass);
+            if (!await RunOnFinishBudgetAsync(() => StampAsync(shortWait.Token), shortWait, pass))
+            {
+                logger?.LogInformation("The Query Store corrected daily copy (#10227) could not stamp its heal check within its {Seconds:F0} s write timeout: the stamp waits for the next pass.",
+                    QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+            }
         }
         else if (marker.IsDone && complete && !finish.IsCancellationRequested)
         {
