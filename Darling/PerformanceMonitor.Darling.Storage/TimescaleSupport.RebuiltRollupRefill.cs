@@ -142,10 +142,53 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
         await delete.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>True when a rollup in <paramref name="target"/>'s source chain still has a marker, so its refill waits.</summary>
-    private static bool SourceChainMarked(RollupBackfillTarget target, HashSet<string> marked)
+    /// <summary>The note a read whose window reaches below <paramref name="floorUtc"/> carries while the rollup it routes to, or a rollup
+    /// in that rollup's source chain, still has a refill marker (#10320). It replaces the pointer at <c>--backfill-rollups</c>: the
+    /// service is already filling those hours back from raw.</summary>
+    public static string RebuiltRollupRefillNote(DateTime floorUtc) =>
+        "The rollup is being rebuilt from raw: the service refills it each hour from its floor, " +
+        floorUtc.ToString("o", CultureInfo.InvariantCulture) +
+        ", down to the oldest raw row, so points before that instant are missing, not zero, until the refill reaches them.";
+
+    /// <summary>True when <paramref name="view"/> or any rollup in its source chain is in <paramref name="marked"/> (#10320).</summary>
+    public static bool RebuiltRollupRefillPending(string view, IReadOnlySet<string> marked)
     {
-        var source = target.Source;
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(marked);
+
+        if (marked.Contains(view))
+        {
+            return true;
+        }
+
+        var row = Array.FindIndex(RollupViews, r => string.Equals(r.View, view, StringComparison.Ordinal));
+        return row >= 0 && SourceChainMarked(RollupViews[row].Source, marked as HashSet<string> ?? new HashSet<string>(marked, StringComparer.Ordinal));
+    }
+
+    /// <summary>The one reader of the refill markers for the reads that route to a rollup (#10320): true when
+    /// <paramref name="view"/> or any rollup in its source chain still has a marker. A store without the markers' table, or a
+    /// read of it that fails, answers false, so the disclosure never fails the read it rides on.</summary>
+    public static async Task<bool> RebuiltRollupRefillPendingAsync(NpgsqlDataSource postgres, string view, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            return RebuiltRollupRefillPending(view, await ReadRebuiltRollupMarkersAsync(connection, cancellationToken));
+        }
+        catch (PostgresException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>True when a rollup in <paramref name="target"/>'s source chain still has a marker, so its refill waits.</summary>
+    private static bool SourceChainMarked(RollupBackfillTarget target, HashSet<string> marked) => SourceChainMarked(target.Source, marked);
+
+    /// <summary>True when <paramref name="source"/> or a rollup below it, walking source links down to raw, still has a marker.</summary>
+    private static bool SourceChainMarked(string source, HashSet<string> marked)
+    {
         for (var hop = 0; hop < RollupViews.Length; hop++)
         {
             var current = source;

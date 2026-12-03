@@ -193,6 +193,41 @@ public sealed class QueryStoreTrendRoutingLiveTests
         Assert.Equal(3.0, payload.GetProperty("effective_hours_back").GetDouble());
         Assert.True(payload.GetProperty("window_truncated").GetBoolean());
 
+        /* ── #10320: while the service refills a rollup in the corrected hourly's source chain from raw (a refill marker on the interval
+              hourly), the same window's note says the rollup is being rebuilt and names its floor, instead of pointing at the verb. The
+              fleet summary's Query Store part, routed to the same rollup, says the same beside its unserved_before. ── */
+        var fleetBefore = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xROUTE", hours_back: 6, as_of: "2026-03-04T13:00:00Z");
+        Assert.DoesNotContain("being rebuilt", fleetBefore, StringComparison.Ordinal);
+
+        await using (var mark = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, 'rebuilt_rollup_refill', $1, '6', now() AT TIME ZONE 'UTC')",
+            connection))
+        {
+            mark.Parameters.AddWithValue(TimescaleSupport.QueryStoreStatsIntervalHourlyView);
+            await mark.ExecuteNonQueryAsync(ct);
+        }
+
+        var rebuilding = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
+            postgres, ServerName, hours_back: 6, as_of: "2026-03-04T13:00:00Z")).RootElement.GetProperty("routing");
+        var rebuildingNote = rebuilding.GetProperty("unserved_note").GetString()!;
+        Assert.StartsWith("2026-03-04T10:00:00", rebuilding.GetProperty("unserved_before").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("being rebuilt from raw", rebuildingNote, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", rebuildingNote, StringComparison.Ordinal);
+        Assert.DoesNotContain("--backfill-rollups", rebuildingNote, StringComparison.Ordinal);
+
+        /* The fleet summary answers with rows or with its empty message, and both carry its Query Store note. */
+        var fleetRebuilding = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(
+            postgres, "0xROUTE", hours_back: 6, as_of: "2026-03-04T13:00:00Z");
+        Assert.Contains("being rebuilt from raw", fleetRebuilding, StringComparison.Ordinal);
+        Assert.Contains("2026-03-04T10:00:00", fleetRebuilding.Split("being rebuilt from raw")[1], StringComparison.Ordinal);
+
+        await using (var clear = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", connection))
+        {
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+
         /* ── a window ENTIRELY below the floor is a coverage gap, not a quiet server: the empty answer
               names the mechanism and the remedy instead of advising a wider window — and carries the same
               disclosure block the data envelope does, with the served span honestly zero. ── */
