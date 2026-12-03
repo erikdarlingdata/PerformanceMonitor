@@ -515,6 +515,7 @@ public sealed class DarlingMcpTrendTools
                 bucketMinutes = TrendBuckets.OnHourlyTier(bucket_minutes, bucketMinutes);
             }
 
+            var servedHourly = coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
             var history = await DarlingTrendReader.GetQueryHistoryAsync(
                 postgres, resolved.ServerId, database_name, query_hash, startUtc, now,
                 nowUtc: tierClock,
@@ -524,11 +525,13 @@ public sealed class DarlingMcpTrendTools
                    the legacy alone with no successor (byte-identical to "collect.<legacy> AS f", the SAME
                    text HourlyRelationFor plus the bare-name alias produced), or a stitch splicing in the
                    successor past its floor. The tier above is still decided over the legacy pair, the deeper
-                   of the two. */
-                hourlyRelation: coverage.StitchedRelationSql(TimescaleSupport.QueryStatsHourlyView, "f", startUtc, RollupCoverage.StitchTier.Hourly),
+                   of the two. #10226: where the interval hourly alone serves the window and the io hourly reaches it, the name
+                   is the io hourly (RollupCoverage.IoServedHourlyFor), the relation the sibling trend reads walk, and the
+                   ceiling is that relation's own. */
+                hourlyRelation: coverage.StitchedRelationSql(servedHourly, "f", startUtc, RollupCoverage.StitchTier.Hourly),
                 bucketMinutes: bucketMinutes,
                 /* #8801: the rollup's measured end. The hours from it to the window's end are summed from the raw rows. */
-                hourlyCeilingUtc: coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsHourlyView, startUtc),
+                hourlyCeilingUtc: coverage.HourlyEndCeiling(servedHourly, startUtc),
                 cancellationToken: cancellationToken);
             var rows = history.Points;
             if (rows.Count == 0)

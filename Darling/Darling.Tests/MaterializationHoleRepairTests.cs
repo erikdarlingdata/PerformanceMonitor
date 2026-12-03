@@ -37,13 +37,15 @@ public sealed class MaterializationHoleRepairTests
     public void Targets_AreEveryRegisteredAggregate_InDependencyOrder_WithTheirOwnCreate()
     {
         var targets = TimescaleSupport.MaterializationHoleTargets;
-        var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates).ToArray();
+        var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates)
+            .Concat(TimescaleSupport.OffGridAggregates.Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View)).Select(a => (a.CreateSql, a.View))).ToArray();
 
         Assert.Equal(registered.Length, targets.Count);
         // #3653 LC: 26 (A6 lane LB's count) minus the six the freeze took out of HourlyAggregates/DailyAggregates
         // (they stay in TimescaleSupport.RollupViews and FrozenRollupAggregates, but nothing repairs them now).
-        /* 20 + the two io hourlies (#5329). */
-        Assert.Equal(22, targets.Count);
+        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226), the off-grid rollups in RollupViews,
+           less the interval hourly and the interval daily of each io pair, frozen by #10226. */
+        Assert.Equal(24 - 2 * TimescaleSupport.IoSupersededHourlyRollups.Length, targets.Count);
         Assert.Equal(registered.Select(a => a.View).OrderBy(v => v, StringComparer.Ordinal), targets.Select(t => t.View).OrderBy(v => v, StringComparer.Ordinal));
 
         /* The rollups come first in the backfill's dependency order — every raw-sourced rollup before the
@@ -65,6 +67,14 @@ public sealed class MaterializationHoleRepairTests
            RollupBackfill.Targets still orders by depth. */
         foreach (var (_, successorDaily, successorHourly) in TimescaleSupport.SupersededDailyRollups)
         {
+            /* #10226: the query and procedure interval pairs are frozen behind their io pairs, so neither side is a
+               target and there is nothing to order. */
+            if (TimescaleSupport.FrozenRollupAggregates.Any(a => string.Equals(a.View, successorDaily, StringComparison.Ordinal)))
+            {
+                Assert.DoesNotContain(targets, t => t.View == successorDaily || t.View == successorHourly);
+                continue;
+            }
+
             Assert.True(
                 targets.ToList().FindIndex(t => t.View == successorHourly) < targets.ToList().FindIndex(t => t.View == successorDaily),
                 $"{successorDaily} must be scanned after {successorHourly}");
@@ -127,7 +137,8 @@ public sealed class MaterializationHoleRepairTests
         /* And the scan SQL carries it on the SOURCE probe only, with both probes present and the width bound
            once as $3. The candidate buckets are the fenced subquery c (#3933, MaterializationHoleScanShapeSqlTests
            pins the fences), so the source probe reads c.bucket. */
-        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.QueryStatsIntervalHourlyView);
+        /* The query interval hourly is frozen (#10226); its io hourly reads the same raw rows under the same WHERE. */
+        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoSuccessorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
         var sql = TimescaleSupport.MaterializationHoleScanSql(target, ("_timescaledb_internal", "_materialized_hypertable_42"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("generate_series($1::timestamp, $2::timestamp, $3::interval)", sql, StringComparison.Ordinal);
@@ -144,10 +155,11 @@ public sealed class MaterializationHoleRepairTests
         var successorDaily = TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStatsIntervalHourlyView)
             ?? throw new InvalidOperationException(
                 $"{TimescaleSupport.QueryStatsIntervalHourlyView} must be in {nameof(TimescaleSupport.SupersededDailyRollups)}.");
+        /* That successor daily is frozen with its hourly (#10226); the io daily built from the io hourly has the same unfiltered, hierarchical shape. */
         var unfiltered = TimescaleSupport.MaterializationHoleScanSql(
-            TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == successorDaily), ("s", "m"))
+            TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoDailyOf(successorDaily)), ("s", "m"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("FROM collect.query_stats_interval_hourly AS s", unfiltered, StringComparison.Ordinal);
+        Assert.Contains("FROM collect.query_stats_io_hourly AS s", unfiltered, StringComparison.Ordinal);
         Assert.Contains("s.bucket >= c.bucket", unfiltered, StringComparison.Ordinal);
         /* No filter: the source probe's fence follows straight after the width bound. */
         Assert.Contains("s.bucket < c.bucket + $3::interval\n    OFFSET 0)", unfiltered, StringComparison.Ordinal);
@@ -683,10 +695,10 @@ public sealed class MaterializationHoleRepairLiveTests
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         /* #3653 LC: query_stats_hourly itself is now frozen — the repair walk never touches it, so it cannot
-           carry this proof any more. query_stats_interval_hourly is its live successor, raw-sourced from the
-           same collect.query_stats this test's own inserts target, so every plain (non-restart) row below is
-           admitted the same way the legacy used to admit it. */
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+           carry this proof any more, and #10226 freezes query_stats_interval_hourly too. query_stats_io_hourly is
+           the live successor, raw-sourced from the same collect.query_stats this test's own inserts target, so
+           every plain (non-restart) row below is admitted the same way the legacy used to admit it. */
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
         Assert.NotNull(materialization);
 
@@ -873,9 +885,9 @@ VALUES (99, $1, $2, $3, 'HoleDb', '0xHOLEHASH', '0xHOLEHANDLE', 0, 0, 0, 0)", co
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
-        /* #3653 LC: query_stats_hourly is frozen out of the repair walk; query_stats_interval_hourly is its live
-           successor and, like the legacy, admits every plain (non-restart) row this test plants. */
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+        /* #3653 LC: query_stats_hourly is frozen out of the repair walk, and #10226 freezes query_stats_interval_hourly behind
+           query_stats_io_hourly, its live successor, which like both admits every plain (non-restart) row this test plants. */
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var cap = TimescaleSupport.MaterializationHoleRepairCapBuckets(TimescaleSupport.HourlyBucket);
         Assert.Equal(24, cap);
 

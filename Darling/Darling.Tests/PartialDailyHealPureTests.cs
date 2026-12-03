@@ -126,6 +126,33 @@ public sealed class PartialDailyHealPureTests
         Assert.Empty(TimescaleSupport.DependentDailiesOf(TimescaleSupport.QueryStatsHourlyView));
     }
 
+    /// <summary>
+    /// #10226: each io hourly's dependent daily is the io daily built from it, off the grid but live, so a repaired range
+    /// on the io hourly refreshes the io daily's days the way a repaired interval hourly refreshed its interval daily. The
+    /// frozen interval hourly has none: its interval daily is frozen with it.
+    /// </summary>
+    [Fact]
+    public void DependentDailiesOf_EachIoHourly_GivesItsIoDaily_AndTheFrozenIntervalHourlyGivesNone()
+    {
+        Assert.Equal(new[] { TimescaleSupport.QueryStatsIoDailyView }, TimescaleSupport.DependentDailiesOf(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(new[] { TimescaleSupport.ProcedureStatsIoDailyView }, TimescaleSupport.DependentDailiesOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.Empty(TimescaleSupport.DependentDailiesOf(TimescaleSupport.QueryStatsIntervalHourlyView));
+        Assert.Empty(TimescaleSupport.DependentDailiesOf(TimescaleSupport.ProcedureStatsIntervalHourlyView));
+    }
+
+    /// <summary>
+    /// #10226: the seam repair's daily chase names each io hourly's io daily, the daily its retention is armed against, so a
+    /// seam fill on the io hourly is chained into the io daily below the daily's own policy window.
+    /// </summary>
+    [Fact]
+    public void SuccessorDailyOf_EachIoHourly_GivesItsIoDaily()
+    {
+        Assert.Equal(TimescaleSupport.QueryStatsIoDailyView, TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStatsIoHourlyView));
+        Assert.Equal(TimescaleSupport.ProcedureStatsIoDailyView, TimescaleSupport.SuccessorDailyOf(TimescaleSupport.ProcedureStatsIoHourlyView));
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStatsIntervalHourlyView));
+        Assert.Null(TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStoreStatsIntervalHourlyView));
+    }
+
     /* ─────────────── the heal's order ─────────────── */
 
     [Fact]

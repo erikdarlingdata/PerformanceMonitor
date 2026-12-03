@@ -209,7 +209,7 @@ public sealed class QueryStatsSlicerHourlyRouteLiveTests
             Assert.Empty(await viewer3.GetQueryStatsSlicerDataAsync(ServerId, beforeFloor.Start, beforeFloor.End, cancellationToken: ct));
 
             /* A store without the io rollup: the covering window keeps the raw read as well. */
-            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView}", connection))
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{TimescaleSupport.QueryStatsIoHourlyView} CASCADE", connection))
             {
                 await drop.ExecuteNonQueryAsync(ct);
             }

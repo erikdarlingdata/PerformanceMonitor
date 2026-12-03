@@ -713,7 +713,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await DdlAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + PlanRegressionDailyQueryHash.Version.ToString(CultureInfo.InvariantCulture), ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await using var version = new NpgsqlCommand("SELECT MAX(version) FROM darling_schema_version", connection);
-        Assert.Equal(PlanRegressionDailyQueryHash.Version, Convert.ToInt32(await version.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
+        Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await version.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
     }
 
     private static async Task CoverAsync(NpgsqlConnection connection, DateTime filledSince, CancellationToken ct)

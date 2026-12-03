@@ -4192,6 +4192,15 @@ END $$;";
            budget. A day it leaves keeps a NULL query_hash, which the daily read takes as a key of its own. An older build writes the days it builds without the hash:
            see the rollback list. */
         new Migration(PlanRegressionDailyQueryHash.Version, "plan-regression-daily-query-hash", PlanRegressionDailyQueryHash.MigrationSql),
+        /* V331 (#10226): the hourly sample-count hierarchical continuous aggregates over query_stats_io_hourly and procedure_stats_io_hourly,
+           collect.query_stats_io_hour_counts and collect.procedure_stats_io_hour_counts, one row per server and hour, read by the hour ledger guard when the
+           compose raw edges route's middle hours read the io hourly (V323's children are the interval hourlies'). Each is created WITH NO DATA, catalog-only,
+           and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh store whose parents the service creates after the ladder,
+           gets nothing here, and the ensure sweep creates them after their parents. No rows move. The refresh policy fills them. An older build never reads
+           them, and its ensure sweep leaves them with the policy and retention this build gave them. The rung also builds the covering hash index
+           (query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum, worker_time_sum, elapsed_time_sum) on query_stats_io_hourly the way V284 builds
+           the interval hourly's, under the same SET LOCAL lock_timeout; an older build ignores the index. */
+        new Migration(IoHourlySampleCounts.Version, "io-hourly-sample-counts", IoHourlySampleCounts.MigrationSql),
     };
 
     /// <summary>

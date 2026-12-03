@@ -631,8 +631,12 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
               unchanged total-3). This mirrors what the original code did with the legacy daily. ── */
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
+        /* #10226: the io hourly's own retention gates on the io daily, so the io daily is refreshed over the same days, or the io hourly goes
+           from ARMED to RE-HELD when it gains the seeded hour. */
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
 
         /* ── PASS 2: the hourly tick after the backfill. The hold releases: armed-this-pass 1, held 0,
               everything else unchanged — and no restart happened between pass 1 and here. ── */
@@ -643,8 +647,8 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
         /* #4299 (d′): query_stats never schedules again — the armed verdict is the config key. */
         Assert.False(await ScheduledAsync(connection, HeldRelation, ct), "a raw relation stays unscheduled even once armed (#4299 d′)");
         Assert.True(await RawArmedAsync(connection, HeldRelation, ct), "the policy must be ARMED once its consumer covers everything it holds");
-        // #3653 LC: coverage is now string.Join(" + ", [query_stats_interval_hourly, query_stats_db_interval_hourly])
-        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIntervalHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
+        // #10226: coverage is string.Join(" + ", [query_stats_io_hourly, query_stats_db_interval_hourly]), the RawTierCoverage order
+        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIoHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
         Assert.Contains($"Information: Retention re-evaluation: 0 policies held, 1 armed this pass, {total - 1} unchanged", pass2Log.Joined, StringComparison.Ordinal);
         Assert.DoesNotContain("Warning:", pass2Log.Joined, StringComparison.Ordinal);
 

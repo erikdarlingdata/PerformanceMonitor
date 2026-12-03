@@ -728,7 +728,9 @@ public sealed partial class ViewerDataService
            Otherwise today's route and today's blank columns. The io view is named only through StitchedRelationSql
            (it has no successor, so that answers just its own relation). */
         var useIo = IoHourlyCoversWindow(rollups, coverage, TimescaleSupport.QueryStatsIoHourlyView, startUtc);
-        var answeringView = useIo ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView;
+        /* #10226: a read that is not on the io route names the io hourly too where the interval hourly alone serves the window and the io hourly
+           reaches as far back into it (RollupCoverage.IoServedHourlyFor); its columns and rows stay the stitched shape's. */
+        var answeringView = useIo ? TimescaleSupport.QueryStatsIoHourlyView : coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, startUtc);
         var fromClause = coverage.StitchedRelationSql(answeringView, "f", startUtc, RollupCoverage.StitchTier.Hourly);
         /* #5329: bound the read at the materialization ceiling of the relation that answers the window's END, as the
            service's twin does (RollupCoverage.HourlyEndCeiling); null = no bound. */

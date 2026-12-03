@@ -93,16 +93,18 @@ internal static class ComposeHybridColumns
     public static bool ReadsRestartRows(string source) => s_restartRowArmSources.Contains(source);
 }
 
-/// <summary>A window the hourly-raw-edges route could serve: the source, its interval-honest hourly successor,
-/// and the whole-hour middle <c>[HourStartUtc, HourEndUtc)</c> the successor would answer.</summary>
+/// <summary>A window the hourly-raw-edges route could serve: the source, the rollup its whole-hour middle reads (its interval-honest
+/// hourly successor, or that view's io hourly sibling when the io hourly reaches as far back and is as current, #10226),
+/// and the whole-hour middle <c>[HourStartUtc, HourEndUtc)</c> that relation would answer.</summary>
 public sealed record ComposeHourlyEdgesCandidate(string SourceTable, string SuccessorView, DateTime HourStartUtc, DateTime HourEndUtc);
 
-/// <summary>A count guard's proof for one candidate: the successor's per-(server, hour) row counts matched raw's
+/// <summary>A count guard's proof for one candidate: the rollup's per-(server, hour) row counts matched raw's
 /// over <c>[HourStartUtc, HourEndUtc)</c>. The route is taken only when the verdict matches the candidate.
 /// <c>Servers</c> is the server scope the guard proved: a proof for one scope says nothing about another, so the
 /// compiler also requires it to equal the run's scope (see <see cref="ComposeSourceRouter.NormalizeServerScope"/>).
-/// Null means the whole fleet.</summary>
-public sealed record ComposeHourlyEdgesVerdict(string SourceTable, DateTime HourStartUtc, DateTime HourEndUtc, IReadOnlyList<string>? Servers);
+/// Null means the whole fleet. <c>RollupView</c> is the relation the guard proved (#10226), and the compiler requires it to be the
+/// candidate's: a count proven over the interval hourly never licenses a read of the io hourly. Null means the source's interval hourly.</summary>
+public sealed record ComposeHourlyEdgesVerdict(string SourceTable, DateTime HourStartUtc, DateTime HourEndUtc, IReadOnlyList<string>? Servers, string? RollupView = null);
 
 /// <summary>One raw table's continuous-aggregate coverage: its hourly (and optional daily) rollup view names and
 /// the dimensions those rollups are grouped by — the set a panel's group-by/filter dimensions must be a subset of
@@ -402,6 +404,7 @@ public static class ComposeSourceRouter
             coverage: coverage.For(hourlyView, dailyView));
 
         var tierCoverage = coverage.For(hourlyView, dailyView);
+        var servedHourly = coverage.IoServedHourlyFor(hourlyView, windowStartUtc);
 
         /* #3653 (Q12): the tier is decided over the LEGACY hourly's floor above — it is the deeper of the pair on
            any upgraded store — and only then is the hourly RELATION chosen: the interval-honest successor
@@ -423,20 +426,26 @@ public static class ComposeSourceRouter
                compiler appended " AS f" itself. The route also carries the stitch boundary as a value
                (RollupCoverage.StitchFloor, the F the clause splits at, null when the clause names one relation),
                so the data-start probe reads the successor from that boundary up, as the panel does. */
+            /* #10226: where the interval hourly alone would serve the window, the io hourly is the relation named. Its FROM item is its own where
+               it reaches as far back into the window, and otherwise reads the frozen interval hourly below the io floor and the io hourly from it,
+               with that floor as the stitch boundary. It holds the interval hourly's buckets and columns, so the compiled SQL and
+               ComposeCaggValueMapper are unchanged, and the tier and its floor are still the legacy pair's. */
             RetentionTier.Hourly => (new ComposeRoute(
                 ComposeSourceTier.Hourly,
-                coverage.HourlyRelationNameFor(hourlyView, windowStartUtc),
-                coverage.StitchedRelationSql(hourlyView, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
-                coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
+                string.Equals(servedHourly, hourlyView, StringComparison.Ordinal) ? coverage.HourlyRelationNameFor(hourlyView, windowStartUtc) : servedHourly,
+                coverage.StitchedRelationSql(servedHourly, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
+                coverage.StitchFloor(servedHourly, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
                floor and its successor hourly's ceiling-of-day decide F_d (RollupCoverage.StitchedRelationSql).
-               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today. */
+               With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today.
+               #10226: where the interval daily alone would serve the window, the io daily is the relation named, its FROM item and stitch boundary
+               built as the hourly arm builds the io hourly's. It holds the interval daily's days and columns. */
             _ => (new ComposeRoute(
                 ComposeSourceTier.Daily,
-                dailyView!,
-                coverage.StitchedRelationSql(dailyView!, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
-                coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
+                coverage.IoServedDailyFor(dailyView!, windowStartUtc),
+                coverage.StitchedRelationSql(coverage.IoServedDailyFor(dailyView!, windowStartUtc), ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
+                coverage.StitchFloor(coverage.IoServedDailyFor(dailyView!, windowStartUtc), RollupCoverage.StitchTier.Daily, windowStartUtc)),
                 tierCoverage.DailyFloorUtc),
         };
     }
@@ -550,16 +559,29 @@ public static class ComposeSourceRouter
             return null;
         }
 
+        /* The whole-hour middle reads the interval hourly, or its io hourly sibling where that holds as much of the window and is as current
+           (RelationForMiddle, #10226). The count guard proves the relation named here: the runner compiles IntervalRollupCountGuard.SqlFor over
+           the candidate's relation and the verdict carries it, so a count proven for one relation never licenses a read of the other. */
         var hStart = CeilHour(windowStartUtc);
-        if (coverage.FloorOf(successor) is not DateTime floor || floor > hStart)
+        var relation = RelationForMiddle(successor, hStart, coverage);
+        if (coverage.FloorOf(relation) is not DateTime floor || floor > hStart)
         {
             refusal = "hourly_edges_rollup_floor";
             return null;
         }
 
-        if (coverage.CeilingOf(successor) is not DateTime ceiling)
+        if (coverage.CeilingOf(relation) is not DateTime ceiling)
         {
             refusal = "hourly_edges_rollup_ceiling";
+            return null;
+        }
+
+        /* #10226: a middle on the frozen interval hourly ends at the freeze, so the raw edge would read every hour from the freeze to the window's
+           end, hours raw may no longer hold. When the io hourly's ceiling is in a later hour, the hourly route reads the frozen hourly stitched to
+           the io hourly (RollupCoverage.StitchedRelationSql), so this route is refused for it. */
+        if (coverage.FrozenBehindIo(relation))
+        {
+            refusal = "hourly_edges_frozen_middle";
             return null;
         }
 
@@ -582,7 +604,31 @@ public static class ComposeSourceRouter
             return null;
         }
 
-        return new ComposeHourlyEdgesCandidate(source, successor, hStart, hEnd);
+        return new ComposeHourlyEdgesCandidate(source, relation, hStart, hEnd);
+    }
+
+    /// <summary>
+    /// The relation the hourly-raw-edges route reads its whole-hour middle from (#10226): <paramref name="intervalHourly"/>, or its io hourly
+    /// sibling when <see cref="RollupCoverage.IoHourlyFor"/> prefers it for a middle starting at <paramref name="middleStartUtc"/> (it exists, it has
+    /// materialized, it reaches as far back as the interval hourly does and its measured ceiling is not in an earlier hour than the interval
+    /// hourly's, so the raw edges are never longer than the interval hourly would leave) and its sample-count child covers the middle
+    /// (<see cref="RollupCoverage.IoChildCovers"/>). The count guard reads the child for the hours it holds and scans the io hourly's own rows for the rest, so a
+    /// child that starts after the middle (a store just past the V331 rung, whose child holds the last day) would put that scan under the guard's statement cap,
+    /// and the interval hourly, whose child is warm, keeps the middle. The interval hourly is frozen, so its ceiling is the freeze: the middle ends there and
+    /// the raw edge reads the hours from the freeze to the window's end. An io hourly whose ceiling is not measured is never named.
+    /// The io hourly holds the interval hourly's buckets and measure columns, so the route's SQL differs by the relation name only.
+    /// </summary>
+    private static string RelationForMiddle(string intervalHourly, DateTime middleStartUtc, RollupCoverage coverage)
+    {
+        var served = coverage.IoHourlyFor(intervalHourly, middleStartUtc);
+        if (string.Equals(served, intervalHourly, StringComparison.Ordinal)
+            || coverage.CeilingOf(served) is null
+            || !coverage.IoChildCovers(served, middleStartUtc))
+        {
+            return intervalHourly;
+        }
+
+        return served;
     }
 
     /// <summary>Whether <paramref name="servers"/> is the whole fleet (#9883): no server scope, which is how a run with no
