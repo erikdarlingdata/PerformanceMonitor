@@ -127,6 +127,14 @@ public sealed partial class InvestigationEvidenceCapture
     /// <summary>The two blocking alerts' metrics (#6002): the blocked-process report alert and the blocking wait alert.</summary>
     public static readonly IReadOnlyList<string> BlockingMetrics = new[] { AlertEngine.BlockingWatermarkMetric, AlertEngine.BlockingWaitPersistenceMetric };
 
+    /// <summary>The three tempdb alerts' metrics (#10352): data-file space, log space, and growth fit.</summary>
+    public static readonly IReadOnlyList<string> TempDbMetrics = new[]
+    {
+        AlertEngine.TempDbSpacePersistenceMetric,
+        AlertEngine.TempDbLogSpacePersistenceMetric,
+        AlertEngine.TempDbGrowthFitPersistenceMetric,
+    };
+
     /// <summary>The sections each scope key brings (#6002), in the order they are written: a linked metric, or a family as
     /// <see cref="InvestigationEvidenceScope.FamilyKey"/>.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionsByKey = BuildSectionsByKey();
@@ -149,6 +157,9 @@ public sealed partial class InvestigationEvidenceCapture
         };
         foreach (var metric in BlockingMetrics)
             map[metric] = blocking;
+        var tempdb = new[] { "tempdb" };
+        foreach (var metric in TempDbMetrics)
+            map[metric] = tempdb;
         return map;
     }
 
@@ -166,6 +177,7 @@ public sealed partial class InvestigationEvidenceCapture
         ["head_blocker"] = "blocked_process_report",
         ["regression_targets"] = "query_store",
         ["client_timeouts"] = AttentionWindowSql.CollectorName,
+        ["tempdb"] = "tempdb_stats",
     };
 
     /// <summary>The collectors that have a successful run at or after <c>$3</c> for server <c>$1</c> ($2 the collector names).
@@ -615,6 +627,7 @@ GROUP BY database_name";
             "head_blocker" => new SectionRead(await ReadHeadBlockersAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "client_timeouts" => new SectionRead(await ReadClientTimeoutsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             "regression_targets" => new SectionRead(await ReadRegressionTargetsAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
+            "tempdb" => new SectionRead(await ReadTempDbAsync(request.ServerId, from, to, cancellationToken).ConfigureAwait(false)),
             _ => new SectionRead(new List<JsonObject>()),
         };
 
