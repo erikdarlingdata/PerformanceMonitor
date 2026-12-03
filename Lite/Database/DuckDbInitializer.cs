@@ -406,7 +406,7 @@ public partial class DuckDbInitializer : IDisposable
     /// switch of over a second at the median against a few milliseconds alone. A polling writer is not waiting as far
     /// as the lock knows, so readers keep flowing around it.</para>
     ///
-    /// <para>The tail is the bound on starvation (its length is <see cref="EffectiveWriteLockParkTail"/>). A writer polling against readers that never leave a gap never finds
+    /// <para>The tail is the bound on starvation (its length is <see cref="EffectiveWriteLockParkTail(TimeSpan)"/>). A writer polling against readers that never leave a gap never finds
     /// the lock free; once parked, no new reader gets in ahead of it, and it has the lock as soon as the readers in
     /// flight finish. So a reader is held behind a budgeted writer for at most the tail, plus the writer's own hold,
     /// and the writer keeps the whole budget it was given: the deadline is the same, and a budget no longer than the
@@ -484,7 +484,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// The last part of a budgeted writer's wait, spent parked as a waiting writer that holds new readers back
     /// (#7256). One second: long enough for the ordinary store reads in flight at the park, which take milliseconds,
-    /// to finish inside it so the writer gets its turn. It is the floor: <see cref="EffectiveWriteLockParkTail"/> lengthens
+    /// to finish inside it so the writer gets its turn. It is the floor: <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> lengthens
     /// it when reads have been holding the lock longer than that (#9196).
     /// An instance value rather than a static so a test can set it on its own initializer; a tail no shorter than the
     /// writer's budget makes it park at once.
@@ -508,11 +508,22 @@ public partial class DuckDbInitializer : IDisposable
     /// With no counted hold the tail is the configured one, so the ordinary store reads, which take milliseconds, still see
     /// a writer park for one second at most.</para>
     /// </summary>
-    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout)
+    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout) => EffectiveWriteLockParkTail(timeout, TimeSpan.Zero);
+
+    /// <summary>
+    /// <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> with <paramref name="heldNow"/> counted as one more recent read hold: the tail a
+    /// writer parks for once a read that still holds the lock lets it go, as a split read sets its next hold against it (#10330).
+    /// </summary>
+    internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout, TimeSpan heldNow)
     {
         var configured = WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
         var cap = timeout * MaxAdaptiveTailShare;
         var longest = LongestRecentReadHoldWithin(cap);
+        if (heldNow > longest && heldNow <= cap)
+        {
+            longest = heldNow;
+        }
+
         if (longest <= TimeSpan.Zero)
         {
             return configured;

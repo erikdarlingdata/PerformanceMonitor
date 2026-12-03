@@ -464,6 +464,110 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
     }
 
     [Fact]
+    public async Task APairReadWithTheShippedParkTail_ReadsTheRestInOneHoldOnlyInsideTheTailAWriterParksFor()
+    {
+        /* #10330: the shipped 1 s tail on this store, forty databases at the lab build box's 0.29 us a row scaled to the lab's rows, at the
+           derived path's fixed cost. Each hold's time is noted as a read hold, as a real hold's is when it lets its lock go, so the tail
+           follows the holds as it does in production. A housekeeping writer (5 s) polls until its tail is all that is left of its budget,
+           so one that arrives 2.5 s before a hold of 3 s that reads the rest parks inside it and times out at 0.5 s short of its end. A
+           writer that is polling when the hold that reads the rest starts gets the lock inside its budget only when that hold is no
+           longer than the tail it parks for. After the first hold the tail is still 1 s, and the rest, about 2 s at the host's rate, splits
+           until what is left is estimated inside the tail the holds before it have set. */
+        Seed(Regresses.InBoth, queries: 40, databases: 40);
+        _duckDb.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        var host = LabScaledHost(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost, 0.29);
+        var holdTimes = new List<TimeSpan>();
+        var tailsAtStart = new List<TimeSpan>();
+        DuckDbFactCollector.SetHoldFixedCostForTests(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
+        {
+            var held = host(rows, listed);
+            holdTimes.Add(held);
+            _duckDb.RecordReadHold(held);
+            return held;
+        });
+        var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
+        var paired = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            InPlanRegressionComparePairHoldForTests = () => tailsAtStart.Add(_duckDb.EffectiveWriteLockParkTail(LocalDataService.DefaultWriteLockBudget)),
+        };
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+        }
+
+        /* Two times a hold: as it is reported and as the next hold is sized from it. */
+        var holds = tailsAtStart.Count;
+        Assert.Equal(2 * holds, holdTimes.Count);
+        Assert.True(holds > 2, $"the read took {holds} holds");
+        Assert.Equal(DuckDbInitializer.DefaultWriteLockParkTail, tailsAtStart[1]);
+        var last = holdTimes[^1];
+        Assert.True(last <= tailsAtStart[^1], $"the hold that read the rest took {last}, past the {tailsAtStart[^1]} tail a writer parked for");
+        var first = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
+        Assert.Contains("splits the rest after hold 1, decided by the measured rate", first, StringComparison.Ordinal);
+        Assert.Contains("past the writers' park tail of 1000 ms", first, StringComparison.Ordinal);
+        Assert.Contains(lines, l => l.Contains($"reads the rest in one hold after hold {holds - 1},", StringComparison.Ordinal));
+
+        /* A hold that has not let its lock go counts toward the tail as the read sets its next hold against it, up to the cap: 1.25 times
+           3 s. One past the 4 s cap leaves the tail as the noted holds set it. */
+        var budget = LocalDataService.DefaultWriteLockBudget;
+        Assert.Equal(TimeSpan.FromSeconds(3.75), _duckDb.EffectiveWriteLockParkTail(budget, TimeSpan.FromSeconds(3)));
+        Assert.Equal(_duckDb.EffectiveWriteLockParkTail(budget), _duckDb.EffectiveWriteLockParkTail(budget, TimeSpan.FromSeconds(4.5)));
+    }
+
+    [Fact]
+    public async Task APairReadOnAHostWhoseFixedCostIsUnderTheConstant_TakesNoHoldPastTheParkTail()
+    {
+        /* #10330: eighty databases on a host whose fixed cost a hold is 200 ms, under the derived path's 250 ms, and whose rows cost 2 us
+           each, 55 ms a database. The first hold reads one database in 255 ms, 5 ms past the constant, which as the statement's rate would
+           price the 79 left at under 1 s and read them in one hold of about 4.5 s. Priced at no less than a quarter of the whole hold's
+           rate they are estimated past the tail, so the read splits, and no hold it takes is past the tail. */
+        Seed(Regresses.InBoth, queries: 80, databases: 80);
+        var hostFixedCost = TimeSpan.FromMilliseconds(200);
+        var longest = TimeSpan.Zero;
+        DuckDbFactCollector.SetHoldFixedCostForTests(DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost);
+        DuckDbFactCollector.SetFirstHoldSpentForTests(DuckDbFactCollector.PlanRegressionComparePairHoldTarget * DuckDbFactCollector.PlanRegressionOneHoldTolerance);
+        DuckDbFactCollector.SetHoldTimeForTests((rows, listed) =>
+        {
+            var held = hostFixedCost + TimeSpan.FromMicroseconds(rows * 2.0 * 2_200_000.0 / Math.Max(1, listed));
+            if (held > longest) longest = held;
+            return held;
+        });
+        var lines = DuckDbFactCollector.CaptureHoldLinesForTests();
+        var holds = 0;
+        var paired = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            InPlanRegressionComparePairHoldForTests = () => Interlocked.Increment(ref holds),
+        };
+
+        try
+        {
+            Assert.True(await paired.ReadPlanRegressionCostForBothAsync(Baseline(), Comparison()));
+        }
+        finally
+        {
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+            DuckDbFactCollector.SetHoldTimeForTests(null);
+            DuckDbFactCollector.SetHoldFixedCostForTests(null);
+        }
+
+        Assert.True(holds > 2, $"the read took {holds} holds");
+        Assert.True(longest <= DuckDbFactCollector.PlanRegressionOneHoldCeiling, $"a hold took {longest} at the host's rate");
+        var first = Assert.Single(lines, l => l.Contains("after hold 1,", StringComparison.Ordinal));
+        Assert.Contains("splits the rest after hold 1, decided by the measured rate", first, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task EachWindow_KeepsItsOwnFirstRowsUpToTheStatementsLimit()
     {
         /* More candidates than the statement's limit in each window, in one database, so the limit is what cuts them. */

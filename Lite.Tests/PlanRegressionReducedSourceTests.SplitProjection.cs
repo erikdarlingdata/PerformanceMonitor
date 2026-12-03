@@ -105,9 +105,11 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// The lab shapes (6,062,585 listed rows, a 1.3 s target): the first hold reads the 840,000 rows its price allows. At the lab build
-    /// box's 0.29 us a row the rest is estimated about 2.52 s on the derived path and 3.22 s on the raw archive's, inside the writers'
-    /// 4 s park tail, so the read is 2 holds. At the slow-host regime's 2 us (derived) and 2.5 us (raw) the rest is estimated past the
-    /// tail and splits, and the next hold, sized from that rate, ends at the target, inside the tail.
+    /// box's 0.29 us a row the rest is estimated about 2.52 s on the derived path, and 3.73 s on the raw archive's, whose first hold is
+    /// mostly its fixed cost and so is priced at a quarter of its whole hold's rate. Both are inside the park tail's 4 s cap, so the read is
+    /// 2 holds where the tail writers park for is at its cap. Where it is shorter, as the shipped 1 s tail is until reads that long have
+    /// held the lock, the rest is set against that tail and splits again (the store tests read that). At the slow-host regime's 2 us
+    /// (derived) and 2.5 us (raw) the rest is estimated past the cap and splits, and the next hold, sized from that rate, ends at the target.
     /// </summary>
     [Fact]
     public void TheLabShapes_ReadTheRestInOneHoldAtTheLabHostsRate_AndSplitAtTheSlowHostsRate()
@@ -127,7 +129,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.InRange((long)derivedLab.TotalMilliseconds, 2_521, 2_522);
         Assert.True(DuckDbFactCollector.RemainderTakesOneHold(derivedLab, ceiling));
         var rawLab = DuckDbFactCollector.RemainderCeilingEstimate(rest, first, Held(rawCost, 0.29, first), rawCost, rawCost);
-        Assert.InRange((long)rawLab.TotalMilliseconds, 3_221, 3_222);
+        Assert.InRange((long)rawLab.TotalMilliseconds, 3_732, 3_733);
         Assert.True(DuckDbFactCollector.RemainderTakesOneHold(rawLab, ceiling));
 
         foreach (var (cost, micros) in new[] { (derivedCost, 2.0), (rawCost, 2.5) })
@@ -157,7 +159,8 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         /* 1,000 rows in 1,250 ms, 1 ms a row past the 250 ms: 2,000 rows left at 1.5 ms each and 250 ms, 3,250 ms. */
         Assert.Equal(TimeSpan.FromMilliseconds(3_250), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(1_250), derived, derived));
-        /* A mixed source: at 950 ms the rate is 0.3 ms a row, 950 + 900 = 1,850 ms, shorter than the derived end's 3,250 ms. */
+        /* A mixed source: at 950 ms the statement's 0.3 ms a row is under a quarter of the whole hold's 1.25, so the rate is 0.3125 ms a
+           row, 950 + 937.5 = 1,887.5 ms, shorter than the derived end's 3,250 ms. */
         Assert.Equal(TimeSpan.FromMilliseconds(3_250), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(1_250), raw, derived));
         /* A hold no longer than its fixed cost: its whole 900 ms is the rate's, 0.9 ms a row, 950 + 2,000 x 1.35 = 3,650 ms. */
         Assert.Equal(TimeSpan.FromMilliseconds(3_650), DuckDbFactCollector.RemainderCeilingEstimate(2_000, 1_000, TimeSpan.FromMilliseconds(900), raw, raw));
@@ -197,8 +200,8 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// A source that reads some archive files whole has a fixed cost a hold somewhere between the derived path's and the raw archive's,
-    /// and its later hold takes the fewer rows of the two ends. Inside the target the derived end sizes fewer: 1,000 rows in 1,000 ms is
-    /// 1,400 rows at 250 ms a hold and 7,000 at 950 ms. Past it the raw end does: 1,000 rows in 2,000 ms is 600 rows at 250 ms and 333
+    /// and its later hold takes the fewer rows of the two ends. Inside the target the derived end sizes fewer: 1,000 rows in 1,280 ms is
+    /// 1,019 rows at 250 ms a hold and 1,060 at 950 ms. Past it the raw end does: 1,000 rows in 2,000 ms is 600 rows at 250 ms and 333
     /// at 950 ms.
     /// </summary>
     [Fact]
@@ -209,7 +212,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         var raw = DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost;
         Assert.Equal(derived, DuckDbFactCollector.LowestHoldFixedCost(null));
 
-        Assert.Equal(1_400, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(1_000), target, raw, derived, floorRows: 10));
+        Assert.Equal(1_019, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(1_280), target, raw, derived, floorRows: 10));
         Assert.Equal(333, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(2_000), target, raw, derived, floorRows: 10));
         /* A source with no raw file: both ends are the derived path's. */
         Assert.Equal(1_050, DuckDbFactCollector.NextBatchRows(1_000, TimeSpan.FromMilliseconds(1_250), target, derived, derived, floorRows: 10));
@@ -230,5 +233,60 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(["Db1"], databases);
         Assert.Equal(1_000, rows);
         Assert.Equal(["Db2"], pending.Select(d => d.Name));
+    }
+
+    /// <summary>
+    /// A hold just past its fixed cost says almost nothing of a row's time, so its rows are priced at no less than a quarter of the whole
+    /// hold's rate, and the rest is not folded as if rows cost nothing. 10,000 rows in 251 ms at 250 ms a hold is 0.1 us a row past the
+    /// fixed cost, which would put 6,000,000 rows left at 1.15 s, inside the park tail. A quarter of the whole hold's 25.1 us a row is
+    /// 6.275, about 56.7 s. A hold no longer than its fixed cost (249 ms) is priced at the whole hold, past the tail too.
+    /// </summary>
+    [Fact]
+    public void AHoldJustPastItsFixedCost_PricesItsRowsAtAQuarterOfTheWholeHold_SoTheRestIsNotFoldedAsIfRowsCostNothing()
+    {
+        var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        var derived = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        Assert.Equal(0.25, DuckDbFactCollector.PlanRegressionStatementRateFloorShare);
+
+        Assert.Equal(6.275, DuckDbFactCollector.StatementMicrosPerRow(10_000, TimeSpan.FromMilliseconds(251), derived), 9);
+        var justPast = DuckDbFactCollector.RemainderCeilingEstimate(6_000_000, 10_000, TimeSpan.FromMilliseconds(251), derived, derived);
+        Assert.InRange((long)justPast.TotalMilliseconds, 56_724, 56_725);
+        Assert.False(DuckDbFactCollector.RemainderTakesOneHold(justPast, ceiling), $"the rest is estimated {justPast}");
+        var atFixed = DuckDbFactCollector.RemainderCeilingEstimate(6_000_000, 10_000, TimeSpan.FromMilliseconds(249), derived, derived);
+        Assert.False(DuckDbFactCollector.RemainderTakesOneHold(atFixed, ceiling), $"the rest is estimated {atFixed}");
+
+        /* The next hold is sized from the same floored rate: 1,050 ms the target leaves at 6.275 us a row, not at 0.1. */
+        Assert.Equal(167_330, DuckDbFactCollector.NextBatchRows(10_000, TimeSpan.FromMilliseconds(251), DuckDbFactCollector.PlanRegressionComparePairHoldTarget, derived, floorRows: 0));
+        /* A hold whose statement is most of it is priced at the statement's own rate: 1,000 rows in 1,250 ms is 1 ms a row. */
+        Assert.Equal(1_000, DuckDbFactCollector.StatementMicrosPerRow(1_000, TimeSpan.FromMilliseconds(1_250), derived), 9);
+    }
+
+    /// <summary>
+    /// The remainder's line names the figures its estimate was made from: the end of a mixed source's fixed cost whose estimate it is,
+    /// that end's time per row and the margin, so 250 + 2,000 x 1 x 1.5 = 3,250 ms reads off the line. One database left that does not fit
+    /// is read alone, as no hold splits a database, and the line says so rather than that the rest splits.
+    /// </summary>
+    [Fact]
+    public void TheRemaindersLine_NamesTheFiguresItsEstimateWasMadeFrom_AndOneDatabaseLeftIsReadAlone()
+    {
+        var derived = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var raw = DuckDbFactCollector.PlanRegressionRawArchiveHoldFixedCost;
+        var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        var held = TimeSpan.FromMilliseconds(1_250);
+
+        var (estimate, fixedCost, rate) = DuckDbFactCollector.RemainderEstimate(2_000, 1_000, held, raw, derived);
+        Assert.Equal(TimeSpan.FromMilliseconds(3_250), estimate);
+        Assert.Equal(derived, fixedCost);
+        Assert.Equal(1_000, rate, 9);
+
+        var line = DuckDbFactCollector.DescribeRemainder("SRV", 7, 1, 1_000, held, fixedCost, rate, 2_000, 2, estimate, ceiling);
+        Assert.Equal(
+            "Plan regression cost read for SRV (server 7) reads the rest in one hold after hold 1, decided by the measured rate: 1000.000 us a row over 1000 rows in 1250 ms at 250 ms a hold, times the margin of 1.5, 2000 rows left in 2 databases estimated 3250 ms, inside the writers' park tail of 4000 ms",
+            line);
+
+        var one = DuckDbFactCollector.DescribeRemainder("SRV", 7, 3, 1_000, held, fixedCost, rate, 2_000, 1, estimate, TimeSpan.FromSeconds(1));
+        Assert.Contains("reads the one database left alone, as no hold splits a database, after hold 3,", one, StringComparison.Ordinal);
+        Assert.Contains("past the writers' park tail of 1000 ms", one, StringComparison.Ordinal);
+        Assert.DoesNotContain("splits the rest", one, StringComparison.Ordinal);
     }
 }
