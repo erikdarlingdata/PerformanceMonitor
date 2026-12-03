@@ -2952,18 +2952,20 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, $9, $10)", connection);
     }
 
     /// <summary>
-    /// Refreshes <paramref name="view"/> over the window. The io hourly is a raw-tier coverage relation beside the interval hourly, so a window refreshed
-    /// on the interval hourly is refreshed on its io twin too and every covered or holed shape here is the same shape in both.
+    /// Refreshes <paramref name="view"/> over the window. The io hourly is a raw-tier coverage relation with no frozen legacy of its own, so a window refreshed
+    /// on the legacy hourly or the interval hourly is refreshed on the io hourly too and every covered or holed shape here is the same shape in all three.
     /// </summary>
     private static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
     {
         await RefreshOneAsync(connection, view, from, to, ct);
 
-        if (string.Equals(view, TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal))
+        if (string.Equals(view, TimescaleSupport.QueryStatsHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal))
         {
             await RefreshOneAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, from, to, ct);
         }
-        else if (string.Equals(view, TimescaleSupport.ProcedureStatsIntervalHourlyView, StringComparison.Ordinal))
+        else if (string.Equals(view, TimescaleSupport.ProcedureStatsHourlyView, StringComparison.Ordinal)
+            || string.Equals(view, TimescaleSupport.ProcedureStatsIntervalHourlyView, StringComparison.Ordinal))
         {
             await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, from, to, ct);
         }

@@ -645,7 +645,7 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
         Assert.False(await ScheduledAsync(connection, HeldRelation, ct), "a raw relation stays unscheduled even once armed (#4299 d′)");
         Assert.True(await RawArmedAsync(connection, HeldRelation, ct), "the policy must be ARMED once its consumer covers everything it holds");
         // #3653 LC: coverage is now string.Join(" + ", [query_stats_interval_hourly, query_stats_db_interval_hourly])
-        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIntervalHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
+        Assert.Contains($"Information: Retention policy for {HeldRelation} ARMED - {TimescaleSupport.QueryStatsIntervalHourlyView} + {TimescaleSupport.QueryStatsDbIntervalHourlyView} + {TimescaleSupport.QueryStatsIoHourlyView} now covers everything it holds", pass2Log.Joined, StringComparison.Ordinal);
         Assert.Contains($"Information: Retention re-evaluation: 0 policies held, 1 armed this pass, {total - 1} unchanged", pass2Log.Joined, StringComparison.Ordinal);
         Assert.DoesNotContain("Warning:", pass2Log.Joined, StringComparison.Ordinal);
 
