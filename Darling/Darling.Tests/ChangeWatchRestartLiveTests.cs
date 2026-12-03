@@ -1221,8 +1221,11 @@ public sealed class ChangeWatchRestartLiveTests
             await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
             await OnTimeRunsAsync(h, ct);
             var watchId = (await TextAsync(h.Connection, "SELECT watch_id::text FROM config.change_watches", ct))!;
-            await ExecuteAsync(h.Connection,
-                $"UPDATE config.change_watches SET state = 'evaluating', attempts = {ChangeWatchStore.MaxAttempts}, claimed_at = now() - interval '1 hour'", ct);
+            await using (var stale = new NpgsqlCommand($"UPDATE config.change_watches SET state = 'evaluating', attempts = {ChangeWatchStore.MaxAttempts}, claimed_at = $1", h.Connection))
+            {
+                stale.Parameters.AddWithValue(h.Now.AddHours(-1));
+                await stale.ExecuteNonQueryAsync(ct);
+            }
 
             await h.NewPassLogged(() => h.Now, logger).EvaluateDueAsync(ct);
 
@@ -1231,6 +1234,54 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.StartsWith(
                 "Warning: Change watch " + watchId + " on " + ServerName + $" is closed as failed at the cap of {ChangeWatchStore.MaxAttempts} attempts: ", closed, StringComparison.Ordinal);
             Assert.EndsWith($"the watch was claimed {ChangeWatchStore.MaxAttempts + 1} times without finishing", closed, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// An evaluation that faults on every pass (the evaluator's read of the restarts throws) says what it did when it did it, as a failing start-time check does. Attempts 1
+    /// to 4 each log one warning that the watch could not be evaluated and is tried again. The fifth closes the watch as failed, so it logs one warning, the close at the cap
+    /// ending in the error, and no "tried again".
+    /// </summary>
+    [Fact]
+    public async Task AnEvaluationThatKeepsFailing_SaysItIsTriedAgainBelowTheCap_AndTheFifthLogsOnlyTheCloseAsFailed()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            var logger = new CapturingTestLogger();
+            var clock = h.Now;
+            var pass = h.NewPassLogged(() => clock, logger);
+            pass.RestartReader = (_, _, _, _) => throw new InvalidOperationException("the server_properties read failed");
+            var change = h.Now.AddMinutes(-65);
+            await PropertiesAsync(h.Connection, change.AddHours(-6), change.AddDays(-3), 65_536, 8, 0, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            await OnTimeRunsAsync(h, ct);
+            var watchId = (await TextAsync(h.Connection, "SELECT watch_id::text FROM config.change_watches", ct))!;
+
+            for (var attempt = 1; attempt < ChangeWatchStore.MaxAttempts; attempt++)
+            {
+                clock = h.Now.AddMinutes(11 * (attempt - 1));
+                h.SetStoreNow(clock);
+                var seen = logger.Lines.Count;
+                await pass.EvaluateDueAsync(ct);
+
+                Assert.Equal($"evaluating:{attempt}", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches", ct));
+                var line = Assert.Single(logger.Lines.Skip(seen));
+                Assert.StartsWith("Warning: Change watch " + watchId + " on " + ServerName + " could not be evaluated; it is tried again", line, StringComparison.Ordinal);
+            }
+
+            clock = h.Now.AddMinutes(11 * (ChangeWatchStore.MaxAttempts - 1));
+            h.SetStoreNow(clock);
+            var before = logger.Lines.Count;
+            await pass.EvaluateDueAsync(ct);
+
+            Assert.Equal($"failed:{ChangeWatchStore.MaxAttempts}", await TextAsync(h.Connection, "SELECT state || ':' || attempts FROM config.change_watches", ct));
+            var closed = Assert.Single(logger.Lines.Skip(before));
+            var error = (await TextAsync(h.Connection, "SELECT (result_json::jsonb)->>'error' FROM config.change_watches", ct))!;
+            Assert.Contains("the server_properties read failed", error, StringComparison.Ordinal);
+            Assert.StartsWith(
+                "Warning: Change watch " + watchId + " on " + ServerName + $" is closed as failed at the cap of {ChangeWatchStore.MaxAttempts} attempts: ", closed, StringComparison.Ordinal);
+            Assert.EndsWith(error, closed, StringComparison.Ordinal);
+            Assert.DoesNotContain("tried again", closed, StringComparison.Ordinal);
         });
     }
 
@@ -1271,6 +1322,54 @@ public sealed class ChangeWatchRestartLiveTests
             Assert.Contains("start time was not checked after the window ended",
                 await TextAsync(h.Connection, "SELECT result_json::text FROM config.change_watches ORDER BY first_change_at LIMIT 1", ct), StringComparison.Ordinal);
             Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(later).Key + "'", ct));
+        });
+    }
+
+    /// <summary>
+    /// A setting captured two minutes before the window's end is held (it is inside <see cref="ChangeWatchPass.MarkSlack"/> of the pass that reads it), and the watch then
+    /// waits one pass for the instance's start time to be read. The pass after the run that reads it detects first and adds the held setting to the watch before the watch
+    /// is evaluated, so the changes of one window stay one watch and the setting is not recorded after the close as a watch of its own.
+    /// </summary>
+    [Fact]
+    public async Task ASettingHeldAtTheWindowsEnd_WhileTheWatchWaits_JoinsThatWatch_AndOpensNoSecond()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await ChangeWatchDetectionLiveTests.AddServerAsync(h.Connection, ct);
+            var clock = h.Now;
+            var pass = h.NewPassAt(() => clock);
+            var change = h.Now.AddMinutes(-58);
+            var windowEnd = change.AddHours(1);
+            var held = windowEnd.AddMinutes(-2);
+            await PropertiesAsync(h.Connection, h.Now.AddHours(-20), h.Now.AddDays(-30), 65_536, 8, 0, ct);
+            await ServerConfigAsync(h.Connection, h.Now.AddHours(-4), MemorySetting, 4096, ct);
+            await ServerConfigAsync(h.Connection, held, MemorySetting, 8192, ct);
+            await h.Store.SetMarksAsync(ServerId, ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => h.Now.AddHours(-3), StringComparer.Ordinal), ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(change) }, ct);
+            var heldCount = "SELECT count(*) FROM config.change_watch_changes WHERE change_key = '" + Setting(held).Key + "'";
+
+            clock = windowEnd.AddMinutes(-1);
+            h.SetStoreNow(clock);
+            await pass.RunOnceAsync(ct);
+            Assert.Equal(0, await CountAsync(h.Connection, heldCount, ct));
+
+            clock = windowEnd.AddMinutes(1);
+            h.SetStoreNow(clock);
+            await pass.RunOnceAsync(ct);
+            Assert.Equal(0, await CountAsync(h.Connection, heldCount, ct));
+            Assert.Equal("open", await TextAsync(h.Connection, "SELECT state FROM config.change_watches", ct));
+
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(2), null, ct);
+            for (var minute = 4; minute <= 10; minute++)
+            {
+                clock = windowEnd.AddMinutes(minute);
+                h.SetStoreNow(clock);
+                await pass.RunOnceAsync(ct);
+            }
+
+            Assert.Equal(1, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watches", ct));
+            Assert.Equal(1, await CountAsync(h.Connection, heldCount, ct));
+            Assert.Equal(2, await CountAsync(h.Connection, "SELECT count(*) FROM config.change_watch_changes", ct));
         });
     }
 
@@ -2161,6 +2260,52 @@ public sealed class ChangeWatchRestartLiveTests
             var check = await new ChangeWatchEvaluator(h.Source, 30).CheckStartTimeAfterWindowAsync(watch, DateTime.SpecifyKind(windowEnd.AddMinutes(10), DateTimeKind.Utc), ct);
 
             Assert.Equal(expected, check.Readiness.ToString());
+        });
+    }
+
+    /// <summary>
+    /// A restart in the repeated hour of a fall-back (New York, 1 November 2026, 06:00 UTC): the instance starts at 01:55 daylight time (05:55 UTC) and its first snapshot is
+    /// captured ten minutes later at the standard offset (-300). The SQL rule reads the start through that offset, an hour late and so ahead of its capture, and leaves the
+    /// snapshot out; the exact rule reads it through the zone and keeps it. A setting changes at that capture and a collector run lands on time after the window. The newest
+    /// snapshot the SQL reads is the one before the restart, so the run alone would read as checked and the watch would be compared across the restart. The snapshot the SQL
+    /// leaves out is a move with no snapshot: the check waits, then the watch closes not compared.
+    /// </summary>
+    [Fact]
+    public async Task ARestartInTheRepeatedHourOfAFallBack_IsAMoveTheCheckWaitsFor_AndTheWatchIsNotComparedAcrossIt()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            const string zone = "America/New_York";
+            var capture = new DateTime(2026, 11, 1, 6, 5, 0, DateTimeKind.Utc);
+            var windowEnd = capture.AddHours(1);
+            await SeedAsync(h.Connection, "server_properties", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(capture.AddDays(-1)), ["sqlserver_start_time"] = Naive(new DateTime(2026, 10, 20, 8, 0, 0)),
+                ["physical_memory_mb"] = 65_536L, ["cpu_count"] = 8, ["utc_offset_minutes"] = -240, ["time_zone_id"] = zone,
+            }, ct);
+            var restarted = new ChangeWatchRestarts.Snapshot(capture, new DateTime(2026, 11, 1, 1, 55, 0), 65_536, 8, -300, zone);
+            Assert.False(ChangeWatchRestarts.StartsAfterCapture(restarted));
+            await SeedAsync(h.Connection, "server_properties", new Dictionary<string, object>
+            {
+                ["server_id"] = ServerId, ["server_name"] = ServerName, ["collection_time"] = Naive(capture), ["sqlserver_start_time"] = Naive(restarted.StartLocal),
+                ["physical_memory_mb"] = 65_536L, ["cpu_count"] = 8, ["utc_offset_minutes"] = -300, ["time_zone_id"] = zone,
+            }, ct);
+            await h.Store.RecordChangesAsync(ServerId, ServerName, new[] { Setting(capture) }, ct);
+            await CollectorRunAsync(h.Connection, "wait_stats", windowEnd.AddMinutes(1), null, ct);
+
+            h.SetStoreNow(windowEnd.AddMinutes(10));
+            var watch = (await h.Store.DueAsync(ct)).Single();
+            var evaluator = new ChangeWatchEvaluator(h.Source, 30);
+            Assert.Equal("Waiting", (await evaluator.CheckStartTimeAfterWindowAsync(watch, windowEnd.AddMinutes(10), ct)).Readiness.ToString());
+            Assert.Equal("Unchecked", (await evaluator.CheckStartTimeAfterWindowAsync(watch, windowEnd.AddHours(3), ct)).Readiness.ToString());
+
+            var clock = windowEnd.AddHours(3);
+            h.SetStoreNow(clock);
+            await h.NewPassAt(() => clock).EvaluateDueAsync(ct);
+
+            var (result, requests, _) = await ClosedWatchAsync(h, ct);
+            Assert.Equal("no_data", result);
+            Assert.Equal(0, requests);
         });
     }
 }

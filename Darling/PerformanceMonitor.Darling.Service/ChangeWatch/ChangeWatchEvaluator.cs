@@ -916,6 +916,13 @@ HAVING sum(delta_execution_count) > 0";
     private static readonly string NewestSnapshotSql =
         "SELECT max(p.collection_time) FROM server_properties AS p WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND " + ChangeWatchRestarts.PlausibleStartSql("p");
 
+    /* $1 server_id, $2 the newest snapshot's capture time (NewestSnapshotSql). The snapshots after it that the SQL rule leaves out. The SQL rule reads the start through
+       the offset of the capture, so after a fall-back the first snapshot of an instance that started in the repeated hour reads as ahead of its capture and is left out,
+       while the exact rule (ChangeWatchRestarts.StartsAfterCapture, through the zone) keeps it: such a snapshot is a move with no snapshot the restart reads can see. */
+    private static readonly string DroppedSnapshotsSql =
+        "SELECT p.collection_time, p.sqlserver_start_time, p.utc_offset_minutes, p.time_zone_id FROM server_properties AS p\n"
+        + "WHERE p.server_id = $1 AND p.sqlserver_start_time IS NOT NULL AND p.collection_time > $2 AND NOT (" + ChangeWatchRestarts.PlausibleStartSql("p") + ")";
+
     /* The collectors that read the instance's start time on every run (ServerEpoch.ObserveInstance is called from these two and from nothing else on SQL Server). */
     private static readonly string StartTimeCollectors =
         "('" + PerformanceMonitor.Collectors.WaitStatsCollector.Instance.Name + "', '" + PerformanceMonitor.Collectors.CpuUtilizationCollector.Instance.Name + "')";
@@ -973,7 +980,9 @@ HAVING sum(delta_execution_count) > 0";
     /// window's end would stall every quiet server: the evidence is a regular run instead. The start time is checked when (1) the server has no snapshot with a start
     /// time (no restart exists to find), or (2) a snapshot at or after the window's end exists (it shows every restart before it), or (3) a successful run of a
     /// collector that reads the start time STARTED at or after the window's end and no run since the newest snapshot saw the start time move
-    /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A watch that already holds a restart in the
+    /// (<c>identity_epoch_changes=</c>), as the run that saw the move re-arms the snapshot, which lands on the next sweep. A snapshot after the newest one that the SQL rule
+    /// leaves out and the exact rule keeps (a start in the repeated hour of a fall-back, <see cref="ChangeWatchRestarts.PlausibleStartSql"/>) is such a move too, as the
+    /// restart reads cannot see it. A watch that already holds a restart in the
     /// windows it compares is checked, as its result is the restart. Otherwise the watch waits, until <see cref="StartTimeBoundAsync"/> (the silence of a collector
     /// that is still healthy, from its own schedule) has passed since the window's end, and then it is unchecked. A read that fails (the snapshots, the schedules or the
     /// runs) is not caught here and never reads as checked: the pass claims the watch and counts the attempt (<see cref="ChangeWatchPass.EvaluateDueAsync"/>), so it is
@@ -1017,6 +1026,20 @@ HAVING sum(delta_execution_count) > 0";
             ranAfter = reader.GetBoolean(0);
             moveWithoutSnapshot = reader.GetFieldValue<string[]>(1).Any(note =>
                 PerformanceMonitor.Collectors.CollectorMeasurementNote.TryReadCount(note, PerformanceMonitor.Collectors.ServerEpoch.IdentityChangesMeasurement, out var moves) && moves > 0);
+        }
+
+        if (!moveWithoutSnapshot)
+        {
+            await using var dropped = new NpgsqlCommand(DroppedSnapshotsSql, connection) { CommandTimeout = _commandTimeoutSeconds };
+            dropped.Parameters.Add(new NpgsqlParameter { Value = watch.ServerId });
+            dropped.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Naive(latest) });
+            await using var reader = await dropped.ExecuteReaderAsync(cancellationToken);
+            while (!moveWithoutSnapshot && await reader.ReadAsync(cancellationToken))
+            {
+                var row = new ChangeWatchRestarts.Snapshot(
+                    reader.GetDateTime(0), reader.GetDateTime(1), null, null, reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+                moveWithoutSnapshot = !ChangeWatchRestarts.StartsAfterCapture(row);
+            }
         }
 
         if (ranAfter && !moveWithoutSnapshot)

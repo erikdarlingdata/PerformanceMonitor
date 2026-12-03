@@ -250,6 +250,11 @@ WHERE after.hit IS NULL";
        again once the watch has been evaluated, not on every tick of the wait: the watch cannot be evaluated before then, so the read would defer again. Replaced as a whole. */
     private HashSet<int> _waitingServers = [];
 
+    /* #10253: the servers whose last detect held a setting captured in the last MarkSlack (HoldForRestartRowAsync). A held setting can sit inside the window of a watch
+       that waits, and it must join that watch before the watch is evaluated, so such a server is read on every detect while it holds one, waiting or not. A hold lasts
+       at most MarkSlack, as the setting is recorded once its capture is older than that. */
+    private readonly ConcurrentDictionary<int, bool> _heldServers = new();
+
     /// <param name="readSource">The store's read connection (the collected tables and the registry).</param>
     /// <param name="store">The watch tables.</param>
     /// <param name="dispatch">The shared dispatch core the alert path uses: its route, agent gate and store call open the request.</param>
@@ -384,6 +389,11 @@ WHERE after.hit IS NULL";
             _lastFailed.TryRemove(known, out _);
         }
 
+        foreach (var known in _heldServers.Keys.Where(k => !enabled.Contains(k)).ToList())
+        {
+            _heldServers.TryRemove(known, out _);
+        }
+
         var waitingServers = _waitingServers;
         foreach (var (id, name, postgres) in servers)
         {
@@ -393,10 +403,11 @@ WHERE after.hit IS NULL";
                 continue;
             }
 
-            if (!hasLast && waitingServers.Contains(id))
+            if (!hasLast && waitingServers.Contains(id) && !_heldServers.ContainsKey(id))
             {
                 /* #10253: a target read again because its change was deferred behind a watch that is still waiting for the instance's start time to be read. The
-                   watch cannot be evaluated yet, so the read would defer again on every tick of the wait; it happens once the watch has been evaluated. */
+                   watch cannot be evaluated yet, so the read would defer again on every tick of the wait; it happens once the watch has been evaluated. A target that
+                   holds a setting is still read (_heldServers), so the setting joins the waiting watch before that watch is evaluated. */
                 continue;
             }
 
@@ -453,6 +464,15 @@ WHERE after.hit IS NULL";
                     {
                         _logger.LogInformation("Change watch {WatchId} on {Server} now names {Count} change(s) seen in the last hour", watchId, name, changes.Count);
                     }
+                }
+
+                if (held)
+                {
+                    _heldServers[id] = true;
+                }
+                else
+                {
+                    _heldServers.TryRemove(id, out _);
                 }
 
                 if (deferred || held)
@@ -745,6 +765,9 @@ WHERE after.hit IS NULL";
         var waiting = new HashSet<int>();
         foreach (var watch in await _store.DueAsync(cancellationToken))
         {
+            /* The attempt this pass's claim counted (null until it holds one): the attempt that reaches the cap closes the watch as failed (RecordFailureAsync logs
+               that close), so only an attempt below the cap says the watch is tried again. */
+            int? attempt = null;
             try
             {
                 /* #10253: the check of the instance's start time runs BEFORE the claim, so a watch that waits is never claimed: a wait counts against no attempt,
@@ -771,7 +794,8 @@ WHERE after.hit IS NULL";
                     continue;
                 }
 
-                if (await _store.ClaimAsync(watch.WatchId, cancellationToken) is not { } attempt)
+                attempt = await _store.ClaimAsync(watch.WatchId, cancellationToken);
+                if (attempt is null)
                 {
                     continue;
                 }
@@ -851,8 +875,12 @@ WHERE after.hit IS NULL";
                 if (opened is null && failure is not null)
                 {
                     /* #6239 round 3, L6: a failed open is not "no route". The watch stays claimed; the request key makes the retry safe. */
-                    _logger.LogWarning("Change watch {WatchId} on {Server}: the request could not be opened; it is tried again: {Message}",
-                        watch.WatchId, watch.ServerName, failure.Message);
+                    if (attempt < ChangeWatchStore.MaxAttempts)
+                    {
+                        _logger.LogWarning("Change watch {WatchId} on {Server}: the request could not be opened; it is tried again: {Message}",
+                            watch.WatchId, watch.ServerName, failure.Message);
+                    }
+
                     await RecordFailureAsync(watch, failure.Message, cancellationToken);
                     continue;
                 }
@@ -867,8 +895,12 @@ WHERE after.hit IS NULL";
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again on a later pass (once its claim is stale, when it holds one): {Message}",
-                    watch.WatchId, watch.ServerName, ex.Message);
+                if (attempt is null || attempt < ChangeWatchStore.MaxAttempts)
+                {
+                    _logger.LogWarning("Change watch {WatchId} on {Server} could not be evaluated; it is tried again on a later pass (once its claim is stale, when it holds one): {Message}",
+                        watch.WatchId, watch.ServerName, ex.Message);
+                }
+
                 await RecordFailureAsync(watch, ex.Message, cancellationToken);
             }
         }

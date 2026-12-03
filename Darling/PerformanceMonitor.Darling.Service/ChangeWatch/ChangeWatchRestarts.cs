@@ -141,7 +141,9 @@ internal static class ChangeWatchRestarts
     /// <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check. The two differ only for a start within an hour of a clock change, because the SQL turns the start
     /// into UTC through the offset the capture was taken at: after a fall-back, the start of an instance that began before the change reads one offset step (an hour) late. A
     /// restart whose first capture lands within about 55 minutes after it (an hour less <see cref="FutureStartTolerance"/>) therefore reads as ahead of its capture and is left
-    /// out of the SQL read, and it surfaces at the next capture of the snapshot, where the start is no longer ahead of it.
+    /// out of the SQL read until a later capture of the snapshot (the daily recapture), where the start is no longer ahead of it. The start-time check of a watch reads such a
+    /// snapshot as a move with no snapshot (<see cref="ChangeWatchEvaluator.CheckStartTimeAfterWindowAsync"/>), so a watch whose window it follows waits and is not compared
+    /// across that restart.
     /// </summary>
     internal static string PlausibleStartSql(string alias) =>
         alias + ".sqlserver_start_time - make_interval(mins => coalesce(" + alias + ".utc_offset_minutes, 0)) <= " + alias + ".collection_time + make_interval(secs => "
