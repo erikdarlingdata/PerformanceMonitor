@@ -124,6 +124,11 @@ public sealed class PerfmonStatsCollector : CollectorDefinitionBase<PerfmonStats
         "Log Flush Write Time (ms)",
         "Log buffer waits",
         "Log write waits",
+        /* #10354: per-database (+ _Total) SQLServer:Databases log fill and autogrowth counters. Both report
+           cntr_type = 65792 (PERF_COUNTER_LARGE_RAWCOUNT), so IsGauge writes their raw cntr_value with NULL
+           delta and NULL interval — matching the other SQLServer:Databases per-database rows already collected. */
+        "Percent Log Used",
+        "Log Growths",
         /* TempDB counters */
         "Version Store Size (KB)",
         "Free Space in tempdb (KB)",

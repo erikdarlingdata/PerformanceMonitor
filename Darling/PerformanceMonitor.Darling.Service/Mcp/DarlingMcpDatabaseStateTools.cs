@@ -115,6 +115,7 @@ public sealed class DarlingMcpDatabaseStateTools
                     expected_state = r.ExpectedState,
                     is_user_override = r.ExpectedState is not null && r.IsUserOverride,
                     status = StatusOf(r),
+                    log_reuse_wait_desc = r.LogReuseWaitDesc,
                 }),
             }, McpHelpers.JsonOptions);
         }

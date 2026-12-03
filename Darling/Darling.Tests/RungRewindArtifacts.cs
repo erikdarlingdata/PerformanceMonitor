@@ -1091,6 +1091,8 @@ END $$;"),
         new(331, "hasIoHourlySampleCounts", "DROP MATERIALIZED VIEW IF EXISTS collect.query_stats_io_hour_counts; DROP MATERIALIZED VIEW IF EXISTS collect.procedure_stats_io_hour_counts;"),
         // V332 (#10245): the report corrections table. It is the probe's newest sentinel. The rewind drops it, so a re-run of V332 makes it again, empty.
         new(332, "hasInvestigationReportCorrections", "DROP TABLE IF EXISTS config.investigation_report_corrections;"),
+        // V333 (#10354): the log_reuse_wait_desc column on collect.database_states. It is the probe's newest sentinel. The rewind drops it, so a re-run of V333 adds it back, NULL.
+        new(333, "hasDatabaseStateLogReuseWait", "ALTER TABLE IF EXISTS collect.database_states DROP COLUMN IF EXISTS log_reuse_wait_desc;"),
     ];
 
     /// <summary>

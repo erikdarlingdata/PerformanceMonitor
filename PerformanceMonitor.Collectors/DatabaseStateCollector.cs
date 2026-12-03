@@ -48,7 +48,8 @@ public sealed class DatabaseStateCollector : CollectorDefinitionBase<DatabaseSta
         string DatabaseName,
         int DatabaseId,
         string? StateDesc,
-        bool IsInStandby);
+        bool IsInStandby,
+        string? LogReuseWaitDesc);
 
     public override string Name => "database_states";
 
@@ -71,7 +72,8 @@ SELECT /* PerformanceMonitorLite */
     database_name = d.name,
     database_id = d.database_id,
     state_desc = d.state_desc,
-    is_in_standby = d.is_in_standby
+    is_in_standby = d.is_in_standby,
+    log_reuse_wait_desc = d.log_reuse_wait_desc
 FROM sys.databases AS d
 ORDER BY d.name
 OPTION(RECOMPILE);";
@@ -85,6 +87,10 @@ OPTION(RECOMPILE);";
         new CollectorColumn("database_id", CollectorColumnType.Integer),
         new CollectorColumn("state_desc", CollectorColumnType.Varchar),
         new CollectorColumn("is_in_standby", CollectorColumnType.Boolean),
+        /* Appended LAST (V333 / v92, #10354): both stores' writers are positional and an upgraded store
+           receives the column by ALTER TABLE ADD COLUMN, which can only land at the end. NULL on every
+           row written before the rung. */
+        new CollectorColumn("log_reuse_wait_desc", CollectorColumnType.Varchar),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -97,7 +103,8 @@ OPTION(RECOMPILE);";
                 reader.GetString(0),
                 Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
-                !reader.IsDBNull(3) && reader.GetBoolean(3)));
+                !reader.IsDBNull(3) && reader.GetBoolean(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4)));
         }
 
         return rows;
@@ -109,6 +116,7 @@ OPTION(RECOMPILE);";
             .Value(row.DatabaseName)
             .Value(row.DatabaseId)
             .Value(row.StateDesc)
-            .Value(row.IsInStandby);
+            .Value(row.IsInStandby)
+            .Value(row.LogReuseWaitDesc);
     }
 }
