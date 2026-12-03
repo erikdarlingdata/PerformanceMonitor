@@ -449,6 +449,8 @@ public sealed class PlanRegressionInputsLiveTests
                 await InsertTextAsync(connection, ReplicaServerId, Renumbered, Text, periodEnd, ct);
                 if (intervalTable)
                 {
+                    /* The table is read only when its oldest row reaches below the window's start; one old, steady query does it. */
+                    await InsertStatsAsync(connection, ReplicaServerId, 99, 991, "0xOLD", 2_000, periodStart.AddDays(-16), periodStart, periodEnd, intervalTable, ct);
                     await CoverAsync(connection, ReplicaServerId, periodEnd, ct);
                 }
 
