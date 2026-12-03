@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
@@ -19,8 +18,7 @@ namespace Darling.Tests;
 /// as "nothing ran". Two things empty the list: every user database on a logical server is monitored as its own
 /// server (the long-query read leaves those to their own registrations), or every database is excluded. The run
 /// keeps SUCCESS and carries a note that says why nothing was read (#4961). The note itself is pinned for real
-/// here and in <see cref="EmptyDatabaseListNoteLiveTests"/>; the wiring is pinned at the source, the way the
-/// per-database read of the long-query trace already is.
+/// here and in <see cref="EmptyDatabaseListNoteLiveTests"/>, which runs the real runner on both empty-list shapes.
 /// </summary>
 public sealed class EmptyDatabaseListNoteTests
 {
@@ -62,45 +60,5 @@ public sealed class EmptyDatabaseListNoteTests
         int listed, int read, bool skipsSeparatelyMonitored, bool exclusionsConfigured, bool databaseScoped, string? expected)
     {
         Assert.Equal(expected, EmptyDatabaseListNote.For(listed, read, skipsSeparatelyMonitored, exclusionsConfigured, databaseScoped));
-    }
-
-    [Fact]
-    public void TheRunner_TakesTheNoteFromTheSharedRule_AndCarriesNoTextOfItsOwn()
-    {
-        var runner = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-
-        Assert.Contains("EmptyDatabaseListNote.For(", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("no database read", runner, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The assignment that follows the per-database loop is unconditional, so a note assigned anywhere earlier
-    /// would be erased by it. The note rides in that assignment instead.
-    /// </summary>
-    [Fact]
-    public void TheNote_IsMergedIntoTheAssignmentThatFollowsThePerDatabaseLoop()
-    {
-        var runner = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-
-        var loopEnd = runner.IndexOf("await PrunePgPerDatabaseStateAsync(server.ServerId, definition.Name, databases, cancellationToken);", StringComparison.Ordinal);
-        Assert.True(loopEnd > 0, "the per-database loop is followed by the per-database state prune");
-        var assignment = runner.IndexOf("collectionNote = EnumeratedCollectorDriver.MergeNotes(", loopEnd, StringComparison.Ordinal);
-        Assert.True(assignment > loopEnd, "the run note is assigned after the per-database loop");
-
-        var statement = runner[assignment..runner.IndexOf(';', assignment)];
-        Assert.Contains("emptyListNote", statement, StringComparison.Ordinal);
-    }
-
-    private static string ReadLf(params string[] relativePath)
-    {
-        var path = Path.Combine(relativePath);
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, path)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, path)).Replace("\r\n", "\n");
     }
 }

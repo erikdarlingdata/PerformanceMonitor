@@ -337,6 +337,15 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
     {
         await _duckDb.InitializeFromTemplateAsync();
 
+        /* #10250: a deadlock or blocked-process-XML collector with a logged run answers `empty` over a window the store holds nothing in, and the
+           hints say nothing was read. The window probe counts only runs inside the window, so the one run sits an hour AFTER its end (the calls
+           are anchored at as_of): the collector has run, which keeps the answer out of `unavailable`, and the server is not offline at the
+           window's end, which keeps the empty answer out of the offline one. ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer holds the other side. */
+        if (tool is EventTool.Deadlocks or EventTool.DeadlockDetail or EventTool.BlockedProcessXml)
+        {
+            await SeedLogRunsAsync(CollectorOf(tool), Anchor.AddHours(1), Anchor.AddHours(1), everyMinutes: 30);
+        }
+
         var root = Root(await CallAsync(tool));
 
         /* #8571: a long-query collector that never ran for the server is not_collected, with the enable step (nothing says its schedule is on),
@@ -350,6 +359,22 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'Db', 'SELECT 1', 5000000)",
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"), TableOf(tool));
+    }
+
+    /// <summary>#10250: a deadlock or blocked-process-XML collector with no logged run at all has collected nothing, so the answer is `unavailable` and bare, never an empty answer with hints.</summary>
+    [Theory]
+    [InlineData(EventTool.Deadlocks)]
+    [InlineData(EventTool.DeadlockDetail)]
+    [InlineData(EventTool.BlockedProcessXml)]
+    public async Task ACollectorThatNeverRan_IsUnavailable_NotAnEmptyAnswer(EventTool tool)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+
+        var root = Root(await CallAsync(tool));
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.Contains("NOT an all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.False(root.TryGetProperty("hints", out _));
     }
 
     [Theory]

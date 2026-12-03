@@ -99,6 +99,19 @@ public sealed class WhoDroveItLiveTests
             CollectionIdGenerator.Next(), at, ServerId, ServerName, session, database, text, blockedBy, waitType, waitMs, cpuMs, elapsedMs, login, host, program, hash);
     }
 
+    /// <summary>
+    /// #10204: one logged run of the query_snapshots collector at <paramref name="at"/>. A collector that wrote the snapshots above logged its run, and a read
+    /// that finds nothing from a collector with no logged run answers unavailable, so a test whose empty window stands for a collector that ran seeds it.
+    /// </summary>
+    private static async Task LogSnapshotRunAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at)
+    {
+        await using var seed = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(seed, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1,$2,$3,'query_snapshots',$4,12,'SUCCESS',1)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, at);
+    }
+
     private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin)
     {
         await using var seed = await postgres.OpenConnectionAsync(ct);
@@ -189,6 +202,15 @@ public sealed class WhoDroveItLiveTests
     public Task CpuByDatabase_AnEmptyWindow_SaysWhy_AndABadTopIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedCpuAsync(postgres, ct);
+        /* #10250: an empty window means the collector ran, so the store holds one logged run of it (a store with no run answers unavailable). */
+        await using (var run = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(run, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'query_stats',$4,12,'SUCCESS',0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(End.AddHours(-2)));
+        }
+
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetCpuByDatabaseCore(postgres, ServerName, 1, 20, End.AddHours(-12).ToString("o", CultureInfo.InvariantCulture), ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("No statement CPU", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -325,6 +347,7 @@ public sealed class WhoDroveItLiveTests
     public Task LoadByCaller_AnEmptyWindow_SaysWhy_AndABadStatementCountIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedCallersAsync(postgres, ct);
+        await LogSnapshotRunAsync(postgres, ct, End.AddHours(-12).AddMinutes(-1));
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetLoadByCallerCore(postgres, ServerName, 1, 20, 2, End.AddHours(-12).ToString("o", CultureInfo.InvariantCulture), ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("No active-query snapshots", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -520,6 +543,7 @@ public sealed class WhoDroveItLiveTests
     public Task Pileups_AnEmptyWindow_SaysWhy_AndAThresholdBelowTwoIsRefused() => RunAsync(async (postgres, ct) =>
     {
         await SeedPileupsAsync(postgres, ct);
+        await LogSnapshotRunAsync(postgres, ct, End.AddMinutes(-1));
         using var empty = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 50, 10, AsOf, ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
         Assert.Contains("50 or more sessions", empty.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);

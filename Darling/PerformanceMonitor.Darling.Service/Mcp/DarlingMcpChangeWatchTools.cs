@@ -59,13 +59,13 @@ public sealed class DarlingMcpChangeWatchTools
         "change's own time, and a later change inside the window is still added before the watch is evaluated. Because of that delay a " +
         "watch is often due as soon as it is recorded, so an open watch is rarely seen. Each watch lists its " +
         "changes (time, kind, database, query id and what changed), and a closed watch lists its measures: total wait time per second, " +
-        "average CPU and each query whose average duration at least doubled with 10 or more executions in both windows, each with the " +
+        "average CPU and each query whose average duration at least doubled with 10 or more executions in both windows and that added at least 60 seconds of total elapsed time in the watch window, each with the " +
         "hour before, the watch window and the same window a week earlier. result says how it closed: flat (nothing moved), " +
         "request_opened (something moved and ONE investigation request opened, request_id names it), moved_no_request (something moved and " +
         "no investigation could open: investigations are off or no agent route matched), moved_agent_change (something moved, but every " +
         "change in the watch was the investigation agent's own plan force or unforce made while it handled a change watch request, so it " +
         "is recorded and measured and opens no further request), moved_auto_plan_correction (something moved, but every change was a plan that SQL Server's own " +
-        "automatic plan correction forced or unforced, so it is recorded and measured and opens no request), or no_data (the before or after hour had no " +
+        "automatic plan correction forced or unforced, or a Query Store hint its CE feedback set or cleared, so it is recorded and measured and opens no request), or no_data (the before or after hour had no " +
         "collected rows, so nothing was compared). state says where a watch is: open (still collecting its window), evaluating (its " +
         "window ended and a Darling pass is reading its measures or opening its request; a watch stuck here is retried), closed (done, " +
         "with a result) or failed (its evaluation or request failed repeatedly and Darling gave up; result_detail holds the last error). " +
@@ -175,6 +175,7 @@ public sealed class DarlingMcpChangeWatchTools
                             database = c.DatabaseName,
                             query_id = c.QueryId,
                             plan_forcing_type = c.PlanForcingType,
+                            hint_source = c.HintSource,
                             what = c.Description,
                         }),
                         measures = detail?["measures"],

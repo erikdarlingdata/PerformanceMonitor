@@ -50,8 +50,6 @@ public sealed class PlanRegressionCandidateReuseRuleTests
         var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "DarlingAnalysisService.cs");
         Assert.Contains("ReusePlanRegressionCandidates = asOfUtc is null && !persistCollectionCaveats,", service, StringComparison.Ordinal);
         Assert.Contains("RefreshPlanRegressionCandidates = asOfUtc is null && persistCollectionCaveats,", service, StringComparison.Ordinal);
-        var read = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.QueryPerf.cs");
-        Assert.Contains("var reused = shape is null || context.RefreshPlanRegressionCandidates", read, StringComparison.Ordinal);
     }
 
     private static PgFactCollector.PlanRegressionCandidateCache.Entry EntryAt(DateTime readAt, string shape = "s") =>

@@ -99,9 +99,10 @@ public sealed partial class ViewerDataService
     /// each chunk is aggregated on its own and the chunks' results are merged. The hash is grouped
     /// under the <c>C</c> collation, so a sort of it compares bytes whatever locale the database
     /// has. Two hashes are equal only when their bytes are, in either collation, so the groups are
-    /// the same. The MCP reader's copy (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>)
-    /// answers the same cells with a row number per cell, which suits a read that is capped to its
-    /// newest bins.</para>
+    /// the same. The MCP reader's raw statement (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>)
+    /// is these same two aggregates, with the bin width and the cap bound and the cells ordered
+    /// newest first so a capped read keeps the newest bins. Only the reader's rollup statement for bins of an
+    /// hour or more ranks the rows of a cell with a row number.</para>
     ///
     /// <para>#4233: the 120-character preview is resolved for the top row of each cell only, not
     /// every row in the window. <c>base</c> reads <c>query_stats</c> directly rather than

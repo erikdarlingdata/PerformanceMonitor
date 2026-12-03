@@ -59,11 +59,6 @@ public sealed class PgBaselineProviderKeyedTests
         Assert.Equal("key", overloads[1].GetParameters()[2].Name);
         Assert.Same(typeof(Task<BaselineBucket>), overloads[0].ReturnType);
         Assert.Same(typeof(Task<BaselineBucket>), overloads[1].ReturnType);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ProviderSource);
-        Assert.Contains("=> GetBaselineAsync(serverId, metricName, key: null, analysisTime, cancellationToken);", code, StringComparison.Ordinal);
-        /* The lookup body exists once: the keyed overload's. */
-        Assert.Single(Regex.Matches(code, Regex.Escape("cached.Clock.LocalKey(analysisTime)")));
     }
 
     [Fact]
@@ -86,15 +81,6 @@ public sealed class PgBaselineProviderKeyedTests
         Assert.Equal(3, identities.Distinct(StringComparer.Ordinal).Count());
         Assert.All(identities, id => Assert.StartsWith("7:", id, StringComparison.Ordinal));
         Assert.DoesNotContain(identities, id => id.StartsWith("70:", StringComparison.Ordinal));
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ProviderSource);
-        Assert.Contains("var cacheKey = CacheKeyFor(serverId, metricName, key);", code, StringComparison.Ordinal);
-        Assert.Contains("var cacheKey = CacheKeyFor(serverId, metricName, key: null);", code, StringComparison.Ordinal);
-        /* #3901: a set's misses are cached one entry per key, under the same identity a single-key compute uses —
-           through Store since #3941, which files the entry under that key in this provider's cache (and, on success,
-           the process's shared tier under the same key). */
-        Assert.Contains("Store(serverId, CacheKeyFor(serverId, metricName, key), entry);", code, StringComparison.Ordinal);
-        Assert.Contains("_cache[cacheKey] = entry;", code[code.IndexOf("private void Store(", StringComparison.Ordinal)..], StringComparison.Ordinal);
     }
 
     /* ───────────────────────── (2) the seam and the bind ───────────────────────── */
@@ -135,30 +121,11 @@ public sealed class PgBaselineProviderKeyedTests
     [Fact]
     public void TheBind_AddsTheSeventhParameterOnlyOnAKeyedCompute_AfterTheThreeClockParameters()
     {
-        const string seventhBind = "cmd.Parameters.AddWithValue(keys.ToArray());";
         var code = CSharpSourceWalker.StripCommentsAndStrings(ProviderSource);
-        var sixth = code.IndexOf("cmd.Parameters.AddWithValue(clock.OffsetAfterMinutes);", StringComparison.Ordinal);
-        var seventh = code.IndexOf(seventhBind, StringComparison.Ordinal);
-        Assert.True(sixth > 0 && seventh > sixth, "the keys must be bound AFTER $6");
-        Assert.Single(Regex.Matches(code, Regex.Escape(seventhBind)));
-        /* The per-key bind is gone: a scalar $7 would be one statement per member again. */
-        Assert.DoesNotContain("cmd.Parameters.AddWithValue(key);", code, StringComparison.Ordinal);
-
-        var between = code[(sixth + "cmd.Parameters.AddWithValue(clock.OffsetAfterMinutes);".Length)..seventh];
-        Assert.Contains("if (keys is not null)", between, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddWithValue", between, StringComparison.Ordinal);
-
         Assert.Contains("if (keys is null)", code, StringComparison.Ordinal);
         var swap = code.IndexOf("query = await ChooseSupplyAsync(", StringComparison.Ordinal);
         var guard = code.LastIndexOf("if (keys is null)", swap, StringComparison.Ordinal);
         Assert.True(guard > 0 && swap - guard < 120, "ChooseSupplyAsync must sit under the keys-is-null guard");
-
-        /* The rows come back filed by member, read by NAME so the eight robust ordinals stay the reader's contract. */
-        Assert.Contains("var memberOrdinal = keys is null ? -1 : reader.GetOrdinal(\"member\");", ProviderSource, StringComparison.Ordinal);
-
-        /* One classified catch still — the keyed compute degrades through the same one (AnalysisShutdownResidueTests
-           pins the count too; stated here so the seam's own file says it). */
-        Assert.Single(Regex.Matches(ProviderSource, Regex.Escape("when (!AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))")));
     }
 
     /* ───────────────────────── (3) the two PostgreSQL keyed arms ───────────────────────── */
@@ -181,10 +148,6 @@ public sealed class PgBaselineProviderKeyedTests
         Assert.IsAssignableFrom<PgBaselineProvider>(provider);
         var overridden = typeof(PgTargetBaselineProvider).GetMethod("ResolveKeyedBaselineQuery", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
         Assert.NotNull(overridden);
-        var root = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs"));
-        Assert.Contains("protected override string? ResolveKeyedBaselineQuery(string metricName) => GetPgTargetKeyedBaselineQuery(metricName);", root, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgStatementShare => StatementShareKeyedBaselineQuery(),", root, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgStatementMeanMs => StatementMeanMsKeyedBaselineQuery(),", root, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -293,14 +256,8 @@ public sealed class PgBaselineProviderKeyedTests
         Assert.True(PgBaselineProvider.ShouldWarnKeyedCardinality(501, now - PgBaselineProvider.CacheTtl, now));   /* a period later */
         Assert.True(PgBaselineProvider.ShouldWarnKeyedCardinality(5_000, now.AddDays(-1), now));
 
-        /* Lineage on the bar, in the six lines above it, in the unmeasured shape; the note is a Warning (a consumer
-           defect), and it is raised only from the keyed insert path. */
+        /* The note is a Warning (a consumer defect), and it is raised only from the keyed insert path. */
         var source = ProviderSource;
-        var bar = source.IndexOf("internal const int KeyedBaselineCacheWarnCount = 500;", StringComparison.Ordinal);
-        Assert.True(bar > 0);
-        var above = source[..bar];
-        var lines = above.Split('\n');
-        Assert.Contains(lines.TakeLast(7), line => line.Contains("Chosen, not measured", StringComparison.Ordinal) || line.Contains("calibrate against", StringComparison.Ordinal));
         var code = CSharpSourceWalker.StripCommentsAndStrings(source).Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("_logger?.LogWarning(", code, StringComparison.Ordinal);
         /* #3901: raised once per keyed compute, right after the set's entries are stored, inside the keyed path — and

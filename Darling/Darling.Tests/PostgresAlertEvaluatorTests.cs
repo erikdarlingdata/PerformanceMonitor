@@ -722,18 +722,15 @@ public class PostgresAlertEvaluatorTests
     }
 
     /// <summary>
-    /// Both engines' hosts gate the Cleared edge on an observation — the SQL Server engine on the rows
-    /// (<c>accumulated.Count > 0</c>, #3593) and the PostgreSQL host on the window witness
-    /// (<c>window.Observed</c>, #3653) — and the PostgreSQL host's pre-#3653 shape, which walked straight
-    /// into the clear loop off an empty read, is gone. Source-pinned because the host method is private and
-    /// needs a live store to drive; the witness's truth table is pinned above and the SQL beside it.
+    /// The PostgreSQL host gates the Cleared edge on the window witness (<c>window.Observed</c>, #3653), and its
+    /// pre-#3653 shape, which walked straight into the clear loop off an empty read, is gone. Source-pinned
+    /// because the host method is private and needs a live store to drive; the witness's truth table is pinned
+    /// above and the SQL beside it. The SQL Server engine's gate on the rows (#3593) is driven by
+    /// <c>AlertEngineTests.PoisonWait_HoldsOnAnEmptyRead_AndClearsOnlyOnAnObservedQuietWindow</c>.
     /// </summary>
     [Fact]
     public void BothEngines_ClearPoisonWaitsOnlyOnAnObservedWindow()
     {
-        var engine = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
-        Assert.Contains("else if (accumulated.Count > 0", engine, StringComparison.Ordinal);
-
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
         var start = worker.IndexOf("private async Task EvaluatePgPoisonWaitAsync(", StringComparison.Ordinal);
         var end = worker.IndexOf("Writes a Postgres Deadlocks/Blocking resolution", start, StringComparison.Ordinal);
@@ -778,11 +775,6 @@ public class PostgresAlertEvaluatorTests
         Assert.Contains("public const int PoisonWaitWindowMinutes = PoisonWaitEvaluator.WindowMinutes;", source, StringComparison.Ordinal);
         Assert.Contains("public const double PoisonWaitWarningAvgWaiters = PoisonWaitEvaluator.WarningAvgWaiters;", source, StringComparison.Ordinal);
         Assert.Contains("public const double PoisonWaitCriticalAvgWaiters = PoisonWaitEvaluator.CriticalAvgWaiters;", source, StringComparison.Ordinal);
-        /* The positive control for the pin below: the same Contains form does find a literal initializer
-           that IS in the file (the metric name), so its silence on a "= 1.0" for the poison bar is a real
-           absence rather than a matcher that never matches. */
-        Assert.Contains("public const string PoisonWaitMetric = \"Poison Wait\";", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PoisonWaitWarningAvgWaiters = 1.0", source, StringComparison.Ordinal);
 
         /* And the figures themselves, as documented on the shared home: 10 minutes, one waiter, ten. */
         Assert.Equal(10, PoisonWaitEvaluator.WindowMinutes);

@@ -1092,6 +1092,10 @@ AND   c.column_name IS NOT NULL";
            tool, the alert and the Viewer leave it out (DarlingIdentityCapacityReader). A server with no current database list keeps every row. */
         rows = await CurrentDatabaseScope.OmitDroppedAsync(
             postgres, rows, r => r.ServerId, r => r.Column.DatabaseName, DatabaseFilter.All, r => r.ScannedAt, asOfUtc: nowUtc, logger: logger, cancellationToken: cancellationToken);
+        /* #10247: and a column on a database the newest state snapshot records as OFFLINE (set so after its last scan). The collector never
+           scans it again, so its last scan would otherwise keep the server banded for the whole window. */
+        rows = await CurrentDatabaseScope.OmitOfflineAsync(
+            postgres, rows, r => r.ServerId, r => r.Column.DatabaseName, DatabaseFilter.All, nowUtc, r => r.ScannedAt, logger, cancellationToken);
         foreach (var (serverId, percent, band, column, _) in rows)
         {
             counts.TryGetValue(serverId, out var seen);
