@@ -173,9 +173,15 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>True when the archive provably holds no row at or after <paramref name="windowStartUtc"/>: its span is known and
-    /// its newest value is older than the start, or it holds no rows. An unknown span (null) is false.</summary>
+    /// its newest value is older than the start, or it holds no rows. An unknown span (null) is false. The start is compared cut to
+    /// the microsecond (<see cref="CutToMicrosecond"/>): the statement filters on the start DuckDB receives, which is cut to it, and the
+    /// archive's newest value has no finer resolution, so a start a few ticks past the newest microsecond still reaches the row there.</summary>
     internal static bool ArchiveHoldsNothingFrom(ArchiveSpan? span, DateTime windowStartUtc) =>
-        span is ArchiveSpan s && (s.Newest is not DateTime newest || newest < windowStartUtc);
+        span is ArchiveSpan s && (s.Newest is not DateTime newest || newest < CutToMicrosecond(windowStartUtc));
+
+    /// <summary><paramref name="at"/> with the ticks below the microsecond dropped: the value DuckDB holds for a <see cref="DateTime"/> parameter,
+    /// whose timestamps have no finer resolution.</summary>
+    internal static DateTime CutToMicrosecond(DateTime at) => new(at.Ticks - at.Ticks % 10, at.Kind);
 
     /// <summary>The tables of <paramref name="windows"/> whose archive holds nothing at or after their own start (see
     /// <see cref="ArchiveHoldsNothingFrom"/>). Each table is judged on its own. Call with no database lock held.</summary>

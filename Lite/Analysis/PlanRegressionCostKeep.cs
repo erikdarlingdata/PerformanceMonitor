@@ -55,46 +55,10 @@ internal sealed class PlanRegressionCostKeep
     /// <summary>Entries held, including any that expired and have not been asked for since.</summary>
     internal int Count { get { lock (_gate) return _entries.Count; } }
 
-    /// <summary>Drops every entry and every measured ratio, for a store whose rows were replaced.</summary>
+    /// <summary>Drops every entry, for a store whose rows were replaced.</summary>
     internal void Clear()
     {
-        lock (_gate)
-        {
-            _entries.Clear();
-            _ratios.Clear();
-        }
-    }
-
-    /// <summary>
-    /// How long a server's measured statement / list ratio prices the first batch of a compare's read (#9994). The ratio moves with the
-    /// key uniqueness of the archive's derived files, which change a day at a time, so a day-old measurement is still the store's own.
-    /// </summary>
-    internal static readonly TimeSpan StatementRatioKeepFor = TimeSpan.FromDays(1);
-
-    private readonly record struct Ratio(double Value, long At);
-
-    private readonly Dictionary<int, Ratio> _ratios = new();
-
-    /// <summary>Remembers how many times the database list's time the first batch's statement took for <paramref name="serverId"/>, the latest measurement replacing the last.</summary>
-    internal void RememberStatementRatio(int serverId, double ratio)
-    {
-        lock (_gate) _ratios[serverId] = new Ratio(ratio, _time.GetTimestamp());
-    }
-
-    /// <summary>The ratio last measured for <paramref name="serverId"/>, when it is not older than <see cref="StatementRatioKeepFor"/>.</summary>
-    internal bool TryGetStatementRatio(int serverId, out double ratio)
-    {
-        var now = _time.GetTimestamp();
-        lock (_gate)
-        {
-            if (_ratios.TryGetValue(serverId, out var kept) && _time.GetElapsedTime(kept.At, now) <= StatementRatioKeepFor)
-            {
-                ratio = kept.Value;
-                return true;
-            }
-        }
-        ratio = 0;
-        return false;
+        lock (_gate) _entries.Clear();
     }
 
     /// <summary>The kept rows for <paramref name="key"/>, or null when none are kept or they are older than <see cref="KeepFor"/>. A hit is counted.</summary>

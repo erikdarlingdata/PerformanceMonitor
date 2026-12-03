@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #9994: a compare reads the plan regression cost rows of its two windows in one scan. The statement is counted through the collector's
 /// and the keep's counters, never timed, and each window's rows, facts and reply are held against the same compare with a statement per window.
 /// </summary>
+[Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public sealed class PlanRegressionCompareOneScanTests : IDisposable
 {
     private const string ServerName = "TestServer";

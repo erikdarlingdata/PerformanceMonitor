@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// sql2019 one; never a monitored server). It creates throwaway logins named <c>pm_grant_test_&lt;random&gt;</c> and drops them, and the
 /// msdb users the script made, in a finally. It never alters an existing login.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class MonitoringGrantScriptLiveSqlTests
 {
     private static readonly string[] s_envNames = { "DARLING_TEST_SQL", "DARLING_TEST_SQL_USER", "DARLING_TEST_SQL_PASSWORD" };

@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// <para>Gated on <c>DARLING_TEST_SQL</c> (the SQL Server host; optional <c>DARLING_TEST_SQL_USER</c> and
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has none. Meant for the sql2019 dev box.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class McpMachineIdentitySqlServerLiveTests
 {
     private static MonitoredServer Config(string host)

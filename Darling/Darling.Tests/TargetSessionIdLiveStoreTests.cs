@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// Server records a positive <c>target_session_id</c> in a scratch store. Skips without DARLING_TEST_SQL and
 /// DARLING_TEST_PG, as CI does.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class TargetSessionIdLiveStoreTests
 {
     [Fact]

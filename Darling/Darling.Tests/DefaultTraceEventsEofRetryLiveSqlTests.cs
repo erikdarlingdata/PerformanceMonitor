@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// <para>Gated on <c>DARLING_TEST_SQL</c> (the SQL Server host; optional <c>DARLING_TEST_SQL_USER</c> and
 /// <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it skips where the runner has no SQL Server. It only reads.</para>
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class DefaultTraceEventsEofRetryLiveSqlTests
 {
     private static string? ConnectionString()
