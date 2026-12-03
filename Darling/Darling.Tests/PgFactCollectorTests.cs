@@ -305,6 +305,9 @@ public sealed class PgFactCollectorTests
                         || target == PayloadDimensions.QueryPlanDimTable
                         /* #5448: the daily-totals twin reads the per-day table beside it. */
                         || target == "plan_regression_daily"
+                        /* #10262: the daily read tests the server's build stamps for a day still marked for its
+                           statement-hash rebuild, and compares without the hash while one is. */
+                        || target == "plan_regression_daily_built"
                         /* #5630: the PLAN_REGRESSION read joins the statement text dimension for the recompile hint, as
                            the drill-down does (#2150). */
                         || target == "query_store_text",
