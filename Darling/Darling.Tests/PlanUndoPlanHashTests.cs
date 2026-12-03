@@ -45,16 +45,21 @@ public sealed class PlanUndoPlanHashTests
         Assert.Contains("Plan 20", refusal.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>After an unforce nothing is forced, so the way out is a force of the plan meant, by its hash; no plan is said to stay forced.</summary>
+    /// <summary>
+    /// After an unforce nothing is forced, so the way out is a force of the plan meant: its current plan_id read first (the old one names another plan now), then the
+    /// force tool with every argument it needs, or Query Store's force procedure by hand for a person who reached this from the Agent changes list. No plan is said to
+    /// stay forced.
+    /// </summary>
     [Fact]
-    public void TheUndoOfAnUnforce_RefusedAsPlanHashChanged_SaysNothingIsForced_AndToForceThePlanMeantByItsHash()
+    public void TheUndoOfAnUnforce_RefusedAsPlanHashChanged_SaysNothingIsForced_AndToForceThePlanMeantByItsCurrentPlanIdAndHash()
     {
         var refusal = DarlingMcpPlanForceTools.UndoPlanHashRefusal(Unforce(H1), Force(20), Live(20, H2), "db");
 
         Assert.NotNull(refusal);
         Assert.Contains("The unforce left no plan forced for query 10", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("call force_query_store_plan", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("expected_plan_hash", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("read its current plan_id first (for example from get_query_store_top)", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("call force_query_store_plan with database_name db, query_id 10, that plan_id and its expected_plan_hash", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("or force it by hand in db with Query Store's force procedure and that plan_id", refusal.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("stays forced", refusal.Message, StringComparison.Ordinal);
     }
 

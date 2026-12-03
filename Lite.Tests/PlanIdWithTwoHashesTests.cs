@@ -203,11 +203,15 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
     }
 
     /// <summary>
-    /// The drill-down breaks the cost read's ties the same way, so the card names the fact's plans (Darling's rows 800 and 810, in its live test). Query 800's two cheapest
+    /// The drill-down breaks the cost read's ties the same way, so the card names the fact's hashes (Darling's rows 800 and 810, in its live test). Query 800's two cheapest
     /// groups (0xC81, 0xC82) both cost 100 us a call and query 820's (0xC91, 0xC92) too, the lower hash the best: in 800 the best is the lower plan_id, in 820 the higher. Query
     /// 810's two newest groups (0xR81, 0xR82) share one last execution and query 830's (0xR91, 0xR92) too, the higher hash the latest: in 810 the latest is the higher plan_id,
     /// in 830 the lower. Each winner is seeded second. So an order that follows the plan_id, or the order the rows were written, leaves at least one query's pick wrong.
-    /// Each row below is <c>query|latest hash|best hash|best plan_id</c>.
+    /// In 800 and 820 the best group is the newer of the two, so query 840's best (0xD91, the higher plan_id, seeded second) is the older, and its latest hash (0x0A9)
+    /// sorts first: an order that follows the last execution leaves 840's pick wrong. Each row below is <c>query|latest hash|best hash|best plan_id</c>. Each hash here is
+    /// held by one plan_id, so the best plan_id agrees too; where one hash is held by more than one plan_id the fact names its busiest plan_id and the drill-down its newest
+    /// unshared one, and this test does not compare those. A reversed tie break fails this test; a removed one fails only through the order DuckDB happens to give
+    /// equal sort keys, which it does not promise, so a removal's failure is not a guarantee.
     /// </summary>
     [Fact]
     public async Task TheRegressedQueriesDrillDown_BreaksATieBetweenTwoHashGroupsAsTheCostReadDoes()
@@ -230,6 +234,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
                 Row(plan: 8303, hash: "0xB83", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 830),
                 Row(plan: 8302, hash: "0xR91", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 900, query: 830),
                 Row(plan: 8301, hash: "0xR92", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 830),
+                Row(plan: 8401, hash: "0xD92", interval: 2, collected: Old.AddHours(2).AddMinutes(1), lastExec: Old.AddHours(2), executions: 600, cpu: 100, query: 840),
+                Row(plan: 8402, hash: "0xD91", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 600, cpu: 100, query: 840),
+                Row(plan: 8403, hash: "0x0A9", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 40_000, cpu: 1000, query: 840),
             })
             {
                 using var cmd = connection.CreateCommand();
@@ -238,11 +245,11 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
             }
         }
 
-        var queries = new[] { 800L, 810L, 820L, 830L };
+        var queries = new[] { 800L, 810L, 820L, 830L, 840L };
         var candidates = await ReadCostAsync(Context(), TestContext.Current.CancellationToken);
         var fact = string.Join("\n", queries.Select(q => Assert.Single(candidates, c => c.QueryId == q))
             .Select(c => $"{c.QueryId}|{c.LatestHash}|{c.BestHash}|{c.BestPlanId}"));
-        Assert.Equal("800|0xL8|0xC81|8001\n810|0xR82|0xB81|8103\n820|0xL9|0xC91|8202\n830|0xR92|0xB83|8303", fact);
+        Assert.Equal("800|0xL8|0xC81|8001\n810|0xR82|0xB81|8103\n820|0xL9|0xC91|8202\n830|0xR92|0xB83|8303\n840|0x0A9|0xD91|8402", fact);
 
         for (var i = 0; i < Runs; i++)
         {
