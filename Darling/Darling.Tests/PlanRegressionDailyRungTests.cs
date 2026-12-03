@@ -296,8 +296,8 @@ public sealed class PlanRegressionDailyRungTests
 
         var insert = Regex.Match(sql, @"INSERT INTO collect\.plan_regression_daily \((?<cols>[^)]*)\)");
         Assert.True(insert.Success);
-        /* V175 (#5631) appended rowcount_sum to the table; the build writes it last. */
-        Assert.Equal(DailyColumns.Append("rowcount_sum").ToArray(), insert.Groups["cols"].Value.Split(',').Select(c => c.Trim()).ToArray());
+        /* V175 (#5631) appended rowcount_sum and V330 (#10262) query_hash to the table; the build writes them last, in that order. */
+        Assert.Equal(DailyColumns.Append("rowcount_sum").Append("query_hash").ToArray(), insert.Groups["cols"].Value.Split(',').Select(c => c.Trim()).ToArray());
 
         Assert.Contains("FROM collect.query_store_interval_latest AS l", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE l.server_id = $1::integer AND l.first_execution_time >= $4::timestamp AND l.first_execution_time < $3::timestamp AND l.first_execution_time < $5::timestamp AND l.last_execution_time >= $2::date AND l.last_execution_time < $3::timestamp AND l.collection_time >= $4::timestamp", sql, StringComparison.Ordinal);

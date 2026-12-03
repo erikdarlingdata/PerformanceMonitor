@@ -287,7 +287,9 @@ VALUES (@s, 'olddb', 1, 1, NULL, 1, @t::timestamp - interval '20 days', @t::time
                 var list = keys.EnumerateArray().Select(k => k.GetString() ?? string.Empty).ToList();
                 var planKey = new[] { "database_name", "query_id", "plan_id", "replica_role" }.All(c => list.Any(k => k.EndsWith(c, StringComparison.Ordinal)));
                 var withHash = list.Any(k => k.EndsWith("query_plan_hash", StringComparison.Ordinal));
-                if (planKey && (list.Count == 4 || (list.Count == 5 && withHash)))
+                /* The statement's hash (query_hash, #10262) is in the plan grain beside the plan hash. */
+                var withStatement = list.Any(k => k.EndsWith(".query_hash", StringComparison.Ordinal) || k == "query_hash");
+                if (planKey && (list.Count == 4 || (list.Count == 5 && (withHash || withStatement)) || (list.Count == 6 && withHash && withStatement)))
                 {
                     found.Add((node.GetProperty("Strategy").GetString() ?? string.Empty, list.Count, string.Join(", ", list), HasSortBelow(node)));
                 }
