@@ -216,6 +216,50 @@ SELECT count(*) FROM (
         }
     }
 
+    /// <summary>
+    /// A frozen rollup (<see cref="TimescaleSupport.FrozenRollupAggregates"/>) takes no earlier-floor column in a warm coverage cycle: nothing refreshes it,
+    /// so nothing fills a bucket before its cached floor. The frozen query_stats hourly here holds rows from an hour past its first chunk's start, the shape
+    /// that puts any other served view in the earlier-floor read. Counted on the product's real command stream.
+    /// </summary>
+    [Fact]
+    public async Task AWarmCoverageCycle_ReadsNoEarlierFloorOfAFrozenRollup()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareStoreAsync(connection, ct);
+            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsHourlyView, ct, WindowStart.AddHours(1));
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var cold = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+            Assert.Equal(WindowStart.AddHours(1), cold.FloorOf(TimescaleSupport.QueryStatsHourlyView));
+
+            using var frozenEarlier = new NpgsqlCommandCounter(scratch.DatabaseName, TimescaleSupport.EarlierFloorMarker, $"collect.{TimescaleSupport.QueryStatsHourlyView} AS m");
+            using var control = new NpgsqlCommandCounter(scratch.DatabaseName, "frozen_earlier_count_control");
+            await ExecuteAsync(connection, "SELECT 1 AS frozen_earlier_count_control", ct);
+            Assert.True(control.Count == 1, $"The Npgsql activity listener counted {control.Count} control commands instead of 1, so its earlier-floor count would mean nothing.");
+
+            var warm = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Equal(WindowStart.AddHours(1), warm.FloorOf(TimescaleSupport.QueryStatsHourlyView));
+            Assert.Equal(0, frozenEarlier.Count);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
+        }
+    }
+
     [Fact]
     public async Task AStoreWithoutTimescaleDb_GetsNoIoChildren_ReadsAsTheTopRung_AndTheRunnerProbeFindsNoChild()
     {

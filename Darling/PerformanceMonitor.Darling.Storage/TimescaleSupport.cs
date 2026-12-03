@@ -12652,7 +12652,7 @@ LEFT JOIN LATERAL (
     /// children's floors ride the coverage cycle's earlier-floor read, so they cost the cycle no round trip of their own. With no view to check, the
     /// statement reads the children only and carries <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
     /// </summary>
-    internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, IReadOnlyList<string> ioChildren)
+    internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, string[] ioChildren)
         => "SELECT " + string.Join(", ", views.Select((view, i) =>
                 string.Create(CultureInfo.InvariantCulture, $"(SELECT min(m.bucket) FROM collect.{view} AS m WHERE m.bucket < ${i + 1}::timestamp)"))
             .Concat(ioChildren.Select(child => $"(SELECT min(c.bucket) FROM collect.{child} AS c)")))
@@ -12675,12 +12675,12 @@ LEFT JOIN LATERAL (
         NpgsqlDataSource dataSource,
         List<string> views,
         Dictionary<string, RollupFloorCacheEntry> cached,
-        IReadOnlyList<string> ioChildren,
+        string[] ioChildren,
         CancellationToken cancellationToken)
     {
         var moved = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        if (views.Count == 0 && ioChildren.Count == 0)
+        if (views.Count == 0 && ioChildren.Length == 0)
         {
             return (moved, childFloors);
         }
@@ -12705,7 +12705,7 @@ LEFT JOIN LATERAL (
                     }
                 }
 
-                for (var j = 0; j < ioChildren.Count; j++)
+                for (var j = 0; j < ioChildren.Length; j++)
                 {
                     if (!await reader.IsDBNullAsync(views.Count + j, cancellationToken))
                     {
@@ -12722,7 +12722,7 @@ LEFT JOIN LATERAL (
 
             /* A child the store cannot read (absent between the rung and the ensure sweep) fails the shared statement. The two halves are read
                apart then, so that child alone goes without a floor and the views' earlier-floor check still runs. */
-            if (ioChildren.Count > 0)
+            if (ioChildren.Length > 0)
             {
                 (moved, _) = await ReadEarlierRollupFloorsAsync(dataSource, views, cached, Array.Empty<string>(), cancellationToken);
                 childFloors = await ReadIoChildFloorsAsync(dataSource, ioChildren, cancellationToken);
@@ -13074,9 +13074,11 @@ LEFT JOIN LATERAL (
         }
 
         /* #5329: a served floor can still have an EARLIER true floor when earlier buckets were filled into the chunk the
-           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. */
+           cache already knows. Not when the served floor is that chunk's range start: nothing in it is earlier. #10226: not
+           for a frozen rollup either (FrozenRollupAggregates): nothing refreshes it, so nothing fills an earlier bucket. */
         var checkEarlier = served
             .Where(kv => !kv.Value.NoFloor
+                && !IsFrozenRollupAggregate(kv.Key)
                 && chunksNow is not null
                 && chunksNow.TryGetValue(kv.Key, out var id)
                 && (id.RangeStart is not DateTime start || kv.Value.Floor > start))
@@ -13240,7 +13242,7 @@ LEFT JOIN LATERAL (
     /// so the interval hourly keeps the panel.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
-        NpgsqlDataSource dataSource, IReadOnlyList<string> ioChildren, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, string[] ioChildren, CancellationToken cancellationToken)
     {
         var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         foreach (var child in ioChildren)
