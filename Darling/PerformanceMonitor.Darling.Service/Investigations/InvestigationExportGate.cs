@@ -36,6 +36,11 @@ public sealed class InvestigationExportGate(string folder)
     /// <summary>Gives the export slot back.</summary>
     internal void Exit() => Volatile.Write(ref _running, 0);
 
+    /// <summary>Whether an export holds the slot. Once the export is admitted by read admission, the route gives the slot back in its
+    /// finally, after the work file is deleted and, for a client that goes away, after the client's call has returned, so a test that
+    /// sends the next export waits for this to be false first.</summary>
+    internal bool IsRunning => Volatile.Read(ref _running) != 0;
+
     /// <summary>The folder beside the store's data folder, where the service already keeps its own files (credentials, server log):
     /// <c>exports</c> under it.</summary>
     internal static string FolderFor(string storeDataDirectory)

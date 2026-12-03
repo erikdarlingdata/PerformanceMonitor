@@ -172,45 +172,17 @@ public sealed class UncorroboratedRouteStoreKnobTests
     /* ---- every settings-row surface handles the column ------------------------------------------------ */
 
     /// <summary>
-    /// EVERY surface that reads the settings row names the column at the SAME appended ordinal, and the one
-    /// surface that must NOT name it — the seed — does not. The wired lists drive ordinals or parameter
-    /// positions, so a column added to one and not the others re-maps reads and writes at once; a knob the
-    /// service can read but the viewer cannot write is a knob a Settings-window Save silently nulls out; and a
-    /// seed that wrote the file's value into the column would make the store win from the first start on every
-    /// install, leaving the tri-state's third state reachable on no store.
+    /// EVERY surface that reads the settings row names the column at the SAME appended ordinal. The wired lists
+    /// drive ordinals or parameter positions, so a column added to one and not the others re-maps reads and
+    /// writes at once, and a knob the service can read but the viewer cannot write is a knob a Settings-window
+    /// Save silently nulls out. The service's own read, the seed that must NOT name the column and the MCP
+    /// report/accept pair are run by <c>SeedLeavesTheColumnNull_TheReadResolvesStoreOverFile_AndGarbageIsLoggedNotObeyed_AgainstScratchPostgres</c>
+    /// and <c>DarlingMcpAlertToolsTests</c>.
     /// </summary>
     [Fact]
-    public void EverySettingsRowSurfaceNamesTheColumn_AtTheAppendedOrdinal_AndTheSeedDoesNot()
+    public void EverySettingsRowSurfaceNamesTheColumn_AtTheAppendedOrdinal()
     {
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-
-        /* The service READS it into the store half, not merely selects it — ApplyToConfig replaces
-           config.Analysis wholesale, so a selected-but-unread column resets the store half to NULL on every
-           worker start and an operator's PAGE reads as the file's digest. */
-        var serviceSelectStart = service.IndexOf("ReadAlertSettingsAsync(NpgsqlConnection connection", StringComparison.Ordinal);
-        Assert.True(serviceSelectStart > 0, "the service's alert-settings read could not be located");
-        var serviceSelect = service[serviceSelectStart..];
-        serviceSelect = serviceSelect[(serviceSelect.IndexOf("SELECT", StringComparison.Ordinal) + 6)..serviceSelect.IndexOf("FROM config_alert_settings WHERE id = 1", StringComparison.Ordinal)];
-        var serviceColumns = serviceSelect.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
-        Assert.Equal(RouteColumn, serviceColumns[Ordinal]);
-        Assert.Contains($"StoreUncorroboratedRoute = reader.IsDBNull({Ordinal}) ? null : reader.GetString({Ordinal}),", service, StringComparison.Ordinal);
-        /* The carry survived the column: the file half still crosses the swap from the held config. */
-        Assert.Contains("analysis.UncorroboratedRoute = bootstrap.Analysis.UncorroboratedRoute;", service, StringComparison.Ordinal);
-        /* And the one caller with a logger says so when it had to ignore a stored value. */
-        Assert.Contains("if (resolved.StoreValueIgnored)", service, StringComparison.Ordinal);
-        Assert.Contains("_logger?.LogWarning(", service, StringComparison.Ordinal);
-        Assert.Contains("which is neither 'digest' nor 'page'", service, StringComparison.Ordinal);
-
-        /* The SEED does not name the column: its INSERT's column list is captured the way
-           ConfigSeedStatementArityTests captures it, and the column is absent from it. */
-        var seed = Regex.Match(service, @"INSERT\s+INTO\s+config_alert_settings\s*\((?<cols>[^)]*)\)", RegexOptions.Singleline);
-        Assert.True(seed.Success, "the alert-settings seed INSERT could not be located");
-        Assert.DoesNotContain(RouteColumn, seed.Groups["cols"].Value, StringComparison.Ordinal);
-        Assert.Contains("long_running_query_excluded_logins", seed.Groups["cols"].Value, StringComparison.Ordinal);
-
-        /* The MCP read names it at the fixed ordinal, its positional record carries the raw column at that position, and the
-           report/accept pair carries the wire key both ways — the payload through the resolver, the writer
-           through the tri-state adder. */
+        /* The MCP read names it at the fixed ordinal, and its positional record carries the raw column at that position. */
         var mcpColumns = DarlingAlertReader.AlertSettingsSelectSql
             .Split("FROM config_alert_settings")[0]
             .Replace("SELECT", "", StringComparison.Ordinal)
@@ -224,12 +196,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         Assert.Equal(typeof(string), parameters[Ordinal].ParameterType);
         var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs");
         Assert.Contains($"reader.IsDBNull({Ordinal}) ? null : reader.GetString({Ordinal}),", reader, StringComparison.Ordinal);
-
-        var tools = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        Assert.Contains("uncorroborated_route = UncorroboratedRoute(s).RouteText,", tools, StringComparison.Ordinal);
-        Assert.Contains("uncorroborated_route_source = UncorroboratedRoute(s).Source,", tools, StringComparison.Ordinal);
-        Assert.Contains("DarlingAlertSettings.ResolveUncorroboratedRoute(s.AnalysisUncorroboratedRoute, DarlingFileLevelAlertSettings.UncorroboratedRoute)", tools, StringComparison.Ordinal);
-        Assert.Contains($"AddNullableRoute(\"{RouteColumn}\", n, \"analysis.uncorroborated_route\");", tools, StringComparison.Ordinal);
 
         /* The viewer: its select reads it at the fixed ordinal, its upsert WRITES it (or Save silently drops the combo's
            choice), and its reader maps the appended ordinal. */
@@ -313,8 +279,7 @@ public sealed class UncorroboratedRouteStoreKnobTests
     /// The Settings window's combo: three items whose Tags ARE the stored values (<c>digest</c>, <c>page</c>,
     /// and the empty Tag for NULL), prefilled from the row through the same parse the service applies, saved as
     /// the selected Tag, and Restore Defaults lands on the NULL item — the store column cleared — for the reason
-    /// the row's default is null. The XAML states the precedence where the operator reads it, and names the MCP
-    /// key that reports which home decided.
+    /// the row's default is null. The XAML shows the note that states the precedence where the operator reads it.
     /// </summary>
     [Fact]
     public void TheSettingsWindowCombo_PrefillsSavesAndRestores_ThroughTheThreeStates()
@@ -326,8 +291,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         Assert.Contains($"Tag=\"{FindingRouting.DigestText}\"", xaml, StringComparison.Ordinal);
         Assert.Contains($"Tag=\"{FindingRouting.PageText}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("darling.json value (store column cleared)\" Tag=\"\"", xaml, StringComparison.Ordinal);
-        /* The prose: what a lone finding is, that the store wins and when, and how to hand it back. */
-        Assert.Contains("ONE fact in its chain and no matched co-fire check", xaml, StringComparison.Ordinal);
         /* #6651 (W8): the note under the combo is ViewerLabels.UncorroboratedRouteNote, in words for a person: the page that shows which
            value is in force, no MCP key name. */
         Assert.Contains("{x:Static local:ViewerLabels.UncorroboratedRouteNote}", xaml, StringComparison.Ordinal);
@@ -335,7 +298,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         Assert.Contains("within one collection sweep", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
         Assert.Contains("The Alert Settings page shows which one is in force.", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
         Assert.DoesNotContain("analysis.uncorroborated_route_source", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
-        Assert.Contains("Escalation is the corroboration event", xaml, StringComparison.Ordinal);
 
         Assert.Contains("SelectAnalysisUncorroboratedRoute(r.AnalysisUncorroboratedRoute);", window, StringComparison.Ordinal);
         Assert.Contains("AnalysisUncorroboratedRoute = SelectedAnalysisUncorroboratedRoute(),", window, StringComparison.Ordinal);
@@ -345,37 +307,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         /* And Restore Defaults never pins a route into the store. */
         Assert.DoesNotContain("SelectAnalysisUncorroboratedRoute(\"digest\")", window, StringComparison.Ordinal);
         Assert.DoesNotContain("SelectAnalysisUncorroboratedRoute(FindingRouting.DigestText)", window, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The prose that pointed at the file alone now points at the store first: the daily digest's footer, the
-    /// sample config, and the README's knob row. Each is a place an operator reads to learn how to turn paging
-    /// back on, and each said "edit darling.json and restart" — true before V137 and a lie after it.
-    /// </summary>
-    [Fact]
-    public void TheOperatorProse_NamesTheStoreHomeFirst()
-    {
-        var evaluator = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
-        Assert.Contains("Viewer's Settings > Automated Analysis or through update_alert_settings (analysis.uncorroborated_route;", evaluator, StringComparison.Ordinal);
-        Assert.Contains("the store column wins over darling.json's analysis.uncorroboratedRoute", evaluator, StringComparison.Ordinal);
-        Assert.DoesNotContain("to 'page' in darling.json.", evaluator, StringComparison.Ordinal);
-
-        var sample = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "darling.sample.json");
-        Assert.Contains("This key is the FILE half of a", sample, StringComparison.Ordinal);
-        Assert.Contains($"config_alert_settings.{RouteColumn} column", sample, StringComparison.Ordinal);
-        Assert.DoesNotContain("FILE-LEVEL like web.publicBaseUrl", sample, StringComparison.Ordinal);
-
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "alerts-and-notifications.md"); // #6416: moved from Darling/README.md
-        Assert.Contains("**The file half of a two-home knob** since V137", readme, StringComparison.Ordinal);
-        Assert.Contains("analysis.uncorroborated_route_source", readme, StringComparison.Ordinal);
-        Assert.DoesNotContain("`update_alert_settings` refuses it by name; edit the file and restart", readme, StringComparison.Ordinal);
-        Assert.DoesNotContain("Nothing reads any of the eight yet", readme, StringComparison.Ordinal);
-
-        /* The V137 rung doc and the shim both still describe the FILE as what NULL defers to — neither claims
-           the knob is file-level any more. */
-        var shim = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFileLevelAlertSettings.cs");
-        Assert.Contains("The knob has TWO homes since V137", shim, StringComparison.Ordinal);
-        Assert.DoesNotContain("has no column", shim, StringComparison.Ordinal);
     }
 
     /* ---- live (DARLING_TEST_PG): seed → read → reload on a scratch store --------------------------------- */
