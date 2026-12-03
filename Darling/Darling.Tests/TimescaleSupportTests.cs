@@ -2249,6 +2249,8 @@ AND   j.hypertable_name = '" + relation + "'", connection) { CommandTimeout = Po
     /* #8549: the oldest-run rollup under the Job History note is off-grid too but carries NO retention policy: DarlingRetention purges it
        with job_history at that table's own (configurable) horizon, so it is not in RetentionPolicies. 25 relations before it, 24 policies. */
     .Where(view => view != TimescaleSupport.JobHistoryOldestDailyView)
+    /* #10226: the io dailies are off-grid and, like the interval dailies they stand for, kept indefinitely: no retention policy. */
+    .Where(view => view != TimescaleSupport.QueryStatsIoDailyView && view != TimescaleSupport.ProcedureStatsIoDailyView)
     .ToArray();
 
     /// <summary>The policy set EnsureRetentionPoliciesAsync attaches, derived so the two cannot drift.</summary>

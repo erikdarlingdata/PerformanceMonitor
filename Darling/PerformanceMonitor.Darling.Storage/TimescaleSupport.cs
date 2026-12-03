@@ -9532,9 +9532,11 @@ AND   j.hypertable_name = '{relation}'";
                consumer's floor has to be waited on. The day a daily is built from either, that daily belongs
                in Coverage here (as RequireSuccessorDailyOf does for the interval pair) or this purge could
                drop buckets the new daily has not captured. They are in RawTierCoverage (#10226): the readers that
-               name them answer from them, so the raw purge waits for each to hold the window it drops. */
-            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
-            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
+               name them answer from them, so the raw purge waits for each to hold the window it drops. #10226: each io
+               daily is built from its io hourly, so Coverage names that daily, as it names the interval daily for the
+               interval pair: the io hourly drops only the buckets its daily has captured. */
+            (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoDailyView }),
+            (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoDailyView }),
 
             /* #9960: the hourly sample-count children are LEAVES (#1757's rule): their one reader is the hour ledger guard, so Coverage names
                the aggregate itself, and each keeps its parent's horizon. */
