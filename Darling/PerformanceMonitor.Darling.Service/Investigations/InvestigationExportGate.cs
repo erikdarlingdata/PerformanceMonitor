@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// What the web download of the investigation cases shares across requests (#6236): at most ONE export runs at a time in the
 /// process, from the moment its work file exists until the file is gone, so the disk it holds is one file, and a second
 /// request answers busy instead of waiting. It also names the folder the work file lives in (the service's own data folder)
-/// and carries the one test seam of the route.
+/// and carries the route's test seams.
 /// </summary>
 public sealed class InvestigationExportGate(string folder)
 {
@@ -43,9 +43,9 @@ public sealed class InvestigationExportGate(string folder)
     /// <summary>Gives the export slot back.</summary>
     internal void Exit() => Volatile.Write(ref _running, 0);
 
-    /// <summary>Whether an export holds the slot. Once the export is admitted by read admission, the route gives the slot back in its
-    /// finally, after the work file is deleted and, for a client that goes away, after the client's call has returned, so a test that
-    /// sends the next export waits for this to be false first.</summary>
+    /// <summary>Whether an export holds the slot. The route gives the slot back in its one finally on every path after it takes it (a read
+    /// admission that refuses the export and a caller that leaves the admission queue included), once any work file is closed and, for a
+    /// client that goes away, after the client's call has returned, so a test that sends the next export waits for this to be false first.</summary>
     internal bool IsRunning => Volatile.Read(ref _running) != 0;
 
     /// <summary>The folder beside the store's data folder, where the service already keeps its own files (credentials, server log):
