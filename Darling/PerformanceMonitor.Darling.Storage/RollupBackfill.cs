@@ -593,7 +593,7 @@ AND   ca.user_view_name = '{view}'";
             take.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
             if (await take.ExecuteScalarAsync(cancellationToken) is not true)
             {
-                throw new InvalidOperationException(
+                throw new QueryStoreDailyCopyLockHeldException(
                     $"The Query Store corrected daily copy (#10227) holds its lock, so {view} is not refreshed now. Run it again after the copy finishes.");
             }
         }
@@ -901,6 +901,10 @@ public sealed class RefreshDisclosure
 /// hierarchical rollup that is not a daily. See <see cref="RollupBackfill.Targets"/>.</summary>
 public sealed record RollupBackfillTarget(
     string View, string RawTable, string Source, string SourceTimeColumn, bool IsHierarchical, TimeSpan BucketWidth);
+
+/// <summary>A refresh of the Query Store corrected daily found the corrected daily copy's lock held (#10227), so nothing was refreshed.
+/// A lock wait, not a failure: the rebuilt-rollup refill counts it as a lock deferral (#10335).</summary>
+public sealed class QueryStoreDailyCopyLockHeldException(string message) : InvalidOperationException(message);
 
 /// <summary>One rollup's measured state (<see cref="RollupBackfill.ProbeSql"/>).</summary>
 public sealed record RollupBackfillProbe(
