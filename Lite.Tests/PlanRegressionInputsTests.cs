@@ -623,6 +623,47 @@ public sealed class PlanRegressionInputsTests : IClassFixture<SharedDuckDbFixtur
                 .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut(
+        bool theNullHashStatementIsTheChangeOfInput)
+    {
+        /* #10262: query ManifestsB holds a statement the read cannot tell apart (a NULL hash) and a hashed one, each with its own
+           plan pair. One pair is a change of input (the dearer), the other a real regression. The verdict on either covers the
+           whole query, as the (database, query_id) key did, so no row of ManifestsB reaches the fact or the drill-down. */
+        var changedHash = theNullHashStatementIsTheChangeOfInput ? NoQueryHash : "0xQHMIX";
+        var realHash = theNullHashStatementIsTheChangeOfInput ? "0xQHMIX" : NoQueryHash;
+        var source = new FixturePlanSource();
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 30, cheapPlanId: 85, costlyPlanId: 86, queryHash: changedHash);
+        source.Add(85, "7");
+        source.Add(86, "1");
+        await SeedRegressionAsync(ManifestsB, PlainText, factor: 20, cheapPlanId: 87, costlyPlanId: 88, queryHash: realHash);
+        source.Add(87, "7");
+        source.Add(88, "7");
+        await SeedRegressionAsync(RealRegression, PlainText, factor: 3);
+        source.Add(CheapPlanId(RealRegression), "7");
+        source.Add(CostlyPlanId(RealRegression), "7");
+
+        var pass = NewContext();
+        var fact = (await new DuckDbFactCollector(_duckDb, queryStorePlanSource: source).CollectFactsAsync(pass))
+            .Single(f => f.Key == "PLAN_REGRESSION");
+
+        Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+        Assert.Equal(
+            [$"{RealRegression}|0xQH{RealRegression}"],
+            pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+        var rows = (await DrillDownRowsAsync(pass))
+            .Where(r => r.GetProperty("query_id").GetInt64() == ManifestsB)
+            .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+            .ToList();
+        Assert.DoesNotContain("0xCHEAP85|0xCOSTLY86", rows);
+        Assert.Empty(rows);
+    }
+
+    /// <summary>A query hash <see cref="SeedPlanAsync"/> writes as NULL, as a statement the read cannot tell apart.</summary>
+    private const string NoQueryHash = "<null>";
+
     [Fact]
     public async Task ARecompileQueryOnTwoReplicas_CountsOnce()
     {
@@ -781,7 +822,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, $11, $12, $13, $14, 
                 cmd.Parameters.Add(new DuckDBParameter { Value = planId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = firstExec });
                 cmd.Parameters.Add(new DuckDBParameter { Value = lastExec.AddHours(-(1 - interval)) });
-                cmd.Parameters.Add(new DuckDBParameter { Value = queryHash ?? "0xQH" + queryId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = queryHash == NoQueryHash ? DBNull.Value : queryHash ?? "0xQH" + queryId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = 50L * collection });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)cpuUs + 20_000 });

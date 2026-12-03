@@ -162,6 +162,52 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     }
 
     /// <summary>
+    /// A rebuild of a day V330 marked locks the day's built row only at its stamp, as the build of an unmarked day does, so a late apply that lands
+    /// while the rebuild aggregates commits under a one-second lock timeout. The apply moved the day's <c>late_seq</c> past the one the rebuild read,
+    /// so the rebuild leaves the day invalid and unmarked, and the next tick builds it again (queue 1), with the late row and the statement hash.
+    /// </summary>
+    [Fact]
+    public async Task ALateApplyDuringTheRebuildOfAMarkedDay_CommitsUnderALockTimeout_AndTheDayIsBuiltAgain()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = await StoreNowAsync(connection, ct);
+        var today = now.Date;
+        var day = today.AddDays(-3);
+        const string MarkedSql = "SELECT count(*) FROM collect.plan_regression_daily_built WHERE server_id = @s AND rehash_due AND day = (now() AT TIME ZONE 'UTC')::date - 3";
+
+        await CoverAsync(connection, today.AddDays(-20), ct);
+        await SeedAsync(connection, day.AddHours(12), 200, "0xQA", 2001, "0xA1", ct);
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        await BackToV329AndUpgradeAsync(connection, ct);
+        Assert.Equal(1L, await CountAsync(connection, MarkedSql, ct));
+        await DdlAsync(connection, "ALTER TABLE collect.query_store_interval_latest ENABLE TRIGGER trg_plan_regression_daily_late", ct);
+
+        await using (var builder = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await builder.OpenAsync(ct);
+            await PlanRegressionDaily.BuildDayAsync(builder, ServerId, DateOnly.FromDateTime(day), now, ct, afterSeqRead: async token =>
+            {
+                await DdlAsync(connection, "SET lock_timeout = '1s'", token);
+                await SeedAsync(connection, day.AddHours(13), 200, "0xQA", 2002, "0xA2", token);
+                await DdlAsync(connection, "RESET lock_timeout", token);
+            });
+        }
+
+        Assert.StartsWith("not whole|", await StampAsync(connection, day, ct), StringComparison.Ordinal);
+        Assert.Equal(0L, await CountAsync(connection, MarkedSql, ct));
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        Assert.StartsWith("whole|", await StampAsync(connection, day, ct), StringComparison.Ordinal);
+        var rows = await DailyRowsAsync(connection, day, ct, through: day.AddDays(1));
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Contains("|0xQA|", r, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// The interval table's coverage starts at 06:00 five days back, so the day four days back is built from a source that does not hold the day
     /// before it, which its build reads. The rung leaves that day unmarked, its rows and stamp as they are, and marks the days after it.
     /// </summary>
@@ -387,6 +433,13 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         command.Parameters.AddWithValue("s", ServerId);
         command.Parameters.AddWithValue("d", NpgsqlDbType.Date, DateOnly.FromDateTime(day));
         return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>The store's clock in UTC, which the rung, the trigger and the build's watermark read, so the seeds sit on the store's days.</summary>
+    private static async Task<DateTime> StoreNowAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT (now() AT TIME ZONE 'UTC')::timestamp", connection);
+        return DateTime.SpecifyKind((DateTime)(await command.ExecuteScalarAsync(ct))!, DateTimeKind.Unspecified);
     }
 
     private static async Task<long> CountAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

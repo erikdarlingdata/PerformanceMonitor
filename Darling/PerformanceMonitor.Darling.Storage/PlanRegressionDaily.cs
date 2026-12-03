@@ -226,21 +226,11 @@ ON CONFLICT (server_id, day) DO NOTHING;";
     /// day holds a valid partial build (the rule <see cref="PlanSql"/>'s second queue and <see cref="BuiltDaysSql"/> use), its
     /// stored <c>built_through</c>, and its <c>source_rows</c>.
     ///
-    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> Its <c>late_seq</c> moves here, in the build's own transaction, and the
-    /// moved value is the one the build is stamped with: readers keep the old build until this one commits, and the new <c>built_seq</c>
-    /// stales the blocks over the day so the block step sums them again with the statement hash. A marked day never takes the slice path,
-    /// since its stored totals carry no statement hash to add to.</para></summary>
+    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> It is read without a lock, as any day is, so a late apply never waits
+    /// on its build: <see cref="MarkBuiltSql"/> moves its <c>late_seq</c> at the stamp. A marked day never takes the slice path, since its
+    /// stored totals carry no statement hash to add to.</para></summary>
     public static readonly string SeqSql = $@"
-WITH rehash AS
-(
-    UPDATE collect.plan_regression_daily_built
-    SET late_seq = late_seq + 1
-    WHERE server_id = $1::integer
-    AND   day = $2::date
-    AND   rehash_due
-    RETURNING late_seq
-)
-SELECT COALESCE((SELECT r.late_seq FROM rehash AS r), b.late_seq),
+SELECT b.late_seq,
        LEAST(($2::date + 1)::timestamp, date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '{PartialWatermarkLagHours} hours'),
        COALESCE(b.partial_seq = b.late_seq AND b.built_through IS NOT NULL AND b.built_seq IS DISTINCT FROM b.late_seq AND NOT b.rehash_due, false),
        b.built_through,
@@ -253,11 +243,20 @@ AND   b.day = $2::date;";
     /// rows inserted (<c>source_rows</c>), $6 the watermark the build covered. A whole build (its watermark at the next
     /// midnight) stamps <c>built_seq</c> and clears <c>partial_seq</c> and <c>built_through</c>; a partial one stamps
     /// <c>partial_seq</c> and <c>built_through</c> and clears <c>built_seq</c> (#5812), so code from before V185, which takes
-    /// a day as built whenever <c>built_seq = late_seq</c>, reads a partial day live instead of as a whole day.</summary>
+    /// a day as built whenever <c>built_seq = late_seq</c>, reads a partial day live instead of as a whole day.
+    ///
+    /// <para><b>A day marked by V330 (<c>rehash_due</c>, #10262).</b> When no late apply moved <c>late_seq</c> past $3 during the build,
+    /// the stamp moves <c>late_seq</c> and stamps the moved value, so the new <c>built_seq</c> stales the blocks over the day and the block
+    /// step sums them again with the statement hash. Readers keep the old build until the build commits. When a late apply moved it, the
+    /// day is stamped $3 as any build is, so it is invalid and its next build (queue 1) stamps a new value. The row is locked here only,
+    /// as a build of an unmarked day locks it.</para></summary>
     public const string MarkBuiltSql = @"
 UPDATE collect.plan_regression_daily_built
-SET built_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN $3::bigint END,
-    partial_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $3::bigint END,
+SET late_seq = CASE WHEN rehash_due AND late_seq = $3::bigint THEN late_seq + 1 ELSE late_seq END,
+    built_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp
+                     THEN $3::bigint + CASE WHEN rehash_due AND late_seq = $3::bigint THEN 1 ELSE 0 END END,
+    partial_seq = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL
+                       ELSE $3::bigint + CASE WHEN rehash_due AND late_seq = $3::bigint THEN 1 ELSE 0 END END,
     built_through = CASE WHEN $6::timestamp >= ($2::date + 1)::timestamp THEN NULL ELSE $6::timestamp END,
     built_at = $4::timestamp,
     source_rows = $5::bigint,

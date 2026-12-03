@@ -1497,7 +1497,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                time its key comes up, so the exclusion is known before any row of it is kept and the cut to 20 counts
                only rows that stay. #10262: the key holds the statement (query_hash) too, as the offender and the
                drill-down's statement filter do, so a verdict on one statement of a renumbered query_id leaves the
-               other statement's rows to be judged on their own. */
+               other statement's rows to be judged on their own. A query one of whose candidates has a NULL hash is
+               keyed by (database, query_id) alone and judged whole: the drill-down cannot tell its statements apart
+               (a NULL-hash offender keeps every row of the query, and a NULL-hash row passes every statement filter),
+               so a verdict on any statement of it covers every statement of it. */
+            var wholeQueries = candidates.Where(c => c.QueryHash is null).Select(c => (c.DatabaseName, c.QueryId)).ToHashSet();
             var kept = new List<PlanRegressionCandidate>();
             var excludedKeys = new HashSet<PlanRegressionOffender>();
             var judgedKeys = new HashSet<PlanRegressionOffender>();
@@ -1511,13 +1515,14 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                     break;
 
                 var candidate = candidates[i];
-                var queryKey = new PlanRegressionOffender(candidate.DatabaseName, candidate.QueryId, candidate.QueryHash);
+                var queryKey = new PlanRegressionOffender(candidate.DatabaseName, candidate.QueryId,
+                    wholeQueries.Contains((candidate.DatabaseName, candidate.QueryId)) ? null : candidate.QueryHash);
                 if (judgedKeys.Add(queryKey))
                 {
                     for (var j = i; j < candidates.Count; j++)
                     {
                         if (candidates[j].DatabaseName != queryKey.DatabaseName || candidates[j].QueryId != queryKey.QueryId
-                            || !string.Equals(candidates[j].QueryHash, queryKey.QueryHash, StringComparison.Ordinal))
+                            || (queryKey.QueryHash is not null && !string.Equals(candidates[j].QueryHash, queryKey.QueryHash, StringComparison.Ordinal)))
                             continue;
 
                         var verdict = await JudgePlanRegressionInputsAsync(connection, context, candidates[j], planReads, planOutcomes);

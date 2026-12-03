@@ -535,6 +535,114 @@ public sealed class PlanRegressionInputsLiveTests
         }
     }
 
+    [Theory]
+    [InlineData("hashed")]
+    [InlineData("null")]
+    [InlineData("neither")]
+    public async Task AChangeOfInputOnEitherStatement_OfAQueryWithANullHashStatement_LeavesTheWholeQueryOut_AgainstDevPostgres(
+        string changeOfInput)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10262 NULL-hash statement test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+        {
+            await DeleteTestRowsAsync(connection, ct);
+        }
+
+        try
+        {
+            var periodEnd = TruncateToSeconds(DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc));
+            var periodStart = periodEnd.AddHours(-4);
+            const string Text = "SELECT o.order_id FROM dbo.orders AS o WHERE o.customer_id = @location_id";
+            const long Mixed = 398;
+            const long Control = 300;
+            /* #10262: query 398 holds a statement the read cannot tell apart (a NULL hash, as a day built before the store held the
+               hash) and a hashed one, each with its own plan pair. The dearer pair (0xX1/0xX2) is a change of input unless the case is
+               "neither", and the other (0xR1/0xR2) a real regression. */
+            var changedHash = changeOfInput == "null" ? NoQueryHash : "0xQHMIX";
+            var realHash = changeOfInput == "null" ? "0xQHMIX" : NoQueryHash;
+            var changedInputs = changeOfInput == "neither" ? "(7)" : "(1)";
+
+            await using (var connection = await OpenWithSearchPathAsync(connectionString!, ct))
+            {
+                /* A control query that stays, so the fact is raised and the drill-down reads the fact's offenders. */
+                await InsertPlanAsync(connection, 5001, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5002, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5001, "0xC1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct);
+                await InsertStatsAsync(connection, ReplicaServerId, Control, 5002, "0xC2", 600_000, periodEnd, periodStart, periodEnd, false, ct);
+                await InsertTextAsync(connection, ReplicaServerId, Control, Text, periodEnd, ct);
+
+                await InsertPlanAsync(connection, 5023, PlanFor(Text, "(7)", StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5024, PlanFor(Text, changedInputs, StatsEarly), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5021, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertPlanAsync(connection, 5022, PlanFor(Text, "(7)"), gz: true, periodEnd, ct, ReplicaServerId);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5023, "0xX1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: changedHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5024, "0xX2", 9_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: changedHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5021, "0xR1", 200_000, periodStart.AddDays(-5), periodStart, periodEnd, false, ct, queryHash: realHash);
+                await InsertStatsAsync(connection, ReplicaServerId, Mixed, 5022, "0xR2", 5_000_000, periodEnd, periodStart, periodEnd, false, ct, queryHash: realHash);
+                await InsertTextAsync(connection, ReplicaServerId, Mixed, Text, periodEnd, ct);
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var pass = NewContext(ReplicaServerId, periodStart, periodEnd);
+            var fact = (await new PgFactCollector(postgres).CollectFactsAsync(pass))
+                .Single(f => f.Key == "PLAN_REGRESSION");
+
+            var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+            if (changeOfInput == "neither")
+            {
+                /* Both statements stay. The NULL-hash offender names every statement of the query, so the drill-down lists both. */
+                Assert.Equal(0, fact.Metadata["cross_input_excluded_count"]);
+                Assert.Equal(
+                    [$"{Mixed}|0xQHMIX", $"{Mixed}|", $"{Control}|0xQH{Control}"],
+                    pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}").OrderByDescending(k => k, StringComparer.Ordinal));
+                await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+                Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var both), "the drill-down returned no regressed_queries");
+                Assert.Equal(
+                    ["0xR1|0xR2", "0xX1|0xX2"],
+                    JsonSerializer.SerializeToElement(both).EnumerateArray()
+                        .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
+                        .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                        .Order(StringComparer.Ordinal));
+                bodySucceeded = true;
+                return;
+            }
+
+            /* The verdict on either statement covers the whole query, as the (database, query_id) key did: no row of it is kept. */
+            Assert.Equal(1, fact.Metadata["cross_input_excluded_count"]);
+            Assert.Equal([$"{Control}|0xQH{Control}"], pass.PlanRegressionOffenders!.Select(o => $"{o.QueryId}|{o.QueryHash}"));
+
+            await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], pass);
+            Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var listed), "the drill-down returned no regressed_queries");
+            var mixedRows = JsonSerializer.SerializeToElement(listed).EnumerateArray()
+                .Where(r => r.GetProperty("query_id").GetInt64() == Mixed)
+                .Select(r => r.GetProperty("best_plan_hash").GetString() + "|" + r.GetProperty("latest_plan_hash").GetString())
+                .ToList();
+            Assert.DoesNotContain("0xX1|0xX2", mixedRows);
+            Assert.Empty(mixedRows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, DeleteTestRowsAsync);
+        }
+    }
+
+    /// <summary>A query hash <see cref="InsertStatsAsync"/> writes as NULL on the raw table, as a statement the read cannot tell apart.</summary>
+    private const string NoQueryHash = "<null>";
+
     /// <summary>The map hash a case takes from the stats row of its plan_id, as the collector writes it.</summary>
     private const string OwnMapHash = "<own>";
 
@@ -843,7 +951,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $16, $8, $9, $10, $11, $12, $13, 
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(firstExec);
         raw.Parameters.AddWithValue(lastExec);
-        raw.Parameters.AddWithValue(statementHash);
+        raw.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Text,
+            Value = statementHash == NoQueryHash ? DBNull.Value : statementHash
+        });
         raw.Parameters.AddWithValue(planHash);
         raw.Parameters.AddWithValue(cpuUs);
         raw.Parameters.AddWithValue(cpuUs + 20_000);
