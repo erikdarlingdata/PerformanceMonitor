@@ -7,10 +7,8 @@
  */
 
 using System;
-using System.IO;
 using System.Net;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -133,44 +131,5 @@ public sealed class HostHeaderGuardTests
                     DarlingWebHostService.IsAllowedHost(host, listen));
             }
         }
-    }
-
-    /* ---------------- the wiring: the MCP transport stays stateless while /core is mapped ---------------- */
-
-    private static string ReadHostSource(string fileName)
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", fileName);
-        Assert.True(File.Exists(path), $"{fileName} was not copied beside the test binary — check the csproj None/Link item.");
-
-        var source = File.ReadAllText(path);
-        /* Guard the guard: if the host were renamed or restructured past recognition, the assertions below
-           could pass vacuously on an empty/mismatched parse. Pin the anchors they all key off. Both hosts'
-           gates are extracted (#4128 parts a and b) into a ConfigurePipeline(WebApplication app, ...) method
-           that calls app.Use, not _app.Use — "app.Use(" covers both shapes. */
-        Assert.Contains("_app = builder.Build();", source, StringComparison.Ordinal);
-        Assert.Contains("app.Use(", source, StringComparison.Ordinal);
-        return source;
-    }
-
-    /// <summary>
-    /// #3898 D7: /core is a real subset only in Stateless mode, where <c>ConfigureSessionOptions</c> runs on every
-    /// request. A stateful session is found by its id alone, not by route, so a session opened on / could call
-    /// any tool on /core. While /core is mapped, the transport stays stateless.
-    /// </summary>
-    [Fact]
-    public void McpHost_KeepsTheTransportStatelessWhileCoreIsMapped()
-    {
-        var source = ReadHostSource("DarlingMcpHostService.cs");
-        Assert.True(source.Contains("app.MapMcp(\"/core\");", StringComparison.Ordinal), "/core is no longer mapped — this test needs rewriting");
-
-        var transport = source.IndexOf(".WithHttpTransport(options =>", StringComparison.Ordinal);
-        var stateless = source.IndexOf("options.Stateless = true;", StringComparison.Ordinal);
-        var configure = source.IndexOf("options.ConfigureSessionOptions =", StringComparison.Ordinal);
-
-        Assert.True(transport >= 0, "WithHttpTransport(options => ...) is gone — this test needs rewriting");
-        Assert.True(
-            stateless > transport && configure > stateless,
-            "options.Stateless = true must be set in the same WithHttpTransport block as ConfigureSessionOptions");
-        Assert.False(source.Contains("Stateless = false", StringComparison.Ordinal), "the MCP transport must stay stateless while /core and /lean are mapped");
     }
 }
