@@ -111,7 +111,8 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.Contains("? CheckpointerInsertSql", source, StringComparison.Ordinal);
         Assert.Contains(": CheckpointerBgwriterInsertSql", source, StringComparison.Ordinal);
 
-        /* Order in the source is order on the wire here — one connection, sequential. */
+        /* The checkpointer row goes in after the live-bytes UPDATE and the store row after both. The live tests run the
+           insert, probe and UPDATE order; nothing runs the other major's arm. */
         var update = source.IndexOf("new NpgsqlCommand(ToastLiveBytesUpdateSql", StringComparison.Ordinal);
         var checkpointer = source.IndexOf("new NpgsqlCommand(checkpointerSql", StringComparison.Ordinal);
         var store = source.IndexOf("new NpgsqlCommand(exact ? StoreInsertSql", StringComparison.Ordinal);
@@ -208,10 +209,10 @@ public sealed class StoreToastAndCheckpointerTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingStoreMetricsReader.cs"));
         Assert.Contains("command.Parameters.AddWithValue(CheckpointerPairRows);", reader, StringComparison.Ordinal);
 
-        /* The fifth ordinal is read, nullable: a row written before V139 has no postmaster start. */
-        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetDateTime(4)", source, StringComparison.Ordinal);
+        /* And the fifth ordinal is read, nullable: a row written before V139 has no postmaster start. */
+        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetDateTime(4)", reader, StringComparison.Ordinal);
         /* And the sixth ordinal is read, nullable: a row written before V140 has no timed count (#4037). */
-        Assert.Contains("reader.IsDBNull(5) ? null : reader.GetInt64(5)", source, StringComparison.Ordinal);
+        Assert.Contains("reader.IsDBNull(5) ? null : reader.GetInt64(5)", reader, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -736,7 +737,7 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.True(AlertMetricClassifier.IsResolution(DarlingSelfAlertEvaluator.ToastSlackClearedMetric));
         Assert.True(AlertMetricClassifier.IsResolution(DarlingSelfAlertEvaluator.CheckpointerPressureRecoveredMetric));
 
-        /* The thresholds, where they live, and that they are constants. */
+        /* The thresholds, where they live. */
         Assert.Equal(50.0, DarlingSelfAlertEvaluator.ToastSlackUtilisationBarPercent);
         Assert.Equal(TenGib, DarlingSelfAlertEvaluator.ToastSlackFileFloorBytes);
         Assert.Equal(TimeSpan.FromDays(1), DarlingSelfAlertEvaluator.ToastSlackRefire);
