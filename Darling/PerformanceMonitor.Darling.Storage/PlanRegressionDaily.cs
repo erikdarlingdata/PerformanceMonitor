@@ -342,8 +342,10 @@ ORDER BY b.day;";
     /// never use up queue 1's cap, and a fleet larger than the cap
     /// still gets every server's today advanced each tick, under <see cref="MaxTickDuration"/>.</para>
     ///
-    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), newest
-    /// first, in what queue 1 leaves of $2, and last, so the tick's time budget cuts them before any other build. They stay valid while
+    /// <para><b>Queue 3, the valid days V330 marked for a rebuild with the statement hash</b> (<c>rehash_due</c>, #10262), server by
+    /// server and each server's newest day first, in what queue 1 leaves of $2, and last, so the tick's time budget cuts them before any
+    /// other build. A server's reads key by statement once none of its window's built days is marked, so taking the servers one at a time
+    /// gives each server its split as soon as its own days are rebuilt, not after the fleet's last batch. They stay valid while
     /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
     /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash.</para>
     /// </summary>
@@ -390,7 +392,7 @@ due AS
 
     UNION ALL
 
-    SELECT x.server_id, x.day, 3 AS queue, row_number() OVER (ORDER BY x.day DESC, x.server_id) AS slot
+    SELECT x.server_id, x.day, 3 AS queue, row_number() OVER (ORDER BY x.server_id, x.day DESC) AS slot
     FROM days AS x
     WHERE x.rehash_due
     AND   (x.is_whole OR x.is_partial)

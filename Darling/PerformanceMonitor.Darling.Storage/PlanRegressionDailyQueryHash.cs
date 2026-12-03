@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// statement hash out of their grain (<c>statement_split</c> in <c>PgFactCollector.PlanRegressionDailySql</c> and in the drill-down's daily
 /// read), so they answer as a build from before the rung did. The builder rebuilds the marked days after the days with no valid build
 /// (<c>PlanRegressionDaily.PlanSql</c>'s third queue), inside the same per-tick cap and budget (<c>PlanRegressionDaily.MaxBuildsPerTick</c>
-/// and <c>MaxTickDuration</c>), newest first. Each rebuild moves the day's <c>late_seq</c> at its stamp, inside its own transaction
+/// and <c>MaxTickDuration</c>), server by server and newest first. Each rebuild moves the day's <c>late_seq</c> at its stamp, inside its own transaction
 /// (<c>PlanRegressionDaily.MarkBuiltSql</c>, the one statement of the build that locks the built row), so readers see the old build until it
 /// commits, its new <c>built_seq</c> stales the blocks over the day, and it clears the mark. A tick cut off midway leaves the rest marked for the next. Once a server's last marked day is rebuilt, its
 /// reads key by statement.</para>

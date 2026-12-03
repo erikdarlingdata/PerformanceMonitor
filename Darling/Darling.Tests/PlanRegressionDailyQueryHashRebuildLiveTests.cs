@@ -51,7 +51,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var now = await StoreNowAsync(connection, ct);
         var today = now.Date;
 
         await CoverAsync(connection, today.AddDays(-20), ct);
@@ -92,7 +92,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var now = await StoreNowAsync(connection, ct);
         var edge = now.Date.AddDays(-PlanRegressionDaily.WindowDays);
 
         await CoverAsync(connection, now.Date.AddDays(-20), ct);
@@ -128,7 +128,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var now = await StoreNowAsync(connection, ct);
         var today = now.Date;
 
         await CoverAsync(connection, today.AddDays(-20), ct);
@@ -208,6 +208,88 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     }
 
     /// <summary>
+    /// A block summed before V330 over days V330 marked holds no statement hash. Rebuilding its days moves their <c>built_seq</c>, so the block is
+    /// no longer valid for the read, and the next block step sums it again from the rebuilt days, with the statement hash.
+    /// </summary>
+    [Fact]
+    public async Task ABlockSummedBeforeV330_OverMarkedDays_IsNotValidAfterTheirRebuild_AndIsSummedAgainWithTheStatementHash()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = await StoreNowAsync(connection, ct);
+        var today = now.Date;
+        var block = PlanRegressionBlock.BlockStart(DateOnly.FromDateTime(today.AddDays(-10)));
+        var blockDays = Enumerable.Range(0, PlanRegressionBlock.BlockDays).Select(block.AddDays).ToList();
+        var floor = today.AddDays(-PlanRegressionDaily.WindowDays);
+
+        await CoverAsync(connection, today.AddDays(-20), ct);
+        foreach (var day in blockDays)
+        {
+            await SeedAsync(connection, day.ToDateTime(TimeOnly.MinValue).AddHours(12), 200, "0xQA", 2001, "0xA1", ct);
+        }
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        Assert.Contains(block, await ValidBlocksAsync(connection, floor, ct));
+
+        await BackToV329AndUpgradeAsync(connection, ct);
+        Assert.Contains(block, await ValidBlocksAsync(connection, floor, ct));
+        Assert.Equal(["200|2001|0xA1|<null>"], await BlockRowsAsync(connection, ct));
+
+        foreach (var day in blockDays)
+        {
+            Assert.NotNull(await PlanRegressionDaily.BuildDayAsync(connection, ServerId, day, now, ct));
+        }
+
+        Assert.DoesNotContain(block, await ValidBlocksAsync(connection, floor, ct));
+
+        await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, ct);
+        Assert.Contains(block, await ValidBlocksAsync(connection, floor, ct));
+        Assert.Equal(["200|2001|0xA1|0xQA"], await BlockRowsAsync(connection, ct));
+    }
+
+    /// <summary>
+    /// Two servers, each with every day of its coverage built whole and its three oldest days marked by V330. The builder's plan with room for three
+    /// builds takes one server's three marked days, newest first, and none of the other's: a server's reads key by statement once none of its days
+    /// is marked, so the servers are taken one at a time.
+    /// </summary>
+    [Fact]
+    public async Task TheMarkedDays_AreRebuiltServerByServer_SoEachServerSplitsByStatementOnItsOwn()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var now = await StoreNowAsync(connection, ct);
+
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'srv10262r7a', TRUE), (@s + 1, 'srv10262r7b', TRUE)", ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f), (@s + 1, @f, @f)", ct, ("f", now.Date.AddDays(-6)));
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT v.server_id, d::date, 1, 1, @n, 0, d::date <= @t::date - 3 "
+            + "FROM (VALUES (@s), (@s + 1)) AS v (server_id) CROSS JOIN generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d",
+            ct, ("n", now), ("t", now));
+
+        var planned = new List<string>();
+        await using (var plan = new NpgsqlCommand(PlanRegressionDaily.PlanSql, connection))
+        {
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 3 });
+            await using var reader = await plan.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                planned.Add((reader.GetInt32(0) - ServerId).ToString(CultureInfo.InvariantCulture) + "|"
+                    + (DateOnly.FromDateTime(now).DayNumber - reader.GetFieldValue<DateOnly>(1).DayNumber).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        Assert.Equal(["0|3", "0|4", "0|5"], planned);
+    }
+
+    /// <summary>
     /// The interval table's coverage starts at 06:00 five days back, so the day four days back is built from a source that does not hold the day
     /// before it, which its build reads. The rung leaves that day unmarked, its rows and stamp as they are, and marks the days after it.
     /// </summary>
@@ -219,7 +301,7 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var now = await StoreNowAsync(connection, ct);
         var today = now.Date;
 
         await CoverAsync(connection, today.AddDays(-5).AddHours(6), ct);
@@ -433,6 +515,32 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         command.Parameters.AddWithValue("s", ServerId);
         command.Parameters.AddWithValue("d", NpgsqlDbType.Date, DateOnly.FromDateTime(day));
         return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>The blocks the PLAN_REGRESSION read may take for the server, by the product's own read.</summary>
+    private static async Task<List<DateOnly>> ValidBlocksAsync(NpgsqlConnection connection, DateTime floor, CancellationToken ct)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var blocks = await PlanRegressionBlock.ReadValidBlocksAsync(connection, transaction, ServerId, floor, 30, null, _ => false, ct);
+        await transaction.RollbackAsync(ct);
+        return blocks;
+    }
+
+    /// <summary>The server's block rows as query, plan, plan hash and statement hash.</summary>
+    private static async Task<List<string>> BlockRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT query_id || '|' || plan_id || '|' || query_plan_hash || '|' || COALESCE(query_hash, '<null>') "
+            + "FROM collect.plan_regression_block WHERE server_id = @s ORDER BY query_id, plan_id, query_plan_hash", connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
     }
 
     /// <summary>The store's clock in UTC, which the rung, the trigger and the build's watermark read, so the seeds sit on the store's days.</summary>

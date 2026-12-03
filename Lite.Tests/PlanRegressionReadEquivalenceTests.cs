@@ -200,7 +200,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         await _duckDb.CreateArchiveViewsAsync();
     }
 
-    private async Task<List<DuckDbFactCollector.PlanRegressionCandidate>> ReadAsync(string sql)
+    private async Task<List<DuckDbFactCollector.PlanRegressionCandidate>> ReadAsync(string sql, bool keepHash = false)
     {
         var context = Context();
         var token = TestContext.Current.CancellationToken;
@@ -208,8 +208,10 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         using var readLock = _duckDb.AcquireReadLock(token);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(token);
-        /* The reference statement names no statement hash, so the candidates are compared without the one the shipped read hands back (#10262). */
-        return (await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, context, plan, sql)).Select(c => c with { QueryHash = null }).ToList();
+        /* The reference statement names no statement hash, so the candidates are compared without the one the shipped read hands back (#10262).
+           A compare of two shipped reads keeps it (keepHash). */
+        var candidates = await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, context, plan, sql);
+        return keepHash ? candidates : candidates.Select(c => c with { QueryHash = null }).ToList();
     }
 
     [Fact]
@@ -484,7 +486,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), TestContext.Current.CancellationToken);
 
         var (inTurn, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
-        var oneStatement = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql);
+        var oneStatement = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql, keepHash: true);
 
         var expected = ReplicaTieOrder.Select(r => (r.Database, r.QueryId, r.LatestPlanId)).ToList();
         Assert.Equal(expected, oneStatement.Select(c => (c.DatabaseName, c.QueryId, c.LatestPlanId!.Value)).ToList());
