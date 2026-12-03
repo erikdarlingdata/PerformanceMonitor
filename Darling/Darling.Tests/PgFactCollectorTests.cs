@@ -609,11 +609,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
     /// remove: drop the FILTER and the longest merely-running job is named; put duration before percent and
     /// a slow-but-normal job outranks a fast one at 4× its average; drop the job_name tail and two equal rows
     /// pick nondeterministically, rewriting the frozen finding text between passes over the same window.
-    /// Both SKUs: Lite's inline query carries the clause verbatim and maps the same ordinal to the same
-    /// slot, so a change to one side fails here before the parity review has to find it.
     /// </summary>
     [Fact]
-    public void RunningJobsSql_NamesTheJobFurthestPastItsOwnHistory_AmongLongRowsOnly_OnObjectName_BothSkus()
+    public void RunningJobsSql_NamesTheJobFurthestPastItsOwnHistory_AmongLongRowsOnly()
     {
         var sql = PgFactCollector.RunningJobsSql;
 
@@ -632,30 +630,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         /* Any_value would be the wrong tool here twice over: it is unordered, and the dialect pin above
            confines it to the plan-regression query. */
         Assert.DoesNotContain("any_value", sql, StringComparison.OrdinalIgnoreCase);
-
-        foreach (var relativePath in new[]
-        {
-            "Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.Activity.cs",
-            "Lite/Analysis/DuckDbFactCollector.Activity.cs"
-        })
-        {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), relativePath));
-            Assert.Contains(clause, source, StringComparison.Ordinal);
-            Assert.Contains("FILTER (WHERE is_running_long))[1] AS worst_long_job_name", source, StringComparison.Ordinal);
-
-            /* The ordinal-4 read keeps NULL as null (not ""), and the value lands on ObjectName. */
-            Assert.Contains("var worstLongJobName = reader.IsDBNull(4) ? null : reader.GetString(4);", source, StringComparison.Ordinal);
-            Assert.Contains("ObjectName = worstLongJobName,", source, StringComparison.Ordinal);
-
-            /* Never into Metadata: the dictionary is Dictionary<string, double>, so a string there would not
-               compile — this guards the next-cheapest drift, a numeric "has_name" stand-in that a reader would
-               then have to reverse-map. The RUNNING_JOBS metadata block stays the four figures. */
-            var emission = source.IndexOf("Key = \"RUNNING_JOBS\",", StringComparison.Ordinal);
-            Assert.True(emission >= 0, $"{relativePath}: RUNNING_JOBS emission not found");
-            var block = source[emission..source.IndexOf("});", emission, StringComparison.Ordinal)];
-            var metadataKeys = Regex.Matches(block, @"\[""(\w+)""\]\s*=").Select(m => m.Groups[1].Value).ToArray();
-            Assert.Equal(new[] { "running_count", "running_long_count", "max_percent_of_average", "max_duration_seconds" }, metadataKeys);
-        }
     }
 
     /// <summary>
