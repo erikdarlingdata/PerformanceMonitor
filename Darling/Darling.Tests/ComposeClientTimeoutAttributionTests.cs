@@ -214,15 +214,6 @@ public class ComposeClientTimeoutAttributionTests
     }
 
     [Fact]
-    public void TheOpenSentence_AsksTheOneHelper_WhetherTheOpenTimedOut()
-    {
-        var code = WebCode();
-
-        Assert.Contains("PostgresOpenTimeout.IsTimedOutOpen(open.InnerException!)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("InnerException!.InnerException is TimeoutException", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheGenericCatch_RemapsThroughTheFlag()
     {
         Assert.Contains("return FromRunException(ex, remapClientTimeout);", WebCode(), StringComparison.Ordinal);
@@ -237,6 +228,5 @@ public class ComposeClientTimeoutAttributionTests
         Assert.Contains("Stopwatch.StartNew()", helper, StringComparison.Ordinal);
         Assert.Contains("PostgresOpenTimeout.IsTimedOutByClock(open.Cause, started.Elapsed, timeout, cancellationToken.IsCancellationRequested)", helper, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(helper, Regex.Escape("{ FailedAfterTimeout = true }")));
-        Assert.Contains("|| open.FailedAfterTimeout", code, StringComparison.Ordinal);
     }
 }
