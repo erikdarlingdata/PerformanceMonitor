@@ -1194,13 +1194,28 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     SELECT DISTINCT o.database_name, o.query_id
     FROM unnest($5::text[], $6::bigint[]) AS o (database_name, query_id)
 ),
-pair_rows AS
+plan_pairs AS
 (
     -- #5794: built days from collect.plan_regression_daily, every other row from the interval table, split exactly as
     -- PlanRegressionDailySql splits the fact's read: a row is in exactly one half by its day (last_execution_time::date). A
     -- day not built is all live, and a built day keeps only its rows at or above its watermark ($10) live. Summed per
-    -- (query_id, plan_id, plan hash) in plan_pairs, the only read of either source: plan_dedup recombines it per hash (sums recombine
-    -- exactly), and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
+    -- (query_id, plan_id, plan hash), the only read of either source: plan_dedup recombines it per hash (sums recombine exactly),
+    -- and the best plan's force target is picked from it (plan_pick), so the sources are read once for both.
+    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it. A day built before the totals held the column carries a NULL
+    -- query_hash, a key of its own, until the builder builds it again.
+    SELECT
+        u.database_name,
+        u.query_id,
+        u.query_hash,
+        u.replica_role,
+        u.query_plan_hash,
+        u.plan_id,
+        SUM(u.execs) AS execs,
+        SUM(u.cpu_us_sum) AS cpu_us_sum,
+        SUM(u.dur_us_sum) AS dur_us_sum,
+        MAX(u.last_exec) AS last_exec
+    FROM
+    (
         SELECT
             d.database_name, d.query_id, d.query_hash, d.replica_role, d.query_plan_hash, d.plan_id,
             d.execs, d.cpu_us_sum, d.dur_us_sum, d.last_exec
@@ -1235,38 +1250,11 @@ pair_rows AS
         -- live half is the rest. A scalar lookup ($10 is aligned with $8; a day not built finds no watermark and keeps
         -- every row), as in the fact's read.
         WHERE l.first_execution_time >= COALESCE(($10::timestamp[])[array_position($8::date[], l.last_execution_time::date)], '-infinity'::timestamp)
-),
-one_hash AS
-(
-    -- #10262: the query_ids that hold exactly one non-NULL statement hash in the read's rows, as the fact's daily read finds them.
-    SELECT database_name, query_id, MIN(query_hash) AS query_hash
-    FROM pair_rows
-    GROUP BY database_name, query_id
-    HAVING MIN(query_hash) = MAX(query_hash)
-),
-plan_pairs AS
-(
-    -- #10262: per statement (query_hash) too, as the fact's plan_dedup keys it, by the fact's daily rule for the days built before V330: a NULL
-    -- row of a query_id that holds one non-NULL hash is that statement's row, and under two or more hashes NULL rows are a key of their own.
-    SELECT
-        u.database_name,
-        u.query_id,
-        COALESCE(u.query_hash, o.query_hash) AS query_hash,
-        u.replica_role,
-        u.query_plan_hash,
-        u.plan_id,
-        SUM(u.execs) AS execs,
-        SUM(u.cpu_us_sum) AS cpu_us_sum,
-        SUM(u.dur_us_sum) AS dur_us_sum,
-        MAX(u.last_exec) AS last_exec
-    FROM pair_rows AS u
-    LEFT JOIN one_hash AS o
-      ON  o.database_name = u.database_name
-      AND o.query_id = u.query_id
+    ) AS u
     -- #10260: a NULL hash is not a plan to compare, as in the fact's plan_dedup (PgFactCollector.QueryPerf.cs).
     WHERE u.query_plan_hash IS NOT NULL
     /*SEC*/
-    GROUP BY u.database_name, u.query_id, COALESCE(u.query_hash, o.query_hash), u.replica_role, u.query_plan_hash, u.plan_id
+    GROUP BY u.database_name, u.query_id, u.query_hash, u.replica_role, u.query_plan_hash, u.plan_id
 ),
 plan_dedup AS
 (

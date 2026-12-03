@@ -13,7 +13,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
@@ -31,8 +30,8 @@ namespace Darling.Tests;
 /// so the two statements' plans are never two plans of one query. Query 200 holds statement 0xQA (plan 2001, 400 us a call) in the early days
 /// and statement 0xQB (plan 2001 again, renumbered, and plan 2002, 1,000 us a call) in the late days: the newer statement is two and a half times
 /// as dear, and nothing is raised. Query 300 is one statement (0xQC) with a cheap plan and a dear one: it is raised, on the raw, interval table
-/// and daily routes, and in the regressed-queries drill-down on each. Days built before V330 carry no query_hash. The daily read takes such a
-/// row as the statement of its query_id when the read holds one non-NULL hash for that query_id, and as a key of its own otherwise.
+/// and daily routes, and in the regressed-queries drill-down on each. Days built before V330 carry no query_hash, a key of its own: their rows
+/// are compared with each other only, as one statement, until the builder builds the day again.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
 public sealed class PlanRegressionRenumberedQueryIdLiveTests
@@ -111,10 +110,9 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
     }
 
     /// <summary>
-    /// A day built before V330 has no query_hash on its rows. With every day of the read built before the rung, no query_id holds a non-NULL
-    /// hash, so NULL is a key of its own: query 200's two statements are one key and pair, as every read paired them before the rung, while the
-    /// raw and table reads key them apart. A second case: the builder writes the hash when it builds the day again, and the daily read then
-    /// agrees with the other two.
+    /// A day built before V330 has no query_hash on its rows. The daily read takes NULL as a key of its own, so over such days query 200's two
+    /// statements are one key and pair, as every read paired them before the rung, while the raw and table reads key them apart. The builder
+    /// writes the hash when it builds the day again, and the daily read then agrees with the other two.
     /// </summary>
     [Fact]
     public async Task DaysBuiltBeforeTheRung_ReadWithTheStatementUnknown_UntilTheBuilderBuildsThemAgain()
@@ -182,55 +180,6 @@ public sealed class PlanRegressionRenumberedQueryIdLiveTests
         Assert.Equal(["500|5004|5003", "500|5002|5001"], rows.Select(r => r.Split('|')).Select(c => $"{c[0]}|{c[10]}|{c[11]}"));
 
         Assert.Equal("500|5001|0xE1|0xX1\n500|5003|0xF1|0xX1", string.Join("\n", (await DrillDownRowsAsync(postgres, route, [500], ct)).Split('\n').OrderBy(r => r, StringComparer.Ordinal)));
-    }
-
-    /// <summary>
-    /// The read rule for days built before V330 (#10262). Query 400 is one statement, 0xQD. Days 0 to 8 are NULLed as a build before the rung
-    /// left them, and days 9 to 11 carry the hash. "cheap-then-dear": the cheap plan ran on NULL days only and the dear plan on hashed days
-    /// only, a regression the table read raises and the daily read must raise too. "cheap-dear-cheap": cheap, then dear, both on NULL days,
-    /// then cheap again on hashed days, a resolved regression the table read does not raise and the daily read must not raise either. The
-    /// drill-down's daily route lists what its table route lists. Then the builder's own tick runs: it leaves the NULL days as they are (they
-    /// are valid builds), and the daily read still equals the table read.
-    /// </summary>
-    [Theory]
-    [InlineData("cheap-then-dear")]
-    [InlineData("cheap-dear-cheap")]
-    public async Task DaysBuiltBeforeTheRung_OfAQueryIdWithOneStatementHash_ReadAsThatStatement_SoTheDailyReadEqualsTheTableRead(string shape)
-    {
-        var baseCs = BaseConnectionString;
-        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10262 test.");
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        (int Day, long Query, string? QueryHash, long Plan, string Hash, long Executions, long CpuUs)[] seeds = shape == "cheap-then-dear"
-            ? [(1, 400, "0xQD", 4001, "0xD1", 600, 400), (2, 400, "0xQD", 4001, "0xD1", 600, 400),
-               (9, 400, "0xQD", 4002, "0xD2", 20000, 1000), (10, 400, "0xQD", 4002, "0xD2", 20000, 1000)]
-            : [(1, 400, "0xQD", 4001, "0xD1", 600, 400), (2, 400, "0xQD", 4001, "0xD1", 600, 400),
-               (5, 400, "0xQD", 4002, "0xD2", 20000, 1000), (6, 400, "0xQD", 4002, "0xD2", 20000, 1000),
-               (9, 400, "0xQD", 4001, "0xD1", 600, 400), (10, 400, "0xQD", 4001, "0xD1", 600, 400)];
-        /* Query 300 (0xQC, cheap on days 1 and 2, dear on days 8 and 9) rides along in both shapes: a regression whose days straddle the cut. */
-        await SeedAndBuildAsync(connection, postgres, [.. seeds, .. Seeds.Where(x => x.Query == 300)], ct);
-
-        await ExecAsync(connection, "UPDATE collect.plan_regression_daily SET query_hash = NULL WHERE server_id = @s AND day < @d", ct, ("d", T0.AddDays(9)));
-        const string nullDays = "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND query_hash IS NULL";
-        var nulls = await ScalarAsync(connection, nullDays, ct);
-        Assert.True(nulls > 0, "no day was left without its statement hash");
-        Assert.Equal(nulls, await ScalarAsync(connection, "SELECT count(*) FROM collect.plan_regression_daily WHERE server_id = @s AND day < '" + T0.AddDays(9).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'::date", ct));
-
-        var table = await FactRowsAsync(connection, "table", ct);
-        Assert.Equal(shape == "cheap-then-dear" ? new[] { "300", "400" } : new[] { "300" }, table.Select(r => r.Split('|')[0]).OrderBy(q => q, StringComparer.Ordinal));
-
-        Assert.Equal(table, await FactRowsAsync(connection, "daily", ct));
-        Assert.Equal(await DrillDownRowsAsync(postgres, "table", [300, 400], ct), await DrillDownRowsAsync(postgres, "daily", [300, 400], ct));
-
-        await PlanRegressionDaily.RunTickAsync(postgres, TimeRangeStart, NullLogger.Instance, ct);
-
-        Assert.Equal(nulls, await ScalarAsync(connection, nullDays, ct));
-        Assert.Equal(table, await FactRowsAsync(connection, "daily", ct));
     }
 
     /// <summary>The seed with each statement hash under <paramref name="prefix"/> (0xQA becomes prefix + "A"), or with query 300's statement hash NULL when it is null.</summary>

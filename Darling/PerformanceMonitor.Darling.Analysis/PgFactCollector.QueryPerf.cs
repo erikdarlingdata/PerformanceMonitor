@@ -685,13 +685,13 @@ WITH plan_agg AS
 
     /// <summary>The start of <c>plan_agg</c> up to the daily half's day list, which is the one place the block read differs.</summary>
     private const string PlanRegressionDailyHeadTop = @"
-WITH plan_agg_built AS
+WITH plan_agg AS
 (
     -- #5448: built days from collect.plan_regression_daily (summed totals, so days recombine exactly), every other row
     -- from the interval table with the daily builder's own aggregate, taken in double precision (#8570). A row is in
     -- exactly one half by its day (last_execution_time::date): a day not built is all live, and a built day keeps only its
     -- rows at or above its watermark ($6) live (#5812: an open day is built partially; a whole day's watermark is its next
-    -- midnight). The sums stay sums here: plan_agg below divides them once the statement hash is settled.
+    -- midnight).
     SELECT
         database_name,
         query_id,
@@ -700,17 +700,17 @@ WITH plan_agg_built AS
         -- The hash is in the grain (#10260), as the raw twin's plan_agg has it. Each row below is one plan_id and hash per built day, block or
         -- live group, so a plan_id that carries two hashes has a row per hash and each hash sums only its own rows.
         query_plan_hash,
-        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it. A day or block built before the store held the column (V330)
-        -- carries a NULL query_hash, which plan_agg below reads by the rule for those days.
+        -- query_hash is in the grain (#10262), as the raw twin's plan_agg has it. A day or block built before the store held the column carries
+        -- a NULL query_hash, a key of its own, until the builder builds it again.
         query_hash,
         SUM(execs) AS execs,
-        SUM(cpu_us_sum) AS cpu_us_sum,
-        SUM(dur_us_sum) AS dur_us_sum,
+        SUM(cpu_us_sum) / NULLIF(SUM(execs), 0) AS cpu_per_exec,
+        SUM(dur_us_sum) / NULLIF(SUM(execs), 0) AS dur_per_exec,
         -- #5631: rows per call. A day with no rowcount_sum (an interval had none, or the day awaits its rebuild after the
-        -- column was added) makes the whole plan's figure NULL, the same rule the other two reads apply: plan_agg compares the counts.
-        COUNT(*) AS parts,
-        COUNT(rowcount_sum) AS rowcount_parts,
-        SUM(rowcount_sum) AS rowcount_sum,
+        -- column was added) makes the whole plan's figure NULL, the same rule the other two reads apply.
+        CASE WHEN COUNT(*) = COUNT(rowcount_sum)
+             THEN SUM(rowcount_sum) / NULLIF(SUM(execs), 0)
+        END AS rows_per_exec,
         MAX(last_exec) AS last_exec,
         bool_or(is_forced_plan) AS is_forced_plan,
         MAX(force_failure_count) AS force_failure_count
@@ -779,43 +779,6 @@ WITH plan_agg_built AS
         GROUP BY l.database_name, l.query_id, l.plan_id, l.replica_role, l.query_plan_hash, l.query_hash
     ) AS u
     GROUP BY database_name, query_id, plan_id, replica_role, query_plan_hash, query_hash
-),
-one_hash AS
-(
-    -- #10262: the query_ids that hold exactly one non-NULL statement hash in the read's rows (min and max skip NULL, and an all-NULL query_id
-    -- has a NULL min, which equals nothing).
-    SELECT database_name, query_id, MIN(query_hash) AS query_hash
-    FROM plan_agg_built
-    GROUP BY database_name, query_id
-    HAVING MIN(query_hash) = MAX(query_hash)
-),
-plan_agg AS
-(
-    -- #10262: the read rule for the days built before V330. Their rows carry a NULL query_hash. A NULL row of a query_id that holds one
-    -- non-NULL hash in the read is that statement's row, so a statement's history before and after the upgrade is one key, as the raw and
-    -- table reads see it. Under a query_id with two or more non-NULL hashes, NULL rows stay a key of their own and pair only with each
-    -- other: which statement they were is not known, and the store held them as one before the rung.
-    SELECT
-        p.database_name,
-        p.query_id,
-        p.plan_id,
-        p.replica_role,
-        p.query_plan_hash,
-        COALESCE(p.query_hash, o.query_hash) AS query_hash,
-        SUM(p.execs) AS execs,
-        SUM(p.cpu_us_sum) / NULLIF(SUM(p.execs), 0) AS cpu_per_exec,
-        SUM(p.dur_us_sum) / NULLIF(SUM(p.execs), 0) AS dur_per_exec,
-        CASE WHEN SUM(p.parts) = SUM(p.rowcount_parts)
-             THEN SUM(p.rowcount_sum) / NULLIF(SUM(p.execs), 0)
-        END AS rows_per_exec,
-        MAX(p.last_exec) AS last_exec,
-        bool_or(p.is_forced_plan) AS is_forced_plan,
-        MAX(p.force_failure_count) AS force_failure_count
-    FROM plan_agg_built AS p
-    LEFT JOIN one_hash AS o
-      ON  o.database_name = p.database_name
-      AND o.query_id = p.query_id
-    GROUP BY p.database_name, p.query_id, p.plan_id, p.replica_role, p.query_plan_hash, COALESCE(p.query_hash, o.query_hash)
 ),
 ";
 
