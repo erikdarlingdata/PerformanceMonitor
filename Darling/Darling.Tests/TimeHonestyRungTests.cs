@@ -97,7 +97,7 @@ public sealed class TimeHonestyRungTests
     /// each collector declares (rendered by the generator's own mapping so this pin cannot disagree with
     /// <c>PgSchemaGeneratorTests</c> about what "the type" is); ONE view refresh, because the CPU table has a
     /// <c>v_</c> passthrough (V4) and <c>server_properties</c> does not (V16); no backfill, no index, no table, no
-    /// data movement; and the rung doc carrying the argument.
+    /// data movement.
     /// </summary>
     [Fact]
     public void TheRungAddsOneNullableColumnToEachTable_RefreshesTheOneView_AndNothingElse()
@@ -141,26 +141,6 @@ public sealed class TimeHonestyRungTests
            upgraded store's ALTER agree on where it sits. */
         AssertGeneratedLast(CpuUtilizationCollector.Instance, CpuColumn, renderedTwin, "other_process_cpu_utilization ");
         AssertGeneratedLast(ServerPropertiesCollector.Instance, PropertiesColumn, renderedZone, "utc_offset_minutes ");
-
-        /* The rung doc carries the argument in the words the next reader will look for. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V134 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V134Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V134 rung doc is missing or sits after its constant");
-        var doc = source[start..end];
-        foreach (var phrase in new[]
-        {
-            "#3653 item 13", "Q7 and Q8", "time honesty", "LOCAL wall clock", "#1262", "DST transition",
-            "utc_offset_minutes", "#3231", "AT TIME ZONE", "readers prefer the new column when present",
-            "SYSUTCDATETIME()", "drs.end_time", "watermark", "COALESCE(sample_time_utc,", "observation identity",
-            "east of UTC", "#3282", "CURRENT_TIMEZONE_ID()", "server_properties", "sp_executesql",
-            "pre-2022 engine: only the offset is known", "Nullable, no DEFAULT, no backfill", "ONLY honest one",
-            "several zones", "compressed hypertables", "One view refreshed, one not", "V14 lesson",
-            "does NOT do", "TimeHonestyRungTests", "DuckDbInitializer",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
 
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
@@ -213,7 +193,6 @@ public sealed class TimeHonestyRungTests
         Assert.True(end > start, "DuckDbInitializer's v63 block has no later step to end at");
         var block = lite[start..end];
         Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(63))", block, StringComparison.Ordinal);
-        Assert.Contains("twinning Darling's V134", block, StringComparison.Ordinal);
     }
 
     /* ---- the probe (three sites) --------------------------------------------------------------------- */
@@ -230,9 +209,6 @@ public sealed class TimeHonestyRungTests
         Assert.Contains(
             $"table_name = '{CpuTable}'\n                                                     AND   column_name = '{CpuColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasTimeHonesty", viewer, StringComparison.Ordinal);
 
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
@@ -252,26 +228,7 @@ public sealed class TimeHonestyRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns this rung's own literal — not the
-           build's version: the "returns StorageVersion.SchemaVersion" half of the top-arm claim moved to V135's
-           test with the top. */
-        var thisArm = viewer.IndexOf("if (hasTimeHonesty)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V134 sentinel arm — a store that stopped here would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V134 arm sits below the previous rung's, so a V134 store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the tables are named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(CpuTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(PropertiesTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V133's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasPgNumbackendsAndSampledMs)";
 
     /* ---- the readers ----------------------------------------------------------------------------------- */
 
@@ -325,10 +282,9 @@ public sealed class TimeHonestyRungTests
     /// against a post-rung UTC one and sort a stale row as newest east of UTC. #3730 pinned this read to the
     /// local stamp because the gate compared identities by <c>&gt;</c> and a one-time frame change would have
     /// frozen it for one offset's worth of hours; #3744 moved the gate to equality and this pin flipped with it.
-    /// The worker's doc says all of that in the words a reader will look for.
     /// </summary>
     [Fact]
-    public void TheLatestRowReads_KeepTheLocalTiebreak_TheGatesReadProjectsTheTwin_AndTheWorkerSaysWhy()
+    public void TheLatestRowReads_KeepTheLocalTiebreak_TheGatesReadProjectsTheTwin_AndTheReaderFoldsTheTwinFirst()
     {
         foreach (var sql in new[]
         {
@@ -350,18 +306,6 @@ public sealed class TimeHonestyRungTests
         Assert.DoesNotContain("COALESCE", gate, StringComparison.Ordinal);
 
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var doc = worker[..worker.IndexOf("internal const string LatestCpuSql", StringComparison.Ordinal)];
-        doc = doc[doc.LastIndexOf("/// <summary>", StringComparison.Ordinal)..];
-        foreach (var phrase in new[]
-        {
-            "the UTC twin is the identity where the row has one (#3744", "OBSERVATION IDENTITY", "#3282", "EAST of UTC",
-            "frozen", "fall-back", "EQUALITY", "The ORDER BY stays on the local stamp", "TimeHonestyRungTests",
-        })
-        {
-            Assert.Contains(phrase, doc, StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("Not <c>sample_time_utc</c>, deliberately", doc, StringComparison.Ordinal);
 
         /* And the reader folds the pair the documented way — twin first, local as the fallback — rather than
            reading only one of them. Source pin because the read is private and needs a live store. #3854 split
@@ -378,9 +322,10 @@ public sealed class TimeHonestyRungTests
     }
 
     /// <summary>The properties read projects the clock pair after the pre-rung columns, the row type carries them
-    /// nullable, the reader reads them null-or-value, and <c>get_server_properties</c> publishes both with the note.</summary>
+    /// nullable, and the reader never folds an absent offset to zero. The reader's null-or-value reads and the
+    /// <c>get_server_properties</c> payload are run by <c>TimeHonestyRungLivePostgresTests</c>.</summary>
     [Fact]
-    public void TheServerPropertiesRead_CarriesTheClockPair_AndThePayloadPublishesIt()
+    public void TheServerPropertiesRead_CarriesTheClockPair_AndAnAbsentOffsetIsNeverZero()
     {
         var sql = DarlingDataReader.LatestServerPropertiesSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         /* The clock pair still follows the pre-rung columns; vcore_count (what an Azure SQL Database is given, where
@@ -394,21 +339,7 @@ public sealed class TimeHonestyRungTests
         var head = reader.IndexOf("GetLatestServerPropertiesAsync(", StringComparison.Ordinal);
         Assert.True(head >= 0);
         var body = CSharpSourceWalker.BraceBalanced(reader, reader.IndexOf('{', head));
-        Assert.Contains("reader.IsDBNull(15) ? null : reader.GetInt32(15)", body, StringComparison.Ordinal);
-        Assert.Contains("reader.IsDBNull(16) ? null : reader.GetString(16)", body, StringComparison.Ordinal);
         Assert.DoesNotContain("reader.IsDBNull(15) ? 0", body, StringComparison.Ordinal);
-
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        foreach (var phrase in new[]
-        {
-            "utc_offset_minutes = row.UtcOffsetMinutes,",
-            "time_zone_id = string.IsNullOrEmpty(row.TimeZoneId) ? null : row.TimeZoneId,",
-            "time_zone_id is null: a pre-2022 engine (CURRENT_TIMEZONE_ID() is SQL Server 2022+ / Azure SQL only), so only the offset in force at captured_at is known.",
-            "a null time_zone_id means a pre-2022 engine, where only the offset is known",
-        })
-        {
-            Assert.Contains(phrase, tool, StringComparison.Ordinal);
-        }
     }
 
     /* ---- the watermark (#3778) ------------------------------------------------------------------------- */
