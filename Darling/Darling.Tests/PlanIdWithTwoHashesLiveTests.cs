@@ -377,7 +377,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await SeedDaysAsync(runner,
         [
-            (1, 21, 2101, "0xB21", 600, 100), (5, 21, 2102, "0xM21", 600, 800), (8, 21, 2103, "0xN21", 600, 400),
+            (1, 21, 2101, "0xB21", 600, 100), (5, 21, 2102, "0xM21", 40000, 800), (8, 21, 2103, "0xN21", 40000, 400),
         ], ct);
         await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
             ct, ("a", WindowStart.AddDays(-2)));
