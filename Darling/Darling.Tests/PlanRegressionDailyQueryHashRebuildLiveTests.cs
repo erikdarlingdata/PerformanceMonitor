@@ -290,6 +290,98 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     }
 
     /// <summary>
+    /// The marked days take what the never-built days leave of the cap: two days never built and three marked whole days, with a cap of two
+    /// the plan is the two never-built days, and with a cap of three the newest marked day joins them.
+    /// </summary>
+    [Fact]
+    public async Task TheMarkedDays_TakeOnlyWhatTheDaysWithNoBuildLeaveOfTheCap()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var now = await StoreNowAsync(connection, ct);
+
+        await CoverAsync(connection, now.Date.AddDays(-6), ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT @s, d::date, 1, 1, @t, 0, d::date <= @t::date - 3 "
+            + "FROM generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d WHERE d::date NOT IN (@t::date - 2, @t::date - 1)",
+            ct, ("t", now));
+
+        Assert.Equal(["1|1", "1|2"], await PlannedAsync(connection, now, 2, ct));
+        Assert.Equal(["1|1", "1|2", "3|3"], await PlannedAsync(connection, now, 3, ct));
+    }
+
+    /// <summary>
+    /// Yesterday holds a valid partial build that V330 marked, and a row its watermark can take. The day is planned once, as a marked day (queue 3),
+    /// not also as a partial day to top up (queue 2), and its build does not take the slice path: its stored totals carry no statement hash.
+    /// </summary>
+    [Fact]
+    public async Task AMarkedPartialDay_IsPlannedOnceAsAMarkedDay_AndIsNotSliced()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var now = await StoreNowAsync(connection, ct);
+        var yesterday = now.Date.AddDays(-1);
+
+        await CoverAsync(connection, now.Date.AddDays(-6), ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT @s, d::date, 1, 1, @t, 0, false "
+            + "FROM generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d WHERE d::date <> @t::date - 1",
+            ct, ("t", now));
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, partial_seq, built_through, built_at, source_rows, rehash_due) "
+            + "VALUES (@s, @d::date, 1, 1, @b, @t, 0, true)",
+            ct, ("d", yesterday), ("b", yesterday.AddHours(12)), ("t", now));
+        await SeedAsync(connection, yesterday.AddHours(13), 200, "0xQA", 2001, "0xA1", ct);
+
+        Assert.Equal(["3|1"], await PlannedAsync(connection, now, 10, ct));
+
+        await using var seq = new NpgsqlCommand(PlanRegressionDaily.SeqSql, connection);
+        seq.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId });
+        seq.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = DateOnly.FromDateTime(yesterday) });
+        await using var reader = await seq.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.False(reader.GetBoolean(2), "a marked partial day was handed the slice path");
+    }
+
+    /// <summary>The builder's plan for the server at <paramref name="now"/> with the cap <paramref name="cap"/>, as queue | days back, in the plan's order.
+    /// The queue is read from the day's built row: 1 when it has no valid build, 3 when it is marked, 2 otherwise.</summary>
+    private static async Task<List<string>> PlannedAsync(NpgsqlConnection connection, DateTime now, int cap, CancellationToken ct)
+    {
+        var days = new List<DateOnly>();
+        await using (var plan = new NpgsqlCommand(PlanRegressionDaily.PlanSql, connection))
+        {
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = cap });
+            await using var reader = await plan.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                Assert.Equal(ServerId, reader.GetInt32(0));
+                days.Add(reader.GetFieldValue<DateOnly>(1));
+            }
+        }
+
+        var planned = new List<string>();
+        foreach (var day in days)
+        {
+            var queue = await CountAsync(connection,
+                "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM collect.plan_regression_daily_built AS b WHERE b.server_id = @s AND b.day = '"
+                + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'::date AND (b.built_seq = b.late_seq OR (b.partial_seq = b.late_seq AND b.built_through IS NOT NULL))) THEN 1 "
+                + "WHEN EXISTS (SELECT 1 FROM collect.plan_regression_daily_built AS b WHERE b.server_id = @s AND b.day = '"
+                + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'::date AND b.rehash_due) THEN 3 ELSE 2 END", ct);
+            planned.Add(queue.ToString(CultureInfo.InvariantCulture) + "|"
+                + (DateOnly.FromDateTime(now).DayNumber - day.DayNumber).ToString(CultureInfo.InvariantCulture));
+        }
+
+        return planned;
+    }
+
+    /// <summary>
     /// The interval table's coverage starts at 06:00 five days back, so the day four days back is built from a source that does not hold the day
     /// before it, which its build reads. The rung leaves that day unmarked, its rows and stamp as they are, and marks the days after it.
     /// </summary>
