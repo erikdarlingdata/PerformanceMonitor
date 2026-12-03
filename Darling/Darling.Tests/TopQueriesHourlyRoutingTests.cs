@@ -129,8 +129,8 @@ public sealed class TopQueriesHourlyRoutingTests
         Assert.DoesNotContain("UNION", sql, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The seam splits at the same floor the stitch uses, and the service's readers and the Viewer's grids go through
-    /// the ONE copy in Storage (#5329).</summary>
+    /// <summary>The seam splits at the same floor the stitch uses (#5329). Pins the probe's shape: a speed choice no test
+    /// measures. ViewerHourlyWindowEdgesLiveTests and the io route live tests run both readers' first bucket by value.</summary>
     [Fact]
     public void GetHourlyFirstBucketAsync_SplitsAtStitchFloor_AndBothReadersUseIt()
     {
@@ -139,23 +139,10 @@ public sealed class TopQueriesHourlyRoutingTests
         Assert.True(start >= 0);
         var end = storage.IndexOf("return value is DateTime bucket", start, StringComparison.Ordinal);
         var body = storage[start..end];
-        var source = File.ReadAllText(FindReaderSourcePath());
-        Assert.DoesNotContain("HourlyFirstBucketSql =", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Task<DateTime?> GetHourlyFirstBucketAsync(", source, StringComparison.Ordinal);
-        foreach (var viewerFile in new[] { "ViewerDataService.QueryStats.cs", "ViewerDataService.ProcedureStats.cs" })
-        {
-            Assert.Contains("coverage.GetHourlyFirstBucketAsync(",
-                File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", viewerFile)), StringComparison.Ordinal);
-        }
-
         Assert.Contains("StitchFloor(", body, StringComparison.Ordinal);
         Assert.Contains("SuccessorOf(", body, StringComparison.Ordinal);
         Assert.Contains("HourlyFirstBucketSingleRelationSql", body, StringComparison.Ordinal);
         Assert.Contains("\"UNION\"", body, StringComparison.Ordinal);
-        Assert.Contains("coverage.GetHourlyFirstBucketAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("postgres, io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", source, StringComparison.Ordinal);
-        /* #5329: the procedures arm picks its relation (io or the stitched legacy view) inside the call. */
-        Assert.Contains("postgres, io ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView,", source, StringComparison.Ordinal);
     }
 
     private static string FindReaderSourcePath()
@@ -165,31 +152,18 @@ public sealed class TopQueriesHourlyRoutingTests
         => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 
     /// <summary>
-    /// #5329 source pin: the routed read takes the io route through <c>ChooseQueriesHourlyRoute</c>, the hourly arm names
-    /// <c>query_stats_io_hourly</c> (and projects its three sums) only on that route, a reads ranking carries the raw
-    /// retention notice only when it does not read io, and the queries tool no longer says only raw carries reads.
+    /// #5329 source pin: the hourly arm's FROM goes through <c>StitchedRelationSql</c> and names no literal io relation.
+    /// No test tells a stitched FROM from a direct view by value. The route choice, the retention notice and the tool's
+    /// precision note are run by TopQueriesIoRouteLiveTests and RollupCoverageRoutingTests.
     /// </summary>
     [Fact]
     public void TheIoRoute_IsChosenInTheRoutedRead_NamedInTheHourlyArm_AndDisclosedByTheTool()
     {
         var source = File.ReadAllText(FindReaderSourcePath());
-        var routed = source.Substring(source.IndexOf("public static async Task<TopQueriesReadResult> GetTopQueriesByCpuRoutedAsync", StringComparison.Ordinal));
-        routed = routed[..routed.IndexOf("GetTopQueriesByCpuHourlyAsync(postgres, coverage", StringComparison.Ordinal)];
-        Assert.Contains("ChooseQueriesHourlyRoute(rollups, coverage, ranking, startUtc)", routed, StringComparison.Ordinal);
-        Assert.Contains("ranking != TopRanking.Reads || ioRoute", routed, StringComparison.Ordinal);
-        Assert.DoesNotContain("!TopRankings.HourlyCarries(ranking)", routed, StringComparison.Ordinal);
-
         var arm = source.Substring(source.IndexOf("private static async Task<(List<TopQueryRow> Rows, DateTime? FirstBucket)> GetTopQueriesByCpuHourlyAsync", StringComparison.Ordinal));
         arm = arm[..arm.IndexOf("/* ─────────────────────────── top procedures", StringComparison.Ordinal)];
         /* #5329: the io FROM goes through StitchedRelationSql like every other hourly relation (no literal relation name). */
         Assert.Contains("coverage.StitchedRelationSql(\n            io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm.Replace("\r\n", "\n"), StringComparison.Ordinal);
         Assert.DoesNotContain("collect.{TimescaleSupport.QueryStatsIoHourlyView} AS f", arm, StringComparison.Ordinal);
-        Assert.Contains("io ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView,", arm, StringComparison.Ordinal);
-        Assert.Contains("coverage.GetHourlyFirstBucketAsync(", arm, StringComparison.Ordinal);
-        Assert.Contains("TopRankings.HourlyIoFloatSums", arm, StringComparison.Ordinal);
-
-        var tool = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
-        Assert.DoesNotContain("which only raw query_stats carries (the hourly rollup keeps CPU", tool, StringComparison.Ordinal);
-        Assert.Contains("query_stats_io_hourly", tool, StringComparison.Ordinal);
     }
 }

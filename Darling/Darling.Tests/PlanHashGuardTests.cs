@@ -128,7 +128,8 @@ public sealed class PlanHashGuardTests
 
     /// <summary>
     /// The store collected no hash for the plan_id (every row carries none), so nothing says the named plan is the one the triple belonged to: a named hash is refused, even the live
-    /// one, as the live hash being none of the collected ones. The same call with no hash named is not refused.
+    /// one, as the live hash being none of the collected ones. The same call with no hash named is not refused, and the refusal says so: it names the live hash and tells the
+    /// caller to drop expected_plan_hash, not to fetch new ids.
     /// </summary>
     [Fact]
     public void ANamedHashWithNoCollectedHash_IsRefusedAsPlanHashChanged_EvenWhenItIsTheLiveOne()
@@ -140,6 +141,8 @@ public sealed class PlanHashGuardTests
             Assert.Equal(DarlingMcpPlanForceTools.PlanHashChanged, refusal.Value.Reason);
             Assert.Contains(HashA, refusal.Value.Message, StringComparison.Ordinal);
             Assert.Contains("none", refusal.Value.Message, StringComparison.Ordinal);
+            Assert.Contains("call again without expected_plan_hash", refusal.Value.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("pass the ids of a current row", refusal.Value.Message, StringComparison.Ordinal);
             Assert.Null(Check(collected, HashA, null));
         }
     }

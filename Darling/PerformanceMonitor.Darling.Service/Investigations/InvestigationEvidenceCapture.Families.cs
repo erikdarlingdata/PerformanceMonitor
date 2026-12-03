@@ -739,33 +739,11 @@ LIMIT $6";
 
     /// <summary>
     /// True when a plan's XML names a plan hash (a statement's <c>QueryPlanHash</c> attribute) and none of them is <paramref name="sideHash"/>, compared case-insensitively (#10260).
-    /// A plan with no hash attribute, one that does not parse and a side with no hash are unknown, not moved: the XML is read as before.
+    /// A plan with no hash attribute, one that does not parse and a side with no hash are unknown, not moved: the XML is read as before. It is the shared
+    /// <see cref="PlanInputComparison.IsComparedPlan"/> with no map hash, negated, which the fact's input check also calls, so the two cannot read a plan's hash apart.
     /// </summary>
-    internal static bool PlanXmlNamesOnlyOtherHashes(string? planXml, string? sideHash)
-    {
-        if (string.IsNullOrWhiteSpace(sideHash) || string.IsNullOrWhiteSpace(planXml))
-            return false;
-        var named = false;
-        try
-        {
-            using var text = new StringReader(planXml);
-            using var reader = XmlReader.Create(text, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            while (reader.Read())
-            {
-                if (reader.NodeType != XmlNodeType.Element || reader.GetAttribute("QueryPlanHash") is not { Length: > 0 } hash)
-                    continue;
-                if (string.Equals(hash, sideHash, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                named = true;
-            }
-        }
-        catch (XmlException)
-        {
-            return false;
-        }
-
-        return named;
-    }
+    internal static bool PlanXmlNamesOnlyOtherHashes(string? planXml, string? sideHash) =>
+        !string.IsNullOrWhiteSpace(sideHash) && !PlanInputComparison.IsComparedPlan(planXml, mapHash: null, sideHash);
 
     /// <summary>A plan's compiled values as <c>[{parameter, compiled_value}]</c>, or null when the plan is missing or unreadable.</summary>
     private static JsonArray? Compiled(string? planXml)

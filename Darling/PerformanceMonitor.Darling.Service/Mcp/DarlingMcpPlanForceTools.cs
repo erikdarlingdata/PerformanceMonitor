@@ -292,10 +292,10 @@ public sealed partial class DarlingMcpPlanForceTools
             var prepared = await PrepareForcePlanAsync(postgres, owner, logger, permit, resolved.ServerId, resolved.DisplayName, force, database_name.Trim(), query_id, plan_id, dry_run || proposing,
                 (reason, token) => store.RecordAgentActionRefusalAsync(action!.RequestId, action.AgentId, tool, reason, agentTokenName, token), namedPlanHash, ct);
             if (proposing && prepared.Facts is { } proposed)
-                /* The plan the call named is stored with the proposal's target, so the press runs the same plan-hash check against the plan the server has then. A call that named
-                   none stores the target it always did. */
+                /* The plan the call named, or for a call that named none the live plan the collected rows confirm, is stored with the proposal's target, so the press runs the
+                   plan-hash check against the plan the server has then. It is not binding: a binding key would supersede every pending proposal. */
                 return await ProposeAsync(owner, utcNow, decision, action!, tool, ServerActionNames.ForcePlan, resolved.ServerId, resolved.DisplayName,
-                    ForceProposalTarget(proposed.Database, proposed.QueryId, proposed.PlanId, namedPlanHash),
+                    ForceProposalTarget(proposed.Database, proposed.QueryId, proposed.PlanId, proposed.ProposalPlanHash),
                     ForcePlanBinding(proposed),
                     new { statement = proposed.Statement, before = proposed.Before }, ct);
             if (prepared.Answer is { } preparedAnswer)
@@ -1076,6 +1076,32 @@ public sealed partial class DarlingMcpPlanForceTools
             stepPermit = other.Permit!;
         }
 
+        /* An undo that forces a plan again checks that its plan_id still names the plan the image journaled (#10260): Query Store reuses a plan_id after its ids
+           restart, and the query_hash check above passes when the query is the same. The plan the step forces is the one the state read names, or for the undo
+           of a force that replaced another, the plan forced then, read here on its own. */
+        if (step.Force)
+        {
+            var live = state.RequestedPlan;
+            if (step.PlanId != state.PlanId)
+            {
+                var stepRead = await executor.ReadPlanStateAsync(stepPermit, facts.QueryId, step.PlanId, ct);
+                if (stepRead.State is not { } stepState)
+                {
+                    if (stepRead.Outcome == RemediationOutcome.Refused && stepRead.Reason is not null)
+                        await session.RecordRefusalAsync(stepRead.Reason, ct);
+                    return new PlanUndoAnswer(stepRead.Outcome == RemediationOutcome.Refused ? PlanUndoAnswer.RefusedStatus : PlanUndoAnswer.Failed, stepRead.Reason, stepRead.Message, null, stateNode);
+                }
+
+                live = stepState.RequestedPlan;
+            }
+
+            if (UndoPlanHashRefusal(facts, step, live, state.Database) is { } hashRefusal)
+            {
+                await session.RecordRefusalAsync(hashRefusal.Reason, ct);
+                return new PlanUndoAnswer(PlanUndoAnswer.RefusedStatus, hashRefusal.Reason, hashRefusal.Message, null, stateNode);
+            }
+        }
+
         /* The executor's own dry run, for the confirm step and before a write: it checks the plan is there and in the state the statement needs. */
         var dry = step.Force
             ? await executor.ForcePlanAsync(stepPermit, facts.QueryId, step.PlanId, dryRun: true, ct)
@@ -1249,6 +1275,31 @@ SELECT EXISTS (SELECT 1 FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND d
 
     /// <summary>One statement an undo would run, and the words around it.</summary>
     internal sealed record UndoStep(bool Force, long PlanId, string? RestoredAs, string Words, string DoneWords);
+
+    /// <summary>
+    /// The plan-hash check of an undo step that forces a plan (#10260): the <c>query_plan_hash</c> the before image journaled for the step's plan (the plan the call
+    /// named when the step forces it again, the plan forced then when the step puts that one back) against <paramref name="live"/>, the server's plan behind the
+    /// step's plan_id now. A different hash, or none on a plan the server holds, refuses as <see cref="PlanHashChanged"/>, and the refusal names the way out: the
+    /// plan a replaced-force change forced stays forced and is unforced by its own call, and after an unforce the plan meant is forced by its hash. An unforce step, an image journaled
+    /// without a hash, and a plan the server no longer holds (the executor's dry run refuses that one as plan_not_found) leave nothing to compare.
+    /// </summary>
+    internal static AgentActionRefusal? UndoPlanHashRefusal(PlanChangeFacts facts, UndoStep step, RequestedPlanState? live, string database)
+    {
+        if (!step.Force || live is null)
+            return null;
+        var journaled = step.PlanId == facts.PlanId ? facts.BeforePlanHash
+            : step.PlanId == facts.BeforeForcedPlanId ? facts.BeforeForcedPlanHash
+            : null;
+        if (journaled is null || string.Equals(journaled, live.QueryPlanHash, StringComparison.OrdinalIgnoreCase))
+            return null;
+        // Every retry reads the same moved plan and refuses again, so the words give the way out: a replaced-force undo leaves the change's own force in
+        // place (that plan stays forced until it is unforced), and an unforce undo leaves nothing forced (the plan the person means is forced by its hash).
+        var wayOut = facts.IsForce
+            ? $"Plan {facts.PlanId} stays forced. To remove that force, call {UnforceToolName} for plan {facts.PlanId}, or run sp_query_store_unforce_plan in {database} by hand."
+            : $"No plan is forced for query {facts.QueryId}. To force the plan you mean, call {ForceToolName} with its plan_id and its expected_plan_hash.";
+        return new AgentActionRefusal(PlanHashChanged,
+            $"Plan {step.PlanId} for query {facts.QueryId} in {database} on {facts.ServerName} is not the plan this change acted on: the server's query_plan_hash is {live.QueryPlanHash ?? "none"}, and the change was journaled with {journaled}. Query Store reuses a plan_id after its ids restart, so the same plan_id now names another plan. Nothing was written. {wayOut}");
+    }
 
     /// <summary>What <see cref="PlanUndoDecision.Decide"/> decided: a step to run, or a refusal.</summary>
     internal sealed record UndoPlan(UndoStep? Step, AgentActionRefusal? Refusal);

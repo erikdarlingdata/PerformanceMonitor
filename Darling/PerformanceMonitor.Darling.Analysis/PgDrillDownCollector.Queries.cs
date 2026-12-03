@@ -945,17 +945,17 @@ plan_dedup AS
     -- Per REPLICA as well as per query: a regression means this replica's current plan is worse than the
     -- best plan this replica has run, never a cross-replica comparison of two different workloads.
     -- DISTINCT ON groups NULL replica_role rows together (it is a grouping, not an equality test), so
-    -- non-AG servers behave exactly as before.
+    -- non-AG servers behave exactly as before. A plan with no time is the oldest (NULLS LAST), and a tie breaks on the hash, as in the fact read.
     SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC NULLS LAST, query_plan_hash DESC
 ),
 cheapest AS
 (
-    -- The cheapest (best) plan per query by cpu-per-exec, on the same replica.
+    -- The cheapest (best) plan per query by cpu-per-exec, on the same replica, a tie broken on the hash as in the fact read.
     SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC
+    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC, query_plan_hash
 ),
 scored AS
 (
@@ -1083,8 +1083,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     /// newest first (ids restart from 1, so the live generation is the newest), and not one whose plan map hash is known and differs from
     /// the best hash (the map holds the hash the id has now). When none remains there is no force target: <c>best_plan_id</c> is 0,
     /// <c>best_plan_forceable</c> false, and <c>best_plan_withheld_reason</c> says whether the id is held by another hash group
-    /// (<c>plan_id_reused</c>) or the map names another hash for it (<c>plan_hash_moved</c>). A best hash with no pair at all (its rows
-    /// gone between the two reads) has no <c>plan_pick</c> row and keeps plan_dedup's id.
+    /// (<c>plan_id_reused</c>) or the map names another hash for it (<c>plan_hash_moved</c>). A best hash with no <c>plan_pick</c> row has no
+    /// confirmed id either: <c>best_plan_id</c> is 0, not forceable, reason <c>plan_id_unconfirmed</c>, as in Lite's drill-down. plan_dedup and
+    /// plan_pick read the same <c>plan_pairs</c>, which a statement computes once, so that case is a guard, not a path rows reach.
     /// </summary>
     private const string RegressedQueriesPlanPick = @"plan_pick AS
 (
@@ -1128,18 +1129,18 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     GROUP BY g.database_name, g.query_id, g.row_query_hash, g.replica_role
 )";
 
-    private const string RegressedQueriesBestPlanJoin = @"LEFT JOIN plan_pick AS pick
+    internal const string RegressedQueriesBestPlanJoin = @"LEFT JOIN plan_pick AS pick
   ON  pick.database_name = t.database_name
   AND pick.query_id = t.query_id
   AND pick.row_query_hash IS NOT DISTINCT FROM t.query_hash
   AND pick.replica_role IS NOT DISTINCT FROM t.replica_role";
 
-    private const string RegressedQueriesBestPlanIdSql = "CASE WHEN COALESCE(pick.hash_groups, 0) > 0 THEN COALESCE(pick.plan_id, 0) ELSE t.best_plan_id END";
+    internal const string RegressedQueriesBestPlanIdSql = "COALESCE(pick.plan_id, 0)";
 
-    private const string RegressedQueriesBestPlanForceableSql = "(COALESCE(pick.hash_groups, 0) = 0 OR pick.plan_id IS NOT NULL)";
+    internal const string RegressedQueriesBestPlanForceableSql = "(pick.plan_id IS NOT NULL)";
 
-    private const string RegressedQueriesBestPlanWithheldSql =
-        "CASE WHEN pick.hash_groups > 0 AND pick.plan_id IS NULL THEN CASE WHEN pick.reused THEN 'plan_id_reused' ELSE 'plan_hash_moved' END END";
+    internal const string RegressedQueriesBestPlanWithheldSql =
+        "CASE WHEN pick.plan_id IS NULL THEN CASE WHEN COALESCE(pick.hash_groups, 0) = 0 THEN 'plan_id_unconfirmed' WHEN pick.reused THEN 'plan_id_reused' ELSE 'plan_hash_moved' END END";
 
     /// <summary>
     /// The regressed-queries read over the per-day totals for the closed days and the interval table for the rest (#5794):
@@ -1279,17 +1280,17 @@ plan_dedup AS
     /// text looked up for the five output rows, since the totals carry neither.</summary>
     private const string RegressedQueriesDailyTail = @"latest AS
 (
-    -- As in the shared tail: the most recently executed plan per query and replica.
+    -- As in the shared tail: the most recently executed plan per query and replica, a plan with no time the oldest, a tie broken on the hash.
     SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC
+    ORDER BY database_name, query_id, query_hash, replica_role, last_exec DESC NULLS LAST, query_plan_hash DESC
 ),
 cheapest AS
 (
-    -- The cheapest (best) plan per query by cpu-per-exec, on the same replica.
+    -- The cheapest (best) plan per query by cpu-per-exec, on the same replica, a tie broken on the hash as in the fact read.
     SELECT DISTINCT ON (database_name, query_id, query_hash, replica_role) *
     FROM plan_dedup
-    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC
+    ORDER BY database_name, query_id, query_hash, replica_role, cpu_per_exec ASC, query_plan_hash
 ),
 scored AS
 (

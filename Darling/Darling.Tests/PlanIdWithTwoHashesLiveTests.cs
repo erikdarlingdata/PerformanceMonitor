@@ -224,6 +224,56 @@ public sealed class PlanIdWithTwoHashesLiveTests
         Assert.Equal(raw, daily);
     }
 
+    /// <summary>
+    /// Two hash groups that tie break on the hash in all three reads, as both evidence reads and Lite's cost read do: query 800's two cheapest groups both cost 100 us a call,
+    /// and the lower hash (0xC81) is the best; query 810's two newest groups share one last execution, and the higher hash (0xR82) is the latest.
+    /// </summary>
+    [Fact]
+    public async Task TheThreePlanRegressionReads_BreakATieBetweenTwoHashGroupsOnTheHash()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 800, 8002, "0xC82", 600, 100), (2, 800, 8001, "0xC81", 600, 100), (8, 800, 8003, "0xL8", 40000, 1000),
+            (1, 810, 8103, "0xB81", 600, 100), (8, 810, 8101, "0xR81", 40000, 900), (8, 810, 8102, "0xR82", 40000, 1000),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        var expected = string.Join("\n",
+            "800|1000|100|8003|8001|0xL8|0xC81",
+            "810|1000|100|8102|8103|0xR82|0xB81");
+        Assert.Equal(expected, Summarize(await RawRowsAsync(connection, ct)));
+        Assert.Equal(expected, Summarize(await TableRowsAsync(connection, ct)));
+        Assert.Equal(expected, Summarize(await DailyRowsAsync(connection, ct)));
+
+        /* The drill-down's latest and cheapest break the same ties the same way on each of its routes, so the card names the fact's plans. Each winner is
+           seeded second, so an insertion-order pick does not pass. */
+        static string Hashes(JsonElement r) => string.Join("|",
+            r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
+            r.GetProperty("latest_plan_hash").GetString(),
+            r.GetProperty("best_plan_hash").GetString());
+        Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
+        foreach (var route in new[] { "raw", "table", "daily" })
+        {
+            Assert.Equal("800|0xL8|0xC81\n810|0xR82|0xB81", await DrillDownRowsAsync(postgres, route, [800, 810], ct, Hashes));
+        }
+    }
+
     /// <summary>One line per row of a fact read: the query, both costs, both plan_ids and both hashes, ordered by query.</summary>
     private static string Summarize(IEnumerable<string> rows) =>
         string.Join("\n", rows.Select(r => r.Split('|'))
@@ -318,8 +368,102 @@ public sealed class PlanIdWithTwoHashesLiveTests
             third);
     }
 
+    /// <summary>
+    /// The daily route reads built days from the totals, whose last_exec can be NULL, with no time filter on them (the raw and table routes filter last_execution_time,
+    /// so a NULL never reaches them). A hash group whose only time is NULL is the oldest, as in the fact read: query 21's newest plan is 0xM21 (day 5), not 0xN21 (day 8,
+    /// its daily row's last_exec NULL).
+    /// </summary>
+    [Fact]
+    public async Task TheDailyDrillDown_TakesAHashGroupWithNoTime_AsTheOldest()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        await SeedDaysAsync(runner,
+        [
+            (1, 21, 2101, "0xB21", 600, 100), (5, 21, 2102, "0xM21", 40000, 800), (8, 21, 2103, "0xN21", 40000, 400),
+        ], ct);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_latest_coverage SET filled_since = @a WHERE server_id = @s",
+            ct, ("a", WindowStart.AddDays(-2)));
+        foreach (var day in Enumerable.Range(0, 12).Select(i => DateOnly.FromDateTime(T0.AddDays(i))))
+        {
+            await BuildDayAsync(connection, day, ct);
+        }
+
+        Assert.NotEmpty(await BuiltDaysAsync(connection, ct));
+        await ExecAsync(connection, "UPDATE collect.plan_regression_daily SET last_exec = NULL WHERE server_id = @s AND plan_id = 2103 AND query_plan_hash = '0xN21'", ct);
+
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsil-10200-host",
+            TimeRangeStart = TimeRangeStart,
+            TimeRangeEnd = TimeRangeStart.AddHours(4),
+            ServerUtcOffset = TimeSpan.Zero,
+            PlanRegressionOffenders = [new PlanRegressionOffender("qsA", 21)],
+            PlanRegressionReadsIntervalTable = true,
+            PlanRegressionWindowStart = PgFactCollector.PlanRegressionWindowFloor(WindowStart),
+        };
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION", PathKeys = ["PLAN_REGRESSION"], Severity = 1.0 };
+
+        await new PgDrillDownCollector(postgres).EnrichFindingsAsync([finding], context);
+
+        Assert.NotNull(finding.DrillDown);
+        Assert.True(finding.DrillDown!.TryGetValue("regressed_queries", out var raw), "the drill-down returned no regressed_queries");
+        var row = Assert.Single(JsonSerializer.SerializeToElement(raw).EnumerateArray());
+        Assert.Equal("0xM21", row.GetProperty("latest_plan_hash").GetString());
+        Assert.Equal("0xB21", row.GetProperty("best_plan_hash").GetString());
+    }
+
     /// <summary>The drill-down for <paramref name="queries"/> of database qsA on one route, a line per row: the query, best_plan_id, forceable, the reason and shared.</summary>
-    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct)
+    /// <summary>
+    /// The force target's three columns for a best hash that has no <c>plan_pick</c> group. plan_dedup and plan_pick read the same <c>plan_pairs</c>, which
+    /// the statement computes once, so no rows reach that case; the drill-down's own expressions and join run here over a hand-made <c>top_five</c> and
+    /// <c>plan_pick</c>, the rows Lite's <c>PlanIdWithTwoHashesTests</c> runs Lite's through (its first three: Lite has no plan map, so no moved row). A row
+    /// with no group is withheld as Lite withholds it: plan_id 0, not forceable, <c>plan_id_unconfirmed</c>, not plan_dedup's id. A group with an id offers
+    /// it, and a group with none says why.
+    /// </summary>
+    [Fact]
+    public async Task TheDrillDownTarget_OfABestHashWithNoPlanPickGroup_IsWithheldAsUnconfirmed_AsLitesIs()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10260 test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(baseCs!);
+        await connection.OpenAsync(ct);
+        var sql = @"WITH top_five (database_name, query_id, query_hash, replica_role, best_plan_id) AS
+(
+    VALUES ('db', 1::bigint, '0xQ1'::text, NULL::text, 901::bigint), ('db', 2, '0xQ2', NULL, 902), ('db', 3, '0xQ3', NULL, 903), ('db', 4, '0xQ4', NULL, 904)
+),
+plan_pick (database_name, query_id, row_query_hash, replica_role, hash_groups, plan_id, reused) AS
+(
+    VALUES ('db', 2::bigint, '0xQ2'::text, NULL::text, 1::bigint, 802::bigint, FALSE), ('db', 3, '0xQ3', NULL, 2, NULL, TRUE), ('db', 4, '0xQ4', NULL, 1, NULL, FALSE)
+)
+SELECT
+    t.query_id,
+    " + PgDrillDownCollector.RegressedQueriesBestPlanIdSql + @",
+    " + PgDrillDownCollector.RegressedQueriesBestPlanForceableSql + @",
+    " + PgDrillDownCollector.RegressedQueriesBestPlanWithheldSql + @"
+FROM top_five AS t
+" + PgDrillDownCollector.RegressedQueriesBestPlanJoin + @"
+ORDER BY t.query_id";
+        await using var command = new NpgsqlCommand(sql, connection);
+
+        var expected = new[] { "1|0|False|plan_id_unconfirmed", "2|802|True|<null>", "3|0|False|plan_id_reused", "4|0|False|plan_hash_moved" };
+        Assert.Equal(expected, await RowsAsync(command, ct));
+    }
+
+    /// <summary>The drill-down's rows on <paramref name="route"/>, one line each by query: the force target columns, or <paramref name="format"/>'s line when given.</summary>
+    private static async Task<string> DrillDownRowsAsync(NpgsqlDataSource postgres, string route, long[] queries, CancellationToken ct, Func<JsonElement, string>? format = null)
     {
         var context = new AnalysisContext
         {
@@ -347,7 +491,7 @@ public sealed class PlanIdWithTwoHashesLiveTests
         var rows = JsonSerializer.SerializeToElement(raw).EnumerateArray().ToList();
         return string.Join("\n", rows
             .OrderBy(r => r.GetProperty("query_id").GetInt64())
-            .Select(r => string.Join("|",
+            .Select(r => format is not null ? format(r) : string.Join("|",
                 r.GetProperty("query_id").GetInt64().ToString(CultureInfo.InvariantCulture),
                 r.GetProperty("best_plan_id").GetInt64().ToString(CultureInfo.InvariantCulture),
                 r.GetProperty("best_plan_forceable").GetBoolean(),

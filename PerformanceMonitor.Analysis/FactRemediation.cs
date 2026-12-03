@@ -613,10 +613,14 @@ public static class FactRemediation
     /// <summary>The reason a best plan has no force target when the plan map holds another hash than the best plan's for every id it has (#10260).</summary>
     public const string PlanHashMoved = "plan_hash_moved";
 
+    /// <summary>The reason a best plan has no force target when the read found none of the best plan's own rows to pick its plan_id from (#10260): it is not offered, never guessed.</summary>
+    public const string PlanIdUnconfirmed = "plan_id_unconfirmed";
+
     /// <summary>The card's words for a best plan that has no force target (#10260). One line, no statement follows it.</summary>
     private static string WithheldForceText(string reason) => reason switch
     {
         PlanHashMoved => "the plan map holds another plan hash for every plan_id the best plan ran under, so a force by plan_id would name a different plan",
+        PlanIdUnconfirmed => "the read found none of the best plan's own rows to take its plan_id from, so no plan_id is offered for a force",
         _ => "every plan_id the best plan ran under is also the plan_id of a different plan of this query (Query Store renumbers its ids from the start after a clear or a restore), so a force by plan_id would name the wrong plan",
     };
 

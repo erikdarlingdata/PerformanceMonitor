@@ -163,6 +163,45 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         Assert.Equal(20d, candidate.RegressionFactor, 3);
     }
 
+    /// <summary>
+    /// Two hash groups that tie break on the hash, as both evidence reads and Darling's fact read do: query 3's two cheapest groups both cost 20,000 us a call, and the lower hash
+    /// (0xC31) is the best; query 4's two newest groups share one last execution, and the higher hash (0xR42) is the latest.
+    /// </summary>
+    [Fact]
+    public async Task ThePlanRegressionCostRead_BreaksATieBetweenTwoHashGroupsOnTheHash()
+    {
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            foreach (var sql in new[]
+            {
+                Row(plan: 32, hash: "0xC32", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 3),
+                Row(plan: 31, hash: "0xC31", interval: 2, collected: Old.AddHours(2).AddMinutes(1), lastExec: Old.AddHours(2), executions: 100, cpu: 20_000, query: 3),
+                Row(plan: 33, hash: "0xL3", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 3),
+                Row(plan: 43, hash: "0xB4", interval: 1, collected: Old.AddMinutes(1), lastExec: Old, executions: 100, cpu: 20_000, query: 4),
+                Row(plan: 41, hash: "0xR41", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 380_000, query: 4),
+                Row(plan: 42, hash: "0xR42", interval: 11, collected: Recent.AddMinutes(1), lastExec: Recent, executions: 100, cpu: 400_000, query: 4),
+            })
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        var candidates = await ReadCostAsync(Context(), TestContext.Current.CancellationToken);
+
+        var tiedBest = Assert.Single(candidates, c => c.QueryId == 3L);
+        Assert.Equal("0xC31", tiedBest.BestHash);
+        Assert.Equal(31L, tiedBest.BestPlanId!.Value);
+        Assert.Equal("0xL3", tiedBest.LatestHash);
+        var tiedLatest = Assert.Single(candidates, c => c.QueryId == 4L);
+        Assert.Equal("0xR42", tiedLatest.LatestHash);
+        Assert.Equal(42L, tiedLatest.LatestPlanId!.Value);
+        Assert.Equal("0xB4", tiedLatest.BestHash);
+    }
+
     private async Task<List<DuckDbFactCollector.PlanRegressionCandidate>> ReadCostAsync(AnalysisContext context, System.Threading.CancellationToken token)
     {
         var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), token);
@@ -370,5 +409,50 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
         Assert.Equal(11L, row.GetProperty("best_plan_id").GetInt64());
         Assert.True(row.GetProperty("best_plan_forceable").GetBoolean());
         Assert.False(row.GetProperty("best_plan_id_shared").GetBoolean());
+    }
+
+    /// <summary>
+    /// The force target's three columns for a best hash that has no <c>plan_pick</c> group, through the drill-down's own expressions and join over a hand-made
+    /// <c>top_rows</c> and <c>plan_pick</c>: rows cannot reach that case, since both read the statement's one <c>plan_agg</c>. These are the rows Darling's
+    /// <c>PlanIdWithTwoHashesLiveTests</c> runs its drill-down's through, and the answer is Darling's: no group is plan_id 0, not forceable,
+    /// <c>plan_id_unconfirmed</c>; a group with an id offers it; a group whose ids another hash holds is <c>plan_id_reused</c>.
+    /// </summary>
+    [Fact]
+    public void TheDrillDownTarget_OfABestHashWithNoPlanPickGroup_IsWithheldAsUnconfirmed_AsDarlingsIs()
+    {
+        var sql = @"WITH top_rows (database_name, query_id, query_hash, replica_role, best_plan_hash) AS
+(
+    VALUES ('db', 1::BIGINT, '0xQ1', NULL::VARCHAR, '0xB1'), ('db', 2, '0xQ2', NULL, '0xB2'), ('db', 3, '0xQ3', NULL, '0xB3')
+),
+plan_pick (database_name, query_id, query_hash, replica_role, query_plan_hash, hash_groups, plan_id, reused) AS
+(
+    VALUES ('db', 2::BIGINT, '0xQ2', NULL::VARCHAR, '0xB2', 1::BIGINT, 802::BIGINT, FALSE), ('db', 3, '0xQ3', NULL, '0xB3', 2, NULL, TRUE)
+)
+SELECT
+    t.query_id,
+    " + DrillDownCollector.BestPlanIdSql + @",
+    " + DrillDownCollector.BestPlanForceableSql + @",
+    " + DrillDownCollector.BestPlanWithheldSql + @"
+FROM top_rows AS t
+" + DrillDownCollector.BestPlanJoin + @"
+ORDER BY t.query_id";
+        using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        var rows = new List<string>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var values = new string[reader.FieldCount];
+                for (var i = 0; i < reader.FieldCount; i++)
+                    values[i] = reader.IsDBNull(i) ? "<null>" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                rows.Add(string.Join("|", values));
+            }
+        }
+
+        var expected = new[] { "1|0|False|plan_id_unconfirmed", "2|802|True|<null>", "3|0|False|plan_id_reused" };
+        Assert.Equal(expected, rows);
     }
 }
