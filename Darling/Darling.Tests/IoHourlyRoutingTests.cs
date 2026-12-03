@@ -73,12 +73,30 @@ public sealed class IoHourlyRoutingTests
 
     [Theory]
     [MemberData(nameof(Pairs))]
-    public void KeepsTheIntervalView_WhenAWindowStartsBeforeTheIoFloor(string interval, string io)
+    public void AWindowStartingBeforeTheIoFloor_ReadsTheFrozenIntervalViewBelowIt_AndTheIoViewFromIt_ToTheIoCeiling(string interval, string io)
     {
-        /* The window starts 10 days ago: the interval view holds 20 days of it that the io view (3 days) does not. */
-        var coverage = Coverage(interval, io, 30, 3, RollupAvailability.All);
-        Assert.Equal(interval, coverage.IoHourlyFor(interval, DaysAgo(10)));
-        Assert.Equal(interval, coverage.IoHourlyFor(interval, DaysAgo(4)));
+        /* The window starts 10 days ago: the frozen interval view holds 30 days and ends at the freeze 5 days ago, the io view holds 3 days and ends now.
+           The one name IoHourlyFor answers is still the interval view (the io view lacks 7 days of the window), and the stitched read names the io
+           view, reads the interval view below the io floor and the io view from it, and ends at the io view's ceiling, not at the freeze. */
+        var legacy = string.Equals(interval, TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
+            ? TimescaleSupport.QueryStatsHourlyView
+            : TimescaleSupport.ProcedureStatsHourlyView;
+        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [interval] = DaysAgo(30), [io] = DaysAgo(3) };
+        var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal) { [interval] = DaysAgo(5), [io] = Now };
+        var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+        var start = DaysAgo(10);
+
+        Assert.Equal(interval, coverage.IoHourlyFor(interval, start));
+        Assert.Equal(io, coverage.IoServedHourlyFor(legacy, start));
+        Assert.Equal(DaysAgo(3), coverage.StitchFloor(io, RollupCoverage.StitchTier.Hourly, start));
+        var from = coverage.StitchedRelationSql(io, "f", start, RollupCoverage.StitchTier.Hourly);
+        Assert.Contains($" FROM collect.{interval} WHERE bucket < ", from, StringComparison.Ordinal);
+        Assert.Contains($" FROM collect.{io} WHERE bucket >= ", from, StringComparison.Ordinal);
+        Assert.Equal(Now, coverage.HourlyEndCeiling(io, start));
+
+        /* A window that starts at or after the io floor reads the io view alone. */
+        Assert.Equal($"collect.{io} AS f", coverage.StitchedRelationSql(io, "f", DaysAgo(2), RollupCoverage.StitchTier.Hourly));
+        Assert.Null(coverage.StitchFloor(io, RollupCoverage.StitchTier.Hourly, DaysAgo(2)));
     }
 
     [Theory]

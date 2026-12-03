@@ -20127,7 +20127,10 @@ public sealed class RollupCoverage
             return legacyDaily;
         }
 
-        return string.Equals(IoDailyFor(interval, windowStartUtc), io, StringComparison.Ordinal) ? io : legacyDaily;
+        /* An io daily that starts after the window start is read stitched to the frozen interval daily below its floor (IoStitchBoundary). */
+        return string.Equals(IoDailyFor(interval, windowStartUtc), io, StringComparison.Ordinal) || IoStitchServes(interval, io, StitchTier.Daily, windowStartUtc)
+            ? io
+            : legacyDaily;
     }
 
     /// <summary><paramref name="instant"/> cut to the start of its hour, kind kept.</summary>
@@ -20183,7 +20186,7 @@ public sealed class RollupCoverage
             return legacyHourly;
         }
 
-        if (!string.Equals(IoHourlyFor(interval, windowStartUtc), io, StringComparison.Ordinal))
+        if (!string.Equals(IoHourlyFor(interval, windowStartUtc), io, StringComparison.Ordinal) && !IoStitchServes(interval, io, StitchTier.Hourly, windowStartUtc))
         {
             return legacyHourly;
         }
@@ -20191,6 +20194,78 @@ public sealed class RollupCoverage
         /* A ceiling measured for the interval hourly and not for the io hourly would leave the io read unbounded where the interval read is
            bounded (and a heat map with no ceiling reads raw), so the interval hourly keeps the window until the io hourly's ceiling is measured. */
         return CeilingOf(interval) is not null && CeilingOf(io) is null ? legacyHourly : io;
+    }
+
+    /// <summary>
+    /// #10226: the frozen interval rollup an io rollup is stitched to (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/> for
+    /// <see cref="StitchTier.Hourly"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/> for <see cref="StitchTier.Daily"/>), or null for
+    /// any other name.
+    /// </summary>
+    private static string? IoStitchLegacyOf(string ioView, StitchTier tier) => tier == StitchTier.Hourly
+        ? TimescaleSupport.IoSupersededHourlyRollups.FirstOrDefault(p => string.Equals(p.IoHourly, ioView, StringComparison.Ordinal)).IntervalHourly
+        : TimescaleSupport.IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, ioView, StringComparison.Ordinal)).IntervalDaily;
+
+    /// <summary>
+    /// #10226: where a read of the io rollup <paramref name="ioView"/> for a window starting at <paramref name="windowStartUtc"/> splits between
+    /// its frozen interval rollup (below) and itself (from the boundary up), or null when the io rollup alone serves the window or no split
+    /// can be read. The interval rollups are frozen behind the io rollups, which start later on an upgraded store (the io hourly reaches back
+    /// to raw's floor, the io daily to its first refresh), so a window that starts before the io rollup's floor reads the frozen rollup for
+    /// the rows below it. Both relations share the bucket grid, so the split partitions every row once. The hourly boundary is the io
+    /// hourly's floor. The daily boundary is <see cref="DailyStitchBoundary"/> over the io daily's floor, its io hourly's floor and the frozen
+    /// interval daily's newest day, so a partial first day of the io daily stays on the frozen side. Null when either relation is absent or
+    /// has no measured floor, or when the boundary is at or before the window start.
+    /// </summary>
+    private DateTime? IoStitchBoundary(string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        if (IoStitchLegacyOf(ioView, tier) is not string interval
+            || !_availability.Has(ioView) || !_availability.Has(interval)
+            || FloorOf(interval) is null || FloorOf(ioView) is not DateTime ioFloor)
+        {
+            return null;
+        }
+
+        DateTime boundary;
+        if (tier == StitchTier.Hourly)
+        {
+            boundary = ioFloor;
+        }
+        else
+        {
+            var intervalHourly = TimescaleSupport.SupersededDailyRollups
+                .FirstOrDefault(p => string.Equals(p.SuccessorDaily, interval, StringComparison.Ordinal)).SuccessorHourly;
+            var ioHourly = intervalHourly is null ? null : TimescaleSupport.IoSuccessorOf(intervalHourly);
+            if (ioHourly is null || FloorOf(ioHourly) is not DateTime ioHourlyFloor)
+            {
+                return null;
+            }
+
+            boundary = DailyStitchBoundary(ioFloor, ioHourlyFloor, LastBucketOf(interval));
+        }
+
+        return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: whether a read of <paramref name="intervalView"/>'s window starting at <paramref name="windowStartUtc"/> reads the io rollup
+    /// <paramref name="ioView"/> stitched to the frozen interval rollup below its floor (<see cref="IoStitchBoundary"/>), because the io rollup
+    /// starts after the window start. The io rollup's ceiling must not be in an earlier hour (or day) than the interval rollup's, as
+    /// <see cref="IoHourlyFor"/> and <see cref="IoDailyFor"/> require.
+    /// </summary>
+    private bool IoStitchServes(string intervalView, string ioView, StitchTier tier, DateTime windowStartUtc)
+    {
+        if (IoStitchBoundary(ioView, tier, windowStartUtc) is null)
+        {
+            return false;
+        }
+
+        if (CeilingOf(ioView) is DateTime ioCeiling && CeilingOf(intervalView) is DateTime intervalCeiling)
+        {
+            return tier == StitchTier.Hourly
+                ? FloorToHour(ioCeiling) >= FloorToHour(intervalCeiling)
+                : ioCeiling.Date >= intervalCeiling.Date;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -20203,9 +20278,12 @@ public sealed class RollupCoverage
     /// </summary>
     public DateTime? HourlyEndCeiling(string legacyHourly, DateTime windowStartUtc)
     {
-        var relation = StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
-            ? TimescaleSupport.SuccessorOf(legacyHourly)!
-            : HourlyRelationNameFor(legacyHourly, windowStartUtc);
+        /* #10226: an io hourly stitched to its frozen interval hourly ends where the io hourly does. */
+        var relation = IoStitchBoundary(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+            ? legacyHourly
+            : StitchFloor(legacyHourly, StitchTier.Hourly, windowStartUtc) is not null
+                ? TimescaleSupport.SuccessorOf(legacyHourly)!
+                : HourlyRelationNameFor(legacyHourly, windowStartUtc);
         return CeilingOf(relation);
     }
 
@@ -20279,10 +20357,12 @@ public sealed class RollupCoverage
         }
         else
         {
+            /* #10226: an io hourly stitched to its frozen interval hourly reads the interval hourly below the floor and itself from it. */
+            var ioLegacy = IoStitchBoundary(legacy, StitchTier.Hourly, startUtc) is null ? null : IoStitchLegacyOf(legacy, StitchTier.Hourly);
             sql = HourlyFirstBucketSql
                 .Replace(HourlyCeilingPlaceholder, ceiling is null ? "" : HourlyCeilingClause(5), StringComparison.Ordinal)
-                .Replace("$LEGACY$", legacy, StringComparison.Ordinal)
-                .Replace("$SUCCESSOR$", TimescaleSupport.SuccessorOf(legacy)!, StringComparison.Ordinal);
+                .Replace("$LEGACY$", ioLegacy ?? legacy, StringComparison.Ordinal)
+                .Replace("$SUCCESSOR$", ioLegacy is null ? TimescaleSupport.SuccessorOf(legacy)! : legacy, StringComparison.Ordinal);
         }
 
         await using var command = dataSource.CreateCommand(sql);
@@ -20434,6 +20514,36 @@ public sealed class RollupCoverage
             "worker_time_sum", "logical_reads_sum", "physical_reads_sum", "logical_writes_sum",
             "execution_count_sum", "last_execution_time_max", "sample_count",
         },
+        /* #10226: an io rollup stitched to its frozen interval rollup (IoStitchBoundary) reads the interval rollup's columns from both sides; the
+           I/O sums are the io side's alone, and a read that needs them starts at or after the io floor, where no split is made. */
+        [TimescaleSupport.QueryStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.ProcedureStatsIoHourlyView] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.QueryStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "query_hash", "sql_handle", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
+        [TimescaleSupport.IoDailyOf(TimescaleSupport.ProcedureStatsIntervalDailyView)!] = new[]
+        {
+            "server_id", "server_name", "database_name", "schema_name", "object_name", "bucket",
+            "worker_time_sum", "worker_time_min", "worker_time_max",
+            "elapsed_time_sum", "elapsed_time_min", "elapsed_time_max",
+            "execution_count_sum", "execution_count_min", "execution_count_max", "sample_count",
+        },
     };
 
     /// <summary>
@@ -20482,6 +20592,12 @@ public sealed class RollupCoverage
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+
+        /* #10226: an io rollup that starts after the window start reads its frozen interval rollup below its floor. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return SplitRelationSql(IoStitchLegacyOf(legacy, tier)!, legacy, legacy, alias, ioBoundary);
+        }
 
         var legacyOnly = $"collect.{legacy} AS {alias}";
 
@@ -20555,19 +20671,26 @@ public sealed class RollupCoverage
             return successorOnly;
         }
 
-        if (!s_stitchColumnsByLegacy.TryGetValue(legacy, out var columns))
+        return SplitRelationSql(legacy, successor, legacy, alias, boundary);
+    }
+
+    /// <summary>The stitch's <c>UNION ALL</c> text: <paramref name="below"/> under <paramref name="boundary"/>, <paramref name="from"/> at and
+    /// above it, over the column list registered for <paramref name="columnsKey"/>, aliased once at the end.</summary>
+    private static string SplitRelationSql(string below, string from, string columnsKey, string alias, DateTime boundary)
+    {
+        if (!s_stitchColumnsByLegacy.TryGetValue(columnsKey, out var columns))
         {
             throw new ArgumentException(
-                $"'{legacy}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
-                nameof(legacy));
+                $"'{columnsKey}' has no stitch column list registered (RollupCoverage.s_stitchColumnsByLegacy) — add one before stitching it (#3653 A6).",
+                nameof(columnsKey));
         }
 
         var columnList = string.Join(", ", columns);
         /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
         var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
 
-        return "(SELECT " + columnList + " FROM collect." + legacy + " WHERE bucket < " + literal
-            + " UNION ALL SELECT " + columnList + " FROM collect." + successor + " WHERE bucket >= " + literal
+        return "(SELECT " + columnList + " FROM collect." + below + " WHERE bucket < " + literal
+            + " UNION ALL SELECT " + columnList + " FROM collect." + from + " WHERE bucket >= " + literal
             + ") AS " + alias;
     }
 
@@ -20587,6 +20710,12 @@ public sealed class RollupCoverage
         if (legacy is null)
         {
             throw new ArgumentNullException(nameof(legacy));
+        }
+
+        /* #10226: the io rollup's split with its frozen interval rollup, the same branch StitchedRelationSql takes first. */
+        if (IoStitchBoundary(legacy, tier, windowStartUtc) is DateTime ioBoundary)
+        {
+            return ioBoundary;
         }
 
         string? successor;

@@ -147,12 +147,6 @@ public sealed class IoHourlySuccessorReadersTests
         /* The legacy hourly holds rows below the interval floor and the window reaches them: the stitch names the interval hourly in its successor half. */
         Assert.Equal(legacy, Coverage(legacy, interval, io, 80, 30, 30).IoServedHourlyFor(legacy, DaysAgo(40)));
 
-        /* The io hourly starts after the window while the interval hourly reaches it. */
-        Assert.Equal(legacy, Coverage(legacy, interval, io, null, 30, 3).IoServedHourlyFor(legacy, DaysAgo(5)));
-
-        /* Past both floors with the io hourly later than the interval hourly. */
-        Assert.Equal(legacy, Coverage(legacy, interval, io, null, 30, 20).IoServedHourlyFor(legacy, DaysAgo(40)));
-
         /* The io hourly holds nothing. */
         Assert.Equal(legacy, Coverage(legacy, interval, io, null, 30, null).IoServedHourlyFor(legacy, DaysAgo(5)));
 
@@ -165,6 +159,23 @@ public sealed class IoHourlySuccessorReadersTests
 
         /* No coverage at all. */
         Assert.Equal(legacy, RollupCoverage.Unknown.IoServedHourlyFor(legacy, DaysAgo(5)));
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void IoServedHourlyFor_NamesTheIoHourly_StitchedToTheFrozenIntervalHourly_WhereTheIoHourlyStartsAfterTheWindow(string legacy, string interval, string io)
+    {
+        /* #10226: the io hourly starts after the window while the frozen interval hourly reaches it. The io hourly is named, and its stitch reads the
+           interval hourly below the io floor. */
+        var shortIo = Coverage(legacy, interval, io, null, 30, 3);
+        Assert.Equal(io, shortIo.IoServedHourlyFor(legacy, DaysAgo(5)));
+        Assert.Equal(DaysAgo(3), shortIo.StitchFloor(io, RollupCoverage.StitchTier.Hourly, DaysAgo(5)));
+        Assert.Contains($" FROM collect.{interval} WHERE bucket < ", shortIo.StitchedRelationSql(io, "f", DaysAgo(5), RollupCoverage.StitchTier.Hourly), StringComparison.Ordinal);
+
+        /* Past both floors with the io hourly later than the interval hourly: the same split, at the io floor. */
+        var laterIo = Coverage(legacy, interval, io, null, 30, 20);
+        Assert.Equal(io, laterIo.IoServedHourlyFor(legacy, DaysAgo(40)));
+        Assert.Equal(DaysAgo(20), laterIo.StitchFloor(io, RollupCoverage.StitchTier.Hourly, DaysAgo(40)));
     }
 
     [Theory]
