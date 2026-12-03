@@ -593,6 +593,12 @@ VALUES
                 $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)", connection);
             await remove.ExecuteNonQueryAsync(ct);
         }
+
+        /* The sweep creates these aggregates over raw rows the test already seeded, so it marks each for the service's refill (#10320).
+           No refill runs here, and a standing marker changes the unserved note, so the markers go too: a test that wants one writes it. */
+        await using var unmark = new NpgsqlCommand(
+            "DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = 'rebuilt_rollup_refill'", connection);
+        await unmark.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>

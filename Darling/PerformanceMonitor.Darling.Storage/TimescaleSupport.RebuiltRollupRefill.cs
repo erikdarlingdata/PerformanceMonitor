@@ -167,7 +167,7 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
 
     /// <summary>The one reader of the refill markers for the reads that route to a rollup (#10320): true when
     /// <paramref name="view"/> or any rollup in its source chain still has a marker. A store without the markers' table, or a
-    /// read of it that fails, answers false, so the disclosure never fails the read it rides on.</summary>
+    /// read of it that fails short of a cancellation, answers false, so the disclosure never fails the read it rides on.</summary>
     public static async Task<bool> RebuiltRollupRefillPendingAsync(NpgsqlDataSource postgres, string view, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -177,7 +177,7 @@ WHERE server_id = 0 AND collector_name = '{RebuiltRollupRefillOwner}'";
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
             return RebuiltRollupRefillPending(view, await ReadRebuiltRollupMarkersAsync(connection, cancellationToken));
         }
-        catch (PostgresException)
+        catch (NpgsqlException)
         {
             return false;
         }
