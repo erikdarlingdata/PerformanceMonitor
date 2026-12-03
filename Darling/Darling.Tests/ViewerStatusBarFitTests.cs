@@ -91,12 +91,38 @@ public sealed class ViewerStatusBarFitTests
             Assert.True(s.Shown, $"{s.Name} is not shown");
         }
 
-        Assert.Equal("SeatText", spans[1].Name);
+        /* The spans are in the order the bar is read, the message then the seat then the fleet fields, so a field that starts at or
+           after the end of the one before it is in that order on screen: the seat leads the fixed fields. */
         for (var i = 1; i < spans.Length; i++)
         {
             Assert.True(spans[i].Left >= spans[i - 1].Right - 0.5,
                 $"{spans[i].Name} starts at {spans[i].Left:F0}, inside {spans[i - 1].Name}, which ends at {spans[i - 1].Right:F0}, so it stacks on its neighbour");
         }
+    }
+
+    /// <summary>
+    /// #10317: the healthy collector count the status refresh paints shows its whole text as a tooltip while the bar trims it. The
+    /// refresh paints the healthy count without a tooltip of its own, so the part's style gives it the whole text while it is trimmed.
+    /// </summary>
+    [Fact]
+    public void AHealthyCollectorCount_ThatTheBarTrims_HasItsWholeTextAsItsTooltip()
+    {
+        var (text, tip, natural, actual) = InHostedWindow(900, 600, (w, host) =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = "reporting-warehouse did not load: the store did not answer, and the next refresh tries again in thirty seconds";
+            Fill(w);
+            var health = (TextBlock)w.FindName("CollectorHealthText");
+            var now = DateTime.UtcNow;
+            MainWindow.PaintCollectorHealth(health, Enumerable.Range(1, 12)
+                .Select(i => new CollectorHealthRow { CollectorName = $"collector_{i}", TotalRuns = 10, SuccessCount = 10, LastRunTime = now, LastSuccessTime = now })
+                .ToList());
+            ClippedTextProbe.Settle(host);
+            return (health.Text, health.ToolTip, Measure(health, health.Text).WidthIncludingTrailingWhitespace, health.ActualWidth);
+        });
+
+        Assert.True(natural > actual + 0.5, $"'{text}' needs {natural:F0} and has {actual:F0}, so the bar does not trim it and nothing is under test");
+        Assert.True(Equals(tip, text), $"the trimmed '{text}' has the tooltip '{tip}', not its whole text");
     }
 
     /// <summary>Gives every fixed field a text the connect flow and the refreshes write, and returns the fields in order.</summary>

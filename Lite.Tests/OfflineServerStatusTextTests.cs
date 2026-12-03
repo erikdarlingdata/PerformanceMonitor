@@ -69,12 +69,8 @@ public sealed class OfflineServerStatusTextTests
                 host.UpdateLayout();
             }
 
-            var one = new FormattedText("Xg", CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface(status.FontFamily, status.FontStyle, status.FontWeight, status.FontStretch), status.FontSize, Brushes.Black,
-                VisualTreeHelper.GetDpi(status).PixelsPerDip);
-            var full = new FormattedText(status.Text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface(status.FontFamily, status.FontStyle, status.FontWeight, status.FontStretch), status.FontSize, Brushes.Black,
-                VisualTreeHelper.GetDpi(status).PixelsPerDip);
+            var one = Measure(status, "Xg");
+            var full = Measure(status, status.Text);
             return (full.WidthIncludingTrailingWhitespace, status.ActualWidth, status.TextTrimming, status.ActualHeight / one.Height, column.ActualWidth);
         });
 
@@ -136,9 +132,105 @@ public sealed class OfflineServerStatusTextTests
         Assert.True(rightEdge <= hostWidth + 0.5, $"the server count ends at {rightEdge:F0}, past the {hostWidth:F0} wide window");
     }
 
+    /// <summary>
+    /// #10317: with the window's own layout rounding and text formatting, a bar that holds the message and every part whole shows each
+    /// of them whole. Layout rounding rounds a desired width to the nearest pixel, so a slot of exactly that width can sit below what
+    /// its text needs and draw the text with an ellipsis.
+    /// </summary>
+    [Fact]
+    public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll()
+    {
+        var (blocks, needed, bar) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = "Connected to SQL2022";
+            FillParts(w);
+            var host = HostOf(w);
+            host.Width = 1200;
+            host.Height = 700;
+            ClippedTextProbe.Settle(host);
+            var all = new[] { "StatusText" }.Concat(Parts).Select(n => (TextBlock)w.FindName(n)).ToArray();
+            var row = (FrameworkElement)VisualTreeHelper.GetParent(status);
+            return (all.Select(t => (t.Name, t.Text, Natural: Measure(t, t.Text).WidthIncludingTrailingWhitespace, t.ActualWidth)).ToArray(),
+                all.Sum(t => Measure(t, t.Text).WidthIncludingTrailingWhitespace + t.Margin.Left + t.Margin.Right), row.ActualWidth);
+        });
+
+        Assert.True(needed + blocks.Length < bar, $"the message and the parts need {needed:F1} of the {bar:F0} wide bar, so they do not all fit whole");
+        var trimmed = blocks.Where(b => b.Natural > b.ActualWidth + 0.01).Select(b => $"{b.Name} '{b.Text}' needs {b.Natural:F2} but has {b.ActualWidth:F2}").ToList();
+        Assert.True(trimmed.Count == 0, "trimmed although the bar holds every part whole: " + string.Join("; ", trimmed));
+    }
+
+    /// <summary>
+    /// #10317: a part's whole text is its tooltip only while the bar trims it, so a bar that holds every part whole opens no tooltip on
+    /// them. A tooltip the code sets (the collector health's list of failing collectors) stays whether the part is trimmed or not.
+    /// </summary>
+    [Fact]
+    public void APartsTooltip_IsItsWholeText_OnlyWhileThePartIsTrimmed()
+    {
+        const string failing = "Failing: query_stats";
+        var (wide, narrow) = Run(w =>
+        {
+            var status = (TextBlock)w.FindName("StatusText");
+            status.Text = "Connected to SQL2022";
+            FillParts(w);
+            /* What the collector health's paint sets while collectors fail. */
+            ((TextBlock)w.FindName("CollectorHealthText")).ToolTip = failing;
+            var host = HostOf(w);
+            host.Width = 1200;
+            host.Height = 700;
+            ClippedTextProbe.Settle(host);
+            var atWide = Tips(w);
+
+            status.Text = MainWindow.OfflineStatusText("SQL2022-REPORTING-EAST-WAREHOUSE-ARCHIVE");
+            host.Width = 900;
+            host.Height = 600;
+            ClippedTextProbe.Settle(host);
+            var column = (ColumnDefinition)w.FindName("SidebarColumn");
+            if (column.ActualWidth < 100)
+            {
+                ((Button)w.FindName("SidebarToggleButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                ClippedTextProbe.Settle(host);
+            }
+
+            return (atWide, Tips(w));
+        });
+
+        foreach (var p in wide)
+        {
+            Assert.False(p.Trimmed, $"{p.Name} '{p.Text}' is trimmed at 1200 wide, so the wide case is not under test");
+            Assert.True(p.Name == "CollectorHealthText" ? Equals(p.ToolTip, failing) : p.ToolTip is null,
+                $"{p.Name} '{p.Text}' shows whole and has the tooltip '{p.ToolTip}'");
+        }
+
+        Assert.Contains(narrow, x => x.Trimmed && x.Name != "CollectorHealthText");
+        foreach (var p in narrow.Where(x => x.Trimmed || x.Name == "CollectorHealthText"))
+        {
+            var expected = p.Name == "CollectorHealthText" ? failing : p.Text;
+            Assert.True(Equals(p.ToolTip, expected), $"{p.Name} '{p.Text}' (trimmed: {p.Trimmed}) has the tooltip '{p.ToolTip}', not '{expected}'");
+        }
+    }
+
+    private static readonly string[] Parts = { "CollectorHealthText", "DatabaseSizeText", "CollectionStatusText", "ServerCountText" };
+
+    /// <summary>Gives the four counters the texts a running app shows.</summary>
+    private static void FillParts(MainWindow w)
+    {
+        ((TextBlock)w.FindName("CollectorHealthText")).Text = "Collectors: 40 erroring";
+        ((TextBlock)w.FindName("DatabaseSizeText")).Text = "Database: 48.2 MB";
+        ((TextBlock)w.FindName("CollectionStatusText")).Text = "Collection: 32s ago";
+        ((TextBlock)w.FindName("ServerCountText")).Text = "Servers: 4";
+    }
+
+    /// <summary>Each counter's text, its tooltip, and whether its text needs more than the width it shows in.</summary>
+    private static (string Name, string Text, object? ToolTip, bool Trimmed)[] Tips(MainWindow w) =>
+        Parts.Select(n => (TextBlock)w.FindName(n))
+            .Select(t => (t.Name, t.Text, t.ToolTip, Measure(t, t.Text).WidthIncludingTrailingWhitespace > t.ActualWidth + 0.01))
+            .ToArray();
+
+    /// <summary>The text in <paramref name="t"/>'s font, in the text formatting mode the window lays it out in.</summary>
     private static FormattedText Measure(TextBlock t, string text) =>
         new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch),
-            t.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(t).PixelsPerDip);
+            t.FontSize, Brushes.Black, new NumberSubstitution(), TextOptions.GetTextFormattingMode(t), VisualTreeHelper.GetDpi(t).PixelsPerDip);
 
     /// <summary>
     /// The wiring: a server tab is selected, its cached connection status flips, and the connection check the 30-second timer
@@ -221,7 +313,7 @@ public sealed class OfflineServerStatusTextTests
     private static void RunConnectionCheck(MainWindow w) => w.RunConnectionCheck();
 
     /* The window is built the way the chrome tests build it: the app's three paths point at a folder of the test's own, and the
-       window's content moves into a plain host window whose size the test sets. */
+       window's content moves into a host window whose size the test sets, with the window's own text formatting and layout rounding. */
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MainWindow, Window> s_hosts = new();
 
     private static Window HostOf(MainWindow w) => s_hosts.TryGetValue(w, out var host) ? host : throw new InvalidOperationException("not hosted");
@@ -244,6 +336,9 @@ public sealed class OfflineServerStatusTextTests
                 var root = (UIElement)w.Content;
                 w.Content = null;
                 var host = new Window { Content = root, Width = 900, Height = 600, Left = 0, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowInTaskbar = false };
+                /* The main window sets these on itself, and its content inherits them; the host stands in for the window, so it sets the same. */
+                TextOptions.SetTextFormattingMode(host, TextFormattingMode.Display);
+                host.UseLayoutRounding = true;
                 s_hosts.Add(w, host);
                 StaTestThread.ShowOffScreen(host);
                 try

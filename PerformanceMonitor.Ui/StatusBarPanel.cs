@@ -10,6 +10,7 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace PerformanceMonitor.Ui;
 
@@ -28,13 +29,36 @@ namespace PerformanceMonitor.Ui;
 /// as the server count stays whole longest and every part keeps its leading words. Each part keeps its margin, and a part should
 /// carry <see cref="TextTrimming.CharacterEllipsis"/> so that what it gives shows as an ellipsis.
 /// </para>
+/// <para>
+/// Under layout rounding a child's desired width is rounded to the nearest device pixel, so it can sit up to half a pixel below
+/// the width its text needs, and a text block laid out at it trims. Each child's natural width is therefore its desired width
+/// plus one device pixel, which holds its text whole at any DPI.
+/// </para>
+/// <para>
+/// The panel marks each child it gives less than its natural width with <see cref="IsTrimmedProperty"/>, so a part's style can
+/// show the whole text as a tooltip only while the part is trimmed.
+/// </para>
 /// </remarks>
 public sealed class StatusBarPanel : Panel
 {
     /// <summary>The share of the bar a message that does not fit beside the parts is given before the parts give way no more.</summary>
     private const double MessageShare = 0.5;
 
+    /// <summary>True on a child the panel gives less than its natural width, so its text shows trimmed.</summary>
+    public static readonly DependencyProperty IsTrimmedProperty = DependencyProperty.RegisterAttached(
+        "IsTrimmed", typeof(bool), typeof(StatusBarPanel), new FrameworkPropertyMetadata(false));
+
+    public static bool GetIsTrimmed(DependencyObject element) => (bool)element.GetValue(IsTrimmedProperty);
+
+    public static void SetIsTrimmed(DependencyObject element, bool value) => element.SetValue(IsTrimmedProperty, value);
+
     private double[] _natural = Array.Empty<double>();
+
+    /// <summary>The width the panel last measured each child at.</summary>
+    private double[] _measuredAt = Array.Empty<double>();
+
+    /// <summary>Set while the arrange measures a child again, so the desired size that measure changes does not dirty the panel's own measure.</summary>
+    private bool _measuringInArrange;
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -45,7 +69,9 @@ public sealed class StatusBarPanel : Panel
             child.Measure(unbounded);
         }
 
-        _natural = children.Select(c => c.DesiredSize.Width).ToArray();
+        var pixel = UseLayoutRounding ? 1.0 / VisualTreeHelper.GetDpi(this).DpiScaleX : 0.0;
+        _natural = children.Select(c => c.DesiredSize.Width == 0 ? 0 : c.DesiredSize.Width + pixel).ToArray();
+        _measuredAt = children.Select(_ => double.PositiveInfinity).ToArray();
         var height = children.Length == 0 ? 0 : children.Max(c => c.DesiredSize.Height);
         var naturalWidth = _natural.Sum();
         if (double.IsInfinity(availableSize.Width))
@@ -56,7 +82,11 @@ public sealed class StatusBarPanel : Panel
         var widths = Widths(availableSize.Width, _natural);
         for (var i = 0; i < children.Length; i++)
         {
-            children[i].Measure(new Size(widths[i], availableSize.Height));
+            if (Trimmed(widths[i], _natural[i]))
+            {
+                children[i].Measure(new Size(widths[i], availableSize.Height));
+                _measuredAt[i] = widths[i];
+            }
         }
 
         height = children.Length == 0 ? 0 : children.Max(c => c.DesiredSize.Height);
@@ -75,19 +105,51 @@ public sealed class StatusBarPanel : Panel
         var x = 0.0;
         for (var i = 0; i < children.Length; i++)
         {
-            /* A width other than the one the child was measured at (a final size that differs from the measure's) is measured
-               again, so a text block trims to the width it is given rather than being clipped. */
-            if (Math.Abs(children[i].DesiredSize.Width - Math.Min(widths[i], _natural[i])) > 0.01)
+            /* A child given less than its natural width is measured at that width, so a text block trims to it with its ellipsis
+               rather than being clipped at the edge. The measure did that for the width it worked out; a final width other than
+               the measure's (a measure without a width limit, or a parent that arranges at another width) is measured here once,
+               and a child already measured at its width is left as it is. */
+            var target = Trimmed(widths[i], _natural[i]) ? widths[i] : double.PositiveInfinity;
+            if (!SameWidth(_measuredAt[i], target))
             {
-                children[i].Measure(new Size(widths[i], finalSize.Height));
+                _measuringInArrange = true;
+                try
+                {
+                    children[i].Measure(new Size(target, finalSize.Height));
+                }
+                finally
+                {
+                    _measuringInArrange = false;
+                }
+
+                _measuredAt[i] = target;
             }
 
+            SetIsTrimmed(children[i], Trimmed(widths[i], _natural[i]));
             children[i].Arrange(new Rect(x, 0, widths[i], finalSize.Height));
             x += widths[i];
         }
 
         return finalSize;
     }
+
+    /// <summary>
+    /// A desired size the arrange's own measure changed is not a reason to measure the panel again: the panel's size does not
+    /// depend on it, and measuring again would undo the arrange's measure and repeat it without end.
+    /// </summary>
+    protected override void OnChildDesiredSizeChanged(UIElement child)
+    {
+        if (!_measuringInArrange)
+        {
+            base.OnChildDesiredSizeChanged(child);
+        }
+    }
+
+    private static bool SameWidth(double a, double b) =>
+        double.IsInfinity(a) ? double.IsInfinity(b) : !double.IsInfinity(b) && Math.Abs(a - b) <= 0.01;
+
+    /// <summary>A child given <paramref name="width"/> of its <paramref name="natural"/> width shows trimmed.</summary>
+    private static bool Trimmed(double width, double natural) => width < natural - 0.01;
 
     /// <summary>
     /// The width each child is given out of <paramref name="available"/>, from the children's natural widths (margins included):

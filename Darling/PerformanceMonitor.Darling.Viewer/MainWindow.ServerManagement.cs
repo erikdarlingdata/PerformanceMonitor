@@ -422,21 +422,30 @@ public partial class MainWindow
             return;
         }
 
+        PaintCollectorHealth(CollectorHealthText, health);
+    }
+
+    /// <summary>
+    /// Paints the status bar's collector health from the rows in scope. Erroring collectors are named in a tooltip the code sets.
+    /// The healthy count clears its own tooltip, so the status bar part's style shows the whole text while the part is trimmed.
+    /// </summary>
+    internal static void PaintCollectorHealth(System.Windows.Controls.TextBlock text, List<CollectorHealthRow> health)
+    {
         if (health.Count == 0)
         {
-            CollectorHealthText.Text = "";
-            CollectorHealthText.ToolTip = null;
+            text.Text = "";
+            text.ToolTip = null;
             return;
         }
 
         var failing = health.Where(h => h.HealthStatus == "FAILING" && !h.EngineGated).ToList();
         if (failing.Count > 0)
         {
-            CollectorHealthText.Text = $"Collectors: {failing.Count} erroring";
+            text.Text = $"Collectors: {failing.Count} erroring";
             // #4635: the fixed OrangeRed (#FF4500) was 3.44:1 on Light's status bar, under WCAG AA's 4.5:1 text floor.
             /* #4679: a live reference, not a copy - a copy kept the old theme's colour after a theme switch until the next tick. No fallback: all three themes declare the key. */
-            CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "CriticalTextBrush");
-            CollectorHealthText.ToolTip = "Failing: " + string.Join(", ", failing.Select(h => h.CollectorName).Distinct());
+            text.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "CriticalTextBrush");
+            text.ToolTip = "Failing: " + string.Join(", ", failing.Select(h => h.CollectorName).Distinct());
         }
         else
         {
@@ -448,9 +457,9 @@ public partial class MainWindow
                 tally = tally.Add(h.CollectorName, h.HealthStatus, h.ServerAlwaysOnOff, h.EngineGated);
             }
 
-            CollectorHealthText.Text = CollectorCountText.StatusBar(tally);
-            CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
-            CollectorHealthText.ToolTip = null;
+            text.Text = CollectorCountText.StatusBar(tally);
+            text.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
+            text.ClearValue(FrameworkElement.ToolTipProperty);
         }
     }
 

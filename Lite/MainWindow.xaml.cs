@@ -1307,7 +1307,8 @@ public partial class MainWindow : Window
         {
             text.Text = $"Collectors: {health.TotalCollectors} OK";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
-            text.ToolTip = null;
+            /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
+            text.ClearValue(FrameworkElement.ToolTipProperty);
         }
     }
 
