@@ -261,8 +261,9 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
-    /// <summary>A shutdown lands in the 5 s wait after a 55P03, the pass's clock reading 2.5 s, past a quarter of the 8 s budget since the
-    /// slice began. The 55P03 attempt alone is 2 s of it, the policy's time, so the width stays at 6. The clock is the test's.</summary>
+    /// <summary>A shutdown lands in the 5 s wait after a 55P03, the pass's clock reading 3.5 s, past a quarter of the 12 s budget since the
+    /// slice began. The 55P03 attempt alone is 2 s of it, the policy's time, so the width stays at 6. The clock is the test's, and at either
+    /// reading more than a quarter of the budget and one wait is left, so the runner waits whichever it reads.</summary>
     [Fact]
     public async Task AShutdownDuringTheWaitAfterAConcurrentRefresh_KeepsTheWidth()
     {
@@ -273,7 +274,7 @@ public sealed class RebuiltRollupRefillLiveTests
 
             var logger = new ListLogger();
             await CutAroundAConcurrentRefreshAsync(
-                connection, connectionString, logger, TimeSpan.FromSeconds(8), "2s", cutInTheRetry: false, cutAt: TimeSpan.FromMilliseconds(2500));
+                connection, connectionString, logger, TimeSpan.FromSeconds(12), "2s", cutInTheRetry: false, cutAt: TimeSpan.FromMilliseconds(3500));
             Assert.Null(await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default));
             Assert.Equal(TimescaleSupport.RebuiltRollupRefillInitialWidthBuckets, (await TimescaleSupport.ReadRebuiltRollupWidthsAsync(connection, default))[Dropped]);
             Assert.True(logger.Warnings.Count == 0, $"a shutdown during the wait after a 55P03 must not warn; warned: {string.Join(" | ", logger.Warnings)}");
