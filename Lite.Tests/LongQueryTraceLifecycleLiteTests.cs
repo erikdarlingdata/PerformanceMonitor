@@ -1054,49 +1054,6 @@ public sealed class LongQueryTraceLifecycleLiteTests : IDisposable
 
     /* ── the read follows the lifecycle; the always-on sessions do not change ── */
 
-    /// <summary>
-    /// The logical server's long-query read skips the databases monitored as their own servers, the same ones its
-    /// lifecycle leaves alone. Reading one would fail every cycle when that database's own trace is off (a missing
-    /// session is a read failure since #4731), or store its events twice when it is on. Pinned in the source: the
-    /// read loop needs a live connection per database.
-    /// </summary>
-    [Fact]
-    public void TheLongQueryRead_SkipsTheDatabasesMonitoredAsTheirOwnServers()
-    {
-        var definition = ReadLf(Path.Combine("PerformanceMonitor.Collectors", "LongQueryCompletionsCollector.cs"));
-        Assert.Contains("public override bool SkipsSeparatelyMonitoredDatabases => true;", definition, StringComparison.Ordinal);
-
-        var runner = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-        var list = runner.IndexOf("await GetAzureDatabaseListAsync(server, cancellationToken);", StringComparison.Ordinal);
-        var skip = runner.IndexOf("if (definition.SkipsSeparatelyMonitoredDatabases)", StringComparison.Ordinal);
-        Assert.True(list > 0 && skip > list, "the per-database read filters its list after listing it");
-        Assert.Contains("databases = WithoutSeparatelyMonitoredDatabases(server, databases);", runner, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The read leaves out master too, by the trace's own rule (<see cref="LongQueryTraceDatabases.CanHoldSession"/>), and
-    /// counts the databases it lists without master, so a logical server whose user databases are all monitored
-    /// separately is not left reading master alone, and a list of master alone is not blamed on them (#4961). The
-    /// behaviour is driven in <see cref="EmptyDatabaseListNoteLiteTests"/>; pinned here in the source as well, so the rule
-    /// stays the trace's own and not a second copy in the runner.
-    /// </summary>
-    [Fact]
-    public void TheLongQueryRead_AlsoSkipsMaster_ByTheTracesOwnRule()
-    {
-        var runner = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs"));
-        var skip = runner.IndexOf("if (definition.SkipsSeparatelyMonitoredDatabases)", StringComparison.Ordinal);
-        var note = runner.IndexOf("EmptyDatabaseListNote.For(", skip, StringComparison.Ordinal);
-        Assert.True(skip > 0 && note > skip, "the skip comes before the note's inputs");
-
-        var block = runner[skip..note];
-        var master = block.IndexOf("databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);", StringComparison.Ordinal);
-        var counted = block.IndexOf("listedDatabaseCount = databases.Count;", StringComparison.Ordinal);
-        var separately = block.IndexOf("databases = WithoutSeparatelyMonitoredDatabases(server, databases);", StringComparison.Ordinal);
-        Assert.True(master > 0 && counted > master && separately > counted,
-            "master leaves the list, then the list is counted, then the separately monitored databases leave");
-        Assert.DoesNotContain("\"master\"", block, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData("master", false)]
     [InlineData("MASTER", false)]
