@@ -223,7 +223,7 @@ public sealed partial class StatementCollectionCensusTests
     public async Task BlockedProcessReport_AResolvedProcedureName_IsJudgedAgain()
     {
         // The resolved "schema.object" replaces a placeholder that was not statement text; it is a new string entering
-        // the row, so it is judged again. A name that reads as a statement is withheld.
+        // the row, so it is judged again. A name that reads as a statement (object 9, the canary) is withheld.
         var context = BlockingContext();
         var xml = BlockedReportXml("Proc [Database Id = 5 Object Id = 7]", "Proc [Database Id = 5 Object Id = 8]");
         var (rows, _) = await RunBprAsync(context, BprReader((xml, null, null)));
@@ -237,10 +237,22 @@ public sealed partial class StatementCollectionCensusTests
         supplemental.Columns.Add("object_name", typeof(string));
         supplemental.Rows.Add(5, 7, "db1", "dbo", "usp_plain");
         supplemental.Rows.Add(5, 8, "db1", "dbo", "usp_other");
+        supplemental.Rows.Add(5, 9, "db1", "dbo", StatementScrubCanary.CanaryStatement);
         await BlockedProcessReportCollector.Instance.ApplySupplementalAsync(rows, supplemental.CreateDataReader(), context, CancellationToken.None);
 
         Assert.Contains("usp_plain", rows[0].BlockedSqlText, StringComparison.Ordinal);
         Assert.DoesNotContain("Proc [", rows[0].BlockedSqlText, StringComparison.Ordinal);
+
+        var secretXml = BlockedReportXml("Proc [Database Id = 5 Object Id = 9]", "Proc [Database Id = 5 Object Id = 8]");
+        var (secretRows, _) = await RunBprAsync(context, BprReader((secretXml, null, null)));
+        await BlockedProcessReportCollector.Instance.ApplySupplementalAsync(secretRows, supplemental.CreateDataReader(), context, CancellationToken.None);
+
+        var secret = Assert.Single(secretRows);
+        Assert.Equal(SensitiveStatements.PlaceholderText, secret.BlockedSqlText);
+        Assert.Contains("usp_other", secret.BlockingSqlText, StringComparison.Ordinal);
+        var writer = new StatementScrubRecordingWriter();
+        BlockedProcessReportCollector.Instance.WritePayload(secret, writer, context);
+        AssertNoNeedle(writer);
     }
 
     // ── deadlocks: victim_sql_text, deadlock_graph_xml, victim_query_plan_xml ──
