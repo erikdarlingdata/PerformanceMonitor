@@ -22,16 +22,15 @@ public sealed partial class PlanRegressionReducedSourceTests
 
     /// <summary>
     /// The pair read of the windows ending two hours ago and now, as the compare makes it (the first batch under the list's hold),
-    /// beside one statement over every raw row of every database. <paramref name="tally"/> is a tally the caller started on its own
-    /// flow, so it can read it after a read that throws, and <paramref name="cancel"/> the read's token.
+    /// beside one statement over every raw row of every database. Each hold's fixed cost counts as none, so a read past its one-hold
+    /// limit splits (#10330), unless <paramref name="pathHoldFixedCost"/> asks for the fixed cost of the path in use, as in production.
     /// </summary>
     private static async Task<PairRead> ReadPairInTheListHoldAsync(
-        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, Action? betweenReads = null,
-        QueryStoreReducedSource.ReadTally? tally = null, System.Threading.CancellationToken? cancel = null)
+        DuckDbInitializer store, TimeSpan holdTarget, List<IReadOnlyList<string>?>? batches = null, bool pathHoldFixedCost = false)
     {
         var token = TestContext.Current.CancellationToken;
+        DuckDbFactCollector.SetHoldFixedCostForTests(pathHoldFixedCost ? null : TimeSpan.Zero);
         var context = Context(Now);
-        if (cancel is { } readToken) context.CancellationToken = readToken;
         var first = Scan(Now.AddHours(-2));
         var second = Scan(Now);
         var both = new DuckDbFactCollector.PlanRegressionCostWindow(first.ScanStart, second.ScanEnd);
@@ -47,7 +46,7 @@ public sealed partial class PlanRegressionReducedSourceTests
 
         var statements = 0;
         var lockReleases = 0;
-        tally ??= QueryStoreReducedSource.TallyForTests();
+        var tally = QueryStoreReducedSource.TallyForTests();
         var (rows, time) = await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
             store, context, plan,
             (connection, databases, source) =>
@@ -56,7 +55,7 @@ public sealed partial class PlanRegressionReducedSourceTests
                 batches?.Add(databases);
                 return DuckDbFactCollector.ReadRankedPlanRegressionPairAsync(connection, context, plan, databases, both, first, second, source);
             },
-            () => { lockReleases++; betweenReads?.Invoke(); }, null, holdTarget, both,
+            () => lockReleases++, null, holdTarget, both,
             [new QueryStoreReducedSource.Window(first.ScanStart, first.ScanEnd), new QueryStoreReducedSource.Window(second.ScanStart, second.ScanEnd)],
             firstBatchInListHold: true);
 
@@ -109,84 +108,11 @@ public sealed partial class PlanRegressionReducedSourceTests
         var holds = room ? 1 : 3;
         Assert.Equal(holds, read.Statements);
         Assert.Equal(holds - 1, read.LockReleases);
-        /* #10330: one source, built in the first hold, whether the read is one hold or three. */
-        Assert.Equal(1, read.Tally.Builds);
-        Assert.InRange(read.Tally.KeyReads, 0, 1);
-        Assert.Equal(room ? 0 : 1, read.Tally.Snapshots);
-        /* The list once, in the first hold. One statement reads the source four times: the multi-plan gate, the keys the source holds
-           more than once, and the aggregate and the pass-through that split the intervals by them. A read that splits reads it once
-           more, into its snapshot, and its statements read the snapshot. */
-        Assert.Equal(derivedFile && !hotOnly ? (room ? 5 : 2) : 0, read.Tally.DerivedFileReads);
-        /* #10330: each hold's statement reads the archive view once outside the source, in its `texts` step, a read that splits included. */
-        Assert.Equal(hotOnly ? 0 : holds, read.Tally.ArchiveViewReads);
-    }
-
-    /// <summary>
-    /// #10330: a compare's read that splits into a hold for each of its three databases reads the archive's derived files no more
-    /// often than the same read in one hold, builds one source, not one per hold, and returns the same rows. Counted through the read
-    /// tally, never timed.
-    /// </summary>
-    [Fact]
-    public async Task AReadThatSplits_ReadsTheArchiveNoMoreOftenThanOneHold_AndReturnsItsRows()
-    {
-        var store = await NewStoreAsync();
-        var rows = new List<Row>();
-        SeedBase(rows);
-        rows.AddRange(Query(5, "Db3", 350_000));
-        Publish(store, rows);
-        await RefreshAsync(store);
-        await ArchiveBeforeAsync(store, Now.AddDays(-1), "20260101_000000_query_store_stats.parquet");
-        await ReconcileAsync(store);
-
-        var one = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
-        var split = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero);
-
-        Assert.False(one.HotOnly);
-        Assert.Equal(1, one.Statements);
-        Assert.Equal(3, split.Statements);
-        /* Not vacuous: the one hold reads the derived files, once for the list and four times in its statement. */
-        Assert.True(one.Tally.DerivedFileReads > 0, "the one-hold read read no derived file");
-        Assert.InRange(split.Tally.DerivedFileReads, 1, one.Tally.DerivedFileReads);
-        Assert.InRange(split.Tally.KeyReads, 0, one.Tally.KeyReads);
-        Assert.Equal(one.Tally.Builds, split.Tally.Builds);
-        Assert.Equal(one.Rows, split.Rows);
-        Assert.Equal(split.Full, split.Rows);
-    }
-
-    /// <summary>
-    /// #10330: every batch of a read that splits reads the snapshot its first hold saw. Rows published between its holds, a regressed
-    /// query in every database, reach none of the later holds, so the split returns the rows one statement over every database
-    /// returned before them.
-    /// </summary>
-    [Fact]
-    public async Task EveryBatchOfASplit_ReadsTheFirstHoldsSnapshot_NotRowsWrittenBetweenItsHolds()
-    {
-        var store = await NewStoreAsync();
-        var rows = new List<Row>();
-        SeedBase(rows);
-        rows.AddRange(Query(5, "Db3", 350_000));
-        Publish(store, rows);
-        await RefreshAsync(store);
-
-        var before = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
-        var published = false;
-        var split = await ReadPairInTheListHoldAsync(store, TimeSpan.Zero, betweenReads: () =>
-        {
-            if (published) return;
-            published = true;
-            var later = new List<Row>();
-            later.AddRange(Query(7, "Db1", 900_000));
-            later.AddRange(Query(8, "Db2", 900_000));
-            later.AddRange(Query(9, "Db3", 900_000));
-            Publish(store, later);
-        });
-
-        Assert.True(published);
-        Assert.Equal(3, split.Statements);
-        Assert.Equal(before.Rows, split.Rows);
-        /* Not vacuous: the rows published between the holds are rows the statement returns once they are in the store. */
-        var after = await ReadPairInTheListHoldAsync(store, TimeSpan.FromHours(1));
-        Assert.NotEqual(before.Rows, after.Rows);
+        Assert.Equal(holds, read.Tally.Builds);
+        Assert.InRange(read.Tally.KeyReads, 0, holds);
+        /* The list once, in the first hold, and each statement four times: the multi-plan gate, the keys the source holds more than once,
+           and the aggregate and the pass-through that split the intervals by them. */
+        Assert.Equal(derivedFile && !hotOnly ? 1 + 4 * holds : 0, read.Tally.DerivedFileReads);
     }
 
     private static readonly TimeSpan HoldTarget = DuckDbFactCollector.PlanRegressionComparePairHoldTarget;

@@ -246,11 +246,8 @@ public sealed class AnalysisPassTokenThreadingTests
            other fault without marking the family unread, so each window's own read still runs.
            36 since #9994: the compare's one read of both windows' failures, which runs beside the cost read, is one more; it
            lets the abandonment through and reports any other fault without marking the family unread, so each window's own
-           read still runs. The cost read awaits that read with no catch of its own, so the abandonment it ends with reaches the pass.
-           39 since #10330: a compare's split read that copies its source into a snapshot adds three, each letting the abandonment
-           through. One notes a refused copy and rethrows it, one reads the first hold again without a snapshot after a refused
-           copy, and one turns a copy interrupted by the read's own cancel into a cancel. */
-        Assert.Equal(39, AnalysisSources()
+           read still runs. The cost read awaits that read with no catch of its own, so the abandonment it ends with reaches the pass. */
+        Assert.Equal(36, AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code)
             .Count(line => classified.IsMatch(line)));

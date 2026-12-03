@@ -310,6 +310,8 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            writers and parks at once (a park tail as long as its budget), so it gets the lock where that hold ends and the next batch
            waits for it. A read over every database in one hold lets it in only after the read's last statement, however long that takes. */
         Seed(Regresses.InBoth, queries: 20, databases: 3);
+        /* #10330: a hold's fixed cost counts as none, so the split is the shorter answer and the read splits. */
+        DuckDbFactCollector.SetHoldFixedCostForTests(TimeSpan.Zero);
         var budget = TimeSpan.FromSeconds(5);
         _duckDb.WriteLockParkTail = budget;
         var holds = 0;
