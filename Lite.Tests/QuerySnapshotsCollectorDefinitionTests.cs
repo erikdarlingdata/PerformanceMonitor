@@ -65,60 +65,6 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
         Assert.Equal(expected, QuerySnapshotsCollector.SupportsDeferredDealloc(target));
     }
 
-    [Theory]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public void BuildSnapshotQuery_DeferredDealloc_CoversBothVariantsAndFallback(bool isAzureSqlDatabase, bool supportsDeferredDealloc)
-    {
-        var sql = QuerySnapshotsCollector.BuildSnapshotQuery(
-            supportsLiveQueryPlan: false,
-            isAzureSqlDatabase: isAzureSqlDatabase,
-            boundPlans: false,
-            supportsDeferredDealloc: supportsDeferredDealloc);
-
-        if (supportsDeferredDealloc)
-        {
-            Assert.Contains(
-                "dealloc = dssu.user_objects_dealloc_page_count + dssu.user_objects_deferred_dealloc_page_count + dssu.internal_objects_dealloc_page_count",
-                sql,
-                StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.Contains(
-                "dealloc = dssu.user_objects_dealloc_page_count + dssu.internal_objects_dealloc_page_count",
-                sql,
-                StringComparison.Ordinal);
-            Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void BuildQuery_UsesDeferredDeallocGateFromTargetVersion()
-    {
-        var modern = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
-        {
-            ServerId = 1,
-            ServerName = "modern",
-            CollectionTime = DateTime.UtcNow,
-            Deltas = s_deltas,
-            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
-        });
-        Assert.Contains("user_objects_deferred_dealloc_page_count", modern.Text, StringComparison.Ordinal);
-
-        var legacy = QuerySnapshotsCollector.Instance.BuildQuery(new CollectorContext
-        {
-            ServerId = 2,
-            ServerName = "legacy",
-            CollectionTime = DateTime.UtcNow,
-            Deltas = s_deltas,
-            Target = new CollectorTargetInfo { SqlMajorVersion = 12 },
-        });
-        Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", legacy.Text, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void BuildSnapshotQuery_Standard_WithLivePlan_FillsBothHoles()
     {

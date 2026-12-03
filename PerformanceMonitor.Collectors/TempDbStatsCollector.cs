@@ -290,8 +290,8 @@ END TRY
 BEGIN CATCH
 END CATCH;
 
-/* The holder: the oldest active tempdb log-writing transaction (by begin_lsn, so 0-byte transactions that have
-   written no tempdb log records cannot shadow the real log-truncation blocker; #10349), read only while the log is
+/* The holder: the oldest active tempdb log-writing transaction (by begin_lsn, an exact order where begin_time
+   ties or crosses a clock tick; #10349, #10370), read only while the log is
    at or above the bar. LEFT JOINs keep a transaction that no session owns. The begin time is the server's local
    time, moved to UTC here so the store holds one clock. */
 IF @log_used_percent >= __LOG_HOLDER_MIN_USED_PERCENT__

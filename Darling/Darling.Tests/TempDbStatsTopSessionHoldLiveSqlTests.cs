@@ -371,6 +371,139 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", dropper) 
     }
 
     /// <summary>
+    /// #10370: each 16 MB deferred drop nets about 8 pages more than the pages it allocated in the session counters
+    /// (#10349 read 2480 allocated, 432 deallocated, 2056 deferred). If that repeated per drop, a session that keeps
+    /// dropping temp tables over 8 MB would carry a growing negative balance, and the sums in
+    /// <see cref="TempDbStatsCollector"/> and <see cref="QuerySnapshotsCollector"/> would read its real hold low by
+    /// that balance. One session drops a 16 MB temp table fifty times, waits for the deferred drops to finish, then
+    /// keeps a 4 MB temp table, and both collectors must report 4 MB for it within 0.25 MB.
+    /// </summary>
+    [Fact]
+    public async Task RepeatedDeferredDrops_DoNotBuildUpAnOffset_InTheHeldFigure_OfTempDbStatsOrQuerySnapshots()
+    {
+        Assert.SkipWhen(ConnectionString("probe") is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live tempdb repeated deferred-drop test.");
+        var ct = TestContext.Current.CancellationToken;
+        var lockResource = $"pm_10370_repeat_{Guid.NewGuid():N}";
+        const int dropCount = 50;
+        const int keepPages = 512;
+        var expectedMb = keepPages * 8m / 1024m;
+
+        await using var session = new SqlConnection(ConnectionString("pm-10370-repeat-session"));
+        await using var locker = new SqlConnection(ConnectionString("pm-10370-repeat-locker"));
+        await using var collector = new SqlConnection(ConnectionString("pm-10370-repeat-collector"));
+        await session.OpenAsync(ct);
+        await locker.OpenAsync(ct);
+        await collector.OpenAsync(ct);
+
+        int sessionSpid;
+        await using (var scmd = new SqlCommand("SELECT @@SPID;", session))
+        {
+            sessionSpid = Convert.ToInt32(await scmd.ExecuteScalarAsync(ct));
+        }
+
+        var userReservedBefore = await ReadTempDbUserObjectReservedPagesAsync(collector, ct);
+
+        /* The pages and the count are interpolated rather than passed as SqlParameters: SqlClient executes
+           parameterized commands via sp_executesql, which drops #keep as soon as the batch returns. */
+        await using (var dropCmd = new SqlCommand($@"
+DECLARE @i integer = 0;
+WHILE @i < {dropCount}
+BEGIN
+    SELECT TOP ({HoldPages}) pad = CONVERT(char(8000), N'd')
+    INTO #deferred
+    FROM sys.all_objects AS a
+    CROSS JOIN sys.all_objects AS b;
+    DROP TABLE #deferred;
+    SET @i += 1;
+END;", session) { CommandTimeout = 300 })
+        {
+            await dropCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var keepCmd = new SqlCommand($@"
+SELECT TOP ({keepPages}) pad = CONVERT(char(8000), N'k')
+INTO #keep
+FROM sys.all_objects AS a
+CROSS JOIN sys.all_objects AS b;", session) { CommandTimeout = 120 })
+        {
+            await keepCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        /* Fifty 16 MB drops leave about 100,000 pages for the background task to reclaim. Wait until the file-level
+           reserved user pages are back to the kept table plus less than half of one dropped table, so no drop is
+           still pending. */
+        var pendingLimit = userReservedBefore + keepPages + (HoldPages / 2);
+        await TestWait.UntilAsync(
+            async () => await ReadTempDbUserObjectReservedPagesAsync(collector, ct) <= pendingLimit,
+            $"tempdb dm_db_file_space_usage.user_object_reserved_page_count to fall to {pendingLimit} pages or fewer (from {userReservedBefore} before the drops) once the deferred drops of session {sessionSpid} finish",
+            TimeSpan.FromSeconds(120),
+            ct);
+
+        var (deferredPages, deallocPages) = await ReadSessionUserDeallocPagesAsync(collector, sessionSpid, ct);
+        var (heldMb, lifetimeMb) = await ReadSessionFiguresAsync(collector, sessionSpid, ct);
+        Assert.True(
+            lifetimeMb >= dropCount * HoldPages * 8m / 1024m * 0.9m,
+            $"session {sessionSpid} allocated {lifetimeMb} MB over its life; the {dropCount} fills did not land");
+        Assert.True(
+            Math.Abs(heldMb - expectedMb) <= 0.25m,
+            $"session {sessionSpid} keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB, and its session counters read {heldMb} MB (deferred_dealloc={deferredPages} pages, dealloc={deallocPages} pages)");
+
+        var tempDbRow = await RunCollectorAsync(collector, ct);
+        Assert.True(
+            tempDbRow.TopSessionId == sessionSpid,
+            $"TempDbStatsCollector reports session {tempDbRow.TopSessionId} ({tempDbRow.TopSessionMb} MB) as top; the session keeping {expectedMb} MB after {dropCount} deferred drops is {sessionSpid}, whose figure is {heldMb} MB");
+        Assert.True(
+            Math.Abs(tempDbRow.TopSessionMb - expectedMb) <= 0.25m,
+            $"TempDbStatsCollector reports {tempDbRow.TopSessionMb} MB for session {sessionSpid}, which keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB");
+
+        /* Hold an applock so the session sits in an active request for QuerySnapshotsCollector without any fixed sleep. */
+        await AcquireSessionAppLockAsync(locker, lockResource, ct);
+        Task? blockedRequest = null;
+        try
+        {
+            blockedRequest = Task.Run(async () =>
+            {
+                await using var waitCmd = new SqlCommand(@"
+EXEC sys.sp_getapplock @Resource = @res, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000;
+EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", session) { CommandTimeout = 60 };
+                waitCmd.Parameters.AddWithValue("@res", lockResource);
+                await waitCmd.ExecuteNonQueryAsync(ct);
+            }, ct);
+
+            await TestWait.UntilAsync(
+                () => IsSessionWaitingOnLockAsync(collector, sessionSpid, ct),
+                $"session {sessionSpid} to block on applock {lockResource}",
+                TimeSpan.FromSeconds(15),
+                ct);
+
+            var snapshotRows = await RunQuerySnapshotsCollectorAsync(collector, ct);
+            var snapshot = Assert.Single(snapshotRows, r => r.SessionId == sessionSpid);
+            Assert.True(
+                Math.Abs((snapshot.TempdbCurrentMb ?? 0d) - (double)expectedMb) <= 0.25,
+                $"QuerySnapshotsCollector reported tempdb_current_mb={snapshot.TempdbCurrentMb} MB for session {sessionSpid}, which keeps {expectedMb} MB after {dropCount} deferred drops of 16 MB");
+
+            await ReleaseSessionAppLockAsync(locker, lockResource, ct);
+            await blockedRequest;
+            blockedRequest = null;
+        }
+        finally
+        {
+            await TryReleaseSessionAppLockAsync(locker, lockResource, ct);
+            if (blockedRequest is not null)
+            {
+                try
+                {
+                    await blockedRequest;
+                }
+                catch (Exception)
+                {
+                    /* Observed so the background task completes before session is disposed. */
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// #10349: allocations made by an active task live in <c>sys.dm_db_task_space_usage</c> until the task completes
     /// and rolls them into <c>sys.dm_db_session_space_usage</c>. <see cref="TempDbStatsCollector"/> must include
     /// <c>dm_db_task_space_usage</c> so an active request holding tempdb pages is attributed while it runs.
@@ -456,8 +589,9 @@ EXEC sys.sp_releaseapplock @Resource = @res, @LockOwner = 'Session';", worker) {
 
     /// <summary>
     /// #10349: the tempdb log-holder query must filter out transactions with <c>database_transaction_begin_lsn IS NULL</c>
-    /// and order by <c>database_transaction_begin_lsn ASC</c> so an older 0-byte transaction that only touched tempdb
-    /// read-only cannot shadow the real tempdb log writer.
+    /// and order by <c>database_transaction_begin_lsn ASC</c>. A transaction with no begin LSN has written no tempdb log
+    /// records, so it cannot be the log-truncation holder, and the LSN gives an exact order of the log writers where
+    /// <c>database_transaction_begin_time</c> ties or crosses a clock tick.
     /// </summary>
     [Fact]
     public async Task LogHolder_PicksRealTempDbLogWriter_OverZeroByteTransactionWithNullLsn()
