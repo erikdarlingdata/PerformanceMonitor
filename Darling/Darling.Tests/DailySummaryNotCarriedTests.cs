@@ -307,10 +307,11 @@ public sealed class DailySummaryNotCarriedLiveTests
         await RegisterServerAsync(connection, OldServerId, OldServerName, ct);
 
         var hourly = TimescaleSupport.QueryStatsHourlyView;
-        var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
+        /* #10226: the query interval hourly and daily are frozen behind the io pair, so the live successor the repair targets is the io pair. */
+        var successor = TimescaleSupport.QueryStatsIoHourlyView;
         var daily = TimescaleSupport.QueryStatsDailyView;
         // #3653 LC: the repair now targets the successor daily (legacy frozen); used below in the repair assertions.
-        var successorDaily = TimescaleSupport.QueryStatsIntervalDailyView;
+        var successorDaily = TimescaleSupport.IoDailyOf(TimescaleSupport.QueryStatsIntervalDailyView)!;
 
         /* One layout, planted twice. Five whole UTC days, D0 the oldest, window [D0, D5). D0: 3 hashes. D1:
            NOTHING — the control, a day the server genuinely had no rows for. D2: 5 hashes, the day the daily

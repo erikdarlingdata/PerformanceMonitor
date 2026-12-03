@@ -634,6 +634,9 @@ AND   j.hypertable_name = '" + HeldRelation + "'", connection) { CommandTimeout 
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, seeded.AddDays(-1), seeded.AddDays(1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsDbIntervalDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
+        /* #10226: the io hourly's own retention gates on the io daily, so the io daily is refreshed over the same days, or the io hourly goes
+           from ARMED to RE-HELD when it gains the seeded hour. */
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIoDailyView, seeded.AddDays(-2), seeded.AddDays(2), ct);
 
         /* ── PASS 2: the hourly tick after the backfill. The hold releases: armed-this-pass 1, held 0,
               everything else unchanged — and no restart happened between pass 1 and here. ── */

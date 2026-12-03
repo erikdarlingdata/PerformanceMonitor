@@ -501,13 +501,13 @@ public sealed class RefreshCeilingStalenessTests
         Assert.StartsWith("Warning:", log.Joined, StringComparison.Ordinal);
 
         /* THE BAND THAT IS LEFT for #3182's mechanism — overtaking the constant while the slot watch logs at
-           Debug — is the gap between the two constants: 950 - 896 = 54 s at #5329's grid (154 s at A6, 4 s at Q12).
+           Debug — is the gap between the two constants: 1050 - 896 = 154 s at the #10226 grid (54 s at #5329's, 154 s at A6, 4 s at Q12).
            A DERIVED reading one second above the ceiling still sits inside it, still classifies InsideSlot,
            and still falsifies the constant, so the mechanism this file guards is reachable and not vacuous;
            a grid that closed the band entirely (watch line at or below the ceiling) is red in
            TimescaleSupportTests, not here. */
         var invisibleBandSeconds = WatchLine - Ceiling;
-        Assert.Equal(54, invisibleBandSeconds);
+        Assert.Equal(154, invisibleBandSeconds);
         Assert.True(invisibleBandSeconds > 0, "the watch line is at or below the recorded ceiling (#3653)");
 
         var insideTheBand = Ceiling + 1d;

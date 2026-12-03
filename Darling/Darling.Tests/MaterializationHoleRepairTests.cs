@@ -695,10 +695,10 @@ public sealed class MaterializationHoleRepairLiveTests
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
         /* #3653 LC: query_stats_hourly itself is now frozen — the repair walk never touches it, so it cannot
-           carry this proof any more. query_stats_interval_hourly is its live successor, raw-sourced from the
-           same collect.query_stats this test's own inserts target, so every plain (non-restart) row below is
-           admitted the same way the legacy used to admit it. */
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+           carry this proof any more, and #10226 freezes query_stats_interval_hourly too. query_stats_io_hourly is
+           the live successor, raw-sourced from the same collect.query_stats this test's own inserts target, so
+           every plain (non-restart) row below is admitted the same way the legacy used to admit it. */
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
         Assert.NotNull(materialization);
 
@@ -885,9 +885,9 @@ VALUES (99, $1, $2, $3, 'HoleDb', '0xHOLEHASH', '0xHOLEHANDLE', 0, 0, 0, 0)", co
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
 
-        /* #3653 LC: query_stats_hourly is frozen out of the repair walk; query_stats_interval_hourly is its live
-           successor and, like the legacy, admits every plain (non-restart) row this test plants. */
-        var view = TimescaleSupport.QueryStatsIntervalHourlyView;
+        /* #3653 LC: query_stats_hourly is frozen out of the repair walk, and #10226 freezes query_stats_interval_hourly behind
+           query_stats_io_hourly, its live successor, which like both admits every plain (non-restart) row this test plants. */
+        var view = TimescaleSupport.QueryStatsIoHourlyView;
         var cap = TimescaleSupport.MaterializationHoleRepairCapBuckets(TimescaleSupport.HourlyBucket);
         Assert.Equal(24, cap);
 

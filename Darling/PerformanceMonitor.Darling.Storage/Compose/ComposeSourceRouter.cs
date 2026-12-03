@@ -426,25 +426,26 @@ public static class ComposeSourceRouter
                compiler appended " AS f" itself. The route also carries the stitch boundary as a value
                (RollupCoverage.StitchFloor, the F the clause splits at, null when the clause names one relation),
                so the data-start probe reads the successor from that boundary up, as the panel does. */
-            /* #10226: where the interval hourly alone would serve the window and the io hourly reaches as far back into it, the io hourly is the
-               relation named, and the FROM item is its own (one relation, no stitch). It holds the interval hourly's buckets and columns, so the compiled
-               SQL and ComposeCaggValueMapper are unchanged, and the tier and its floor are still the legacy pair's. */
+            /* #10226: where the interval hourly alone would serve the window, the io hourly is the relation named. Its FROM item is its own where
+               it reaches as far back into the window, and otherwise reads the frozen interval hourly below the io floor and the io hourly from it,
+               with that floor as the stitch boundary. It holds the interval hourly's buckets and columns, so the compiled SQL and
+               ComposeCaggValueMapper are unchanged, and the tier and its floor are still the legacy pair's. */
             RetentionTier.Hourly => (new ComposeRoute(
                 ComposeSourceTier.Hourly,
                 string.Equals(servedHourly, hourlyView, StringComparison.Ordinal) ? coverage.HourlyRelationNameFor(hourlyView, windowStartUtc) : servedHourly,
                 coverage.StitchedRelationSql(servedHourly, ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Hourly),
-                coverage.StitchFloor(hourlyView, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
+                coverage.StitchFloor(servedHourly, RollupCoverage.StitchTier.Hourly, windowStartUtc)),
                 tierCoverage.HourlyFloorUtc),
             /* #3653 A6: same shape as the hourly arm above, but StitchTier.Daily — the successor daily's own
                floor and its successor hourly's ceiling-of-day decide F_d (RollupCoverage.StitchedRelationSql).
                With no successor daily this is byte-identical to "collect.<dailyView> AS f", same as today.
-               #10226: where the interval daily alone would serve the window and the io daily reaches as far back into it, the io daily is the
-               relation named and its FROM item is its own, as the hourly arm does for the io hourly. It holds the interval daily's days and columns. */
+               #10226: where the interval daily alone would serve the window, the io daily is the relation named, its FROM item and stitch boundary
+               built as the hourly arm builds the io hourly's. It holds the interval daily's days and columns. */
             _ => (new ComposeRoute(
                 ComposeSourceTier.Daily,
                 coverage.IoServedDailyFor(dailyView!, windowStartUtc),
                 coverage.StitchedRelationSql(coverage.IoServedDailyFor(dailyView!, windowStartUtc), ComposeRoute.FactAlias, windowStartUtc, RollupCoverage.StitchTier.Daily),
-                coverage.StitchFloor(dailyView!, RollupCoverage.StitchTier.Daily, windowStartUtc)),
+                coverage.StitchFloor(coverage.IoServedDailyFor(dailyView!, windowStartUtc), RollupCoverage.StitchTier.Daily, windowStartUtc)),
                 tierCoverage.DailyFloorUtc),
         };
     }
@@ -604,7 +605,8 @@ public static class ComposeSourceRouter
     /// hourly's, so the raw edges are never longer than the interval hourly would leave) and its sample-count child covers the middle
     /// (<see cref="RollupCoverage.IoChildCovers"/>). The count guard reads the child for the hours it holds and scans the io hourly's own rows for the rest, so a
     /// child that starts after the middle (a store just past the V330 rung, whose child holds the last day) would put that scan under the guard's statement cap,
-    /// and the interval hourly, whose child is warm, keeps the middle. An io hourly whose ceiling is not measured is never named.
+    /// and the interval hourly, whose child is warm, keeps the middle. The interval hourly is frozen, so its ceiling is the freeze: the middle ends there and
+    /// the raw edge reads the hours from the freeze to the window's end. An io hourly whose ceiling is not measured is never named.
     /// The io hourly holds the interval hourly's buckets and measure columns, so the route's SQL differs by the relation name only.
     /// </summary>
     private static string RelationForMiddle(string intervalHourly, DateTime middleStartUtc, RollupCoverage coverage)

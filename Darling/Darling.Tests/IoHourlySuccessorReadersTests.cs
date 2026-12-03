@@ -497,15 +497,19 @@ public sealed class IoHourlySuccessorReadersTests
 
     [Theory]
     [MemberData(nameof(Pairs))]
-    public void Trend_Route_KeepsTheIntervalHourly_WhenTheIoHourlyStartsAfterTheWindow(string legacy, string interval, string io)
+    public void Trend_Route_ReadsTheFrozenIntervalHourlyBelowTheIoFloor_AndTheIoHourlyFromIt_WhenTheIoHourlyStartsAfterTheWindow(string legacy, string interval, string io)
     {
+        /* The interval hourly is frozen, so its rows stop at the freeze. A window starting before the io floor reads the interval hourly below
+           that floor and the io hourly from it, to the io hourly's ceiling. With no io hourly the interval hourly alone serves the window. */
         var late = TrendRoute(legacy, DaysAgo(10), Now, Coverage(legacy, interval, io, null, 30, 3));
         var without = TrendRoute(legacy, DaysAgo(10), Now, Coverage(legacy, interval, io, null, 30, null, NoIo));
 
-        Assert.Equal(interval, late.HourlyView);
-        Assert.Equal($"collect.{interval} AS h", late.HourlyFromClauseOrDefault);
-        Assert.Equal(interval, late.ProbeHourlyViewOrDefault);
-        Assert.Equal(without, late with { Coverage = without.Coverage });
+        Assert.Equal(io, late.HourlyView);
+        Assert.Contains($" FROM collect.{interval} WHERE bucket < ", late.HourlyFromClauseOrDefault, StringComparison.Ordinal);
+        Assert.Contains($" FROM collect.{io} WHERE bucket >= ", late.HourlyFromClauseOrDefault, StringComparison.Ordinal);
+        Assert.Equal(io, late.ProbeHourlyViewOrDefault);
+        Assert.Equal(interval, without.HourlyView);
+        Assert.Equal($"collect.{interval} AS h", without.HourlyFromClauseOrDefault);
     }
 
     [Theory]
@@ -760,12 +764,15 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
-    public void Compose_HourlyRoute_KeepsTheIntervalHourly_WhenTheIoHourlyStartsAfterTheWindow()
+    public void Compose_HourlyRoute_ReadsTheFrozenIntervalHourlyBelowTheIoFloor_AndTheIoHourlyFromIt_WhenTheIoHourlyStartsAfterTheWindow()
     {
+        /* The FROM item splits at the io floor, and the route carries that floor as its stitch boundary, the one the data-start probe reads from. */
         var late = ComposeSourceRouter.Resolve(Plan(), Now, DaysAgo(10), RollupAvailability.All, QueryCoverage(null, 30, 3));
 
-        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, late.CaggRelation);
-        Assert.Equal($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView} AS f", late.CaggFromClause);
+        Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, late.CaggRelation);
+        Assert.Contains($" FROM collect.{TimescaleSupport.QueryStatsIntervalHourlyView} WHERE bucket < ", late.CaggFromClause, StringComparison.Ordinal);
+        Assert.Contains($" FROM collect.{TimescaleSupport.QueryStatsIoHourlyView} WHERE bucket >= ", late.CaggFromClause, StringComparison.Ordinal);
+        Assert.Equal(DaysAgo(3), late.StitchBoundaryUtc);
     }
 
     [Fact]
