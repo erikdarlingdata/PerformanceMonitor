@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -1291,13 +1290,12 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         });
 
     /// <summary>True once the session <paramref name="pid"/> waits for a lock on <paramref name="chunk"/>, read from a session of its own
-    /// every 50 ms. False when <paramref name="run"/> ends first, or after one minute.</summary>
+    /// every 50 ms. False when <paramref name="run"/> ends first, or after 1200 reads (about a minute).</summary>
     private static async Task<bool> WaitUntilAnalyzeWaitsAsync(string connectionString, int pid, string chunk, Task run, CancellationToken ct)
     {
         await using var watch = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
         await watch.OpenAsync(ct);
-        var deadline = Stopwatch.StartNew();
-        while (!run.IsCompleted && deadline.Elapsed < TimeSpan.FromMinutes(1))
+        for (var poll = 0; poll < 1200 && !run.IsCompleted; poll++)
         {
             await using (var read = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted AND relation = $2::regclass)", watch))
             {
