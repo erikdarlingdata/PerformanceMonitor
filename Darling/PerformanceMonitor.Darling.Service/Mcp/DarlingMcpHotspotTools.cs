@@ -83,7 +83,7 @@ public sealed class DarlingMcpHotspotTools
                 c.RequestAborted),
             new(
                 DarlingWebEndpoints.CatAnalysis,
-                "Drills into a specific UTC window [start_utc, end_utc] for an area (currently area='tempdb'), returning global capacity summary, timeline, historical log holders, MARS-collapsed active requests, concurrent statements, file size context, and default trace growth events.",
+                "Drills into a specific UTC window (start_utc exclusive, end_utc inclusive, so a sample exactly on start_utc is not included) for an area (currently area='tempdb'), returning global capacity summary, timeline, historical log holders, MARS-collapsed active requests, concurrent statements, file size context, and default trace growth events.",
                 new[]
                 {
                     DarlingWebEndpoints.PReqText("area"),
@@ -153,7 +153,7 @@ public sealed class DarlingMcpHotspotTools
             var windowStartUtc = windowEndUtc.AddHours(-hoursBack);
 
             var samples = await DarlingHotspotReader.GetTempDbSamplesAsync(postgres, resolved.ServerId, windowStartUtc, windowEndUtc, cancellationToken);
-            var earliestUtc = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, cancellationToken);
+            var earliestUtc = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, resolved.ServerId, windowStartUtc, cancellationToken);
             var nearestFiles = await DarlingHotspotReader.GetNearestTempDbFilesAsync(postgres, resolved.ServerId, windowEndUtc, lookAfterIfMissing: true, cancellationToken);
 
             if (samples.Count == 0)
@@ -221,7 +221,7 @@ public sealed class DarlingMcpHotspotTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "analyze_window"), Description(
-        "Drills into a specific UTC window [start_utc, end_utc] for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
+        "Drills into a specific UTC window (start_utc exclusive, end_utc inclusive, so a sample exactly on start_utc is not included) for an area (currently area='tempdb'), typically using next_call arguments from find_hotspots. " +
         "Returns global capacity summary, coverage counts (including window_truncated when query_snapshots retention is shorter than tempdb_stats), capacity_timeline (with version store generation/cleanup rates when elevated), historical log_holders, MARS-collapsed active_requests and concurrent_statements, bracketing database_size_context, and global default_trace_growth_events. " +
         "When session_id is provided, summary and capacity_timeline remain server-wide while attribution sections filter to that session. Returns raw ranked evidence only." + McpHelpers.UtcStampsDescription)]
     public static Task<string> AnalyzeWindow(
@@ -315,8 +315,8 @@ public sealed class DarlingMcpHotspotTools
         var versionRates = await DarlingHotspotReader.GetTempDbVersionRatesAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var snapshots = await DarlingHotspotReader.GetCollapsedQuerySnapshotsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
         var traceEvents = await DarlingHotspotReader.GetTempDbDefaultTraceEventsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, cancellationToken);
-        var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, cancellationToken);
+        var earliestTempDb = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestTempDbTimeSql, serverId, startUtc, cancellationToken);
+        var earliestQs = await DarlingHotspotReader.GetEarliestTimeAsync(postgres, DarlingHotspotReader.EarliestQuerySnapshotTimeSql, serverId, startUtc, cancellationToken);
 
         bool hasAnyData = samples.Count > 0 || snapshots.Count > 0 || traceEvents.Count > 0;
         var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(

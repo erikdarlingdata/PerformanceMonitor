@@ -55,16 +55,40 @@ internal static class DarlingHotspotReader
         ORDER BY collection_time
         """;
 
+    /* #10373 item 4: the retention probes ask whether retention reaches the window start instead of reading the whole history.
+       A row at or before the start answers with the start itself (every caller only compares the answer with the start).
+       No such row means retention begins inside or after the window, and only then is the real earliest time read, from
+       the rows after the start. NULL still means the server has no rows in that table at all. */
     public const string EarliestTempDbTimeSql = """
-        SELECT MIN(collection_time)
-        FROM v_tempdb_stats
-        WHERE server_id = $1
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM v_tempdb_stats
+                WHERE server_id = $1
+                AND   collection_time <= $2)
+            THEN CAST($2 AS timestamp)
+            ELSE (
+                SELECT MIN(collection_time)
+                FROM v_tempdb_stats
+                WHERE server_id = $1
+                AND   collection_time > $2)
+        END
         """;
 
     public const string EarliestQuerySnapshotTimeSql = """
-        SELECT MIN(collection_time)
-        FROM v_query_snapshots
-        WHERE server_id = $1
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM v_query_snapshots
+                WHERE server_id = $1
+                AND   collection_time <= $2)
+            THEN CAST($2 AS timestamp)
+            ELSE (
+                SELECT MIN(collection_time)
+                FROM v_query_snapshots
+                WHERE server_id = $1
+                AND   collection_time > $2)
+        END
         """;
 
     public const string NearestTempDbSizeSnapshotBeforeSql = """
@@ -131,6 +155,11 @@ internal static class DarlingHotspotReader
     /// <summary>
     /// Reads <c>v_query_snapshots</c> collapsed to one row per <c>(collection_time, session_id)</c> via
     /// <c>ROW_NUMBER()</c> to prevent MARS double-counting. Deliberately omits <c>tran_start_time</c> (ServerLocal).
+    /// <para>#10373 item 3: the 20,000-row cap cuts the quietest snapshots, not the newest. Snapshots come heaviest first
+    /// (sum of tempdb use across the snapshot's sessions, then sum of transaction log use, then newest), and sessions
+    /// inside a snapshot by tempdb use, so a peak late in a long window survives the cut and a snapshot that straddles the
+    /// cut loses its lightest sessions. The payload only groups and takes maxima, so row order does not change its
+    /// counts, and its own <c>Take(cap)</c> drops the same tail.</para>
     /// </summary>
     public static readonly string CollapsedQuerySnapshotsSql = $"""
         WITH ranked AS (
@@ -165,28 +194,46 @@ internal static class DarlingHotspotReader
             AND   collection_time <= $3
             AND   session_id IS NOT NULL
             AND   {MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
+        ),
+        collapsed AS (
+            SELECT *
+            FROM ranked
+            WHERE rn = 1
+        ),
+        snapshot_load AS (
+            SELECT
+                collection_time,
+                SUM(COALESCE(tempdb_current_mb, 0)) AS load_tempdb_mb,
+                SUM(COALESCE(tran_log_used_mb, 0)) AS load_tran_log_mb
+            FROM collapsed
+            GROUP BY collection_time
         )
         SELECT
-            collection_time,
-            session_id,
-            database_name,
-            login_name,
-            host_name,
-            program_name,
-            status,
-            wait_type,
-            blocking_session_id,
-            total_elapsed_time_ms,
-            cpu_time_ms,
-            tempdb_current_mb,
-            tempdb_allocations_mb,
-            tran_log_used_mb,
-            open_transaction_count,
-            query_hash,
-            query_text
-        FROM ranked
-        WHERE rn = 1
-        ORDER BY collection_time, session_id
+            c.collection_time,
+            c.session_id,
+            c.database_name,
+            c.login_name,
+            c.host_name,
+            c.program_name,
+            c.status,
+            c.wait_type,
+            c.blocking_session_id,
+            c.total_elapsed_time_ms,
+            c.cpu_time_ms,
+            c.tempdb_current_mb,
+            c.tempdb_allocations_mb,
+            c.tran_log_used_mb,
+            c.open_transaction_count,
+            c.query_hash,
+            c.query_text
+        FROM collapsed AS c
+        JOIN snapshot_load AS l
+          ON l.collection_time = c.collection_time
+        ORDER BY l.load_tempdb_mb DESC,
+                 l.load_tran_log_mb DESC,
+                 c.collection_time DESC,
+                 COALESCE(c.tempdb_current_mb, 0) DESC,
+                 c.session_id
         LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}
         """;
 
@@ -227,12 +274,18 @@ internal static class DarlingHotspotReader
         return items;
     }
 
+    /// <summary>
+    /// Answers where retention starts relative to <paramref name="windowStartUtc"/> (#10373 item 4): the window start itself
+    /// when the table holds a row at or before it, the real earliest time when retention begins after it, null when the
+    /// server has no rows.
+    /// </summary>
     public static async Task<DateTime?> GetEarliestTimeAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime windowStartUtc, CancellationToken cancellationToken = default)
     {
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result is DateTime dt ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : null;
     }
@@ -381,7 +434,8 @@ internal static class DarlingHotspotReader
             postgres, serverId, startUtc, endUtc, DatabaseFilter.One("tempdb"), cancellationToken);
 
         return rows
-            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink)
+            .Where(r => DefaultTraceEventSignificance.Classify(r.EventName) == DefaultTraceEventCategory.AutoGrowShrink
+                && r.EventName?.Contains("Auto Grow", StringComparison.OrdinalIgnoreCase) == true)
             .Select(r => new HotspotPayloads.TempDbDefaultTraceGrowthEvent(
                 EventTimeUtc: r.EventTimeUtc,
                 EventName: r.EventName,
