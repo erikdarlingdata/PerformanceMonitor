@@ -292,7 +292,7 @@ public sealed class IoHourlyRollupLiveTests
         {
             Assert.True((await DetectAsync(storeConnectionString, ct)).AllPresent);
 
-            /* Each io hourly's sample-count child (V330) exists on a fresh store. */
+            /* Each io hourly's sample-count child (V331) exists on a fresh store. */
             Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
             Assert.Equal(1L, await ChildExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
 

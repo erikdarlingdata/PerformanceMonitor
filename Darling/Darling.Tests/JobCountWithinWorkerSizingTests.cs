@@ -87,7 +87,7 @@ public sealed class JobCountWithinWorkerSizingTests
     }
 
     /// <summary>
-    /// #10226: the V330 rung adds the io sample-count children, each a continuous aggregate with its own policy jobs, so the worker ceiling of a 16 GB host rises by
+    /// #10226: the V331 rung adds the io sample-count children, each a continuous aggregate with its own policy jobs, so the worker ceiling of a 16 GB host rises by
     /// <see cref="DarlingManagedPostgres.PolicyJobsPerContinuousAggregate"/> slots per child. A store whose conf was written before the rung keeps its fingerprint (RAM and hypertables)
     /// and holds the older worker numbers, so the stale-content half of <see cref="DarlingManagedPostgres.ShouldAppendHardwareSizing"/> replaces the block at the next start and
     /// the store runs with a slot for every job it now has. The live test beside this one holds the ceiling to the real job count.

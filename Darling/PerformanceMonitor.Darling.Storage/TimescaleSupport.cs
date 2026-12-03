@@ -4341,7 +4341,7 @@ END $$;";
     /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsHourlyView"/>'s materialization (#9149, V284).</summary>
     public const string QueryStatsHourlyHashCoveringIndexName = "ix_query_stats_hourly_hash_cov";
 
-    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#10226, V330). The procedure io hourly has no
+    /// <summary>The name of the covering (query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#10226, V331). The procedure io hourly has no
     /// query_hash column and no hash-filtered read, so it has no such index.</summary>
     public const string QueryStatsIoHourlyHashCoveringIndexName = "ix_query_stats_io_hourly_hash_cov";
 
@@ -4455,7 +4455,7 @@ END $$;";
         + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
     /// <summary>
-    /// #10226 (V330): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and the heat map, on
+    /// #10226 (V331): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and the heat map, on
     /// the io hourly those reads name where it holds the window. Built exactly as V284 builds the interval hourly's: the same block (a catalog read when
     /// the index is there, a plain <c>CREATE INDEX</c> issued against the aggregate's view otherwise) and the same <c>SET LOCAL lock_timeout</c> of
     /// V284's rung, so a large io hourly is built under the same lock behavior. The io hourly carries every column the interval hourly does, so the
@@ -7713,6 +7713,13 @@ WITH NO DATA";
                     using var removePolicy = new NpgsqlCommand(RemoveFrozenRollupRefreshPolicySql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
                     await removePolicy.ExecuteNonQueryAsync(cancellationToken);
                 }
+                else if (IsLegacyQueryStoreHourly(view)
+                    && !AttachesLegacyQueryStoreHourlyPolicy(await FreezeLegacyQueryStoreHourlyAsync(connection, logger, DateTime.UtcNow, cancellationToken)))
+                {
+                    /* #10227: this store is at the legacy Query Store hourly's freeze point, and the call above detached its
+                       refresh policy, or the call could not read the store and left the policy as it is. Nothing attaches one
+                       either way. A store that has not reached the freeze point falls through to the policy below, unchanged. */
+                }
                 else
                 {
                     /* Built HERE, not in the array above, so RefreshPhaseMinutesFor's throw for an hourly view
@@ -9484,7 +9491,9 @@ AND   j.hypertable_name = '{relation}'";
         ("query_stats", "collection_time", new[] { QueryStatsIoHourlyView, RequireSuccessorOf(QueryStatsDbHourlyView) }),
         ("procedure_stats", "collection_time", new[] { ProcedureStatsIoHourlyView }),
         /* query_store_stats is not one of #3653's legacy six (see FrozenRollupAggregates) — both consumers
-           below go on refreshing, so their coverage is still named directly. */
+           below go on refreshing, so their coverage is still named directly. A store at the legacy hourly's freeze point
+           (LegacyQueryStoreHourlyFreezes) stops waiting on the first one: MeasureRetentionCoverageAsync leaves it out of
+           the slots it measures, at the same read that detaches its refresh policy. */
         ("query_store_stats", "collection_time", new[] { QueryStoreStatsHourlyView, QueryStoreStatsIntervalHourlyView }),
     };
 
@@ -9919,6 +9928,16 @@ AND   j.scheduled";
     {
         try
         {
+            /* #10227: a store at the legacy Query Store hourly's freeze point stops waiting on it. Its refresh is detached, so its
+               floor stops advancing while its own retention keeps trimming the oldest chunks, and a slot left in the list would
+               read Short for good once the frozen view empties. Measured here, on the same clock as the verdict below, so the
+               arming sweep, the drop check and the purge trigger all drop it at the same point. */
+            if (string.Equals(relation, "query_store_stats", StringComparison.Ordinal)
+                && coverageRelations.Any(IsLegacyQueryStoreHourly))
+            {
+                coverageRelations = CoverageFor(await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow, cancellationToken), coverageRelations);
+            }
+
             /* #7114: the earliest bucket each armed consumer still keeps: now - R + one bucket width. Read first,
                off the live job catalog, only for consumers this code knows a bucket width for and that are not
                the relation itself (a leaf names itself, and its slot compares a relation with itself). */
@@ -20186,7 +20205,7 @@ public sealed class RollupCoverage
 
     /// <summary>
     /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
-    /// the child's name. The V330 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
+    /// the child's name. The V331 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
     /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
     /// </summary>
     public IReadOnlyDictionary<string, DateTime> IoChildFloors { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);

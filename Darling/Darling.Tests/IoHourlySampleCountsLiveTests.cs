@@ -21,7 +21,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Live pins for V330 (#10226), the hourly sample-count children of the io hourlies (<see cref="IoHourlySampleCounts"/>): the rung on an existing store
+/// Live pins for V331 (#10226), the hourly sample-count children of the io hourlies (<see cref="IoHourlySampleCounts"/>): the rung on an existing store
 /// creates both children empty, the ensure sweep gives each its refresh policy on its own minute, its refresh fills it with the io hourly's per-hour sums,
 /// a store without TimescaleDB gets nothing and reads as the top rung, and the runner's probe finds no child there.
 ///
@@ -41,7 +41,7 @@ public sealed class IoHourlySampleCountsLiveTests
     [Fact]
     public async Task TheRungOnAnExistingStore_CreatesBothIoChildrenEmpty_AndTheirRefreshFillsThemWithTheIoHourlysSums()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -64,7 +64,7 @@ public sealed class IoHourlySampleCountsLiveTests
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
-            /* V330 and every rung above it run again. */
+            /* V331 and every rung above it run again. */
             Assert.Equal(StorageVersion.SchemaVersion - IoHourlySampleCounts.Version + 1, applied);
             foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
             {
@@ -115,7 +115,7 @@ SELECT count(*) FROM (
     [Fact]
     public async Task TheCoverageProbe_NamesAChildsFirstHour_SkipsTheChildrenForAnInlineSetCaller_AndLeavesAnUnreadableChildWithoutAnEntry()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -176,7 +176,7 @@ SELECT count(*) FROM (
     [Fact]
     public async Task AFullCoverageCycle_ReadsBothChildFloors_InOneStatement_NotOnePerChild()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -224,7 +224,7 @@ SELECT count(*) FROM (
     [Fact]
     public async Task AWarmCoverageCycle_ReadsNoEarlierFloorOfAFrozenRollup()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -263,7 +263,7 @@ SELECT count(*) FROM (
     [Fact]
     public async Task AStoreWithoutTimescaleDb_GetsNoIoChildren_ReadsAsTheTopRung_AndTheRunnerProbeFindsNoChild()
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the V330 live tests.");
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the V331 live tests.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, plainPostgres: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -306,7 +306,7 @@ SELECT count(*) FROM (
     {
         await PgMigrations.MigrateAsync(connection, ct);
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
-        Assert.True(timescaleEnabled, "The V330 live tests need TimescaleDB on DARLING_TEST_PG.");
+        Assert.True(timescaleEnabled, "The V331 live tests need TimescaleDB on DARLING_TEST_PG.");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
         await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);

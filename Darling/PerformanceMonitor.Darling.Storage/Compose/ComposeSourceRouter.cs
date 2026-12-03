@@ -613,7 +613,7 @@ public static class ComposeSourceRouter
     /// materialized, it reaches as far back as the interval hourly does and its measured ceiling is not in an earlier hour than the interval
     /// hourly's, so the raw edges are never longer than the interval hourly would leave) and its sample-count child covers the middle
     /// (<see cref="RollupCoverage.IoChildCovers"/>). The count guard reads the child for the hours it holds and scans the io hourly's own rows for the rest, so a
-    /// child that starts after the middle (a store just past the V330 rung, whose child holds the last day) would put that scan under the guard's statement cap,
+    /// child that starts after the middle (a store just past the V331 rung, whose child holds the last day) would put that scan under the guard's statement cap,
     /// and the interval hourly, whose child is warm, keeps the middle. The interval hourly is frozen, so its ceiling is the freeze: the middle ends there and
     /// the raw edge reads the hours from the freeze to the window's end. An io hourly whose ceiling is not measured is never named.
     /// The io hourly holds the interval hourly's buckets and measure columns, so the route's SQL differs by the relation name only.

@@ -30,7 +30,9 @@ namespace PerformanceMonitorLite.Database;
 /// last_execution_time, NULL when any row's is NULL) and <c>max_let</c> (its latest). For a window (S, E) a reader knows a key's newest row
 /// is exact when every row passes (<c>min_let &gt;= S AND collection_time &lt;= E</c>), or that no row passes (<c>max_let &lt; S OR first_ct &gt; E</c>);
 /// any other key straddles the window and its raw rows are read as well. <c>query_plan_hash</c> is constant within a key: the hash belongs to
-/// the plan_id, and a Query Store clear resets the interval ids, so the multi-plan gate sees the same hashes from the newest row as from every row.</para>
+/// the plan_id, and a Query Store clear resets the interval ids, so the multi-plan gate sees the same hashes from the newest row as from every row.
+/// <c>query_hash</c> (v90, #10262) is constant within a key for the same reason: it belongs to the query_id of one generation, and the cost
+/// statement keys its compare by it, so the two statements a renumbered query_id holds are never compared as two plans of one.</para>
 /// </summary>
 internal static class QueryStoreIntervalNewestSql
 {
@@ -53,7 +55,7 @@ internal static class QueryStoreIntervalNewestSql
     internal static readonly IReadOnlyList<string> PayloadColumns =
     [
         "collection_time", "execution_count", "collection_id", "query_plan_hash", "avg_cpu_time_us", "avg_duration_us", "avg_rowcount",
-        "last_execution_time", "is_forced_plan", "force_failure_count",
+        "last_execution_time", "is_forced_plan", "force_failure_count", "query_hash",
     ];
 
     /// <summary>The bounds over the key's rows, carried by the newest table and the derived files, not by the pending table.</summary>
@@ -74,7 +76,8 @@ internal static class QueryStoreIntervalNewestSql
                 'avg_rowcount': avg_rowcount,
                 'last_execution_time': last_execution_time,
                 'is_forced_plan': is_forced_plan,
-                'force_failure_count': force_failure_count
+                'force_failure_count': force_failure_count,
+                'query_hash': query_hash
             }";
 
     /// <summary>
@@ -98,6 +101,7 @@ internal static class QueryStoreIntervalNewestSql
             "    w.last_execution_time AS last_execution_time,\n",
             "    w.is_forced_plan AS is_forced_plan,\n",
             "    w.force_failure_count AS force_failure_count,\n",
+            "    w.query_hash AS query_hash,\n",
             "    first_ct, min_let, max_let\n",
             "FROM\n(\n    SELECT ", keys, ",\n",
             "        max(", NewestIntervalRowSql, ") AS w,\n",

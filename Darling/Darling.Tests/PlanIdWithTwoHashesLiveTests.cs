@@ -449,13 +449,13 @@ public sealed class PlanIdWithTwoHashesLiveTests
 
         await using var connection = new NpgsqlConnection(baseCs!);
         await connection.OpenAsync(ct);
-        var sql = @"WITH top_five (database_name, query_id, replica_role, best_plan_id) AS
+        var sql = @"WITH top_five (database_name, query_id, query_hash, replica_role, best_plan_id) AS
 (
-    VALUES ('db', 1::bigint, NULL::text, 901::bigint), ('db', 2, NULL, 902), ('db', 3, NULL, 903), ('db', 4, NULL, 904)
+    VALUES ('db', 1::bigint, '0xQ1'::text, NULL::text, 901::bigint), ('db', 2, '0xQ2', NULL, 902), ('db', 3, '0xQ3', NULL, 903), ('db', 4, '0xQ4', NULL, 904)
 ),
-plan_pick (database_name, query_id, replica_role, hash_groups, plan_id, reused) AS
+plan_pick (database_name, query_id, row_query_hash, replica_role, hash_groups, plan_id, reused) AS
 (
-    VALUES ('db', 2::bigint, NULL::text, 1::bigint, 802::bigint, FALSE), ('db', 3, NULL, 2, NULL, TRUE), ('db', 4, NULL, 1, NULL, FALSE)
+    VALUES ('db', 2::bigint, '0xQ2'::text, NULL::text, 1::bigint, 802::bigint, FALSE), ('db', 3, '0xQ3', NULL, 2, NULL, TRUE), ('db', 4, '0xQ4', NULL, 1, NULL, FALSE)
 )
 SELECT
     t.query_id,

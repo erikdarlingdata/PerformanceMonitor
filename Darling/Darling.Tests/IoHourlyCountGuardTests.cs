@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// <summary>
 /// #10226: the hourly count guard proves the relation the hourly-raw-edges route reads, the interval hourly or its io hourly sibling and no other.
 /// The statement over the interval hourly is the one the guard has always run, byte for byte, and the io hourly is proven from its own rows: the plain
-/// form sums them, and the child form reads the io hourly's own sample-count child (V330), never the interval hourly's. Pure, no database.
+/// form sums them, and the child form reads the io hourly's own sample-count child (V331), never the interval hourly's. Pure, no database.
 /// </summary>
 public sealed class IoHourlyCountGuardTests
 {

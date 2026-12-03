@@ -14,7 +14,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The schedule and retention of the V330 hourly sample-count children of the io hourlies (#10226, <see cref="IoHourlySampleCounts"/>), the io siblings of the
+/// The schedule and retention of the V331 hourly sample-count children of the io hourlies (#10226, <see cref="IoHourlySampleCounts"/>), the io siblings of the
 /// V323 children: each child starts on a minute after its parent's grid slot and the light refresh ceiling, before the heaviest refresh, on a minute no grid
 /// refresh, compression policy or other sample-count child (interval or io) takes, and keeps its parent's retention. The rung's text, its probe mark and its
 /// registration beside the interval children are pinned here too.
@@ -115,7 +115,7 @@ public sealed class IoHourlySampleCountsTests
     [Fact]
     public void TheRungCreatesEachChildOnlyWhereItsParentIsAContinuousAggregate_AndTheProbeMarkNamesBoth()
     {
-        Assert.Equal(330, IoHourlySampleCounts.Version);
+        Assert.Equal(331, IoHourlySampleCounts.Version);
         Assert.Equal(IoHourlySampleCounts.Version, StorageVersion.SchemaVersion);
         Assert.Contains(PgMigrations.Scripts, m => m.Version == IoHourlySampleCounts.Version && m.Name == "io-hourly-sample-counts" && m.Sql == IoHourlySampleCounts.MigrationSql);
 

@@ -79,7 +79,7 @@ public static class IntervalRollupCountGuard
 
     /// <summary>
     /// The hourly sample-count child of <paramref name="rollupView"/>, the source's interval hourly (<see cref="IntervalHourlySampleCounts"/>, V323) or its
-    /// io hourly (<see cref="IoHourlySampleCounts"/>, V330), without its schema. Throws for a source the guard does not serve and for any other relation.
+    /// io hourly (<see cref="IoHourlySampleCounts"/>, V331), without its schema. Throws for a source the guard does not serve and for any other relation.
     /// </summary>
     public static string SampleCountViewFor(string source, string rollupView)
     {
@@ -97,7 +97,7 @@ public static class IntervalRollupCountGuard
         throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
     }
 
-    /// <summary>The store schema version of the rung that creates the sample-count child of <paramref name="rollupView"/>: V323 for the interval hourly, V330 for its io hourly. The runner reads the child only on a store at or above it. Throws for a relation the guard does not prove.</summary>
+    /// <summary>The store schema version of the rung that creates the sample-count child of <paramref name="rollupView"/>: V323 for the interval hourly, V331 for its io hourly. The runner reads the child only on a store at or above it. Throws for a relation the guard does not prove.</summary>
     public static int SampleCountRungVersionFor(string source, string rollupView) =>
         string.Equals(SampleCountViewFor(source, rollupView), Tables(source).CountView, StringComparison.Ordinal)
             ? IntervalHourlySampleCounts.Version
@@ -148,7 +148,7 @@ public static class IntervalRollupCountGuard
     /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). The io hourly holds the interval
     /// hourly's rows and sample counts, but it is a separate materialization, so a count proven for one says nothing about the other: the
     /// statement compares the ledger with the named relation's own <c>sum(sample_count)</c>, and its sample-count child is the named relation's own
-    /// (the interval hourly's V323 child, the io hourly's V330 child), so the child form of one never proves the other.
+    /// (the interval hourly's V323 child, the io hourly's V331 child), so the child form of one never proves the other.
     /// <see cref="SqlFor(string, bool)"/>, and when <paramref name="withSampleCounts"/> is true the rollup half reads the named relation's hourly
     /// sample-count child (<see cref="SampleCountViewFor(string, string)"/>) for the hours it has materialized and the rollup itself for the rest.
     /// The caller passes true only on a store at the child's rung (<see cref="SampleCountRungVersionFor"/>) where the child exists.
@@ -181,7 +181,7 @@ public static class IntervalRollupCountGuard
                 throw new ArgumentException($"The count guard of '{source}' proves {tables.RollupView} or its io hourly, not '{rollupView}'.", nameof(rollupView));
             }
 
-            /* The interval hourly's child says nothing about the io hourly, which is a separate materialization: the io hourly reads its own child (V330). */
+            /* The interval hourly's child says nothing about the io hourly, which is a separate materialization: the io hourly reads its own child (V331). */
             tables = tables with { Rollup = "collect." + rollupView, RollupView = rollupView, CountView = IoHourlySampleCounts.ChildOf(rollupView)! };
         }
 

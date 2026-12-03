@@ -11,7 +11,7 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V330 (#10226): the hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_io_hourly</c> and
+/// V331 (#10226): the hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_io_hourly</c> and
 /// <c>collect.procedure_stats_io_hourly</c>, the io siblings of <see cref="IntervalHourlySampleCounts"/>. Each child holds one row per
 /// (server_id, server_name, hour): the hour's <c>sum(sample_count)</c> over its parent's rows, the columns and the refresh of the interval
 /// children. <see cref="IntervalRollupCountGuard"/> reads it when the compose raw edges route's middle hours read the io hourly, so the guard's
@@ -40,7 +40,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class IoHourlySampleCounts
 {
     /// <summary>The store schema version of the rung that creates the two children.</summary>
-    public const int Version = 330;
+    public const int Version = 331;
 
     /// <summary>The query_stats child.</summary>
     public const string QueryStatsView = "query_stats_io_hour_counts";
@@ -145,8 +145,8 @@ BEGIN{body}END $$;";
     }
 
     /// <summary>
-    /// The viewer probe's mark for V330: each child exists, or its parent rollup does not. A store without TimescaleDB has no parent and
-    /// creates nothing at V330, so the mark holds there at any version and the viewer map reads it only together with the earlier rungs' marks.
+    /// The viewer probe's mark for V331: each child exists, or its parent rollup does not. A store without TimescaleDB has no parent and
+    /// creates nothing at V331, so the mark holds there at any version and the viewer map reads it only together with the earlier rungs' marks.
     /// </summary>
     public const string ProbeSentinelSql =
         "(to_regclass('collect.query_stats_io_hourly') IS NULL OR to_regclass('collect.query_stats_io_hour_counts') IS NOT NULL) AND " +

@@ -481,13 +481,13 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 'Db1', {query}, {pl
     [Fact]
     public void TheDrillDownTarget_OfABestHashWithNoPlanPickGroup_IsWithheldAsUnconfirmed_AsDarlingsIs()
     {
-        var sql = @"WITH top_rows (database_name, query_id, replica_role, best_plan_hash) AS
+        var sql = @"WITH top_rows (database_name, query_id, query_hash, replica_role, best_plan_hash) AS
 (
-    VALUES ('db', 1::BIGINT, NULL::VARCHAR, '0xB1'), ('db', 2, NULL, '0xB2'), ('db', 3, NULL, '0xB3')
+    VALUES ('db', 1::BIGINT, '0xQ1', NULL::VARCHAR, '0xB1'), ('db', 2, '0xQ2', NULL, '0xB2'), ('db', 3, '0xQ3', NULL, '0xB3')
 ),
-plan_pick (database_name, query_id, replica_role, query_plan_hash, hash_groups, plan_id, reused) AS
+plan_pick (database_name, query_id, query_hash, replica_role, query_plan_hash, hash_groups, plan_id, reused) AS
 (
-    VALUES ('db', 2::BIGINT, NULL::VARCHAR, '0xB2', 1::BIGINT, 802::BIGINT, FALSE), ('db', 3, NULL, '0xB3', 2, NULL, TRUE)
+    VALUES ('db', 2::BIGINT, '0xQ2', NULL::VARCHAR, '0xB2', 1::BIGINT, 802::BIGINT, FALSE), ('db', 3, '0xQ3', NULL, '0xB3', 2, NULL, TRUE)
 )
 SELECT
     t.query_id,

@@ -247,7 +247,10 @@ public sealed class IoHourlySuccessorReadersTests
         var trendBehind = TrendRoute(legacy, DaysAgo(10), Now, behind);
         var trendWithout = TrendRoute(legacy, DaysAgo(10), Now, withoutIo);
         Assert.Equal(interval, trendBehind.HourlyView);
-        Assert.Equal(trendWithout, trendBehind with { Coverage = trendWithout.Coverage });
+        /* The store holds the io hourly, so the sample probe reads it too, and a store without one probes only the interval hourly. */
+        Assert.Equal(io, trendBehind.ProbeIoHourlyView);
+        Assert.Null(trendWithout.ProbeIoHourlyView);
+        Assert.Equal(trendWithout, trendBehind with { Coverage = trendWithout.Coverage, ProbeIoHourlyView = null });
     }
 
     [Fact]

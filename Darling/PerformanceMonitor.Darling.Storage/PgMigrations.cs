@@ -4186,7 +4186,13 @@ END $$;";
         /* V329 (#10163): the Availability Group database identity on the database protection rows (collect.database_protection.group_database_id), a nullable uuid. No
            rows move and existing rows keep NULL. An older build ignores the column and reads the same as before, so the rollback list has no line for it. */
         new Migration(DatabaseProtectionGroupDatabaseId.Version, "database-protection-group-database-id", DatabaseProtectionGroupDatabaseId.AddColumnSql),
-        /* V330 (#10226): the hourly sample-count hierarchical continuous aggregates over query_stats_io_hourly and procedure_stats_io_hourly,
+        /* V330 (#10262): the statement hash on the PLAN_REGRESSION per-day totals and their blocks (PlanRegressionDailyQueryHash), two nullable text columns, and the
+           rehash_due flag on the builder's stamps, false by default. No totals move: the rung marks rehash_due on the built days of the window whose source is whole,
+           one row per server and day, and leaves their stamps valid, so readers keep the stored days until the builder builds them again with the hash under its own
+           budget. A day it leaves keeps a NULL query_hash, which the daily read takes as a key of its own. An older build writes the days it builds without the hash:
+           see the rollback list. */
+        new Migration(PlanRegressionDailyQueryHash.Version, "plan-regression-daily-query-hash", PlanRegressionDailyQueryHash.MigrationSql),
+        /* V331 (#10226): the hourly sample-count hierarchical continuous aggregates over query_stats_io_hourly and procedure_stats_io_hourly,
            collect.query_stats_io_hour_counts and collect.procedure_stats_io_hour_counts, one row per server and hour, read by the hour ledger guard when the
            compose raw edges route's middle hours read the io hourly (V323's children are the interval hourlies'). Each is created WITH NO DATA, catalog-only,
            and only where its parent is a continuous aggregate: a store without TimescaleDB, or a fresh store whose parents the service creates after the ladder,

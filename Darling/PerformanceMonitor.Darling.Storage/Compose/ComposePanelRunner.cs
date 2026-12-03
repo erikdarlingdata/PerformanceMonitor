@@ -1345,7 +1345,7 @@ internal static class ComposePanelRunner
                without it compiles the plain form. */
             var withSampleCounts = false;
             /* #10226: the guard proves the relation the panel's middle hours read, which is the candidate's, and reads that relation's own child: the
-               interval hourly's from V323, the io hourly's from V330. The io hourly is a separate materialization, so the interval child proves nothing
+               interval hourly's from V323, the io hourly's from V331. The io hourly is a separate materialization, so the interval child proves nothing
                about it. A store below the child's rung, or without the child, compiles the plain form over the same relation. */
             if (schemaVersion >= IntervalRollupCountGuard.SampleCountRungVersionFor(candidate.SourceTable, candidate.SuccessorView))
             {

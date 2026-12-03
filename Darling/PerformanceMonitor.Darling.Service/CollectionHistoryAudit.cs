@@ -143,6 +143,31 @@ internal static class CollectionHistoryAudit
         .Append(new Rollup("collect." + TimescaleSupport.PerfmonIntervalBaselineView, true))
         .ToArray();
 
+    /// <summary>The audited sources for a store (#10227): <see cref="Rollups"/>, less the legacy Query Store hourly unless the store is
+    /// <see cref="LegacyQueryStoreFreeze.NotReached"/> (<see cref="TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly"/>). A frozen
+    /// rollup takes no bucket after the freeze, so every hour since would read as a server missing from it, and a store that could not
+    /// be measured does not alarm on a rollup that may be frozen. The probed set above lists the legacy hourly for a store that still
+    /// refreshes it.</summary>
+    internal static IReadOnlyList<Rollup> RollupsFor(LegacyQueryStoreFreeze freeze)
+        => TimescaleSupport.AuditLeavesOutLegacyQueryStoreHourly(freeze)
+            ? Rollups.Where(r => !TimescaleSupport.IsLegacyQueryStoreHourly(r.Relation)).ToArray()
+            : Rollups;
+
+    /// <summary>The legacy Query Store hourly's freeze verdict for the store (<see cref="TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync"/>).
+    /// <see cref="LegacyQueryStoreFreeze.Unknown"/> when the store cannot be read, which leaves the legacy hourly out of the audit for the pass.</summary>
+    internal static async Task<LegacyQueryStoreFreeze> ReadLegacyQueryStoreHourlyFreezeAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectionAudit, cancellationToken);
+            return await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, DateTime.UtcNow, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LegacyQueryStoreFreeze.Unknown;
+        }
+    }
+
     private static readonly Regex s_relation = new(
         "^[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 

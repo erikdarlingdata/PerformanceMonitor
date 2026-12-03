@@ -374,8 +374,8 @@ public sealed class QueryFleetSummaryCoveringIndexLiveTests
         }
     }
 
-    /// <summary>The query io hourly (#10226, V330) carries the covering hash index V284 gives the interval hourly. The ensure sweep's per-view map names it,
-    /// a fresh store has it (the sweep built it), a store without it gets it back from V330 (built once, a second run builds nothing), and the interval
+    /// <summary>The query io hourly (#10226, V331) carries the covering hash index V284 gives the interval hourly. The ensure sweep's per-view map names it,
+    /// a fresh store has it (the sweep built it), a store without it gets it back from V331 (built once, a second run builds nothing), and the interval
     /// hourly's index is left alone. The procedure io hourly has no query_hash and no entry.</summary>
     [Fact]
     public async Task TheIoHourly_HasTheCoveringHashIndex_OnAFreshStore_FromTheSweepMap_AndFromTheRung()

@@ -557,6 +557,43 @@ VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, {plan}, 'Regular', '{Ts
     }
 
     /// <summary>
+    /// #10262: Query Store renumbers its ids after a clear, so one query_id can hold two statements, one per generation. Query 7's older statement
+    /// (0xQOLD) ran plan 1 at 100 us a call and its newer statement (0xQNEW) runs plan 2 at 1,000 us a call, each with one plan hash. They are
+    /// two queries, so there is no target. With <paramref name="oneStatement"/> both plans are the one statement's, a cheap and a dear plan,
+    /// and the target is still there.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegressionTargetsSection_PairsTwoPlansOfOneStatementOnly_NotTheTwoStatementsOfARenumberedQueryId(bool oneStatement)
+    {
+        var opened = await Open("Query Slow", InvestigationFamily.QueryPerformance);
+        var seen = T0.AddMinutes(-5);
+        void Plan(int id, int plan, long avgCpu, long executions, string queryHash) =>
+            Exec($@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us, query_plan_hash, runtime_stats_interval_id, query_hash)
+VALUES ({id}, '{Ts(seen)}', {Server}, 'srv', 'AppDb', 7, {plan}, 'Regular', '{Ts(seen.AddHours(-1))}', '{Ts(seen.AddMinutes(plan))}', {executions}, {avgCpu}, {avgCpu}, '0xHASH{plan}', {plan}, '{queryHash}')");
+        Plan(1, 1, 100, 50, "0xQOLD");
+        Plan(2, 2, 1000, 40, oneStatement ? "0xQOLD" : "0xQNEW");
+        CollectorRan("query_store", T0.AddMinutes(2));
+        _now = T0.AddMinutes(3);
+        await Capture().CaptureOnceAsync(Ct);
+
+        var ready = Assert.Single(await _store.ReadEvidenceAsync(opened.RequestId, Ct));
+        Assert.Equal(("regression_targets", "ready"), (ready.Section, ready.State));
+        var rows = JsonNode.Parse(ready.ContentJson!)!["rows"]!.AsArray();
+        if (!oneStatement)
+        {
+            Assert.Empty(rows);
+            return;
+        }
+        var target = Assert.Single(rows)!;
+        Assert.Equal(7L, target["query_id"]!.GetValue<long>());
+        Assert.Equal(1L, target["good_plan_id"]!.GetValue<long>());
+        Assert.Equal(2L, target["bad_plan_id"]!.GetValue<long>());
+        Assert.Equal(10.0, target["regression_factor"]!.GetValue<double>(), 3);
+    }
+
+    /// <summary>
     /// #10200: a plan_id whose rows carry two hashes (Query Store renumbers its ids) is shown with the hash of its newest row. Eight queries
     /// each carry one such plan, so a pick that lands on the newest hash by chance does so for all eight with probability 1 in 256. With
     /// <paramref name="nullTimeRow"/>, a fourth row of each query's plan 2 has no last_execution_time and carries a third hash: it never
