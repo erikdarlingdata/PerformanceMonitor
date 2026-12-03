@@ -347,7 +347,9 @@ ORDER BY b.day;";
     /// other build. A server's reads key by statement once none of its window's built days is marked, so taking the servers one at a time
     /// gives each server its split as soon as its own days are rebuilt, not after the fleet's last batch. They stay valid while
     /// they wait, so a read takes them as built. A marked partial day (an open day) is here too and not in queue 2: it is built from its
-    /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash.</para>
+    /// midnight again (<see cref="SeqSql"/>), not topped up, since its stored totals carry no statement hash. The third column says a
+    /// day is of this queue: a server one of whose marked days fails to build is passed over for the rest of the tick
+    /// (the tick's loop), so it cannot hold the queue's head.</para>
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH s AS
@@ -397,7 +399,7 @@ due AS
     WHERE x.rehash_due
     AND   (x.is_whole OR x.is_partial)
 )
-SELECT due.server_id, due.day
+SELECT due.server_id, due.day, due.queue = 3
 FROM due
 WHERE due.slot <= CASE WHEN due.queue = 1 THEN $2::integer
                        WHEN due.queue = 3 THEN $2::integer - (SELECT count(*) FROM due AS q1 WHERE q1.queue = 1)
@@ -520,8 +522,9 @@ AND   day = $2::date;";
             DateTime.SpecifyKind(Through ?? Day.AddDays(1).ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified);
     }
 
-    /// <summary>One planned build.</summary>
-    public readonly record struct Build(int ServerId, DateOnly Day);
+    /// <summary>One planned build. <paramref name="Rehash"/> is true for a day of <see cref="PlanSql"/>'s third queue, a valid day V330
+    /// marked for a rebuild with the statement hash (#10262).</summary>
+    public readonly record struct Build(int ServerId, DateOnly Day, bool Rehash = false);
 
     /// <summary>What one tick did. <paramref name="Skipped"/> counts items another builder held the server's lock for.
     /// <paramref name="Advanced"/> counts the partial days whose watermark moved without a build (<see cref="AdvanceIdleSql"/>),
@@ -546,7 +549,7 @@ AND   day = $2::date;";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            builds.Add(new Build(reader.GetInt32(0), reader.GetFieldValue<DateOnly>(1)));
+            builds.Add(new Build(reader.GetInt32(0), reader.GetFieldValue<DateOnly>(1), reader.GetBoolean(2)));
         }
 
         return builds;
@@ -767,8 +770,17 @@ AND   day = $2::date;";
         var (advanced, stamped) = await StampWithoutBuildAsync(connection, nowUtc, cancellationToken);
         var plan = await PlanBuildsAsync(connection, nowUtc, cancellationToken);
 
+        /* #10262: the servers one of whose marked days (queue 3) failed to build this tick. Queue 3 runs server by server, so a server
+           whose rebuilds keep failing would take the whole time budget at the head of the queue every tick and no other server's marked
+           day would be built. Its other marked days wait for the next tick, as deferred, and the servers after it are built. */
+        var failedRehash = new HashSet<int>();
         foreach (var item in plan)
         {
+            if (item.Rehash && failedRehash.Contains(item.ServerId))
+            {
+                continue;
+            }
+
             if (elapsed() >= MaxTickDuration)
             {
                 break;
@@ -789,6 +801,11 @@ AND   day = $2::date;";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failed++;
+                if (item.Rehash)
+                {
+                    failedRehash.Add(item.ServerId);
+                }
+
                 logger.LogWarning(ex, "PLAN_REGRESSION daily totals: building server {ServerId} day {Day:yyyy-MM-dd} failed and is retried next tick (the day stays live for readers): {Message}",
                     item.ServerId, item.Day, ex.Message);
             }

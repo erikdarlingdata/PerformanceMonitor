@@ -290,6 +290,46 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
     }
 
     /// <summary>
+    /// Two servers, each with its three oldest days marked, and every rebuild of the first server's marked days fails (a trigger on the built row
+    /// refuses the stamp that clears its mark). The tick's budget allows three builds. The first server's first failure passes it over for the rest
+    /// of the tick, so the second server's two newest marked days are rebuilt in that budget, and the first server's days stay marked for the next tick.
+    /// </summary>
+    [Fact]
+    public async Task AServerWhoseMarkedRebuildFails_IsPassedOverForTheTick_SoTheNextServersMarkedDaysAreBuilt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = await StoreNowAsync(connection, ct);
+
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'srv10262r8a', TRUE), (@s + 1, 'srv10262r8b', TRUE)", ct);
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_latest_coverage (server_id, filled_since, applied_through) VALUES (@s, @f, @f), (@s + 1, @f, @f)", ct, ("f", now.Date.AddDays(-6)));
+        await ExecAsync(connection,
+            "INSERT INTO collect.plan_regression_daily_built (server_id, day, late_seq, built_seq, built_at, source_rows, rehash_due) "
+            + "SELECT v.server_id, d::date, 1, 1, @n, 0, d::date <= @t::date - 3 "
+            + "FROM (VALUES (@s), (@s + 1)) AS v (server_id) CROSS JOIN generate_series((@t::date - 5)::timestamp, @t::date::timestamp, interval '1 day') AS d",
+            ct, ("n", now), ("t", now));
+        await DdlAsync(connection,
+            "CREATE FUNCTION public.t10262_refuse_rehash() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            + "IF OLD.rehash_due AND NOT NEW.rehash_due AND NEW.server_id = " + ServerId.ToString(CultureInfo.InvariantCulture) + " THEN "
+            + "RAISE EXCEPTION 'the rebuild of server % day % fails', NEW.server_id, NEW.day; END IF; RETURN NEW; END $$", ct);
+        await DdlAsync(connection,
+            "CREATE TRIGGER t10262_refuse_rehash BEFORE UPDATE ON collect.plan_regression_daily_built FOR EACH ROW EXECUTE FUNCTION public.t10262_refuse_rehash()", ct);
+
+        var starts = 0;
+        var result = await PlanRegressionDaily.RunTickAsync(source, now, NullLogger.Instance, () => ++starts <= 3 ? TimeSpan.Zero : PlanRegressionDaily.MaxTickDuration, ct);
+
+        const string MarkedSql = "SELECT string_agg(((now() AT TIME ZONE 'UTC')::date - day)::text, ',' ORDER BY day DESC) FROM collect.plan_regression_daily_built WHERE server_id = @s{0} AND rehash_due";
+        Assert.Equal("5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, MarkedSql, " + 1"), ct));
+        Assert.Equal("3,4,5", await TextAsync(connection, string.Format(CultureInfo.InvariantCulture, MarkedSql, ""), ct));
+        Assert.Equal(1, result.Failed);
+        Assert.Equal(2, result.Built);
+    }
+
+    /// <summary>
     /// The marked days take what the never-built days leave of the cap: two days never built and three marked whole days, with a cap of two
     /// the plan is the two never-built days, and with a cap of three the newest marked day joins them.
     /// </summary>
@@ -647,6 +687,13 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue("s", ServerId);
         return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("s", ServerId);
+        return await command.ExecuteScalarAsync(ct) is string text ? text : "<null>";
     }
 
     private static async Task DdlAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
