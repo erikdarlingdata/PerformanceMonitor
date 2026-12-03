@@ -359,6 +359,10 @@ public sealed class DailySummaryNotCarriedLiveTests
         await PlantRestartRowAsync(connection, RecentServerId, RecentServerName, R(1).AddHours(6), ct);
         await RefreshAsync(connection, successor, R(0), R(1), ct);
         await RefreshAsync(connection, successor, R(3), R(4), ct);
+        /* The frozen interval hourly holds the same days, the shape of a store frozen after them: it is the legacy hourly's successor, so its
+           floor is the one the legacy stitch below splits at. */
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, R(0), R(1), ct);
+        await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, R(3), R(4), ct);
         var legacyTier = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Hourly, hourly), RecentServerId, R(0), R(5), ct);
         Assert.Equal(new[] { R(0), R(1), R(2), R(3), R(4) }, legacyTier.Select(r => r.Day).ToArray());
         Assert.Null(legacyTier[1].UniqueQueries);
