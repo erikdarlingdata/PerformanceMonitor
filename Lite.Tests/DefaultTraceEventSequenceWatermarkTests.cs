@@ -43,7 +43,7 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
     private const string File7 = @"S:\MSSQL\Log\log_7.trc";
     private const string Grow = "Log File Auto Grow";
 
-    private sealed record TraceEvent(string File, long Sequence, DateTime Start, string Name, long DurationUs);
+    private sealed record TraceEvent(string File, long Sequence, DateTime Start, string Name, long DurationUs, int DatabaseId = 5, int EventClass = 22);
 
     private sealed class NoDeltas : ICollectorDeltaCalculator
     {
@@ -73,11 +73,13 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
 
         public Dictionary<string, string> State = new(StringComparer.Ordinal);
 
+        public List<CollectorMeasurement> LastMeasurements = new();
+
         public DateTime? Watermark => Store.Count == 0 ? null : Store.Max(r => r.Start);
 
-        public TraceEvent Write(DateTime start, string name = "ErrorLog", long durationUs = 0)
+        public TraceEvent Write(DateTime start, string name = "ErrorLog", long durationUs = 0, int databaseId = 5, int eventClass = 22)
         {
-            var ev = new TraceEvent(CurrentFile, NextSequence++, start, name, durationUs);
+            var ev = new TraceEvent(CurrentFile, NextSequence++, start, name, durationUs, databaseId, eventClass);
             Written.Add(ev);
             return ev;
         }
@@ -133,7 +135,10 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
                the curated filter, and  StartTime >= cutoff  OR  (running trace AND (sequence rule OR new trace)). */
             var inSet = singleFile ? Written.Where(e => e.File == CurrentFile) : Written;
             var read = inSet
-                .Where(e => e.Name == "ErrorLog" || e.DurationUs > 1_000_000)
+                .Where(e => e.Name == "ErrorLog"
+                    || e.DurationUs > 1_000_000
+                    || (e.DatabaseId == 2 && (e.Name.Contains("Data File Auto Grow", StringComparison.OrdinalIgnoreCase)
+                        || e.Name.Contains("Log File Auto Grow", StringComparison.OrdinalIgnoreCase))))
                 .Where(e => (cutoff is { } c && e.Start >= c)
                     || (e.Start >= TraceStart
                         && ((continues == true && lastSequence is { } l && e.Sequence > l) || continues == false)))
@@ -141,6 +146,7 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
 
             using var reader = BuildReader(read, CurrentFile, TraceStart);
             var kept = await definition.ReadAsync(reader, context, CancellationToken.None);
+            LastMeasurements = new List<CollectorMeasurement>(context.Measurements);
             foreach (var row in kept)
             {
                 Store.Add((row.EventSequence!.Value, row.EventTime!.Value, row.EventName!));
@@ -205,6 +211,8 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
             Array.Fill(values, DBNull.Value);
             values[0] = e.Start;
             values[1] = e.Name;
+            values[2] = e.EventClass;
+            values[5] = e.DatabaseId;
             values[18] = e.Sequence;
             values[19] = e.DurationUs;
             payload.Rows.Add(values);
@@ -566,6 +574,74 @@ public sealed class DefaultTraceEventSequenceWatermarkTests
         Assert.Contains("AND ISNULL(ft.EventSubClass, 1) = 1", text, StringComparison.Ordinal);
         Assert.Contains("ISNULL(ft.Duration, 0) > 1000000", text, StringComparison.Ordinal);
         Assert.Contains("te.name LIKE N'%Log File Auto Grow%'", text, StringComparison.Ordinal);
+        /* #10351: tempdb (DatabaseID = 2) auto-grows admitted at any duration. */
+        Assert.Contains("ft.DatabaseID = 2", text, StringComparison.Ordinal);
+    }
+
+    /* ---- #10351: sub-1-second tempdb auto-grow burst cap + watermark invariant ---- */
+
+    [Fact]
+    public async Task SubSecondTempDbAutoGrowBurst_CapsPerCycle_AdvancesWatermarkPastDroppedRows_AndNeverReIngests()
+    {
+        const int excess = 25;
+        int burstSize = DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + excess;
+        var host = new TraceHost();
+
+        /* Burst across multiple ticks, plus a user-DB ErrorLog and a late-written earlier-StartTime tempdb grow. */
+        for (int i = 0; i < burstSize - 1; i++)
+        {
+            host.Write(s_noon.AddMilliseconds(i * 10), "Data File Auto Grow", durationUs: 15_000, databaseId: 2, eventClass: 92);
+        }
+
+        host.Write(s_noon.AddSeconds(1), "ErrorLog", durationUs: 0, databaseId: 7, eventClass: 22);
+        var lateBurstRow = host.Write(s_noon.AddMilliseconds(-50), "Log File Auto Grow", durationUs: 400_000, databaseId: 2, eventClass: 93);
+
+        /* Cycle 1: caps excess sub-1s tempdb rows, preserves ErrorLog, records dropped count, advances sequence past ALL rows. */
+        var cycle1 = await host.PollAsync();
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + 1, cycle1.Count);
+        Assert.Contains(cycle1, r => r.EventName == "ErrorLog");
+        var measurement = Assert.Single(host.LastMeasurements);
+        Assert.Equal(DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement, measurement.Label);
+        Assert.Equal(excess, measurement.Value);
+        Assert.Equal(lateBurstRow.Sequence, host.RecordedTrace().Sequence);
+
+        /* Cycle 2 with no new events: ZERO rows re-ingested (no infinite re-read loop over dropped rows). */
+        var cycle2 = await host.PollAsync();
+        Assert.Empty(cycle2);
+        Assert.Empty(host.LastMeasurements);
+
+        /* Cycle 3 with 3 new sub-1s tempdb auto-grows: all 3 captured cleanly with no cap triggered. */
+        host.Write(s_noon.AddSeconds(2), "Data File Auto Grow", durationUs: 0, databaseId: 2, eventClass: 92);
+        host.Write(s_noon.AddSeconds(2).AddMilliseconds(10), "Log File Auto Grow", durationUs: 50_000, databaseId: 2, eventClass: 93);
+        host.Write(s_noon.AddSeconds(2).AddMilliseconds(20), "Data File Auto Grow", durationUs: 999_000, databaseId: 2, eventClass: 92);
+
+        var cycle3 = await host.PollAsync();
+        Assert.Equal(3, cycle3.Count);
+        Assert.Empty(host.LastMeasurements);
+    }
+
+    [Fact]
+    public async Task SubSecondTempDbAutoGrowBurst_AllInOneTick_AdvancesWatermarkAndNeverReIngests()
+    {
+        const int excess = 12;
+        int burstSize = DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle + excess;
+        var host = new TraceHost();
+
+        for (int i = 0; i < burstSize; i++)
+        {
+            host.Write(s_noon, "Data File Auto Grow", durationUs: 5_000, databaseId: 2, eventClass: 92);
+        }
+
+        var cycle1 = await host.PollAsync();
+        Assert.Equal(DefaultTraceEventsCollector.MaxSubSecondTempDbAutoGrowRowsPerCycle, cycle1.Count);
+        var measurement = Assert.Single(host.LastMeasurements);
+        Assert.Equal(DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement, measurement.Label);
+        Assert.Equal(excess, measurement.Value);
+        Assert.Equal(burstSize, host.RecordedTrace().Sequence);
+
+        /* All dropped sequences at the newest tick were recorded in WatermarkTickSequencesStateKey, so cycle 2 is empty. */
+        Assert.Empty(await host.PollAsync());
+        Assert.Empty(host.LastMeasurements);
     }
 
     private static int CountOf(string text, string needle)

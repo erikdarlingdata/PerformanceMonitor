@@ -170,7 +170,7 @@ public sealed class DarlingMcpDefaultTraceToolsSurfaceAndSqlTests
     {
         foreach (var name in new[]
         {
-            "ErrorLog", "Data File Auto Grow", "Object:Created", "Audit Change Audit Event",
+            "ErrorLog", "Data File Auto Grow", "Log File Auto Grow", "Object:Created", "Audit Change Audit Event",
             "Server Memory Change", "Something Else",
         })
         {
@@ -178,6 +178,23 @@ public sealed class DarlingMcpDefaultTraceToolsSurfaceAndSqlTests
         }
 
         Assert.Equal(DefaultTraceEventSignificance.SevereErrorLogMinSeverity, SystemEventSignificance.DefaultTraceSevereErrorLogMinSeverity);
+    }
+
+    [Fact]
+    public void EventsByWindowSql_HasNoDurationFilter_SoSubSecondTempDbAutoGrowsSurfaceCleanly()
+    {
+        /* #10351: the collector admits sub-1-second tempdb auto-grows; the Darling reader must never filter them
+           out by duration, and significance must classify and accept both Data and Log File Auto Grow. */
+        var sql = DarlingDefaultTraceReader.EventsByWindowSql;
+        Assert.DoesNotContain("duration_us >", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("duration_us >=", sql, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var eventName in new[] { "Data File Auto Grow", "Log File Auto Grow" })
+        {
+            Assert.Equal(DefaultTraceEventCategory.AutoGrowShrink, DefaultTraceEventSignificance.Classify(eventName));
+            Assert.True(DefaultTraceEventSignificance.IsSignificant(eventName, null));
+            Assert.True(SystemEventSignificance.IsSignificantDefaultTraceEvent(eventName, null));
+        }
     }
 }
 
