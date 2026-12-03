@@ -101,7 +101,7 @@ public sealed class McpDefaultTraceTools
                     .Select(g => new { event_name = g.Key, count = g.Count() })
                     .OrderByDescending(g => g.count).ThenBy(g => g.event_name, StringComparer.Ordinal)
                     .ToList(),
-                tempdb_autogrows_dropped = 0L,
+                tempdb_autogrows_dropped = autogrowsDropped,
                 tempdb_autogrows_note = TempDbAutoGrowsDropped.NoteFor(autogrowsDropped),
                 shown = Math.Min(rows.Count, limit),
                 events = rows.Take(limit).Select(r => new
