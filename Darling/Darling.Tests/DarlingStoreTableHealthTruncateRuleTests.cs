@@ -296,6 +296,118 @@ public sealed class DarlingStoreJobCrashLiveTests
     }
 
     /// <summary>
+    /// A run in its start window (#10333): the scheduler has written the provisional crash and its worker has not yet set its name, so no
+    /// backend carries the job's application name. While this database's scheduler is alive that run reads as running, one crash less and
+    /// not in backoff, to the owner and to a role that cannot see backend state. The same row with no scheduler alive is a run that died
+    /// with its scheduler and stays crashed, and a crash a scheduler has seen (a finite backoff next_start) stays crashed with the scheduler
+    /// alive. The scheduler is stood in for by a session that carries its application name, renamed rather than closed so each read sees
+    /// the change at once, and the real scheduler is stopped so nothing else writes the row.
+    /// </summary>
+    [Fact]
+    public async Task ARunInItsStartWindow_ReadsAsRunningWhileTheSchedulerLives_AndADeadRunOrASeenCrashStaysCrashed()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10333 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await using (var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection))
+        {
+            await stop.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var noScheduler = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND application_name = $1", connection))
+        {
+            noScheduler.Parameters.AddWithValue(DarlingStoreJobCrashReader.SchedulerApplicationName);
+            Assert.Equal(0L, (long)(await noScheduler.ExecuteScalarAsync(ct))!);
+        }
+
+        int jobId;
+        await using (var pick = new NpgsqlCommand("SELECT job_id FROM timescaledb_information.jobs ORDER BY job_id LIMIT 1", connection))
+        {
+            jobId = (int)(await pick.ExecuteScalarAsync(ct))!;
+        }
+
+        async Task WriteAsync(string nextStart, int flags)
+        {
+            await using var write = new NpgsqlCommand(
+                "INSERT INTO _timescaledb_internal.bgw_job_stat (job_id, last_start, last_finish, next_start, last_successful_finish, last_run_success, total_runs, total_duration, total_duration_failures, total_successes, total_failures, total_crashes, consecutive_failures, consecutive_crashes, flags) "
+                + "VALUES ($1, now(), '-infinity', $2::timestamptz, now(), false, 3, '0', '0', 0, 0, 1, 0, 1, $3) "
+                + "ON CONFLICT (job_id) DO UPDATE SET last_finish = '-infinity', next_start = $2::timestamptz, consecutive_crashes = 1, total_crashes = 1, flags = $3", connection);
+            write.Parameters.AddWithValue(jobId);
+            write.Parameters.AddWithValue(nextStart);
+            write.Parameters.AddWithValue(flags);
+            await write.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The shape the scheduler commits when it starts a run, before the worker exists. */
+        await WriteAsync("-infinity", 0);
+
+        var plainRole = await CreatePlainRoleAsync(connection, scratch, ct);
+        await using var plainSource = NpgsqlDataSource.Create(plainRole.ConnectionString);
+        try
+        {
+            await using var scheduler = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString);
+            await scheduler.OpenAsync(ct);
+
+            async Task NameAsync(string name)
+            {
+                await using var rename = new NpgsqlCommand("SELECT pg_catalog.set_config('application_name', $1, false)", scheduler);
+                rename.Parameters.AddWithValue(name);
+                await rename.ExecuteScalarAsync(ct);
+            }
+
+            await NameAsync(DarlingStoreJobCrashReader.SchedulerApplicationName);
+            foreach (var source in new[] { dataSource, plainSource })
+            {
+                var starting = await DarlingStoreJobCrashReader.ReadAsync(source, ct);
+                Assert.True(starting.Available, starting.UnavailableReason);
+                var job = Assert.Single(starting.Jobs, j => j.JobId == jobId);
+                Assert.True(job.Running, $"job {jobId} in its start window with the scheduler alive did not read as running");
+                Assert.Equal(0, job.ConsecutiveCrashes);
+                Assert.Equal(0, job.TotalCrashes);
+                Assert.False(job.CrashBackoff);
+                Assert.DoesNotContain(starting.Crashing, j => j.JobId == jobId);
+            }
+
+            /* A crash a scheduler has seen: flags carries LAST_CRASH_REPORTED and next_start is the backoff. */
+            await WriteAsync("2100-01-01 00:00:00+00", 1);
+            foreach (var source in new[] { dataSource, plainSource })
+            {
+                var seen = await DarlingStoreJobCrashReader.ReadAsync(source, ct);
+                var job = Assert.Single(seen.Jobs, j => j.JobId == jobId);
+                Assert.False(job.Running, $"job {jobId}'s seen crash read as running");
+                Assert.Equal(1, job.ConsecutiveCrashes);
+                Assert.Equal(1, job.TotalCrashes);
+                Assert.Contains(seen.Crashing, j => j.JobId == jobId);
+            }
+
+            /* The run's provisional crash with no scheduler alive: it died with its scheduler. */
+            await WriteAsync("-infinity", 0);
+            await NameAsync("zz-not-the-scheduler-10333");
+            foreach (var source in new[] { dataSource, plainSource })
+            {
+                var dead = await DarlingStoreJobCrashReader.ReadAsync(source, ct);
+                var job = Assert.Single(dead.Jobs, j => j.JobId == jobId);
+                Assert.False(job.Running, $"job {jobId}'s dead run read as running with no scheduler alive");
+                Assert.Equal(1, job.ConsecutiveCrashes);
+                Assert.Equal(1, job.TotalCrashes);
+                Assert.True(job.CrashBackoff);
+                Assert.Contains(dead.Crashing, j => j.JobId == jobId);
+            }
+        }
+        finally
+        {
+            await DropPlainRoleAsync(connection, plainRole);
+        }
+    }
+
+    /// <summary>
     /// The same read against a real TimescaleDB job worker, as a role that cannot see its state (#9391). The stand-in above takes the
     /// job's application name from <c>jobs.application_name</c>: this one proves a worker really carries that name.
     /// </summary>
