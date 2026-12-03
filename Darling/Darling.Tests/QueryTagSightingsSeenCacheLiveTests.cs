@@ -74,25 +74,51 @@ public sealed class QueryTagSightingsSeenCacheLiveTests
     private static Task<int> FlushAsync(string connectionString, List<QueryTagSightingWriter.CollapsedSighting> rows, QueryTagSightingSeenCache? seen, CancellationToken ct) =>
         FlushAsyncCore(connectionString, rows, seen, ct);
 
-    /* Each flush uses a data source of its own and disposes it, so its backend has exited and reported its counters before they are read. */
+    /* Each flush uses a data source of its own and disposes it, so its backend has exited and reported its counters before they are read.
+       #10321: the data source names its sessions like the service's, because the writer's rename to its own session name only applies to a
+       source that already carries the service prefix. The test's connection string names none, so without this the backend wait below
+       matched no session, ended at once, and counted the first flush's scans after the second flush's "before" reading. */
     private static async Task<int> FlushAsyncCore(string connectionString, List<QueryTagSightingWriter.CollapsedSighting> rows, QueryTagSightingSeenCache? seen, CancellationToken ct)
     {
-        await using var postgres = NpgsqlDataSource.Create(connectionString);
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = StoreSessionNames.ServicePrefix };
+        await using var postgres = NpgsqlDataSource.Create(builder.ConnectionString);
         return await QueryTagSightingWriter.WriteAsync(postgres, rows, null, ct, seen: seen);
     }
 
     /// <summary>
     /// Every read the two tables have served: sequential and index scans, together. A flush that sends the store nothing adds none.
     /// A backend reports its counters as it exits, and each flush has disposed its data source, so this waits until the writer's backends
-    /// are gone, and it publishes this connection's own scans (the test's reads) before it reads.
+    /// are gone, publishes this connection's own scans (the test's reads) and reads the sum until two reads 200 ms apart agree (#10321),
+    /// so a counter still on its way to the shared statistics is not returned half counted. It fails naming the wait that ran out.
     /// </summary>
     private static async Task<long> ScansAsync(NpgsqlConnection store, CancellationToken ct)
     {
-        for (int attempt = 0; attempt < 500 && await CountAsync(store, WriterBackendsSql, ct) > 0; attempt++)
+        await TestWait.UntilAsync(
+            async () => await CountAsync(store, WriterBackendsSql, ct) == 0,
+            "the flush's writer sessions to exit (#10321)",
+            TimeSpan.FromSeconds(10),
+            ct);
+
+        long last = await ReadScansAsync(store, ct);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
         {
-            await Task.Delay(20, ct);
+            await Task.Delay(200, ct);
+            long next = await ReadScansAsync(store, ct);
+            if (next == last)
+            {
+                return next;
+            }
+
+            last = next;
         }
 
+        Assert.Fail($"the two tables' scan counts did not settle within 5 s (#10321), last read {last}");
+        return last;
+    }
+
+    private static async Task<long> ReadScansAsync(NpgsqlConnection store, CancellationToken ct)
+    {
         await ExecAsync(store, "SELECT pg_stat_force_next_flush()", ct);
         return await CountAsync(
             store,
@@ -101,8 +127,9 @@ public sealed class QueryTagSightingsSeenCacheLiveTests
             ct);
     }
 
+    /* This connection is left out: a base string that already carries the service prefix would name the test's own session too. */
     private static readonly string WriterBackendsSql =
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE '" + StoreSessionNames.ServicePrefix + "%'";
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND application_name LIKE '" + StoreSessionNames.ServicePrefix + "%'";
 
     /// <summary>One line per row with its version (<c>xmin</c>), so an unchanged table reads equal and a rewritten row does not.</summary>
     private static async Task<List<string>> VersionsAsync(NpgsqlConnection store, CancellationToken ct)
