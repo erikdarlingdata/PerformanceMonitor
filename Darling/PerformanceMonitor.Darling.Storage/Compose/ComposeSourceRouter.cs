@@ -576,6 +576,15 @@ public static class ComposeSourceRouter
             return null;
         }
 
+        /* #10226: a middle on the frozen interval hourly ends at the freeze, so the raw edge would read every hour from the freeze to the window's
+           end, hours raw may no longer hold. When the io hourly's ceiling is in a later hour, the hourly route reads the frozen hourly stitched to
+           the io hourly (RollupCoverage.StitchedRelationSql), so this route is refused for it. */
+        if (coverage.FrozenBehindIo(relation))
+        {
+            refusal = "hourly_edges_frozen_middle";
+            return null;
+        }
+
         var hEnd = Min(FloorHour(windowEndUtc), FloorHour(ceiling));
         if (hEnd - hStart < TimeSpan.FromHours(1))
         {

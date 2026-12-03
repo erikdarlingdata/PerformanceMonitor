@@ -2902,6 +2902,13 @@ internal static partial class DarlingDataReader
             return null;
         }
 
+        /* #10226: a mid on the frozen interval hourly ends at the freeze while its io hourly holds the hours after it, so raw reads the window alone
+           rather than a mid that stops at the freeze. */
+        if (coverage.FrozenBehindIo(view))
+        {
+            return null;
+        }
+
         var limit = endUtc < ceiling ? endUtc : ceiling;
         var midEnd = new DateTime(limit.Year, limit.Month, limit.Day, limit.Hour, 0, 0, DateTimeKind.Unspecified);
         if (floor > midStart || midEnd - midStart < MinHourlyMid)

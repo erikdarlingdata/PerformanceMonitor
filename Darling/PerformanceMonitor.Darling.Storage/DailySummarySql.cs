@@ -1085,8 +1085,8 @@ public static class DailySummarySql
     /// empty one, or one that already covers the whole window — this is byte-identical to
     /// <see cref="RangeSqlFor(RetentionTier, string)"/> over the legacy name, because <c>StitchFloor</c> answers
     /// null in exactly the cases <see cref="RollupCoverage.StitchedRelationSql"/> would also answer legacy-only.
-    /// The daily tier's successor name comes off <see cref="TimescaleSupport.SupersededDailyRollups"/>, the same
-    /// registry <see cref="RollupCoverage.StitchedRelationSql"/> reads, rather than a second lookup that could
+    /// The daily tier's successor name comes off <see cref="RollupCoverage.DailyStitchSuccessorOf"/>, the same
+    /// name <see cref="RollupCoverage.StitchedRelationSql"/> splits to, rather than a second lookup that could
     /// drift from it.
     /// </summary>
     private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
@@ -1120,6 +1120,30 @@ public static class DailySummarySql
             var relationStart = "collect.".Length;
             var relationEnd = singleSplice.IndexOf(" AS ", relationStart, StringComparison.Ordinal);
             var relationName = singleSplice[relationStart..relationEnd];
+
+            /* #10226: an io rollup that starts after the window start is read stitched to its frozen interval rollup below its floor
+               (RollupCoverage.StitchFloor of the io name), the split StitchedRelationSql makes for the same name. The frozen rollup answers
+               the days below the boundary and the io rollup the days from it, so the days after the freeze are counted, and a day neither
+               holds is a not-carried day that days_missing lists. */
+            var ioServed = tier == RetentionTier.Hourly
+                ? coverage.IoServedHourlyFor(legacy, windowStartUtc)
+                : coverage.IoServedDailyFor(legacy, windowStartUtc);
+            if (!string.Equals(ioServed, legacy, StringComparison.Ordinal)
+                && coverage.StitchFloor(ioServed, stitchTier, windowStartUtc) is DateTime ioBoundary)
+            {
+                var ioHeldDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
+                    ? HeldDailyFor(coverage, ioServed, windowStartUtc)
+                    : null;
+                var ioStitched = RangeSql.Replace(
+                    QueriesCteRaw, QueriesCteForStitchedCagg(relationName, ioServed, ioBoundary, ioHeldDaily), StringComparison.Ordinal);
+                if (string.Equals(ioStitched, RangeSql, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        "Daily-summary io stitch routing found no queries CTE to replace. QueriesCteRaw has drifted from RangeSql (#1661).");
+                }
+
+                return ioStitched;
+            }
 
             /* #10226: the io hourly serves where the interval hourly alone would and the io view reaches as far back into the window. It holds the
                same (day, query_hash) pairs under the same WHERE, so the count, the not-carried probe and the closed days are the interval view's. */
@@ -1155,7 +1179,7 @@ public static class DailySummarySql
 
         var successor = tier == RetentionTier.Hourly
             ? TimescaleSupport.SuccessorOf(legacy)!
-            : TimescaleSupport.SupersededDailyRollups.First(p => string.Equals(p.LegacyDaily, legacy, StringComparison.Ordinal)).SuccessorDaily;
+            : coverage.DailyStitchSuccessorOf(legacy)!;
 
         /* #10226: the successor half reads the io hourly where it reaches the stitch boundary. The window starts below the boundary, so the gate
            asks the io view to reach the interval view's own floor, the boundary the stitch splits at. The boundary and the interval daily the held

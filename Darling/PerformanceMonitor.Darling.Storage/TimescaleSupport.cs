@@ -20137,6 +20137,22 @@ public sealed class RollupCoverage
     private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
 
     /// <summary>
+    /// #10226: whether <paramref name="intervalHourly"/> is an interval hourly whose io hourly sibling this store holds with a measured ceiling in a later
+    /// hour than the interval hourly's own. The interval hourlies are frozen behind the io hourlies, so a read that names the interval hourly alone ends at
+    /// the freeze while the io hourly holds the hours after it. False for any other name and for a ceiling not measured on either side.
+    /// </summary>
+    public bool FrozenBehindIo(string intervalHourly)
+    {
+        ArgumentNullException.ThrowIfNull(intervalHourly);
+
+        return TimescaleSupport.IoSuccessorOf(intervalHourly) is string io
+            && _availability.Has(io)
+            && CeilingOf(intervalHourly) is DateTime intervalCeiling
+            && CeilingOf(io) is DateTime ioCeiling
+            && FloorToHour(intervalCeiling) < FloorToHour(ioCeiling);
+    }
+
+    /// <summary>
     /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
     /// the child's name. The V330 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
     /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
@@ -20631,6 +20647,8 @@ public sealed class RollupCoverage
             {
                 return legacyOnly;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var successorOnly = $"collect.{successor} AS {alias}";
@@ -20737,6 +20755,8 @@ public sealed class RollupCoverage
             {
                 return null;
             }
+
+            (successor, successorHourly) = DailyStitchSuccessor(successor, successorHourly);
         }
 
         var legacyExists = _availability.Has(legacy);
@@ -20769,6 +20789,38 @@ public sealed class RollupCoverage
         }
 
         return boundary <= windowStartUtc ? null : boundary;
+    }
+
+    /// <summary>
+    /// #10226: the successor daily (and the hourly it is built from) a legacy daily's stitch reads: <paramref name="successorDaily"/>, or its io daily
+    /// (<see cref="TimescaleSupport.IoDailyOf"/>) with the io hourly when the interval daily holds no row and the io daily does. A store that took the
+    /// interval rollups and their freeze in one upgrade has an interval daily that never filled, so its legacy daily stitches to the io daily that
+    /// carries the days after it.
+    /// </summary>
+    private (string Daily, string? Hourly) DailyStitchSuccessor(string successorDaily, string? successorHourly)
+    {
+        if (FloorOf(successorDaily) is null
+            && TimescaleSupport.IoDailyOf(successorDaily) is string ioDaily
+            && _availability.Has(ioDaily)
+            && FloorOf(ioDaily) is not null)
+        {
+            return (ioDaily, successorHourly is null ? null : TimescaleSupport.IoSuccessorOf(successorHourly));
+        }
+
+        return (successorDaily, successorHourly);
+    }
+
+    /// <summary>
+    /// #10226: the relation the successor side of <paramref name="legacyDaily"/>'s daily stitch reads (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>, or its io daily where the interval
+    /// daily holds no row (<see cref="DailyStitchSuccessor"/>). Null for a name with no successor daily.
+    /// </summary>
+    public string? DailyStitchSuccessorOf(string legacyDaily)
+    {
+        ArgumentNullException.ThrowIfNull(legacyDaily);
+
+        var pair = TimescaleSupport.SupersededDailyRollups.FirstOrDefault(p => string.Equals(p.LegacyDaily, legacyDaily, StringComparison.Ordinal));
+        return pair.SuccessorDaily is null ? null : DailyStitchSuccessor(pair.SuccessorDaily, pair.SuccessorHourly).Daily;
     }
 
     /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside

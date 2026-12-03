@@ -299,13 +299,21 @@ public sealed class IoHourlySuccessorReadersTests
     }
 
     [Fact]
-    public void DailySummary_SingleRelation_KeepsTheIntervalHourly_WhenTheIoHourlyStartsAfterTheWindow()
+    public void DailySummary_SingleRelation_ReadsTheFrozenIntervalHourlyBelowTheIoFloor_AndTheIoHourlyFromIt_WhenTheIoHourlyStartsAfterTheWindow()
     {
+        /* The io hourly starts 3 days ago, inside a 10-day window over an interval hourly holding 30: the frozen interval hourly answers the days
+           below the io floor's day and the io hourly the days from it, so the days after the freeze are counted. */
         var late = DailySummary(QueryCoverage(null, 30, 3), 10);
+        var withoutIo = DailySummary(QueryCoverage(null, 30, 3, NoIo), 10);
 
         Assert.Contains($"collect.{TimescaleSupport.QueryStatsIntervalHourlyView}", late, StringComparison.Ordinal);
-        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, late, StringComparison.Ordinal);
-        Assert.Equal(DailySummary(QueryCoverage(null, 30, 3, NoIo), 10), late);
+        Assert.Contains($"collect.{TimescaleSupport.QueryStatsIoHourlyView}", late, StringComparison.Ordinal);
+        Assert.Contains("queries_ceiling_successor", late, StringComparison.Ordinal);
+        Assert.Contains(TimescaleSupport.QueryStatsIntervalDailyView, late, StringComparison.Ordinal);
+
+        /* With no io hourly the interval hourly alone serves, unstitched. */
+        Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, withoutIo, StringComparison.Ordinal);
+        Assert.DoesNotContain("queries_ceiling_successor", withoutIo, StringComparison.Ordinal);
     }
 
     [Fact]

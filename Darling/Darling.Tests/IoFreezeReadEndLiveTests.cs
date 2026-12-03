@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -103,6 +105,26 @@ public sealed class IoFreezeReadEndLiveTests
             Assert.True(dailyAfter > 0,
                 $"the 120-day daily read must hold the day after the freeze, found {dailyAfter} row(s) (relation {dailyServed})");
 
+            /* Daily Summary daily tier: two more days after the freeze reach the io hourly, the io daily rolls up the second only, and raw
+               ages out from the freeze. The calendar counts the freeze day and the second day from the io daily, the frozen interval daily's
+               days below the boundary, and carries the day the io daily lacks as a NULL count, the day days_missing lists. */
+            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, freeze.AddDays(1));
+            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, freeze.AddDays(2));
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, freeze.AddDays(1), freeze.AddDays(3), ct);
+            await RefreshAsync(connection, ioDaily, freeze.AddDays(2), freeze.AddDays(3), ct);
+            await ExecuteAsync(connection, $"DELETE FROM collect.query_stats WHERE server_id = {ServerId} AND collection_time >= {Literal(freeze)}", ct);
+            var summaryCoverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+            var summaryEnd = freeze.AddDays(3);
+            var calendar = await ReadCalendarAsync(connection, DailySummarySql.RangeSqlFor(RetentionTier.Daily, summaryCoverage, dayStart), dayStart, summaryEnd, ct);
+            DateTime[] expectedDays = [.. plantedDays.Select(d => D0.AddDays(d)), freeze, freeze.AddDays(1), freeze.AddDays(2)];
+            Assert.Equal(expectedDays, calendar.Select(r => r.Day).ToArray());
+            var missing = calendar.Where(r => r.UniqueQueries is null).Select(r => r.Day).ToArray();
+            Assert.Equal(new[] { freeze.AddDays(1) }, missing);
+            var frozenDayCount = calendar.Single(r => r.Day == D0.AddDays(29)).UniqueQueries;
+            Assert.True(frozenDayCount > 0, $"the frozen interval daily's last day must hold a count, found {frozenDayCount}");
+            Assert.Equal(frozenDayCount, calendar.Single(r => r.Day == freeze).UniqueQueries);
+            Assert.Equal(frozenDayCount, calendar.Single(r => r.Day == freeze.AddDays(2)).UniqueQueries);
+
             bodySucceeded = true;
         }
         finally
@@ -125,6 +147,28 @@ public sealed class IoFreezeReadEndLiveTests
     }
 
     private static string Literal(DateTime at) => string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}'");
+
+    private sealed record CalendarRow(DateTime Day, long? UniqueQueries);
+
+    /// <summary>The Daily Summary range read for the server over [<paramref name="from"/>, <paramref name="to"/>): each day's date and query count.</summary>
+    private static async Task<List<CalendarRow>> ReadCalendarAsync(NpgsqlConnection connection, string sql, DateTime from, DateTime to, CancellationToken ct)
+    {
+        var rows = new List<CalendarRow>();
+        await using var read = new NpgsqlCommand(sql, connection);
+        read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
+        read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
+        read.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(from) });
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(new CalendarRow(
+                reader.GetDateTime(0),
+                reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture)));
+        }
+
+        return rows;
+    }
 
     private static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
     {

@@ -206,6 +206,22 @@ public sealed class IoHourlyEdgesRoutingTests
         Assert.Equal("hourly_edges_rollup_floor", refusal);
     }
 
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void TheRouteIsRefused_WhenTheMiddleWouldEndAtTheFrozenIntervalHourlysCeiling_BehindTheIoHourly(string cell, string interval, string io)
+    {
+        /* The interval hourly is frozen six hours ago and the io hourly starts twelve hours ago, after the middle's first whole hour, so the
+           middle would stay on the interval hourly and end at the freeze, and the raw edge would read the six hours after it. */
+        var frozen = Coverage(interval, io, Now.AddDays(-3), Now.AddHours(-12), Now.AddHours(-6), Now.AddMinutes(-20));
+        var live = Coverage(interval, io, Now.AddDays(-3), Now.AddHours(-12), Now.AddMinutes(-20), Now.AddMinutes(-20));
+
+        var (candidate, refusal) = Decide(Plan(cell), frozen);
+
+        Assert.Null(candidate);
+        Assert.Equal("hourly_edges_frozen_middle", refusal);
+        Assert.Equal(interval, Decide(Plan(cell), live).Candidate!.SuccessorView);
+    }
+
     /* ─────────────────────────── the verdict names the relation it proved ─────────────────────────── */
 
     private static ComposeCompiled Compile(PanelPlan plan, RollupCoverage coverage, Func<ComposeHourlyEdgesCandidate, ComposeHourlyEdgesVerdict> verdictFor)
