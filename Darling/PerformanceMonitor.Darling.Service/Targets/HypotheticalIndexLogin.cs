@@ -40,12 +40,17 @@ internal static class HypotheticalIndexLogin
 
     /// <summary>
     /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/> and <see cref="SslMode.Allow"/>
-    /// become Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
+    /// become Require, so the check never signs in without TLS. The check requires SCRAM channel binding unless the certificate is verified in full,
     /// and both channel binding and a verified certificate exist only on TLS. Prefer signs in without TLS on one of its attempts and Allow starts
     /// without TLS, so either can only end in the channel binding refusal, and that refusal replaces the reason the TLS attempts failed (#10242).
+    /// Require, VerifyCA and VerifyFull are kept. <see cref="SslMode.Disable"/> is kept as well, because a mode the connection string asks for
+    /// outright is not overridden, and the check refuses it: <c>ChannelBinding.Require</c> with <c>RequireAuth</c> SCRAM-SHA-256 (see
+    /// <see cref="Resolve"/>) accepts no sign-in on a connection without TLS, so Disable ends in the channel binding refusal before the password is
+    /// sent. That refusal carries <see cref="SignInRule"/> like every sign-in rule refusal, and the advice in it to turn TLS on at the server does not
+    /// apply to Disable, because the connection string, not the server, is what asks for no TLS.
     /// A PostgreSQL target's connection string is built by <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer
-    /// (encryption Optional), Require (the server certificate is trusted) or VerifyFull and nothing else, so Allow does not arrive from that
-    /// builder, and a string that carried it is raised all the same.
+    /// (encryption Optional), Require (the server certificate is trusted) or VerifyFull and nothing else, so neither Allow nor Disable arrives from
+    /// that builder, and a string that carried either is handled as above.
     /// </summary>
     public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
         (monitoringSslMode is SslMode.Prefer or SslMode.Allow) ? SslMode.Require : monitoringSslMode;

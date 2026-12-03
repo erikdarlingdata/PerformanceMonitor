@@ -194,9 +194,39 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
     [InlineData(SslMode.Require, SslMode.Require)]
     [InlineData(SslMode.VerifyCA, SslMode.VerifyCA)]
     [InlineData(SslMode.VerifyFull, SslMode.VerifyFull)]
-    public void PreferAndAllowAreRaisedToRequire_AndTheStrongerModesAreKept(SslMode monitoring, SslMode expected)
+    [InlineData(SslMode.Disable, SslMode.Disable)]
+    public void PreferAndAllowAreRaisedToRequire_AndEveryOtherModeIsKept(SslMode monitoring, SslMode expected)
     {
         Assert.Equal(expected, HypotheticalIndexLogin.CheckSslMode(monitoring));
+    }
+
+    /// <summary>
+    /// #10242: Disable is kept, because a mode the connection string asks for outright is not overridden, and the check refuses it instead of signing
+    /// in without TLS. The sign-in still requires SCRAM-SHA-256 and requires channel binding, and channel binding exists only on TLS, so no connection
+    /// without TLS can complete this sign-in.
+    /// </summary>
+    [Fact]
+    public void ADisabledTlsMode_IsKept_AndTheCheckStillRequiresScramWithChannelBinding()
+    {
+        const string variable = "PM10242_DISABLE_PASSWORD";
+        Environment.SetEnvironmentVariable(variable, "check-secret");
+        try
+        {
+            var monitoring = "Host=db.example;Database=app;Username=monitoring;Password=monitoring-secret;SSL Mode=Disable;"
+                + "Options=-c search_path=pg_catalog,pg_temp";
+
+            var (connection, refusal) = HypotheticalIndexLogin.Resolve(Server("check_login", "env:" + variable), monitoring);
+
+            Assert.Null(refusal);
+            var parsed = new NpgsqlConnectionStringBuilder(connection);
+            Assert.Equal(SslMode.Disable, parsed.SslMode);
+            Assert.Equal(ChannelBinding.Require, parsed.ChannelBinding);
+            Assert.Equal("ScramSHA256", parsed.RequireAuth);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+        }
     }
 
     [Fact]

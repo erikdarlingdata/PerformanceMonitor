@@ -90,8 +90,10 @@ public static class PostgresConnectionOpen
     /// connect <c>Timeout</c> set to the seconds left of the budget, rounded up, so Npgsql's reads of the answers to the requests for encryption,
     /// which no token ends, end by the budget (or up to just under a second past it). That timeout stays on the connection for its life, and
     /// after the open Npgsql reads a connection's timeout in one place only: the connect of the cancel request it sends for a command that is
-    /// cancelled or times out. That connect is bounded by it too, at most the caller's timeout and at least one second, and a cancel request that
-    /// does not connect in time is a best-effort failure Npgsql swallows. The string of the second open is made from
+    /// cancelled or times out. That connect is bounded by it too, at most the caller's timeout and at least one second, so a first open that
+    /// spent most of the budget leaves the second open, and with it every cancel request connect of the connection, a short timeout for the
+    /// connection's life. A cancel request that does not connect in time is swallowed, and Npgsql then cancels on the client side instead: that
+    /// breaks the connection and does not stop the statement on the server. The string of the second open is made from
     /// <paramref name="connectionString"/>, which holds the password, and not read back from the connection. This entry is for a monitored
     /// target's login only (the remediation login's string), never for the store: it makes its connection from the string it is given and
     /// pins nothing, where every store connection pins its session time zone to UTC.
