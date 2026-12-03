@@ -162,8 +162,8 @@ CREATE TABLE dbo.head_b (id integer NOT NULL PRIMARY KEY, v integer NOT NULL);
 INSERT dbo.head_a (id, v) VALUES (1, 0);
 INSERT dbo.head_b (id, v) VALUES (1, 0);", ct);
 
-                /* The first transaction to touch a new database records 120 bytes of log even for a read (measured on SQL Server 2025), so a
-                   throwaway transaction here keeps head A's transaction a clean "wrote nothing" case. */
+                /* The first transaction to touch a new database can log 120 bytes (its begin record) even for a read (measured on SQL Server 2025), so a
+                   throwaway transaction here usually leaves head A's transaction with no log. Some servers still log head A's begin record, so the asserts below allow it. */
                 await RunAsync(setup, "BEGIN TRANSACTION; SELECT v FROM dbo.head_a WITH (HOLDLOCK, ROWLOCK) WHERE id = 1; ROLLBACK;", ct);
             }
 
@@ -176,7 +176,7 @@ INSERT dbo.head_b (id, v) VALUES (1, 0);", ct);
                 await connection.OpenAsync(ct);
             }
 
-            /* Head A: a shared lock held to the end of the transaction, and no log written. Head B: an update, so log is used. Both then sit idle. */
+            /* Head A: a shared lock held to the end of the transaction, and no data changed. Head B: an update, so log is used. Both then sit idle. */
             await RunAsync(headA, "BEGIN TRANSACTION; SELECT v FROM dbo.head_a WITH (HOLDLOCK, ROWLOCK) WHERE id = 1;", ct);
             await RunAsync(headB, "BEGIN TRANSACTION; UPDATE dbo.head_b SET v = 1 WHERE id = 1;", ct);
             var spidA = Convert.ToInt32(await ScalarAsync(headA, "SELECT @@SPID;", ct), System.Globalization.CultureInfo.InvariantCulture);
