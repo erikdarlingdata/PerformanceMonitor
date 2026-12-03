@@ -414,6 +414,184 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>The hourly in one-day chunks (the product's), refilled, then raw's chunks three days below its newest row and the hourly's
+    /// chunks a day or more below the sample window compressed with the product's settings. The probe answers what the same reads
+    /// answer with no planner setting at all. Only its sample runs without sequential scans: the rest runs at the session's own
+    /// setting. And the sample, planned with its start bound, holds only the hourly's chunks that reach above that start: the one
+    /// plain chunk just below the window is excluded when it is planned, counted from the plan, never timed.</summary>
+    [Fact]
+    public async Task TheRefillProbe_OverCompressedChunks_AnswersAsWithNoSetting_AndOnlyItsSamplePlansWithoutSeqScans()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            var target = RollupBackfill.Targets.Single(t => t.View == Dropped);
+            var mat = (string)(await ScalarAsync(connection,
+                $"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{Dropped}'"))!;
+            await ExecuteAsync(connection, $"SELECT set_chunk_time_interval('{mat}', INTERVAL '1 day')");
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+
+            var newest = (DateTime)(await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{Dropped}"))!;
+            var start = newest - TimescaleSupport.RebuiltRollupRefillSampleWindow;
+            string Literal(DateTime t) => "'" + t.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "'::timestamp";
+            await ExecuteAsync(connection, TimescaleSupport.EnableCompressionSql($"collect.{Raw}"));
+            var rawCompressed = Convert.ToInt64(await ScalarAsync(connection,
+                $"SELECT count(compress_chunk(c, true)) FROM show_chunks('collect.{Raw}', older_than => {Literal(newest.AddDays(-3))}) AS c"), System.Globalization.CultureInfo.InvariantCulture);
+            await ExecuteAsync(connection, TimescaleSupport.EnableAggregateCompressionSql(Dropped));
+            var rollupCompressed = Convert.ToInt64(await ScalarAsync(connection,
+                $"SELECT count(compress_chunk(c, true)) FROM show_chunks('{mat}', older_than => {Literal(start.AddDays(-1))}) AS c"), System.Globalization.CultureInfo.InvariantCulture);
+            /* Vacuumed as well as analyzed, so no autovacuum adds a fork to a chunk (and bytes to the sizes) between the reads below. */
+            await ExecuteAsync(connection, "VACUUM ANALYZE");
+            Assert.True(rawCompressed > 0 && rollupCompressed > 0, $"raw and the hourly must both hold compressed chunks; raw {rawCompressed}, hourly {rollupCompressed}");
+
+            var all = await ChunkNamesAsync(connection, mat);
+            var below = await ChunkNamesAsync(connection, mat, start);
+            Assert.True(below.Count > rollupCompressed, $"a plain hourly chunk must lie wholly below the window; {below.Count} below it, {rollupCompressed} compressed");
+            var inWindow = all.Except(below).ToHashSet(StringComparer.Ordinal);
+
+            /* The same reads, one statement each, with no setting at all. */
+            var session = (string)(await ScalarAsync(connection, "SELECT current_setting('enable_seqscan')"))!;
+            var plainSourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            var plainCoverageOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{Dropped}"))!;
+            var cutoff = $"(SELECT max(bucket) FROM collect.{Dropped}) - INTERVAL '{(int)TimescaleSupport.RebuiltRollupRefillSampleWindow.TotalDays} days'";
+            var plainSampleBuckets = (long)(await ScalarAsync(connection, $"SELECT count(DISTINCT bucket) FROM collect.{Dropped} WHERE bucket > {cutoff}"))!;
+            var plainSampleRows = (long)(await ScalarAsync(connection, $"SELECT count(*) FROM collect.{Dropped} WHERE bucket > {cutoff}"))!;
+            var plainRows = Convert.ToInt64(await ScalarAsync(connection, $"SELECT approximate_row_count('{mat}')"), System.Globalization.CultureInfo.InvariantCulture);
+            var plainBytes = Convert.ToInt64(await ScalarAsync(connection, $"SELECT hypertable_size('{mat}')"), System.Globalization.CultureInfo.InvariantCulture);
+
+            var settings = new List<(string Statement, string Setting)>();
+            var restRow = new List<object?>();
+            var sampleRow = new List<object?>();
+            HashSet<string>? sampleRelations = null;
+            var probe = await TimescaleSupport.RebuiltRollupRefillProbeAsync(connection, target, default, async (statement, token) =>
+            {
+                var isSample = statement.CommandText == TimescaleSupport.RebuiltRollupRefillSampleSql(Dropped);
+                settings.Add((isSample ? "sample" : "rest", (string)(await ScalarAsync(statement.Connection!, "SELECT current_setting('enable_seqscan')", statement.Transaction))!));
+                using (var values = Restated(statement, ""))
+                {
+                    await using var reader = await values.ExecuteReaderAsync(token);
+                    Assert.True(await reader.ReadAsync(token));
+                    for (var i = 0; i < reader.FieldCount; i++)
+                    {
+                        (isSample ? sampleRow : restRow).Add(reader.IsDBNull(i) ? null : reader.GetValue(i));
+                    }
+                }
+
+                if (isSample)
+                {
+                    using var explain = Restated(statement, "EXPLAIN (FORMAT JSON, COSTS OFF) ");
+                    using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(token))!);
+                    sampleRelations = new HashSet<string>(StringComparer.Ordinal);
+                    RelationsNamed(plan.RootElement[0].GetProperty("Plan"), sampleRelations);
+                }
+            });
+
+            Assert.True(settings.Count == 2 && settings[0] == ("rest", session) && settings[1] == ("sample", "off"),
+                $"only the probe's sample may plan without sequential scans, the rest at the session's {session}; it ran {string.Join(", ", settings.Select(s => $"{s.Statement} at {s.Setting}"))}");
+            Assert.Equal(new object?[] { plainSourceOldest, plainCoverageOldest, newest, plainRows, plainBytes },
+                restRow.Select(v => v is DateTime ? v : (object?)Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+            Assert.Equal(new object?[] { plainSampleBuckets, plainSampleRows }, sampleRow.ToArray());
+            var expected = TimescaleSupport.RebuiltRollupRefillCalibrate(
+                plainSourceOldest, plainCoverageOldest, plainSampleBuckets, plainSampleRows, plainRows, plainBytes, newest, target.BucketWidth);
+            Assert.Equal(expected, probe);
+
+            var sampled = sampleRelations!.Where(all.Contains).ToHashSet(StringComparer.Ordinal);
+            Assert.True(sampled.SetEquals(inWindow),
+                $"the sample, planned with its start bound, must hold only the hourly's chunks above {start:o}: it holds {sampled.Count} ({string.Join(", ", sampled.Order())}) of {all.Count}, the window's are {inWindow.Count} ({string.Join(", ", inWindow.Order())})");
+        });
+    }
+
+    /// <summary>A lock on raw taken as each slice starts, after the probe read raw, defers the hourly on the slice runner's own 55P03 (the
+    /// pass's clock leaves no room for a wait), and those deferrals count toward the warning. A cancelled pass between them leaves the
+    /// count as it is, so the sixth deferral warns. A pass that runs a slice ends the run: the next day the deferrals count from one again
+    /// and warn on the sixth, not the first. The days and the pass's clock are the test's.</summary>
+    [Fact]
+    public async Task SliceRunnerLockDeferrals_CountAcrossACancel_AndAPassThatRunsASliceStartsTheCountAgain()
+    {
+        await RunAsync(async (connection, connectionString) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            var day = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+            var warnings = new RebuiltRollupRefillWarnings(() => day);
+            var budget = TimeSpan.FromSeconds(40);
+            var stillAt = budget - (budget / 4) - TimeSpan.FromSeconds(4);
+            await using var blocker = new NpgsqlConnection(connectionString);
+            await blocker.OpenAsync();
+
+            async Task DeferredPassAsync(string what, int expected)
+            {
+                var logger = new ListLogger();
+                var started = 0;
+                NpgsqlTransaction? hold = null;
+                try
+                {
+                    var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                        connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, default, warnings,
+                        beforeSlice: (_, _, _) =>
+                        {
+                            started++;
+                            hold = blocker.BeginTransaction();
+                            using var lockRaw = new NpgsqlCommand($"LOCK TABLE collect.{Raw} IN ACCESS EXCLUSIVE MODE", blocker, hold);
+                            lockRaw.ExecuteNonQuery();
+                        },
+                        clock: () => stillAt);
+                    Assert.True(started == 1 && summary.SlicesRun == 0 && summary.Deferred >= 1,
+                        $"{what}: the probe must pass and the slice runner's 55P03 defer the hourly; {started} slice(s) started, {summary.SlicesRun} ran, {summary.Deferred} deferred");
+                }
+                finally
+                {
+                    if (hold is not null)
+                    {
+                        await hold.RollbackAsync();
+                    }
+                }
+
+                var said = logger.Warnings.Where(w => w.Contains("passes in a row", StringComparison.Ordinal)).ToList();
+                Assert.True(said.Count == expected && said.All(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("could not take a lock it needs", StringComparison.Ordinal)),
+                    $"{what} must warn {expected} time(s) that the hourly could not take a lock it needs; warned: {string.Join(" | ", logger.Warnings)}");
+            }
+
+            await ExecuteAsync(connection, "SET lock_timeout = '200ms'");
+            try
+            {
+                for (var n = 1; n <= 3; n++)
+                {
+                    await DeferredPassAsync($"deferral {n}", 0);
+                }
+
+                using (var cut = new CancellationTokenSource())
+                {
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => TimescaleSupport.RefillRebuiltRollupsAsync(
+                        connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, budget, cut.Token, warnings,
+                        beforeSlice: (_, _, _) => cut.Cancel(), clock: () => stillAt));
+                }
+
+                for (var n = 4; n <= TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning; n++)
+                {
+                    await DeferredPassAsync($"deferral {n}, after a cancelled pass", n == TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning ? 1 : 0);
+                }
+
+                var ran = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, null, 1, Plenty, budget, default, warnings, clock: () => TimeSpan.Zero);
+                Assert.Equal(1, ran.SlicesRun);
+                day = day.AddDays(1);
+                for (var n = 1; n <= TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning; n++)
+                {
+                    await DeferredPassAsync($"deferral {n} after a pass that ran a slice", n == TimescaleSupport.RebuiltRollupRefillLockDeferralsBeforeWarning ? 1 : 0);
+                }
+            }
+            finally
+            {
+                await ExecuteAsync(connection, "RESET lock_timeout");
+            }
+
+            Assert.Contains(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
     /// <summary>Two rollups that each fit the store volume alone but not together: the first is worked and stays standing (its slice
     /// fails), so the second's preflight counts what the first still has to write, refuses, and runs no slice.</summary>
     [Fact]
@@ -570,6 +748,8 @@ public sealed class RebuiltRollupRefillLiveTests
                 });
 
             Assert.True(inserted);
+            Assert.True(logger.Informations.Count(i => i.Contains(Dropped, StringComparison.Ordinal) && i.Contains("stops at its plan's start", StringComparison.Ordinal)) == 1,
+                $"a pass that stops at the plan's start with a row below it must say so once at Information, naming the rollup; said: {string.Join(" | ", logger.Informations)}");
             Assert.True(logger.Warnings.All(w => !w.Contains("after every slice", StringComparison.Ordinal)),
                 $"a pass that stopped at the plan's start with a row below it must not say every slice ran; warned: {string.Join(" | ", logger.Warnings)}");
             Assert.Contains(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
@@ -883,16 +1063,75 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
         }
     }
 
-    /// <summary>The rows <see cref="TimescaleSupport.RebuiltRollupRefillProbeSql"/> reads for <paramref name="target"/>, run the way the
-    /// refill runs it (<see cref="TimescaleSupport.RunRebuiltRollupRefillProbeAsync"/>, its window's start bound), counted by
-    /// <see cref="RowsRead"/> over its plan, run.</summary>
-    private static Task<long> ProbeRowsReadAsync(NpgsqlConnection connection, RollupBackfillTarget target)
-        => TimescaleSupport.RunRebuiltRollupRefillProbeAsync(connection, target, async (probe, _, token) =>
+    /// <summary>The rows the refill's probe reads for <paramref name="target"/>: both its statements, each restated as EXPLAIN in the
+    /// probe's own transaction just before it runs (<see cref="TimescaleSupport.RebuiltRollupRefillProbeAsync"/>, the sample's start
+    /// bound), counted by <see cref="RowsRead"/> over its plan, run.</summary>
+    private static async Task<long> ProbeRowsReadAsync(NpgsqlConnection connection, RollupBackfillTarget target)
+    {
+        long read = 0;
+        await TimescaleSupport.RebuiltRollupRefillProbeAsync(connection, target, default, async (statement, token) =>
         {
-            probe.CommandText = "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF, COSTS OFF) " + probe.CommandText;
-            using var plan = JsonDocument.Parse((string)(await probe.ExecuteScalarAsync(token))!);
-            return RowsRead(plan.RootElement[0].GetProperty("Plan"));
-        }, default);
+            using var explain = Restated(statement, "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF, COSTS OFF) ");
+            using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(token))!);
+            read += RowsRead(plan.RootElement[0].GetProperty("Plan"));
+        });
+        return read;
+    }
+
+    /// <summary><paramref name="statement"/> with <paramref name="prefix"/> before its text, its parameters, on its connection and in its
+    /// transaction, so it is planned in the state the refill plans it in.</summary>
+    private static NpgsqlCommand Restated(NpgsqlCommand statement, string prefix)
+    {
+        var restated = new NpgsqlCommand(prefix + statement.CommandText, statement.Connection, statement.Transaction) { CommandTimeout = SetupTimeoutSeconds };
+        foreach (NpgsqlParameter parameter in statement.Parameters)
+        {
+            restated.Parameters.Add(parameter.Clone());
+        }
+
+        return restated;
+    }
+
+    /// <summary>Every relation a plan node names, the node and the nodes under it.</summary>
+    private static void RelationsNamed(JsonElement node, HashSet<string> names)
+    {
+        if (node.TryGetProperty("Relation Name", out var name))
+        {
+            names.Add(name.GetString()!);
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                RelationsNamed(child, names);
+            }
+        }
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, NpgsqlTransaction? transaction = null)
+    {
+        using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = SetupTimeoutSeconds };
+        return await command.ExecuteScalarAsync();
+    }
+
+    /// <summary>The names of <paramref name="hypertable"/>'s chunks, every one or (with <paramref name="olderThan"/>) only those wholly
+    /// below that instant.</summary>
+    private static async Task<HashSet<string>> ChunkNamesAsync(NpgsqlConnection connection, string hypertable, DateTime? olderThan = null)
+    {
+        var older = olderThan is DateTime t ? ", older_than => '" + t.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "'::timestamp" : "";
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        using var read = new NpgsqlCommand($"SELECT c.relname::text FROM show_chunks('{hypertable}'{older}) AS s(chunk) JOIN pg_class AS c ON c.oid = s.chunk", connection)
+        {
+            CommandTimeout = SetupTimeoutSeconds,
+        };
+        await using var reader = await read.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
+    }
 
     /// <summary>The rows the plan's scans read: each leaf node's rows over its loops, plus what its filter removed. Inner nodes are not
     /// counted, so a row passing up through an append or a subquery is read once, whatever plan shape the host's planner picks.</summary>
@@ -980,6 +1219,26 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
                 lock (_warnings)
                 {
                     _warnings.Add(formatter(state, exception));
+                }
+            }
+            else if (logLevel == Microsoft.Extensions.Logging.LogLevel.Information)
+            {
+                lock (_informations)
+                {
+                    _informations.Add(formatter(state, exception));
+                }
+            }
+        }
+
+        private readonly List<string> _informations = new();
+
+        public IReadOnlyList<string> Informations
+        {
+            get
+            {
+                lock (_informations)
+                {
+                    return _informations.ToList();
                 }
             }
         }
