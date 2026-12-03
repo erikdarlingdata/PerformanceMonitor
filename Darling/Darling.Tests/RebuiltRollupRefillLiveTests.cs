@@ -121,6 +121,163 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    [Fact]
+    public async Task ACorruptRawTimestamp_RefusesTheHourly_TheRollupsOnItWait_AndTheRefusalWarnsOncePerDay()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await InsertRawRowAsync(connection, new DateTime(1990, 1, 1, 0, 0, 0), 900_001);
+            await DropAndSweepAsync(connection);
+
+            var logger = new ListLogger();
+            var warnings = new RebuiltRollupRefillWarnings();
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var slices = new List<string>();
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings,
+                    afterSlice: (view, from, to) => slices.Add($"{view} [{from:O}, {to:O})"));
+                Assert.True(slices.Count == 0, $"a refused hourly and the rollups waiting on it must refresh nothing; ran {string.Join("; ", slices)}");
+                Assert.Equal(1, summary.Failures);
+                Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(RebuiltChain()),
+                    "the refused hourly and every rollup waiting on it must keep their markers");
+            }
+
+            var refused = logger.Warnings.Where(w => w.Contains("its plan is refused", StringComparison.Ordinal)).ToList();
+            Assert.True(refused.Count == 1 && refused[0].Contains(Dropped, StringComparison.Ordinal),
+                $"two passes over a refused plan must warn once; warned: {string.Join(" | ", logger.Warnings)}");
+        });
+    }
+
+    [Fact]
+    public async Task ASourceRowOlderThanThePlan_EndsInTheShortfallWarning_AndClearsTheMarker()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            /* After the plan is made, raw gains a row two days below its oldest: every slice of the plan runs, and the floor still stops
+               short of the source's oldest row. */
+            var older = now.AddHours(-RawHours - 48);
+            var inserted = false;
+            var logger = new ListLogger();
+            await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                afterSlice: (_, _, _) =>
+                {
+                    if (!inserted)
+                    {
+                        inserted = true;
+                        using var insert = RawRowCommand(connection, older, 900_002);
+                        insert.ExecuteNonQuery();
+                    }
+                });
+
+            Assert.True(inserted);
+            var shortfall = logger.Warnings.Where(w => w.Contains("--backfill-rollups repairs the rest", StringComparison.Ordinal)).ToList();
+            Assert.True(shortfall.Count == 1 && shortfall[0].Contains(Dropped, StringComparison.Ordinal),
+                $"a plan that ran every slice and stops short must say so once, naming the verb; warned: {string.Join(" | ", logger.Warnings)}");
+            Assert.DoesNotContain(Dropped, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    [Fact]
+    public async Task OneRollupFailing_TheOthersStillRefill()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+
+            /* A marker whose rollup is gone: its probe fails on every pass. */
+            const string Failing = TimescaleSupport.QueryStoreStatsCorrectedHourlyView;
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{Failing} CASCADE");
+
+            var passes = 0;
+            IReadOnlySet<string> left;
+            do
+            {
+                await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default);
+                left = await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default);
+                passes++;
+            }
+            while (left.Count > 1 && passes < MaxPasses);
+
+            Assert.True(left.SetEquals(new[] { Failing }), $"only the failing rollup may keep its marker; left [{string.Join(", ", left)}]");
+            await AssertEveryRawDayHeldAsync(connection, now, except: Failing);
+        });
+    }
+
+    [Fact]
+    public async Task AMarkerForAViewOffThePlan_IsDeleted()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await ExecuteAsync(connection, "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, 'rebuilt_rollup_refill', 'query_stats_hourly', '6', now() AT TIME ZONE 'UTC')");
+            Assert.Single(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default);
+
+            Assert.Equal(0, summary.SlicesRun);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    [Fact]
+    public async Task BucketsBuiltThenDroppedBelowTheFloor_AreRebuiltByAForcedSlice()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            await SeedRawAsync(connection);
+            await DropAndSweepAsync(connection);
+            await RunPassesAsync(connection, TimescaleSupport.RebuiltRollupRefillSlicesPerPass);
+
+            /* The oldest two days leave the hourly's materialization with no invalidation written back, as retention drops them: the
+               engine counts them as built, so only a forced slice rebuilds them. */
+            var floor = await RollupBackfill.ReadCoverageFloorAsync(connection, Dropped, default);
+            Assert.NotNull(floor);
+            await using (var mat = new NpgsqlCommand($@"
+SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{Dropped}'", connection))
+            {
+                var table = (string)(await mat.ExecuteScalarAsync())!;
+                await using var drop = new NpgsqlCommand($"DELETE FROM {table} WHERE bucket < $1", connection) { CommandTimeout = SetupTimeoutSeconds };
+                drop.Parameters.AddWithValue(DateTime.SpecifyKind(floor.Value.AddDays(2), DateTimeKind.Unspecified));
+                Assert.True(await drop.ExecuteNonQueryAsync() > 0);
+            }
+
+            await ExecuteAsync(connection, $"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, 'rebuilt_rollup_refill', '{Dropped}', '24', now() AT TIME ZONE 'UTC')");
+            var pass = await TimescaleSupport.RefillRebuiltRollupsAsync(connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default);
+
+            Assert.True(pass.SlicesRun > 0);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+            await AssertEveryRawHourHeldAsync(connection);
+        });
+    }
+
+    private static async Task InsertRawRowAsync(NpgsqlConnection connection, DateTime at, int collectionId)
+    {
+        await using var insert = RawRowCommand(connection, at, collectionId);
+        await insert.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>One raw row at <paramref name="at"/>, as <see cref="SeedRawAsync"/> writes them.</summary>
+    private static NpgsqlCommand RawRowCommand(NpgsqlConnection connection, DateTime at, int collectionId)
+    {
+        var insert = new NpgsqlCommand($@"
+INSERT INTO collect.{Raw}
+    (collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash,
+     query_id, plan_id, execution_type_desc, replica_role,
+     runtime_stats_interval_id, interval_start_time_utc, first_execution_time,
+     execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us)
+VALUES ($2, $1, 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD', 7, 9, 'Regular', 'PRIMARY', $2, $1, $1, 10, 1000, 500, 900, 400)", connection) { CommandTimeout = SetupTimeoutSeconds };
+        insert.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+        insert.Parameters.AddWithValue(collectionId);
+        return insert;
+    }
+
     /// <summary>One refill pass cut mid-slice, with no timer: the hook holds raw in ACCESS EXCLUSIVE before the first slice, so its
     /// CALL waits on the lock and cannot commit a batch, and a watcher cancels the pass's token once <c>pg_stat_activity</c> shows that
     /// CALL waiting.</summary>
@@ -394,13 +551,13 @@ WHERE pid = $1 AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE 
 
     /// <summary>Every day raw holds before today's (the open day is the refresh policy's) is held by the rebuilt hourly and by
     /// each rollup on it.</summary>
-    private static async Task AssertEveryRawDayHeldAsync(NpgsqlConnection connection, DateTime now)
+    private static async Task AssertEveryRawDayHeldAsync(NpgsqlConnection connection, DateTime now, string? except = null)
     {
         var today = now.Date;
-        var rawDays = (await DaysAsync(connection, Raw, "collection_time")).Where(d => d < today).ToHashSet();
+        var rawDays = (await DaysAsync(connection, Raw, "collection_time")).Where(d => d < today && d >= now.AddHours(-RawHours).Date).ToHashSet();
         Assert.True(rawDays.Count >= 9, $"raw must hold at least nine whole days before today; it holds {rawDays.Count}");
 
-        foreach (var view in RebuiltChain().OrderBy(v => v, StringComparer.Ordinal))
+        foreach (var view in RebuiltChain().Where(v => v != except).OrderBy(v => v, StringComparer.Ordinal))
         {
             var held = (await DaysAsync(connection, view, "bucket")).ToHashSet();
             var missing = rawDays.Where(d => !held.Contains(d)).OrderBy(d => d).ToList();
