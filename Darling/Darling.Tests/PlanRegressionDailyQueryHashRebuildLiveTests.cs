@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// V330 (#10262) hands the built days of the window whose source is whole back to the builder (<see cref="PlanRegressionDailyQueryHash.InvalidateSql"/>),
 /// so the builder's next tick builds them again with the statement hash. Each fact builds the days with the builder's own tick, takes the store back to
 /// V329 (the column dropped, the rung's version row deleted), migrates again and runs the tick again. The seeds sit relative to the real clock, because
-/// the rung bounds its days by the store's clock. One more fact pins the builder's statement hash pick for a key that holds two statements on a day.
+/// the rung bounds its days by the store's clock. Two more facts pin the statement hash pick for a key that holds two statements: the day build's on a day, the block's across its days.
 /// Live facts run when <c>DARLING_TEST_PG</c> is set, each on its own scratch store.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]: the test creates and drops its own database through ScratchPostgres. */
@@ -149,6 +149,57 @@ public sealed class PlanRegressionDailyQueryHashRebuildLiveTests
         }
 
         Assert.Equal(["500|5001|0xE1|<null>|1200", "600|6001|0xF1|0xQG|1200"], await KeyRowsAsync(connection, ct));
+    }
+
+    /// <summary>
+    /// A block sums its days by the daily key, which holds no statement hash. Query 700's plan 7001 holds statement 0xQH on the block's first day and
+    /// 0xQI on its second, so its block row holds both days' sums with the statement unknown (NULL), never one of the two. Query 800 holds 0xQJ on both
+    /// days and keeps it. Query 900 holds an unknown statement on one day and 0xQK on the other, and its statement is unknown too.
+    /// </summary>
+    [Fact]
+    public async Task ABlockKeyWhoseDaysHoldTwoStatementHashes_IsOneRow_WithTheStatementUnknown()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = await MigratedAsync(scratch, ct);
+        var start = new DateTime(2026, 9, 7, 0, 0, 0, DateTimeKind.Unspecified);
+        await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'srv10262r4', TRUE) ON CONFLICT (server_id) DO NOTHING", ct);
+
+        foreach (var (offset, query, plan, hash, statement) in new (int, long, long, string, string?)[]
+        {
+            (0, 700, 7001, "0xG1", "0xQH"), (1, 700, 7001, "0xG1", "0xQI"),
+            (0, 800, 8001, "0xG2", "0xQJ"), (1, 800, 8001, "0xG2", "0xQJ"),
+            (0, 900, 9001, "0xG3", null), (1, 900, 9001, "0xG3", "0xQK"),
+        })
+        {
+            await ExecAsync(connection,
+                "INSERT INTO collect.plan_regression_daily (server_id, day, database_name, query_id, plan_id, replica_role, query_plan_hash, execs, cpu_us_sum, dur_us_sum, last_exec, is_forced_plan, force_failure_count, rowcount_sum, query_hash) "
+                + "VALUES (@s, @d, 'qsA', @q, @p, NULL, @h, 600, 240000, 720000, @l, false, 0, NULL, @qh::text)",
+                ct, ("d", DateOnly.FromDateTime(start.AddDays(offset))), ("q", query), ("p", plan), ("h", hash), ("l", start.AddDays(offset).AddHours(12)), ("qh", (object?)statement ?? DBNull.Value));
+        }
+
+        await using (var command = new NpgsqlCommand(PlanRegressionBlock.BuildBlockSql, connection))
+        {
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Date, DateOnly.FromDateTime(start));
+            Assert.Equal(3L, Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
+        }
+
+        var rows = new List<string>();
+        await using (var read = new NpgsqlCommand(
+            "SELECT query_id || '|' || plan_id || '|' || query_plan_hash || '|' || COALESCE(query_hash, '<null>') || '|' || execs "
+            + "FROM collect.plan_regression_block WHERE server_id = @s ORDER BY query_id, plan_id", connection))
+        {
+            read.Parameters.AddWithValue("s", ServerId);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                rows.Add(reader.GetString(0));
+            }
+        }
+
+        Assert.Equal(["700|7001|0xG1|<null>|1200", "800|8001|0xG2|0xQJ|1200", "900|9001|0xG3|<null>|1200"], rows);
     }
 
     /// <summary>Runs <paramref name="sql"/> (<see cref="PlanRegressionDaily.BuildDaySql"/> or <see cref="PlanRegressionDaily.BuildSliceSql"/>) for the day,
