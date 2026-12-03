@@ -7,11 +7,16 @@
  */
 
 using System;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
@@ -147,5 +152,102 @@ public sealed class TempDbLogSpaceStoreTests : IClassFixture<SharedDuckDbFixture
             TestDataSeeder.TestServerId, fromDate: TestDataSeeder.TestPeriodEnd.AddDays(-30), toDate: TestDataSeeder.TestPeriodEnd.AddDays(-29));
         Assert.Null(empty);
         Assert.Null(TempDbLogHolderLine.Build(empty));
+    }
+
+    [Fact]
+    public async Task GetTempDbTrend_SurfacesPeakHistoricalHolderWhenCleared_AndIgnoresNothingWithNoHolder()
+    {
+        var configDir = Path.Combine(Path.GetTempPath(), "pmlite-tempdb-peak-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(configDir);
+        try
+        {
+            const string serverName = "TempDbPeakSrv";
+            var serverManager = new ServerManager(configDir);
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = serverName, DisplayName = serverName, IsEnabled = true };
+            serverManager.AddServer(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+
+            using var seeder = new TestDataSeeder(_duckDb);
+            await seeder.ClearTestDataAsync();
+            var service = new LocalDataService(_duckDb);
+
+            var now = DateTime.UtcNow;
+            now = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+            var tNothing = now.AddMinutes(-25);
+            var tSpike = now.AddMinutes(-15);
+            var tCleared = now.AddMinutes(-5);
+
+            async Task InsertRowAsync(long id, DateTime utc, double usedMb, double percent, string? reuseWait, string? holdup, int? sessionId, string? login, string? program, long? bytesUsed)
+            {
+                using var conn = _duckDb.CreateConnection();
+                await conn.OpenAsync();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = @"INSERT INTO tempdb_stats (
+    collection_id, collection_time, server_id, server_name,
+    total_reserved_mb, unallocated_mb,
+    log_total_mb, log_used_mb, log_used_percent,
+    log_reuse_wait_desc, log_truncation_holdup_reason,
+    holder_session_id, holder_login_name, holder_program_name, holder_begin_time, holder_log_bytes_used)
+VALUES ($1, $2, $3, $4, 100, 900, 2048, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
+                var stamp = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+                cmd.Parameters.Add(new DuckDBParameter { Value = id });
+                cmd.Parameters.Add(new DuckDBParameter { Value = stamp });
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = serverName });
+                cmd.Parameters.Add(new DuckDBParameter { Value = usedMb });
+                cmd.Parameters.Add(new DuckDBParameter { Value = percent });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)reuseWait ?? DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)holdup ?? DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)sessionId ?? DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)login ?? DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)program ?? DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = sessionId.HasValue ? stamp.AddMinutes(-10) : (object)DBNull.Value });
+                cmd.Parameters.Add(new DuckDBParameter { Value = (object?)bytesUsed ?? DBNull.Value });
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            /* (c) NOTHING with high percent and no holder (#9247): must NOT invent noise. */
+            await InsertRowAsync(9001, tNothing, 1800, 90.0, "NOTHING", null, null, null, null, null);
+            Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, hoursBack: 1, asOfUtc: now));
+            using (var nothingDoc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1)))
+            {
+                var root = nothingDoc.RootElement;
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_session_id").ValueKind);
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_source").ValueKind);
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("log_holder_captured_at").ValueKind);
+                Assert.False(root.TryGetProperty("peak_log_holder", out _));
+            }
+
+            /* (a) Active holder on newest sample -> log_holder_source = latest_sample. */
+            await InsertRowAsync(9002, tSpike, 1960, 96.0, "ACTIVE_TRANSACTION", "ACTIVE_TRANSACTION", 88, "bulk_loader", "BulkLoader", 1_500_000_000L);
+            using (var activeDoc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1, as_of: tSpike.AddMinutes(1).ToString("o"))))
+            {
+                var root = activeDoc.RootElement;
+                Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
+                Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
+                Assert.Equal("latest_sample", root.GetProperty("log_holder_source").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+            }
+
+            /* (b) Spike cleared before newest sample -> surfaces historical holder with peak_in_window + captured_at. */
+            await InsertRowAsync(9003, tCleared, 200, 10.0, "NOTHING", null, null, null, null, null);
+            using (var clearedDoc = JsonDocument.Parse(await McpTempDbTools.GetTempDbTrend(service, serverManager, serverName, hours_back: 1)))
+            {
+                var root = clearedDoc.RootElement;
+                Assert.Equal("NOTHING", root.GetProperty("log_reuse_wait_desc").GetString());
+                Assert.Equal(88, root.GetProperty("log_holder_session_id").GetInt32());
+                Assert.Equal("bulk_loader", root.GetProperty("log_holder_login_name").GetString());
+                Assert.Equal("peak_in_window", root.GetProperty("log_holder_source").GetString());
+                Assert.Equal(DateTime.SpecifyKind(tSpike, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("log_holder_captured_at").GetString());
+                Assert.Contains("session 88", root.GetProperty("log_holder_note").GetString(), StringComparison.Ordinal);
+            }
+
+            /* (d) Empty window -> null peak holder. */
+            Assert.Null(await service.GetPeakTempDbLogHolderAsync(serverId, fromDate: now.AddDays(-30), toDate: now.AddDays(-29)));
+        }
+        finally
+        {
+            try { Directory.Delete(configDir, recursive: true); } catch (IOException) { /* temp dir */ }
+        }
     }
 }

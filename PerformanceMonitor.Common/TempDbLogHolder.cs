@@ -30,7 +30,8 @@ internal sealed record TempDbLogHolder(
     long? LogBytesUsed,
     string? HoldupReason,
     double? LogTotalMb = null,
-    string? LogReuseWaitDesc = null);
+    string? LogReuseWaitDesc = null,
+    double? LogUsedPercent = null);
 
 /// <summary>The one plain line the three tempdb screens show beside the chart when the newest point has a holder (#8881).</summary>
 internal static class TempDbLogHolderLine
@@ -43,6 +44,10 @@ internal static class TempDbLogHolderLine
     /// <summary>What to say when the log is under <see cref="MinLogUsedPercent"/> used and no holder is stored, so the reader does not
     /// take the empty holder for a look that found nothing. An alert bar set below the percent fires in this range.</summary>
     public static string NotReadBelowBarText => string.Create(CultureInfo.InvariantCulture, $"the holder is read at {MinLogUsedPercent}% log used and above");
+
+    /// <summary>True when <paramref name="holder"/> carries a captured transaction holder (a session, begin time, or log bytes used).</summary>
+    public static bool HasHolder(TempDbLogHolder? holder) =>
+        holder is not null && (holder.SessionId is not null || holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null);
 
     /// <summary>
     /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used." followed by the

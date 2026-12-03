@@ -43,10 +43,11 @@ public sealed class McpTempDbTools
                     dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
             }
 
-            /* #8881: the holder as of the window's newest collection, the one line the web page draws under the chart. */
+            /* #8881, #10350: the holder as of the window's newest collection, plus the worst historical log-pressure holder in the window so a cleared spike does not vanish. */
             var newestHolder = await dataService.GetNewestTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
+            var peakHolder = await dataService.GetPeakTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
             return await McpQueryTools.WithDataWindowNoticeAsync(
-                TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder),
+                TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder),
                 dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
         }
         catch (Exception ex)

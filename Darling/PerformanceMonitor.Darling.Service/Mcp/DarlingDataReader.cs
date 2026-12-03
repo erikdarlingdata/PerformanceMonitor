@@ -1091,6 +1091,70 @@ internal static partial class DarlingDataReader
             reader.IsDBNull(8) ? null : reader.GetString(8));
     }
 
+    /// <summary>
+    /// The worst tempdb log-pressure holder seen inside the window (#10350), gated by the #9247 predicate so
+    /// a reusable log with no holder (Log Reuse Wait NOTHING, no captured holder) never invents noise. Prefers
+    /// rows carrying a captured holder, then ranks by peak <c>log_used_percent DESC, holder_log_bytes_used DESC,
+    /// collection_time DESC</c>. $1 server_id, $2/$3 the window (naive UTC).
+    /// </summary>
+    public const string TempDbPeakLogHolderSql = """
+        SELECT
+            collection_time,
+            holder_session_id,
+            holder_login_name,
+            holder_program_name,
+            holder_begin_time,
+            holder_log_bytes_used,
+            log_truncation_holdup_reason,
+            log_total_mb,
+            log_reuse_wait_desc,
+            log_used_percent
+        FROM v_tempdb_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND (
+            holder_session_id IS NOT NULL
+            OR holder_begin_time IS NOT NULL
+            OR holder_log_bytes_used IS NOT NULL
+            OR (log_reuse_wait_desc IS NOT NULL AND UPPER(TRIM(log_reuse_wait_desc)) <> 'NOTHING')
+        )
+        ORDER BY
+            CASE WHEN holder_session_id IS NOT NULL OR holder_begin_time IS NOT NULL OR holder_log_bytes_used IS NOT NULL THEN 0 ELSE 1 END,
+            COALESCE(log_used_percent, -1) DESC,
+            COALESCE(holder_log_bytes_used, -1) DESC,
+            collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>Runs <see cref="TempDbPeakLogHolderSql"/>; null when the window saw no log pressure or holder.</summary>
+    public static async Task<TempDbLogHolder?> GetPeakTempDbLogHolderAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(TempDbPeakLogHolderSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        AddInt(command, serverId);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new TempDbLogHolder(
+            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+            reader.IsDBNull(1) ? null : reader.GetInt32(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc),
+            reader.IsDBNull(5) ? null : reader.GetInt64(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7)),
+            reader.IsDBNull(8) ? null : reader.GetString(8),
+            reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9)));
+    }
+
     /* ─────────────────────────── perfmon ─────────────────────────── */
 
     /// <summary>

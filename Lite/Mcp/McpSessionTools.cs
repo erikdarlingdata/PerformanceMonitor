@@ -106,6 +106,11 @@ public sealed class McpSessionTools
                DarlingPageLatchReader). */
             var pageLatch = await dataService.DescribePageLatchWaitsAsync(resolved.ServerId, shown);
 
+            /* #10350: query_snapshots.tran_start_time is MIN(transaction_begin_time) in the monitored server's own wall clock,
+               so convert it to naive UTC through the server's ServerClock, matching DarlingSessionReader (#4793). */
+            var serverClock = await McpServerLocalWindow.ClockForAsync(dataService, resolved.ServerId);
+            string? UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString("o") : null;
+
             var result = shown.Select(r => new
             {
                 collection_time = r.CollectionTime.ToString("o"),
@@ -133,6 +138,9 @@ public sealed class McpSessionTools
                 granted_query_memory_gb = r.GrantedQueryMemoryGb > 0 ? r.GrantedQueryMemoryGb : (double?)null,
                 transaction_isolation_level = string.IsNullOrEmpty(r.TransactionIsolationLevel) ? null : r.TransactionIsolationLevel,
                 open_transaction_count = r.OpenTransactionCount > 0 ? r.OpenTransactionCount : (int?)null,
+                tempdb_current_mb = r.TempdbCurrentMb > 0 ? r.TempdbCurrentMb : (double?)null,
+                tran_log_used_mb = r.TranLogUsedMb > 0 ? r.TranLogUsedMb : (double?)null,
+                tran_start_time = UtcOrNull(r.TranStartTime),
                 login_name = r.LoginName,
                 host_name = r.HostName,
                 program_name = r.ProgramName,
@@ -175,13 +183,19 @@ public sealed class McpSessionTools
                 appliedFilters["tag"] = sessionTagName;
             }
 
-            /* #9055: the page latch answer, in place on the row it describes (the rows are in `shown`'s order). */
+            /* #9055, #10350: attach page latch details and drop zero/null tempdb/log fields per row to protect the 32 KB response budget. */
             if (activePayload["queries"] is System.Text.Json.Nodes.JsonArray queryRows)
             {
                 for (var i = 0; i < shown.Count && i < queryRows.Count; i++)
                 {
-                    if (queryRows[i] is System.Text.Json.Nodes.JsonObject pageRow && pageLatch.TryGetValue((shown[i].CollectionTime, shown[i].SessionId, shown[i].RequestId), out var latchAnswer))
-                        pageRow["page_latch"] = latchAnswer.ToJson();
+                    if (queryRows[i] is System.Text.Json.Nodes.JsonObject pageRow)
+                    {
+                        foreach (var key in new[] { "tempdb_current_mb", "tran_log_used_mb", "tran_start_time" })
+                            if (pageRow[key] is null) pageRow.Remove(key);
+
+                        if (pageLatch.TryGetValue((shown[i].CollectionTime, shown[i].SessionId, shown[i].RequestId), out var latchAnswer))
+                            pageRow["page_latch"] = latchAnswer.ToJson();
+                    }
                 }
             }
 

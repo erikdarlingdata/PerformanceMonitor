@@ -301,6 +301,9 @@ public sealed class DarlingMcpSessionTools
                 granted_query_memory_gb = r.GrantedQueryMemoryGb > 0 ? r.GrantedQueryMemoryGb : (double?)null,
                 transaction_isolation_level = string.IsNullOrEmpty(r.TransactionIsolationLevel) ? null : r.TransactionIsolationLevel,
                 open_transaction_count = r.OpenTransactionCount > 0 ? r.OpenTransactionCount : (int?)null,
+                tempdb_current_mb = r.TempdbCurrentMb is > 0 ? r.TempdbCurrentMb : (double?)null,
+                tran_log_used_mb = r.TranLogUsedMb is > 0 ? r.TranLogUsedMb : (double?)null,
+                tran_start_time = r.TranStartTimeUtc?.ToString("o"),
                 percent_complete = r.PercentComplete > 0 ? r.PercentComplete : null,
                 query_hash = string.IsNullOrEmpty(r.QueryHash) ? null : r.QueryHash,
                 /* #5228: the plan key and its presence flags. request_id completes the row's natural key
@@ -362,13 +365,13 @@ public sealed class DarlingMcpSessionTools
                 node.Remove("truncation_note");
             }
 
-            /* #5228: JsonOptions writes a null as null, so the plan flags and a null request_id are dropped per row here,
-               which is what makes "written only when true" so. */
+            /* #5228, #10350: JsonOptions writes a null as null, so the plan flags, a null request_id, and zero/null
+               tempdb/log columns are dropped per row here, keeping default pages compact under the 32 KB response budget. */
             if (node["queries"] is JsonArray queryRows)
             {
                 foreach (var row in queryRows.OfType<JsonObject>())
                 {
-                    foreach (var key in new[] { "request_id", "has_query_plan", "has_live_query_plan" })
+                    foreach (var key in new[] { "request_id", "has_query_plan", "has_live_query_plan", "tempdb_current_mb", "tran_log_used_mb", "tran_start_time" })
                         if (row[key] is null) row.Remove(key);
                 }
 
