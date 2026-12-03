@@ -1095,6 +1095,162 @@ public sealed class RebuiltRollupRefillLiveTests
         });
     }
 
+    /// <summary>#10347: with both legacy views marked and the freeze reading Unknown, the legacy daily waits with the hourly it is built on:
+    /// the pass runs no slice, counts two deferrals, keeps both markers, and warns once for each view, naming --backfill-rollups.</summary>
+    [Fact]
+    public async Task BothLegacyMarkers_OfAStoreWhoseFreezeReadsUnknown_AreDeferred_AndEachViewWarns()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, default);
+            await MakeTheFreezeReadUnknownAsync(connection, now);
+
+            var logger = new ListLogger();
+            var summary = await UnknownPassAsync(connection, logger, new RebuiltRollupRefillWarnings(() => now), now);
+
+            Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 2, 0, 2), summary);
+            Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default))
+                .SetEquals(new[] { LegacyQueryStoreHourly, TimescaleSupport.QueryStoreStatsDailyView }),
+                "a pass whose freeze reads Unknown must keep both legacy markers");
+            foreach (var view in new[] { LegacyQueryStoreHourly, TimescaleSupport.QueryStoreStatsDailyView })
+            {
+                Assert.True(UnknownFreezeWarnings(logger, view) == 1,
+                    $"a refill that defers {view} on an Unknown freeze must warn once and name --backfill-rollups; warned: {string.Join(" | ", logger.Warnings)}");
+            }
+        });
+    }
+
+    /// <summary>#10347: an Unknown pass, then a pass whose freeze reads NotReached (the latch gone, so the store was never frozen) works
+    /// the legacy hourly's marker as an ordinary refill.</summary>
+    [Fact]
+    public async Task AnUnknownPass_ThenANotReachedPass_WorksTheLegacyHourlyMarker()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await MakeTheFreezeReadUnknownAsync(connection, now);
+
+            var logger = new ListLogger();
+            var first = await UnknownPassAsync(connection, logger, new RebuiltRollupRefillWarnings(() => now), now);
+            Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 1, 0, 1), first);
+            Assert.True(UnknownFreezeWarnings(logger, LegacyQueryStoreHourly) == 1,
+                $"the Unknown pass must warn once for {LegacyQueryStoreHourly}; warned: {string.Join(" | ", logger.Warnings)}");
+
+            await ExecuteAsync(connection,
+                $"DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = '{TimescaleSupport.QueryStoreDailyCopyOwner}' AND state_key = '{TimescaleSupport.LegacyQueryStoreFreezeLatchKey}'");
+            Assert.Equal(LegacyQueryStoreFreeze.NotReached, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+
+            var sliced = 0;
+            for (var pass = 1; pass <= MaxPasses && (await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).Count > 0; pass++)
+            {
+                var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                    connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
+                    beforeSlice: (view, _, _) => sliced += view == LegacyQueryStoreHourly ? 1 : 0, utcNow: now);
+                Assert.Equal(0, summary.Failures);
+            }
+
+            Assert.True(sliced > 0, "a pass that reads NotReached after an Unknown one must work the legacy Query Store hourly");
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    /// <summary>#10347: an Unknown pass, then a pass whose freeze reads Frozen (the daily copy whole) runs no slice and deletes both
+    /// legacy markers.</summary>
+    [Fact]
+    public async Task AnUnknownPass_ThenAFrozenPass_DeletesBothLegacyMarkers()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, default);
+            await MakeTheFreezeReadUnknownAsync(connection, now);
+
+            var logger = new ListLogger();
+            var first = await UnknownPassAsync(connection, logger, new RebuiltRollupRefillWarnings(() => now), now);
+            Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 2, 0, 2), first);
+            Assert.True(UnknownFreezeWarnings(logger, LegacyQueryStoreHourly) == 1,
+                $"the Unknown pass must warn once for {LegacyQueryStoreHourly}; warned: {string.Join(" | ", logger.Warnings)}");
+
+            await ExecuteAsync(connection,
+                $"DELETE FROM collect.collector_state WHERE server_id = 0 AND collector_name = '{TimescaleSupport.QueryStoreDailyCopyOwner}' AND state_key = '{TimescaleSupport.QueryStoreDailyCopyKey}'");
+            await FreezeTheLegacyQueryStoreHourlyAsync(connection, now);
+
+            var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
+                connection, null, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, utcNow: now);
+            Assert.Equal(0, summary.SlicesRun);
+            Assert.Empty(await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
+        });
+    }
+
+    /// <summary>#10347: the long-standing Unknown state (the latch written, the policy detached, the copy marker not done, the corrected
+    /// hourly short of the milestone) holds both legacy markers across passes, and warns once a UTC day per view: the second pass of a
+    /// day is silent at Warning, and the next day's pass says it again. The day is the warnings' clock, never a wait.</summary>
+    [Fact]
+    public async Task ThePersistentUnknownState_HoldsBothMarkers_AndWarnsOncePerDayPerView()
+    {
+        await RunAsync(async (connection, _) =>
+        {
+            var now = await MarkTheLegacyQueryStoreHourlyAsync(connection);
+            await TimescaleSupport.MarkRebuiltRollupAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, default);
+            await MakeTheFreezeReadUnknownAsync(connection, now);
+
+            var day = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+            var warnings = new RebuiltRollupRefillWarnings(() => day);
+            var views = new[] { LegacyQueryStoreHourly, TimescaleSupport.QueryStoreStatsDailyView };
+            foreach (var (pass, dayOffset, expected) in new[] { (1, 0, 1), (2, 0, 0), (3, 1, 1) })
+            {
+                day = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc).AddDays(dayOffset);
+                var logger = new ListLogger();
+                var summary = await UnknownPassAsync(connection, logger, warnings, now);
+
+                Assert.Equal(new RebuiltRollupRefillSummary(0, 0, 2, 0, 2), summary);
+                Assert.True((await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default)).SetEquals(views),
+                    $"pass {pass}: both legacy markers must stay");
+                foreach (var view in views)
+                {
+                    Assert.True(UnknownFreezeWarnings(logger, view) == expected,
+                        $"pass {pass}: {view} must warn {expected} time(s) on its Unknown deferral; warned: {string.Join(" | ", logger.Warnings)}");
+                }
+            }
+        });
+    }
+
+    /// <summary>The store the issue describes: the latch written, the legacy hourly's policy detached, the daily copy's marker standing
+    /// but not done, and the corrected hourly short of the milestone. The freeze reads Unknown at any instant.</summary>
+    private static async Task MakeTheFreezeReadUnknownAsync(NpgsqlConnection connection, DateTime now)
+    {
+        await ExecuteAsync(connection, TimescaleSupport.RemoveFrozenRollupRefreshPolicySql(LegacyQueryStoreHourly));
+        foreach (var (key, value) in new[]
+        {
+            (TimescaleSupport.LegacyQueryStoreFreezeLatchKey, now.ToString("o")),
+            (TimescaleSupport.QueryStoreDailyCopyKey, new QueryStoreDailyCopyMarker(now.Date, now.Date, now.Date, QueryStoreDailyCopyMarker.Copying).Serialize()),
+        })
+        {
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (0, $1, $2, $3, now() AT TIME ZONE 'UTC')",
+                connection);
+            insert.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+            insert.Parameters.AddWithValue(key);
+            insert.Parameters.AddWithValue(value);
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(
+            await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsCorrectedHourlyView}") as DateTime?, now));
+        Assert.Equal(LegacyQueryStoreFreeze.Unknown, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+    }
+
+    private static Task<RebuiltRollupRefillSummary> UnknownPassAsync(
+        NpgsqlConnection connection, ListLogger logger, RebuiltRollupRefillWarnings warnings, DateTime now)
+        => TimescaleSupport.RefillRebuiltRollupsAsync(
+            connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default, warnings, utcNow: now);
+
+    /// <summary>The Warning lines of a pass that name <paramref name="view"/> as deferred on an Unknown freeze and point at --backfill-rollups.</summary>
+    private static int UnknownFreezeWarnings(ListLogger logger, string view)
+        => logger.Warnings.Count(w => w.Contains($" {view} ", StringComparison.Ordinal)
+            && w.Contains("Unknown", StringComparison.Ordinal) && w.Contains("--backfill-rollups", StringComparison.Ordinal));
+
     /// <summary>#10335: on a store that froze the legacy Query Store hourly, a sweep that recreates the dropped view while raw holds rows
     /// writes it no marker, and the pass after it runs no slice on it.</summary>
     [Fact]

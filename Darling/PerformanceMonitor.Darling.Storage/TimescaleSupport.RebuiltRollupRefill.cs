@@ -548,6 +548,14 @@ SELECT EXISTS (
         var freeze = await ReadLegacyQueryStoreHourlyFreezeAsync(connection, utcNow ?? DateTime.UtcNow, cancellationToken);
         var targets = RollupBackfill.TargetsFor(freeze);
 
+        /* #10347: Unknown is not only a failed read. A store whose latch is written and whose policy is detached, with the daily copy's
+           marker not done and the milestone slipped, reads Unknown on every pass until the operator acts, and both legacy markers stand
+           across all of them. Information ("left N") would say nothing, so the deferral warns, once a UTC day per view. */
+        void WarnDeferredOnUnknownFreeze(string view) => logger?.Log(
+            Daily(view, "freeze-unknown"),
+            "Rebuilt rollup refill: {View} is not refilled, the store's legacy Query Store freeze reads Unknown (a read that failed, or a store whose freeze latch is written with the policy detached and no whole daily copy), so the marker stays. Reads routed to it keep the missing-not-zero note until a pass reads the freeze. Run --backfill-rollups to work it.",
+            view);
+
         /* A marker whose view is not one of the freeze's targets (a legacy hourly this store froze, or a retired view) has nothing to
            refill and is deleted. On Unknown (a read that failed) the legacy hourly stays a target and keeps its marker: a pass that
            reads the freeze works it or deletes it. */
@@ -570,12 +578,20 @@ SELECT EXISTS (
             if (freeze == LegacyQueryStoreFreeze.Unknown && IsLegacyQueryStoreHourly(target.View))
             {
                 deferred++;
+                WarnDeferredOnUnknownFreeze(target.View);
                 continue;
             }
 
             if (SourceChainMarked(target, marked) || slicesRun >= maxSlices)
             {
                 deferred++;
+                /* #10347: the legacy daily is built on the legacy hourly, so its marker waits on the hourly's Unknown too. */
+                if (freeze == LegacyQueryStoreFreeze.Unknown && marked.Contains(QueryStoreStatsHourlyView)
+                    && string.Equals(target.View, QueryStoreStatsDailyView, StringComparison.Ordinal))
+                {
+                    WarnDeferredOnUnknownFreeze(target.View);
+                }
+
                 continue;
             }
 
