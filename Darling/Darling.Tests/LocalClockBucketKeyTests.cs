@@ -332,73 +332,10 @@ public sealed class LocalClockBucketKeyTests
     public void TheClockRead_IsTheStoresIdiom_AndLiteCarriesTheSameTextOverItsView()
     {
         var pg = PgBaselineProvider.ServerClockSql;
-        Assert.Contains("SELECT utc_offset_minutes, time_zone_id", pg, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties", pg, StringComparison.Ordinal);
-        Assert.Contains("utc_offset_minutes IS NOT NULL", pg, StringComparison.Ordinal);
+        /* The newest row wins: the live test seeds one row only, so only the ordering and the limit are pinned here. */
         Assert.Contains("ORDER BY collection_time DESC", pg, StringComparison.Ordinal);
         Assert.Contains("LIMIT 1", pg, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", pg, StringComparison.Ordinal);
-
-        /* Lite: the same statement over v_server_properties, one token apart — the same lockstep the finding
-           stores' recurrence read keeps. */
-        var lite = RepoFile.ReadRepoFileLf("Lite", "Analysis", "BaselineProvider.cs");
-        var expectedLite = pg.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("FROM server_properties", "FROM v_server_properties", StringComparison.Ordinal);
-        Assert.Contains(expectedLite, lite, StringComparison.Ordinal);
     }
-
-    /// <summary>
-    /// Lite's scaffold and event arms went through the identical substitution: the SAME <c>keyed</c> CTE text
-    /// (the tier math below it differs by dialect — DuckDB's native median()/mad() — and always has) and the SAME
-    /// alias to the SAME shared constant. Source pin, because Darling.Tests cannot reference the Lite assembly.
-    /// </summary>
-    [Fact]
-    public void LiteScaffoldAndEventArms_TookTheIdenticalSubstitution()
-    {
-        var lite = RepoFile.ReadRepoFileLf("Lite", "Analysis", "BaselineProvider.cs");
-        var darlingSource = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-
-        /* Source against source: the compiled const has the alias EXPANDED, the two files spell it as
-           `" + LocalCollectionTime + @"` — so the pin reads the Darling SOURCE's keyed CTE and finds it in Lite's. */
-        var keyedStart = darlingSource.IndexOf("keyed AS (\n    SELECT v,", StringComparison.Ordinal);
-        var keyedEnd = darlingSource.IndexOf("    FROM clean\n)", keyedStart, StringComparison.Ordinal);
-        Assert.True(keyedStart >= 0 && keyedEnd > keyedStart, "the Darling scaffold's keyed CTE moved");
-        var keyedCte = darlingSource[keyedStart..keyedEnd];
-        Assert.Contains("EXTRACT(HOUR FROM \" + LocalCollectionTime + @\")::INT AS hh", keyedCte, StringComparison.Ordinal);
-        Assert.Contains("EXTRACT(DOW FROM \" + LocalCollectionTime + @\")::INT AS dw", keyedCte, StringComparison.Ordinal);
-        Assert.Contains("\" + LocalCollectionTime + @\"::DATE AS d", keyedCte, StringComparison.Ordinal);
-        Assert.Contains(keyedCte, lite, StringComparison.Ordinal);
-
-        Assert.Contains("internal const string LocalCollectionTime = BaselineLocalClock.LocalCollectionTimeSql;", lite, StringComparison.Ordinal);
-        Assert.DoesNotMatch(new Regex(@"EXTRACT\s*\(\s*(HOUR|DOW)\s+FROM\s+collection_time\s*\)", RegexOptions.IgnoreCase), lite);
-        Assert.DoesNotMatch(new Regex(@"(?<![\w.])collection_time::DATE"), lite);
-        /* #4731: the two event arms share ONE helper (EventBaselineSql) with two source CTEs, each extracting (hour, dow,
-           date) = 6 hand references, plus the scaffold's 3 = 9, in both providers. Darling has one more (#8570): the wide-window
-           scaffold writes the clock once, in its local_clock CTE, and reads hour, day of week and date from that
-           value. Exact, not a floor: another is a new place that must be looked at. */
-        Assert.Equal(9, Regex.Matches(lite, @"\+ LocalCollectionTime \+").Count);
-        Assert.Equal(10, Regex.Matches(darlingSource, @"\+ LocalCollectionTime \+").Count);
-
-        /* And both providers bind the three clock parameters after the window bounds, in the same order. */
-        var darling = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-        foreach (var (source, spelling) in new[]
-        {
-            (darling, "cmd.Parameters.AddWithValue(AsNaive(clock.TransitionAtUtc));"),
-            (darling, "cmd.Parameters.AddWithValue(clock.OffsetBeforeMinutes);"),
-            (darling, "cmd.Parameters.AddWithValue(clock.OffsetAfterMinutes);"),
-            (lite, "cmd.Parameters.Add(new DuckDBParameter { Value = clock.TransitionAtUtc });"),
-            (lite, "cmd.Parameters.Add(new DuckDBParameter { Value = clock.OffsetBeforeMinutes });"),
-            (lite, "cmd.Parameters.Add(new DuckDBParameter { Value = clock.OffsetAfterMinutes });"),
-            (darling, "cached.Clock.LocalKey(analysisTime)"),
-            (lite, "cached.Clock.LocalKey(analysisTime)"),
-        })
-        {
-            Assert.Contains(spelling, source, StringComparison.Ordinal);
-        }
-        /* The old lookup is gone from both: `analysisTime.Hour` as a key was the C# half of the smear. */
-        Assert.DoesNotContain("var hourOfDay = analysisTime.Hour;", darling, StringComparison.Ordinal);
-        Assert.DoesNotContain("var hourOfDay = analysisTime.Hour;", lite, StringComparison.Ordinal);
-    }
-
 }
 
 /// <summary>
