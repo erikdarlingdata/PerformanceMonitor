@@ -285,22 +285,17 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsTests
     }
 
     /// <summary>
-    /// The window and the reader are WPF and Npgsql code this suite does not run here, so their wiring is a source pin:
-    /// the summary totals through <c>ViewerQueryStoreHistoryRow.TotalExecutions</c> and no longer adds up the raw
-    /// per-snapshot column, and the reader maps the two identity columns at the ordinals the select list gives them.
+    /// The window is WPF code this suite does not run here, so its wiring is a source pin: the summary totals through
+    /// <c>ViewerQueryStoreHistoryRow.TotalExecutions</c> and no longer adds up the raw per-snapshot column. The reader's
+    /// two identity columns are run by <c>ViewerQueryStoreHistoryTotalExecutionsLiveTests</c>.
     /// </summary>
     [Fact]
-    public void TheWindowSummary_TotalsThroughTheHelper_AndTheReaderMapsTheIdentity()
+    public void TheWindowSummary_TotalsThroughTheHelper()
     {
         var window = CSharpSourceWalker.StripCommentsAndStrings(
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "QueryStoreHistoryWindow.xaml.cs"));
         Assert.Contains("ViewerQueryStoreHistoryRow.TotalExecutions(_historyData)", window, StringComparison.Ordinal);
         Assert.DoesNotContain("Sum(r => r.ExecutionCount)", window, StringComparison.Ordinal);
         Assert.DoesNotContain("Sum(r=>r.ExecutionCount)", window.Replace(" ", string.Empty), StringComparison.Ordinal);
-
-        var reader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ItemHistory.cs"));
-        Assert.Contains("RuntimeStatsIntervalId = reader.IsDBNull(50) ? null : ReadLong(reader, 50)", reader, StringComparison.Ordinal);
-        Assert.Contains("ReplicaRole = reader.IsDBNull(51) ? null : reader.GetString(51)", reader, StringComparison.Ordinal);
     }
 }

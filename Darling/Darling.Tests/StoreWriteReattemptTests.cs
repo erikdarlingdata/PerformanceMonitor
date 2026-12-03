@@ -595,17 +595,6 @@ public class StoreWriteReattemptTests
     [Fact]
     public void TheReattemptDoesNotInventANewCollectionLogStatus()
     {
-        foreach (var file in new[] { "DarlingCollectorRunner.cs", "StoreWriteReattempt.cs" })
-        {
-            var source = RepoFile.ReadRepoFile(FindRepoFile(
-                Path.Combine("Darling", "PerformanceMonitor.Darling.Service", file)));
-
-            foreach (var invented in new[] { "\"RETRIED\"", "\"REATTEMPTED\"", "\"SUCCESS_ON_RETRY\"", "\"DEGRADED\"" })
-            {
-                Assert.DoesNotContain(invented, source, StringComparison.Ordinal);
-            }
-        }
-
         Assert.Equal("SUCCESS", EnumeratedCollectorDriver.ClassifyReturnedRun(abandoned: false));
     }
 

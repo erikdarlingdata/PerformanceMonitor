@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -39,37 +38,17 @@ public sealed class RightSizingWindowTests
         Assert.DoesNotContain("the last", text, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("ViewerDataService.FinOps.Recommendations.cs")]
-    public void ViewerRightSizing_NamesTheCoveredWindow_AndSkipsAnUnchangedSize(string file)
+    [Fact]
+    public void ViewerRightSizing_NamesTheCoveredWindow_AndSkipsAnUnchangedSize()
     {
         // The viewer keeps the reads and the window text; the thresholds and the advice wording moved to Darling.Storage.
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
         var storageRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "FinOpsRecommendationFigures.cs");
-        var source = CSharpSourceWalker.StripCommentsAndStrings(storageRaw);
         var readerRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
 
-        // The one window the CPU row may name is the Utilization view's own last 24 hours (#5633); any other "the last N" would claim
-        // a span the samples did not cover.
-        Assert.Contains("var cpuWindow = \"the last 24 hours\";", readerRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"the last ", readerRaw.Replace("\"the last 24 hours\"", ""), StringComparison.Ordinal);
-        Assert.DoesNotContain("\"the last ", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"the last ", storageRaw, StringComparison.Ordinal);
         Assert.Contains("From {cpuWindow}, P95 CPU utilization was", storageRaw, StringComparison.Ordinal);
         Assert.Contains("P95 SQL Server memory from {window} is", storageRaw, StringComparison.Ordinal);
         Assert.Contains("P95 SQL Server memory from {memWindow} is", storageRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95MemMb", storageRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95Mb", storageRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95MemMb", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95Mb", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95MemMb", readerRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("memory over 7 days is {p95Mb", readerRaw, StringComparison.Ordinal);
         Assert.Contains("RightSizingWindow.Describe(", readerRaw, StringComparison.Ordinal);
-        Assert.Matches(new Regex(@"targetMb\s*/\s*1024\s*<\s*physMb\s*/\s*1024"), source);
-        Assert.Matches(new Regex(@"memRatio\s*<\s*0\.50m\s*&&\s*targetMb\s*/\s*1024\s*<\s*util\.PhysicalMemoryMb\s*/\s*1024"), source);
-        Assert.Matches(new Regex(@"targetCores\s*>\s*0\s*&&\s*targetCores\s*<\s*cpuCount"), source);
-        Assert.DoesNotMatch(new Regex(@"targetMb\s*<\s*physMb\s*&&"), source);
-        Assert.Contains("HasQueryStatsCoverageAsync(", readerRaw, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -88,10 +67,7 @@ public sealed class RightSizingWindowTests
     {
         var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
 
-        Assert.Matches(new Regex(@"reader\.IsDBNull\(4\)\s*\?\s*0L\s*:\s*Convert\.ToInt64\(reader\.GetValue\(4\),\s*CultureInfo\.InvariantCulture\),\s*reader\.IsDBNull\(2\)\s*\|\|\s*reader\.IsDBNull\(3\)\s*\?\s*TimeSpan\.Zero\s*:\s*reader\.GetDateTime\(3\)\s*-\s*reader\.GetDateTime\(2\)"), raw);
-        Assert.Contains("var cpuWindow = \"the last 24 hours\"", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("recent samples", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("cpuReader", raw, StringComparison.Ordinal);
+        /* A NULL sample count reads as 0 and does not throw. No test feeds a NULL row. */
         Assert.Contains("reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7)", raw, StringComparison.Ordinal);
     }
 

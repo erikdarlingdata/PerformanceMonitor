@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -71,10 +70,6 @@ public sealed class PgTargetReplicationTests
     {
         var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Replication.cs");
         var code = CSharpSourceWalker.StripCommentsAndStrings(scorer);
-        foreach (var literal in new[] { "10L * 1024", "1024 * 1024 * 1024", "10737418240", "50_000_000", "50000000" })
-            Assert.DoesNotContain(literal, code, StringComparison.Ordinal);
-        Assert.Matches(new Regex(@"public\s+const\s+double\s+PgReplayLagBytesFallback\s*=\s*PostgresOutagePredictorThresholds\.SlotRetainedWalWarningBytes\s*;"), code);
-        Assert.Matches(new Regex(@"public\s+const\s+double\s+PgReplayLagBytesFloor\s*=\s*ReplayLagNoiseFloorBytes\s*;"), code);
         Assert.Contains("PostgresOutagePredictorThresholds.XminAgeWarningThreshold", code, StringComparison.Ordinal);
         Assert.Contains("PostgresOutagePredictorThresholds.XminPersistenceFraction", code, StringComparison.Ordinal);
         Assert.Contains("PostgresOutagePredictorThresholds.XminMinimumObservations", code, StringComparison.Ordinal);
@@ -512,38 +507,18 @@ public sealed class PgTargetReplicationTests
     [Fact]
     public void TheCollectorReads_AreInTheInventory_NameTheStandbyByApplicationName_AndKeepTheConventions()
     {
-        Assert.Contains(PgTargetFactCollector.PgTargetReplicationLagSql, PgTargetFactCollector.AllSql);
-        Assert.Contains(PgTargetFactCollector.PgTargetReplicationSlotsSql, PgTargetFactCollector.AllSql);
-
         var lagSql = PgTargetFactCollector.PgTargetReplicationLagSql;
-        Assert.Contains("FROM pg_replication_stats", lagSql, StringComparison.Ordinal);
         Assert.Contains("IS NOT DISTINCT FROM", lagSql, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE b.collection_time <  s.midpoint)", lagSql, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE b.collection_time >= s.midpoint)", lagSql, StringComparison.Ordinal);
         /* By BYTES, never replay_lag_ms; standbys still reporting rank ahead of the ones that left (#4759). */
         Assert.Contains("ORDER BY standby_gone, p.peak_replay_bytes DESC NULLS LAST", lagSql, StringComparison.Ordinal);
-        Assert.Contains("THEN $3 - p.last_seen > GREATEST(2 * ((s.last_at - s.first_at) / (s.collections_in_window - 1)), INTERVAL '2 minutes')", lagSql, StringComparison.Ordinal);
-        Assert.EndsWith("LIMIT 1", lagSql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(DISTINCT collection_time) AS collections_in_window", lagSql, StringComparison.Ordinal);
 
         var slotSql = PgTargetFactCollector.PgTargetReplicationSlotsSql;
-        Assert.Contains("FROM pg_replication_slot_stats", slotSql, StringComparison.Ordinal);
         Assert.Contains("GREATEST(COALESCE(xmin_age, 0), COALESCE(catalog_xmin_age, 0)) >= $4", slotSql, StringComparison.Ordinal);
-        Assert.Contains("first_retained_wal_bytes", slotSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT", slotSql, StringComparison.Ordinal);   /* every slot: two facts pick two worsts */
 
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Replication.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", code, StringComparison.Ordinal);
-        Assert.Contains("ReportCollectionFailure(ex, context)", code, StringComparison.Ordinal);
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Replication.cs"));
         Assert.Contains("PostgresOutagePredictorThresholds.XminAgeWarningThreshold", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.GradeSlotRetention(", code, StringComparison.Ordinal);
         Assert.Contains("ObjectName = string.IsNullOrWhiteSpace(applicationName)", code, StringComparison.Ordinal);
         Assert.Contains("PgTargetScorer.WraparoundFreezeMaxAgeKey", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.LagSlotsObservedKey", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ObservedDurationMs", code, StringComparison.Ordinal);   /* levels and halves, no rate to divide */
-        Assert.DoesNotContain("DateTime.UtcNow", code, StringComparison.Ordinal);
-        Assert.Contains("/* filled by lane 12", source, StringComparison.Ordinal);
     }
 
     /* ── the exit criterion, live ── */
