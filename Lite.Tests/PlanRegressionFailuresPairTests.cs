@@ -838,9 +838,17 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     {
         DuckDbFactCollector.SetFirstHoldSpentForTests(spent);
         DuckDbFactCollector.SetHoldActualForTests(actual);
-        var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep(), InPlanRegressionComparePairHoldForTests = inTheHold };
-        var (first, second) = WindowsUnder(pass);
-        return await collector.ReadPlanRegressionCostForBothAsync(first, second);
+        try
+        {
+            var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep(), InPlanRegressionComparePairHoldForTests = inTheHold };
+            var (first, second) = WindowsUnder(pass);
+            return await collector.ReadPlanRegressionCostForBothAsync(first, second);
+        }
+        finally
+        {
+            DuckDbFactCollector.SetHoldActualForTests(null);
+            DuckDbFactCollector.SetFirstHoldSpentForTests(null);
+        }
     }
 
     private static readonly TimeSpan OverrunSpent = TimeSpan.FromMilliseconds(1300);

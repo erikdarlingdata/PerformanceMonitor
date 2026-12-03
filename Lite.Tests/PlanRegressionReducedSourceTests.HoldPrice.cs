@@ -62,8 +62,8 @@ public sealed partial class PlanRegressionReducedSourceTests
             Assert.Equal(["Db1", "Db2", "Db3"], plain.Full.Select(r => r.Row.Candidate.DatabaseName).Distinct().Order());
 
             /* Two holds in a row that ran past their target and its tolerance at 3.5 times their price: the first only starts the run. */
-            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true));
-            Assert.Equal(3.5, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true));
+            Assert.Equal(1.0, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true, firstHold: true));
+            Assert.Equal(3.5, price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3.5), overran: true, firstHold: true));
             var scaledBatches = new List<IReadOnlyList<string>?>();
             var scaled = await ReadPairInTheListHoldAsync(store, SmallHoldTarget, scaledBatches);
             var scaledPricing = Assert.NotNull(scaled.Time.FirstBatch);
@@ -136,8 +136,8 @@ public sealed partial class PlanRegressionReducedSourceTests
         try
         {
             var price = PlanRegressionHoldPrice.ReplaceForTests(store, new PlanRegressionHoldPriceTests.ManualTime());
-            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
-            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true);
+            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true, firstHold: true);
+            price.Note(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), overran: true, firstHold: true);
             var underReadLock = new List<bool>();
             var lines = DuckDbFactCollector.CaptureHoldLinesForTests(underReadLock);
 

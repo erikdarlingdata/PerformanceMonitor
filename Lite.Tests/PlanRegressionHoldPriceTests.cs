@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using PerformanceMonitorLite.Analysis;
@@ -26,8 +27,8 @@ public sealed class PlanRegressionHoldPriceTests
     /// <summary>Two overruns in a row at <paramref name="ratio"/>, the run that raises the factor to it.</summary>
     private static void Raise(PlanRegressionHoldPrice price, double ratio)
     {
-        price.Note(Priced, Took(ratio), overran: true);
-        price.Note(Priced, Took(ratio), overran: true);
+        price.Note(Priced, Took(ratio), overran: true, firstHold: true);
+        price.Note(Priced, Took(ratio), overran: true, firstHold: true);
     }
 
     /// <summary>A price on a clock the test moves by hand: every test of the price takes its time from one, never from the system's.</summary>
@@ -60,8 +61,8 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = new PlanRegressionHoldPrice(new ManualTime());
 
-        Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true));
-        var after = price.Note(Priced, Took(ratio), overran: true);
+        Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true, firstHold: true));
+        var after = price.Note(Priced, Took(ratio), overran: true, firstHold: true);
 
         Assert.Equal(ratio, after, 9);
         Assert.Equal(ratio, price.Factor, 9);
@@ -72,9 +73,9 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = NewPrice();
 
-        Assert.Equal(1.0, price.Note(Priced, Took(10), overran: true));
-        Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(Priced, Took(10), overran: true));
-        Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(Priced, Took(1000), overran: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(10), overran: true, firstHold: true));
+        Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(Priced, Took(10), overran: true, firstHold: true));
+        Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Note(Priced, Took(1000), overran: true, firstHold: true));
         Assert.Equal(4.0, PlanRegressionHoldPrice.MaxFactor);
     }
 
@@ -84,7 +85,7 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = NewPrice();
 
-        Assert.Equal(1.0, price.Note(Priced, Took(3), overran: false));
+        Assert.Equal(1.0, price.Note(Priced, Took(3), overran: false, firstHold: true));
         Assert.Equal(1.0, price.Factor);
     }
 
@@ -96,7 +97,7 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = NewPrice();
 
-        Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(ratio), overran: true, firstHold: true));
     }
 
     /// <summary>A hold with no price or no time to compare is no overrun, whatever else it says.</summary>
@@ -105,9 +106,9 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = NewPrice();
 
-        Assert.Equal(1.0, price.Note(TimeSpan.Zero, Took(5), overran: true));
-        Assert.Equal(1.0, price.Note(Priced, TimeSpan.Zero, overran: true));
-        Assert.Equal(1.0, price.Note(Priced, TimeSpan.FromTicks(-1), overran: true));
+        Assert.Equal(1.0, price.Note(TimeSpan.Zero, Took(5), overran: true, firstHold: true));
+        Assert.Equal(1.0, price.Note(Priced, TimeSpan.Zero, overran: true, firstHold: true));
+        Assert.Equal(1.0, price.Note(Priced, TimeSpan.FromTicks(-1), overran: true, firstHold: true));
     }
 
     /// <summary>A hold that fits moves the factor back toward 1 by a fixed share of what is left, one step for each hold.</summary>
@@ -117,8 +118,8 @@ public sealed class PlanRegressionHoldPriceTests
         var price = new PlanRegressionHoldPrice(new ManualTime());
         Raise(price, 3.0);
 
-        Assert.Equal(1.0 + 2.0 * PlanRegressionHoldPrice.FitDecay, price.Note(Priced, Priced, overran: false), 9);
-        Assert.Equal(1.0 + 2.0 * PlanRegressionHoldPrice.FitDecay * PlanRegressionHoldPrice.FitDecay, price.Note(Priced, Priced, overran: false), 9);
+        Assert.Equal(1.0 + 2.0 * PlanRegressionHoldPrice.FitDecay, price.Note(Priced, Priced, overran: false, firstHold: true), 9);
+        Assert.Equal(1.0 + 2.0 * PlanRegressionHoldPrice.FitDecay * PlanRegressionHoldPrice.FitDecay, price.Note(Priced, Priced, overran: false, firstHold: true), 9);
         Assert.Equal(0.75, PlanRegressionHoldPrice.FitDecay);
     }
 
@@ -132,14 +133,14 @@ public sealed class PlanRegressionHoldPriceTests
 
         for (var hold = 0; hold < 60; hold++)
         {
-            var next = price.Note(Priced, Took(0.1), overran: hold % 2 == 0);
+            var next = price.Note(Priced, Took(0.1), overran: hold % 2 == 0, firstHold: true);
             Assert.True(next >= 1.0, $"hold {hold}: the factor {next} is below 1");
             Assert.True(next <= previous, $"hold {hold}: the factor rose from {previous} to {next} with no overrun");
             previous = next;
         }
 
         Assert.Equal(1.0, price.Factor);
-        Assert.Equal(1.0, price.Note(Priced, Priced, overran: false));
+        Assert.Equal(1.0, price.Note(Priced, Priced, overran: false, firstHold: true));
     }
 
     /// <summary>A smaller overrun than the factor already holds leaves it where it was: only a larger one moves it up.</summary>
@@ -149,9 +150,9 @@ public sealed class PlanRegressionHoldPriceTests
         var price = new PlanRegressionHoldPrice(new ManualTime());
         Raise(price, 3.0);
 
-        Assert.Equal(3.0, price.Note(Priced, Took(2.0), overran: true));
-        Assert.Equal(3.0, price.Note(Priced, Took(3.5), overran: true));
-        Assert.Equal(3.5, price.Note(Priced, Took(3.5), overran: true));
+        Assert.Equal(3.0, price.Note(Priced, Took(2.0), overran: true, firstHold: true));
+        Assert.Equal(3.0, price.Note(Priced, Took(3.5), overran: true, firstHold: true));
+        Assert.Equal(3.5, price.Note(Priced, Took(3.5), overran: true, firstHold: true));
     }
 
     /// <summary>Each store has a price of its own, and a store has the same price every time it is asked for it.</summary>
@@ -203,6 +204,36 @@ public sealed class PlanRegressionHoldPriceTests
         Assert.Equal(rows[0], DuckDbFactCollector.FirstBatchRows(Large, Spent, Target, 0.0));
         Assert.Equal(rows[0], DuckDbFactCollector.FirstBatchRows(Large, Spent, Target, -2.0));
         Assert.Equal(DuckDbFactCollector.FirstBatchRows(Large, Spent, Target), rows[0]);
+    }
+
+    /// <summary>
+    /// At the largest factor, a first hold that has already spent the target less four fixed costs (300 ms of a compare's 1.3 s) has no
+    /// room for a row: the first batch's row budget is zero, and one millisecond less leaves room for a few rows. A batch is whole
+    /// databases and always at least one, so a budget of zero bounds nothing: the batch is the largest database alone, however many
+    /// rows it has.
+    /// </summary>
+    [Fact]
+    public void AtTheLargestFactor_AFirstHoldThatHasSpentTheTargetLessFourFixedCosts_HasNoRowBudget_AndTakesTheLargestDatabaseAlone()
+    {
+        var spent = Target - PlanRegressionHoldPrice.MaxFactor * DuckDbFactCollector.PlanRegressionStatementFixedCost;
+        Assert.Equal(TimeSpan.FromMilliseconds(300), spent);
+
+        Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(Large, spent, Target, PlanRegressionHoldPrice.MaxFactor));
+        Assert.Equal(0, DuckDbFactCollector.FirstBatchRows(Large, spent + TimeSpan.FromMilliseconds(1), Target, PlanRegressionHoldPrice.MaxFactor));
+        Assert.Equal(200, DuckDbFactCollector.FirstBatchRows(Large, spent - TimeSpan.FromMilliseconds(1), Target, PlanRegressionHoldPrice.MaxFactor));
+
+        var budget = DuckDbFactCollector.FirstBatchRows(Large, spent, Target, PlanRegressionHoldPrice.MaxFactor);
+        var pending = new List<DuckDbFactCollector.PlanRegressionDatabase>
+        {
+            new("largest", 5_000_000_000),
+            new("middle", 40),
+            new("smallest", 1),
+        };
+        var (databases, rows) = DuckDbFactCollector.TakeBatch(pending, budget, foldRemainder: false);
+
+        Assert.Equal("largest", Assert.Single(databases));
+        Assert.Equal(5_000_000_000, rows);
+        Assert.Equal(2, pending.Count);
     }
 
     /// <summary>A read that nearly fits at the price of its rows is split once the price is raised, and a read well inside it stays whole.</summary>
@@ -273,7 +304,7 @@ public sealed class PlanRegressionHoldPriceTests
         var edge = (long)((Target * DuckDbFactCollector.PlanRegressionOneHoldTolerance - Spent - DuckDbFactCollector.PlanRegressionStatementFixedCost).TotalMicroseconds
             / DuckDbFactCollector.PlanRegressionStatementRowMicroseconds);
 
-        Assert.Equal(1.0, price.Note(Priced, Took(3.5), overran: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(3.5), overran: true, firstHold: true));
 
         Assert.True(DuckDbFactCollector.FitsOneHold(edge, Spent, Target, price.Factor));
         Assert.Equal(long.MaxValue, DuckDbFactCollector.FirstBatchRows(edge, Spent, Target, price.Factor));
@@ -289,10 +320,10 @@ public sealed class PlanRegressionHoldPriceTests
     {
         var price = new PlanRegressionHoldPrice(new ManualTime());
 
-        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true));
-        Assert.Equal(2.5, price.Note(Priced, Took(2.5), overran: true), 9);
-        Assert.Equal(2.5, price.Note(Priced, Took(4.0), overran: true), 9);
-        Assert.Equal(4.0, price.Note(Priced, Took(9.0), overran: true), 9);
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        Assert.Equal(2.5, price.Note(Priced, Took(2.5), overran: true, firstHold: true), 9);
+        Assert.Equal(2.5, price.Note(Priced, Took(4.0), overran: true, firstHold: true), 9);
+        Assert.Equal(4.0, price.Note(Priced, Took(9.0), overran: true, firstHold: true), 9);
         Assert.Equal(PlanRegressionHoldPrice.MaxFactor, price.Factor);
     }
 
@@ -346,13 +377,19 @@ public sealed class PlanRegressionHoldPriceTests
         Assert.Equal(3.0, price.Note(Priced, Took(3.5), overran: true, firstHold: true), 9);
     }
 
-    /// <summary>A clock that stands still or steps back ages nothing: the factor stays where it was, and never rises.</summary>
+    /// <summary>
+    /// A clock that stands still or steps back ages nothing: the factor stays where it was, and never rises. An overrun noted before a
+    /// step back is still the hold before the next one, so the next overrun raises the factor.
+    /// </summary>
     [Fact]
-    public void AClockThatStandsStillOrStepsBack_AgesNothing()
+    public void AClockThatStandsStillOrStepsBack_AgesNothing_AndKeepsTheOverrunNotedBeforeIt()
     {
         var time = new ManualTime();
         var price = new PlanRegressionHoldPrice(time);
-        Raise(price, 3.0);
+
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
+        time.Advance(-TimeSpan.FromMinutes(1));
+        Assert.Equal(3.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true), 9);
 
         Assert.Equal(3.0, price.Factor, 9);
         Assert.Equal(3.0, price.Factor, 9);
@@ -371,12 +408,12 @@ public sealed class PlanRegressionHoldPriceTests
         var time = new ManualTime();
         var price = new PlanRegressionHoldPrice(time);
 
-        price.Note(Priced, Took(3.0), overran: true);
+        price.Note(Priced, Took(3.0), overran: true, firstHold: true);
         time.Advance(PlanRegressionHoldPrice.Memory + TimeSpan.FromSeconds(1));
-        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true));
+        Assert.Equal(1.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true));
 
         time.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal(3.0, price.Note(Priced, Took(3.0), overran: true), 9);
+        Assert.Equal(3.0, price.Note(Priced, Took(3.0), overran: true, firstHold: true), 9);
     }
 
     /// <summary>The factor's excess over 1 halves for every memory that passes with no hold noted, and the factor settles at 1.</summary>
@@ -415,8 +452,8 @@ public sealed class PlanRegressionHoldPriceTests
                     foreach (var waitSeconds in new[] { 0.0, 1.0, 600.0, 36000.0 })
                     {
                         time.Advance(TimeSpan.FromSeconds(waitSeconds));
-                        Assert.True(price.Note(Priced, Took(first), overran) >= 1.0, $"after {first}, overran {overran}, the factor is below 1");
-                        Assert.True(price.Note(Priced, Took(second), overran: true) >= 1.0, $"after {second}, the factor is below 1");
+                        Assert.True(price.Note(Priced, Took(first), overran, firstHold: true) >= 1.0, $"after {first}, overran {overran}, the factor is below 1");
+                        Assert.True(price.Note(Priced, Took(second), overran: true, firstHold: true) >= 1.0, $"after {second}, the factor is below 1");
                         Assert.True(price.Factor >= 1.0, "the factor is below 1");
                     }
                 }
