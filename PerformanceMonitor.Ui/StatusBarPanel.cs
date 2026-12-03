@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace PerformanceMonitor.Ui;
 
@@ -28,11 +27,6 @@ namespace PerformanceMonitor.Ui;
 /// The parts give from the widest down: each part is held to one shared width, the widest the room allows, so a short part such
 /// as the server count stays whole longest and every part keeps its leading words. Each part keeps its margin, and a part should
 /// carry <see cref="TextTrimming.CharacterEllipsis"/> so that what it gives shows as an ellipsis.
-/// </para>
-/// <para>
-/// Under layout rounding a child's desired width is rounded to the nearest device pixel, so it can sit up to half a pixel below
-/// the width its text needs, and a text block laid out at it trims. Each child's natural width is therefore its desired width
-/// plus one device pixel, which holds its text whole at any DPI.
 /// </para>
 /// <para>
 /// The panel marks each child it gives less than its natural width with <see cref="IsTrimmedProperty"/>, so a part's style can
@@ -69,8 +63,7 @@ public sealed class StatusBarPanel : Panel
             child.Measure(unbounded);
         }
 
-        var pixel = UseLayoutRounding ? 1.0 / VisualTreeHelper.GetDpi(this).DpiScaleX : 0.0;
-        _natural = children.Select(c => c.DesiredSize.Width == 0 ? 0 : c.DesiredSize.Width + pixel).ToArray();
+        _natural = children.Select(c => c.DesiredSize.Width).ToArray();
         _measuredAt = children.Select(_ => double.PositiveInfinity).ToArray();
         var height = children.Length == 0 ? 0 : children.Max(c => c.DesiredSize.Height);
         var naturalWidth = _natural.Sum();

@@ -134,8 +134,7 @@ public sealed class OfflineServerStatusTextTests
 
     /// <summary>
     /// #10317: with the window's own layout rounding and text formatting, a bar that holds the message and every part whole shows each
-    /// of them whole. Layout rounding rounds a desired width to the nearest pixel, so a slot of exactly that width can sit below what
-    /// its text needs and draw the text with an ellipsis.
+    /// of them whole, each part in a slot of its own rounded desired width.
     /// </summary>
     [Fact]
     public void TheMessageAndEveryPart_ShowWhole_WhenTheBarHoldsThemAll()
@@ -161,9 +160,9 @@ public sealed class OfflineServerStatusTextTests
     }
 
     /// <summary>
-    /// #10317: the same bar at a display scale other than 1, where a device pixel is a fraction of a unit, so layout rounding and the
-    /// window's Display text formatting snap each width to a fraction. The window's content is laid out in a root the test gives that
-    /// scale, with the window's own text formatting and layout rounding.
+    /// #10317: the same bar at a display scale other than 1, where a device pixel is a fraction of a unit and layout rounding snaps
+    /// each width to one. The window's content is laid out in a root the test gives that scale, with the window's own text formatting
+    /// and layout rounding.
     /// </summary>
     [Theory]
     [InlineData(1.25)]
