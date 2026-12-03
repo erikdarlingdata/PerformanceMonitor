@@ -194,6 +194,9 @@ internal sealed class QueryStoreReducedSource
 
         /// <summary>The candidate partials left out of a call because an earlier call found that very file unreadable (#10263): the call does not open it.</summary>
         internal int UnreadablePartialSkips;
+
+        /// <summary>The private connections the check before a call's first hold opened (#10263): none when no derived file of the call has a partial.</summary>
+        internal int CheckConnections;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -535,13 +538,15 @@ internal sealed class QueryStoreReducedSource
                 if (derivedPath is not null && File.Exists(derivedPath)) derived.Add(Slashed(derivedPath));
             }
 
-            if (derived.Count == 0) return;
+            /* A call over derived files none of which has a partial has no check to make: it opens no connection and reads no bounds. */
+            if (!derived.Any(path => PartialOf(duckDb.ArchivePath, path) is { } partial && !IsUnreadable(duckDb, partial))) return;
 
             /* The check reads Parquet only (the derived files' bounds and the partials' slot rows), so it runs on a private in-memory
                connection, as the builds of the derived files and of the partials do: it opens no store connection and takes no read lock, so
                the archive reset, which waits for the write lock, is never waited on by it and never runs under it (#7217). */
             using var connection = new DuckDBConnection("DataSource=:memory:");
             await connection.OpenAsync(cancellationToken);
+            if (s_tally.Value is { } opened) Interlocked.Increment(ref opened.CheckConnections);
             duckDb.ApplyPrefetchSetting(connection);
             var boundsByPath = new Dictionary<string, DerivedBounds>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in derived)
