@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using PerformanceMonitor.Alerting;
 
 namespace PerformanceMonitor.Common;
 
@@ -69,6 +70,33 @@ public static class HotspotPayloads
         }
 
         return Math.Min(needed, MaxBucketMinutes);
+    }
+
+    /// <summary>
+    /// Drops every second point of a timeline but keeps the first and the newest, so the window's start and end both stay. One point left
+    /// is the newest. Always shrinks a non-empty array.
+    /// </summary>
+    private static void ThinTimelineKeepingEnds(JsonArray timeline)
+    {
+        if (timeline.Count <= 1)
+        {
+            timeline.Clear();
+            return;
+        }
+
+        if (timeline.Count == 2)
+        {
+            timeline.RemoveAt(0);
+            return;
+        }
+
+        for (var i = timeline.Count - 2; i >= 1; i--)
+        {
+            if (i % 2 == 1)
+            {
+                timeline.RemoveAt(i);
+            }
+        }
     }
 
     private static int NextCoarserBucketMinutes(int current, double windowSpanMinutes)
@@ -147,43 +175,91 @@ public static class HotspotPayloads
         double? GrowthPct,
         string? VolumeMountPoint,
         double? VolumeTotalMb,
-        double? VolumeFreeMb)
+        double? VolumeFreeMb,
+        int FileId = 0,
+        bool? IsAutogrowAllFiles = null)
     {
-        /// <summary>True when the next autogrowth step cannot succeed (autogrowth disabled, exceeds max_size_mb, or exceeds volume_free_mb).</summary>
-        public bool GrowthWillFail()
+        /// <summary>The same file as the TempDB Growth Won't Fit alert reads it, so the alert's rule judges it (#10373).</summary>
+        public TempDbFileInfo ToFileInfo() => new()
         {
-            if (TotalSizeMb is not > 0)
-            {
-                return false;
-            }
+            FileId = FileId,
+            FileName = FileName,
+            FileTypeDesc = FileTypeDesc,
+            TotalSizeMb = TotalSizeMb,
+            AutoGrowthMb = AutoGrowthMb,
+            IsPercentGrowth = IsPercentGrowth == true,
+            GrowthPct = GrowthPct,
+            MaxSizeMb = MaxSizeMb,
+            VolumeMountPoint = VolumeMountPoint,
+            VolumeTotalMb = VolumeTotalMb,
+            VolumeFreeMb = VolumeFreeMb,
+            IsAutogrowAllFiles = IsAutogrowAllFiles,
+            CollectionTimeUtc = CollectionTimeUtc,
+        };
+    }
 
-            double nextGrowthMb;
-            if (IsPercentGrowth == true)
+    /// <summary>
+    /// What the alert's growth rule (<see cref="TempDbGrowthFit"/>, #8882) says about one file snapshot (#10373).
+    /// <see cref="DataWillFail"/> is a data-file shortfall (the next growth does not fit the volume) or no data file able to grow at all,
+    /// <see cref="LogWillFail"/> a log shortfall or a log file that cannot grow. A file with no growth figure is unknown, not failing.
+    /// <see cref="FilesWillFail"/> names the files behind either flag.
+    /// </summary>
+    public sealed record TempDbGrowthJudgement(bool DataWillFail, bool LogWillFail, IReadOnlySet<string> FilesWillFail)
+    {
+        public static TempDbGrowthJudgement None { get; } = new(false, false, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Judges one file snapshot with <see cref="TempDbGrowthFit.Evaluate"/>, the rule the TempDB Growth Won't Fit alert fires on.</summary>
+    public static TempDbGrowthJudgement JudgeTempDbGrowth(IReadOnlyList<TempDbFileGrowthState> files)
+    {
+        if (files.Count == 0)
+        {
+            return TempDbGrowthJudgement.None;
+        }
+
+        var fit = TempDbGrowthFit.Evaluate(files.Select(f => f.ToFileInfo()).ToList());
+        var failing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool dataFails = false;
+        bool logFails = false;
+
+        foreach (var shortfall in fit.Shortfalls)
+        {
+            if (shortfall.IsLog)
             {
-                nextGrowthMb = GrowthPct is > 0 ? TotalSizeMb.Value * (GrowthPct.Value / 100.0) : 0;
+                logFails = true;
             }
             else
             {
-                nextGrowthMb = AutoGrowthMb is > 0 ? AutoGrowthMb.Value : 0;
+                dataFails = true;
             }
 
-            if (nextGrowthMb <= 0)
+            foreach (var name in shortfall.FileNames)
             {
-                return true;
+                failing.Add(name);
             }
-
-            if (MaxSizeMb is > 0 && TotalSizeMb.Value + nextGrowthMb > MaxSizeMb.Value)
-            {
-                return true;
-            }
-
-            if (VolumeFreeMb is >= 0 && nextGrowthMb > VolumeFreeMb.Value)
-            {
-                return true;
-            }
-
-            return false;
         }
+
+        foreach (var file in files)
+        {
+            if (!fit.FilesUnableToGrow.Contains(file.FileName, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            bool isLog = string.Equals(file.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase);
+            if (isLog)
+            {
+                logFails = true;
+                failing.Add(file.FileName);
+            }
+            else if (fit.NoDataFileCanGrow)
+            {
+                dataFails = true;
+                failing.Add(file.FileName);
+            }
+        }
+
+        return new TempDbGrowthJudgement(dataFails, logFails, failing);
     }
 
     public sealed record TempDbPerfmonVersionRate(
@@ -509,12 +585,9 @@ public static class HotspotPayloads
         bool scoreData = focus is "BOTH" or "DATA";
         bool scoreLog = focus is "BOTH" or "LOG";
 
-        bool dataGrowthWillFail = nearestFileStates
-            .Where(f => string.Equals(f.FileTypeDesc, "ROWS", StringComparison.OrdinalIgnoreCase))
-            .Any(f => f.GrowthWillFail());
-        bool logGrowthWillFail = nearestFileStates
-            .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase))
-            .Any(f => f.GrowthWillFail());
+        var scoringGrowth = JudgeTempDbGrowth(nearestFileStates);
+        bool dataGrowthWillFail = scoringGrowth.DataWillFail;
+        bool logGrowthWillFail = scoringGrowth.LogWillFail;
 
         double minLogUsedPctForHoldup = 100.0 - logPressureFreePct;
 
@@ -531,7 +604,9 @@ public static class HotspotPayloads
             list.Add(s);
         }
 
-        /* Score each individual bucket. */
+        /* Score each individual bucket. The previous log size carries across buckets (#10373), so growth over a bucket edge counts
+           and a bucket with one sample can show growth against the sample before it. */
+        double? prevLogTotalMb = null;
         var rawQualifying = new List<(long Index, TempDbHotspotBucket Bucket)>();
         foreach (var (idx, bucketSamples) in grouped)
         {
@@ -547,7 +622,6 @@ public static class HotspotPayloads
 
             double? peakLogUsedPct = null;
             double? peakLogUsedMb = null;
-            double? prevLogTotalMb = null;
             double positiveLogGrowthMb = 0;
             bool anyHolder = false;
             bool allNothing = true;
@@ -947,10 +1021,19 @@ public static class HotspotPayloads
                     /* Halve, then empty if still over budget. */
                     while (arr.Count > 0)
                     {
-                        var keep = arr.Count / 2;
-                        while (arr.Count > keep)
+                        if (key == "capacity_timeline")
                         {
-                            arr.RemoveAt(arr.Count - 1);
+                            /* #10373: coarsen the timeline the way analyze_window does (fewer, wider points over the whole window)
+                               instead of cutting its newest half off. */
+                            ThinTimelineKeepingEnds(arr);
+                        }
+                        else
+                        {
+                            var keep = arr.Count / 2;
+                            while (arr.Count > keep)
+                            {
+                                arr.RemoveAt(arr.Count - 1);
+                            }
                         }
 
                         compact["budget_trimmed"] = true;
@@ -1095,12 +1178,11 @@ public static class HotspotPayloads
 
         var allBracketFiles = beforeOrStartFiles.Concat(afterOrEndFiles).ToList();
         var newestBracketFiles = afterOrEndFiles.Count > 0 ? afterOrEndFiles : beforeOrStartFiles;
-        bool dataGrowthWillFail = newestBracketFiles
-            .Where(f => string.Equals(f.FileTypeDesc, "ROWS", StringComparison.OrdinalIgnoreCase))
-            .Any(f => f.GrowthWillFail());
-        bool logGrowthWillFail = newestBracketFiles
-            .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase))
-            .Any(f => f.GrowthWillFail());
+        var beforeGrowth = JudgeTempDbGrowth(beforeOrStartFiles);
+        var afterGrowth = JudgeTempDbGrowth(afterOrEndFiles);
+        var newestGrowth = afterOrEndFiles.Count > 0 ? afterGrowth : beforeGrowth;
+        bool dataGrowthWillFail = newestGrowth.DataWillFail;
+        bool logGrowthWillFail = newestGrowth.LogWillFail;
 
         DateTime? nearestDbSizeUtc = allBracketFiles.Count > 0
             ? allBracketFiles.OrderBy(f => Math.Abs((f.CollectionTimeUtc - endUtc).TotalSeconds)).First().CollectionTimeUtc
@@ -1346,7 +1428,7 @@ public static class HotspotPayloads
         }
 
         /* 6. Bracketing database_size_stats context for tempdb. */
-        static JsonObject MapFileState(TempDbFileGrowthState f) => new()
+        static JsonObject MapFileState(TempDbFileGrowthState f, TempDbGrowthJudgement growth) => new()
         {
             ["collection_time_utc"] = FormatUtc(f.CollectionTimeUtc),
             ["file_name"] = f.FileName,
@@ -1359,19 +1441,19 @@ public static class HotspotPayloads
             ["max_size_mb"] = f.MaxSizeMb.HasValue ? Math.Round(f.MaxSizeMb.Value, 2) : null,
             ["volume_mount_point"] = f.VolumeMountPoint,
             ["volume_free_mb"] = f.VolumeFreeMb.HasValue ? Math.Round(f.VolumeFreeMb.Value, 2) : null,
-            ["growth_will_fail"] = f.GrowthWillFail(),
+            ["growth_will_fail"] = growth.FilesWillFail.Contains(f.FileName),
         };
 
         var dbSizeContext = new JsonArray();
         foreach (var f in beforeOrStartFiles)
         {
-            var fileObj = MapFileState(f);
+            var fileObj = MapFileState(f, beforeGrowth);
             fileObj["bracket"] = "before_or_start";
             dbSizeContext.Add(fileObj);
         }
         foreach (var f in afterOrEndFiles)
         {
-            var fileObj = MapFileState(f);
+            var fileObj = MapFileState(f, afterGrowth);
             fileObj["bracket"] = "after_or_end";
             dbSizeContext.Add(fileObj);
         }
@@ -1386,15 +1468,15 @@ public static class HotspotPayloads
 
             string bracketLabel = afterOrEndFiles.Count > 0 ? "after_or_end" : "before_or_start";
             var prioritized = newestBracketFiles
-                .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) || f.GrowthWillFail())
+                .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) || newestGrowth.FilesWillFail.Contains(f.FileName))
                 .OrderByDescending(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(f => f.GrowthWillFail())
+                .ThenByDescending(f => newestGrowth.FilesWillFail.Contains(f.FileName))
                 .ThenBy(f => f.FileName, StringComparer.OrdinalIgnoreCase)
                 .Take(maxEntries);
 
             foreach (var f in prioritized)
             {
-                var fileObj = MapFileState(f);
+                var fileObj = MapFileState(f, newestGrowth);
                 fileObj["bracket"] = bracketLabel;
                 condensed.Add(fileObj);
             }
@@ -1450,14 +1532,19 @@ public static class HotspotPayloads
                 ["log_total_mb_end"] = lastLogTotalMb.HasValue ? Math.Round(lastLogTotalMb.Value, 2) : null,
                 ["log_grew_mb"] = logGrewMb,
                 ["log_reuse_wait_descs"] = JsonSerializer.SerializeToNode(waitDescs.OrderBy(x => x, StringComparer.Ordinal).ToArray(), McpHelpers.JsonOptions),
-                ["data_growth_will_fail"] = dataGrowthWillFail,
-                ["log_growth_will_fail"] = logGrowthWillFail,
-                ["version_store_elevated"] = versionStoreElevated,
+                /* #10373: a flag answers null, not false, when its input is missing: no file snapshot for the growth flags, no tempdb sample for the version store. */
+                ["data_growth_will_fail"] = newestBracketFiles.Count > 0 ? dataGrowthWillFail : (bool?)null,
+                ["log_growth_will_fail"] = newestBracketFiles.Count > 0 ? logGrowthWillFail : (bool?)null,
+                ["version_store_elevated"] = tempDbSamples.Count > 0 ? versionStoreElevated : (bool?)null,
             };
 
             if (tempDbSamples.Count == 0)
             {
-                summaryObj["data_status"] = "no_tempdb_samples";
+                /* #10373: the shared status word, not a private one. The server has other data in this window (query snapshots or trace
+                   events) but no tempdb_stats sample, so tempdb data it could hold is not retrievable now. The engine and precondition
+                   checks that pick not_collected or precondition for a window with no data at all run in the tools, not here. */
+                summaryObj["data_status"] = "unavailable";
+                summaryObj["data_status_message"] = "No tempdb_stats samples in this window, so the tempdb capacity, log and version store fields are not available. Check collection health for tempdb_stats.";
             }
 
             if (sessionId.HasValue)
@@ -1506,7 +1593,7 @@ public static class HotspotPayloads
                     ["total_file_entries"] = dbSizeContext.Count,
                     ["before_or_start_files"] = beforeOrStartFiles.Count,
                     ["after_or_end_files"] = afterOrEndFiles.Count,
-                    ["files_with_growth_will_fail"] = newestBracketFiles.Count(f => f.GrowthWillFail()),
+                    ["files_with_growth_will_fail"] = newestBracketFiles.Count(f => newestGrowth.FilesWillFail.Contains(f.FileName)),
                 };
             }
 

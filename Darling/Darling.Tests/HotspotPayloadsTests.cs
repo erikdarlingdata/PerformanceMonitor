@@ -202,7 +202,7 @@ public sealed class HotspotPayloadsTests
             new HotspotPayloads.TempDbFileGrowthState(
                 start, "tempdev", "ROWS", TotalSizeMb: 1000, UsedSizeMb: 920,
                 AutoGrowthMb: 256, MaxSizeMb: 1024, IsPercentGrowth: false, GrowthPct: null,
-                VolumeMountPoint: "T:\\", VolumeTotalMb: 2000, VolumeFreeMb: 500),
+                VolumeMountPoint: "T:\\", VolumeTotalMb: 2000, VolumeFreeMb: 100),
         };
 
         var buckets = HotspotPayloads.ScoreTempDbHotspots(
@@ -507,5 +507,315 @@ public sealed class HotspotPayloadsTests
         Assert.Equal(AnchorEnd.AddMinutes(-5), b.BucketStartUtc);
         Assert.Equal(AnchorEnd, b.BucketEndUtc);
         Assert.True(b.BucketEndUtc > b.BucketStartUtc, "Boundary sample must map into the last non-empty bucket, not a zero-length bucket.");
+    }
+
+    /* ───────────── #10373: growth judged by the TempDB Growth Won't Fit rule ───────────── */
+
+    private static HotspotPayloads.TempDbFileGrowthState GrowthFile(
+        string name,
+        int fileId,
+        double sizeMb,
+        double? stepMb,
+        double? maxMb,
+        double? volumeFreeMb,
+        string type = "ROWS",
+        bool? autogrowAll = null,
+        string mount = "T:\\") =>
+        new(AnchorEnd, name, type, TotalSizeMb: sizeMb, UsedSizeMb: sizeMb * 0.9, AutoGrowthMb: stepMb, MaxSizeMb: maxMb,
+            IsPercentGrowth: false, GrowthPct: null, VolumeMountPoint: mount, VolumeTotalMb: 100_000, VolumeFreeMb: volumeFreeMb,
+            FileId: fileId, IsAutogrowAllFiles: autogrowAll);
+
+    /// <summary>What the alert says: a data-file shortfall, or no data file able to grow at all.</summary>
+    private static bool AlertSaysDataFails(IReadOnlyList<HotspotPayloads.TempDbFileGrowthState> files)
+    {
+        var fit = PerformanceMonitor.Alerting.TempDbGrowthFit.Evaluate(files.Select(f => f.ToFileInfo()).ToList());
+        return fit.Shortfalls.Any(s => !s.IsLog) || fit.NoDataFileCanGrow;
+    }
+
+    [Fact]
+    public void GrowthJudgement_MissingStep_IsUnknownNotFailing()
+    {
+        /* Dev counted a null step as will-fail. The alert rule reads it as unknown. */
+        var files = new[] { GrowthFile("tempdev", 1, 1000, stepMb: null, maxMb: -1, volumeFreeMb: 100) };
+
+        var judged = HotspotPayloads.JudgeTempDbGrowth(files);
+
+        Assert.False(judged.DataWillFail);
+        Assert.Empty(judged.FilesWillFail);
+        Assert.Equal(AlertSaysDataFails(files), judged.DataWillFail);
+    }
+
+    [Fact]
+    public void GrowthJudgement_ZeroStepOnTheOnlyDataFile_MatchesAlertNoDataFileCanGrow()
+    {
+        var files = new[] { GrowthFile("tempdev", 1, 1000, stepMb: 0, maxMb: -1, volumeFreeMb: 5000) };
+
+        var judged = HotspotPayloads.JudgeTempDbGrowth(files);
+
+        Assert.True(judged.DataWillFail);
+        Assert.Contains("tempdev", judged.FilesWillFail);
+        Assert.Equal(AlertSaysDataFails(files), judged.DataWillFail);
+    }
+
+    [Fact]
+    public void GrowthJudgement_StepCutToRoomUnderMax_FitsWhenTheCutStepFitsTheVolume()
+    {
+        /* Size 1000, step 256, ceiling 1024: the next growth is 24 MB, which fits 500 MB free. Dev read 1000 + 256 > 1024 as a failure. */
+        var files = new[] { GrowthFile("tempdev", 1, 1000, stepMb: 256, maxMb: 1024, volumeFreeMb: 500) };
+
+        var judged = HotspotPayloads.JudgeTempDbGrowth(files);
+
+        Assert.False(judged.DataWillFail);
+        Assert.Equal(AlertSaysDataFails(files), judged.DataWillFail);
+
+        var samples = new[] { Sample(AnchorEnd.AddMinutes(-10), reservedMb: 920, unallocatedMb: 80) };
+        var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            samples, files, AnchorEnd.AddMinutes(-15), AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+        var b = Assert.Single(buckets);
+        Assert.False(b.SeverityBreakdown.ContainsKey("data_growth_will_fail"));
+        Assert.Equal(30, b.SeverityScore);
+    }
+
+    [Fact]
+    public void GrowthJudgement_AutogrowAllFiles_JudgesTheSumOfSteps_OtherwiseTheLargestStep()
+    {
+        HotspotPayloads.TempDbFileGrowthState[] Two(bool? together) =>
+        [
+            GrowthFile("tempdev", 1, 1000, stepMb: 300, maxMb: -1, volumeFreeMb: 500, autogrowAll: together),
+            GrowthFile("tempdev2", 3, 1000, stepMb: 300, maxMb: -1, volumeFreeMb: 500, autogrowAll: together),
+        ];
+
+        var together = Two(true);
+        var judgedTogether = HotspotPayloads.JudgeTempDbGrowth(together);
+        Assert.True(judgedTogether.DataWillFail);
+        Assert.Contains("tempdev", judgedTogether.FilesWillFail);
+        Assert.Contains("tempdev2", judgedTogether.FilesWillFail);
+        Assert.Equal(AlertSaysDataFails(together), judgedTogether.DataWillFail);
+
+        var alone = Two(false);
+        var judgedAlone = HotspotPayloads.JudgeTempDbGrowth(alone);
+        Assert.False(judgedAlone.DataWillFail);
+        Assert.Equal(AlertSaysDataFails(alone), judgedAlone.DataWillFail);
+    }
+
+    [Fact]
+    public void GrowthJudgement_OneFileStuckWhileAnotherCanGrow_DoesNotFail()
+    {
+        var files = new[]
+        {
+            GrowthFile("tempdev", 1, 1000, stepMb: 0, maxMb: -1, volumeFreeMb: 5000),
+            GrowthFile("tempdev2", 3, 1000, stepMb: 256, maxMb: -1, volumeFreeMb: 5000),
+        };
+
+        var judged = HotspotPayloads.JudgeTempDbGrowth(files);
+
+        Assert.False(judged.DataWillFail);
+        Assert.DoesNotContain("tempdev", judged.FilesWillFail);
+        Assert.Equal(AlertSaysDataFails(files), judged.DataWillFail);
+    }
+
+    [Fact]
+    public void GrowthJudgement_LogStepLargerThanVolumeFree_FailsTheLogOnly()
+    {
+        var files = new[]
+        {
+            GrowthFile("tempdev", 1, 1000, stepMb: 64, maxMb: -1, volumeFreeMb: 5000, mount: "T:\\"),
+            GrowthFile("templog", 2, 2000, stepMb: 512, maxMb: -1, volumeFreeMb: 100, type: "LOG", mount: "L:\\"),
+        };
+
+        var judged = HotspotPayloads.JudgeTempDbGrowth(files);
+
+        Assert.False(judged.DataWillFail);
+        Assert.True(judged.LogWillFail);
+        Assert.Contains("templog", judged.FilesWillFail);
+    }
+
+    /* ───────────── #10373: analyze_window with snapshots but no tempdb samples ───────────── */
+
+    private static HotspotPayloads.TempDbQuerySnapshotRow OneSnapshot(DateTime at) =>
+        new(at, 77, "AppDb", "user", "host", "app", "running", "PAGELATCH_UP", null, 8000, 2000, 400, 500, 50, 1, "0xHASH", "SELECT 1");
+
+    [Fact]
+    public void AnalyzeWindow_NoTempDbSamples_AnswersSharedStatusWord_AndNullFlags()
+    {
+        var start = AnchorEnd.AddMinutes(-15);
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 20,
+            [], [], [], [], [OneSnapshot(start.AddMinutes(3))], [],
+            earliestTempDbUtc: null, earliestQuerySnapshotUtc: start.AddHours(-12));
+
+        var summary = obj["summary"]!.AsObject();
+        Assert.Equal("unavailable", summary["data_status"]!.GetValue<string>());
+        Assert.Null(summary["version_store_elevated"]);
+        Assert.Null(summary["data_growth_will_fail"]);
+        Assert.Null(summary["log_growth_will_fail"]);
+        Assert.True(summary.ContainsKey("version_store_elevated"));
+        Assert.True(summary.ContainsKey("data_growth_will_fail"));
+    }
+
+    [Fact]
+    public void AnalyzeWindow_SamplesButNoFileSnapshot_GrowthFlagsAreNullAndVersionStoreIsAnswered()
+    {
+        var start = AnchorEnd.AddMinutes(-15);
+        var samples = new[] { Sample(start.AddMinutes(3), reservedMb: 500, unallocatedMb: 500, versionStoreMb: 10) };
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 20,
+            samples, [], [], [], [], [],
+            earliestTempDbUtc: start.AddHours(-12), earliestQuerySnapshotUtc: start.AddHours(-12));
+
+        var summary = obj["summary"]!.AsObject();
+        Assert.Null(summary["data_growth_will_fail"]);
+        Assert.Null(summary["log_growth_will_fail"]);
+        Assert.False(summary["version_store_elevated"]!.GetValue<bool>());
+        Assert.Null(summary["data_status"]);
+    }
+
+    [Fact]
+    public void AnalyzeWindow_WithFileSnapshot_GrowthFlagsAreAnsweredByTheAlertRule()
+    {
+        var start = AnchorEnd.AddMinutes(-15);
+        var samples = new[] { Sample(start.AddMinutes(3), reservedMb: 500, unallocatedMb: 500) };
+        var files = new[] { GrowthFile("tempdev", 1, 1000, stepMb: 256, maxMb: 1024, volumeFreeMb: 500) };
+
+        var obj = HotspotPayloads.BuildAnalyzeWindowTempDbObject(
+            "TestServer", start, AnchorEnd, sessionId: null, focus: "BOTH", bucketMinutes: 1, top: 20,
+            samples, [], files, [], [], [],
+            earliestTempDbUtc: start.AddHours(-12), earliestQuerySnapshotUtc: start.AddHours(-12));
+
+        var summary = obj["summary"]!.AsObject();
+        Assert.False(summary["data_growth_will_fail"]!.GetValue<bool>());
+        Assert.False(summary["log_growth_will_fail"]!.GetValue<bool>());
+    }
+
+    /* ───────────── #10373: episodes and auto-analyze windows ───────────── */
+
+    [Fact]
+    public void MergedEpisode_LongerThanMaxMergedEpisodeMinutes_SplitsIntoBoundedEpisodes()
+    {
+        var start = AnchorEnd.AddHours(-12);
+        var samples = Enumerable.Range(0, 144)
+            .Select(k => Sample(start.AddMinutes(k * 5 + 2), reservedMb: 920, unallocatedMb: 80))
+            .ToList();
+
+        var (buckets, total) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        Assert.Equal(2, total);
+        Assert.Equal(2, buckets.Count);
+        Assert.All(buckets, b =>
+        {
+            Assert.True((b.BucketEndUtc - b.BucketStartUtc).TotalMinutes <= HotspotPayloads.MaxMergedEpisodeMinutes);
+            Assert.Equal(72, b.DurationBuckets);
+        });
+        Assert.NotEqual(buckets[0].BucketStartUtc, buckets[1].BucketStartUtc);
+    }
+
+    [Fact]
+    public void AutoAnalyzeWindow_LongEpisode_IsCappedAroundThePeakBucket()
+    {
+        var start = AnchorEnd.AddMinutes(-300);
+        var samples = Enumerable.Range(0, 60)
+            .Select(k => Sample(start.AddMinutes(k * 5 + 2), reservedMb: k == 30 ? 950 : 700, unallocatedMb: k == 30 ? 50 : 300))
+            .ToList();
+
+        var buckets = HotspotPayloads.ScoreTempDbHotspots(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "DATA", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+        var episode = Assert.Single(buckets);
+        Assert.Equal(60, episode.DurationBuckets);
+
+        var window = HotspotPayloads.ComputeAutoAnalyzeWindow(episode);
+
+        Assert.True(window.Capped);
+        Assert.Equal((episode.PaddedEndUtc - episode.PaddedStartUtc).TotalMinutes, window.EpisodeMinutes, 3);
+        Assert.Equal(HotspotPayloads.MaxAutoAnalyzeMinutes, (window.EndUtc - window.StartUtc).TotalMinutes, 3);
+        var peakMid = episode.PeakBucketStartUtc!.Value.AddMinutes(2.5);
+        Assert.True(window.StartUtc <= peakMid && peakMid <= window.EndUtc, "the capped window must hold the peak bucket");
+
+        var json = HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", start, AnchorEnd, start.AddHours(-12), bucketMinutes: 5, focus: "DATA",
+            totalTempDbSnapshots: samples.Count, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null, buckets,
+            embeddedWindowAnalysis: new System.Text.Json.Nodes.JsonObject { ["area"] = "tempdb" },
+            autoAnalyzeWindowCapped: window.Capped, autoAnalyzeEpisodeMinutes: window.EpisodeMinutes);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.GetProperty("auto_analyze_window_capped").GetBoolean());
+        Assert.Equal(302.0, doc.RootElement.GetProperty("auto_analyze_episode_minutes").GetDouble(), 1);
+    }
+
+    [Fact]
+    public void AutoAnalyzeWindow_PeakNearEdge_ClampsToThePaddedEpisode_AndShortEpisodeIsNotCapped()
+    {
+        HotspotPayloads.TempDbHotspotBucket Episode(DateTime padStart, DateTime padEnd, DateTime peakStart) => new(
+            padStart.AddMinutes(1), padEnd.AddMinutes(-1), padStart, padEnd, 50, new Dictionary<string, int>(), 10, 10, 100, 10, 900, 10,
+            null, null, null, 4, false, null, PeakBucketStartUtc: peakStart, PeakBucketEndUtc: peakStart.AddMinutes(5));
+
+        var padStart = AnchorEnd.AddMinutes(-200);
+
+        var early = HotspotPayloads.ComputeAutoAnalyzeWindow(Episode(padStart, AnchorEnd, padStart.AddMinutes(2)));
+        Assert.True(early.Capped);
+        Assert.Equal(padStart, early.StartUtc);
+        Assert.Equal(padStart.AddMinutes(HotspotPayloads.MaxAutoAnalyzeMinutes), early.EndUtc);
+
+        var late = HotspotPayloads.ComputeAutoAnalyzeWindow(Episode(padStart, AnchorEnd, AnchorEnd.AddMinutes(-3)));
+        Assert.True(late.Capped);
+        Assert.Equal(AnchorEnd, late.EndUtc);
+        Assert.Equal(AnchorEnd.AddMinutes(-HotspotPayloads.MaxAutoAnalyzeMinutes), late.StartUtc);
+
+        var shortPad = AnchorEnd.AddMinutes(-30);
+        var uncapped = HotspotPayloads.ComputeAutoAnalyzeWindow(Episode(shortPad, AnchorEnd, shortPad.AddMinutes(10)));
+        Assert.False(uncapped.Capped);
+        Assert.Equal(shortPad, uncapped.StartUtc);
+        Assert.Equal(AnchorEnd, uncapped.EndUtc);
+    }
+
+    /* ───────────── #10373: minors ───────────── */
+
+    [Fact]
+    public void EmbeddedWindowAnalysis_OverBudget_CoarsensCapacityTimelineAndKeepsTheNewestPoint()
+    {
+        var timeline = new System.Text.Json.Nodes.JsonArray();
+        for (int i = 0; i < 200; i++)
+        {
+            timeline.Add(new System.Text.Json.Nodes.JsonObject { ["t"] = i, ["pad"] = "xxxxxxxxxxxxxxxxxxxx" });
+        }
+
+        var embedded = new System.Text.Json.Nodes.JsonObject { ["area"] = "tempdb", ["capacity_timeline"] = timeline };
+
+        var json = HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", AnchorEnd.AddHours(-1), AnchorEnd, AnchorEnd.AddHours(-12), bucketMinutes: 5, focus: "BOTH",
+            totalTempDbSnapshots: 0, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null, [],
+            embeddedWindowAnalysis: embedded, budgetBytes: 3500);
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= 3500);
+        using var doc = JsonDocument.Parse(json);
+        var kept = doc.RootElement.GetProperty("window_analysis").GetProperty("capacity_timeline")
+            .EnumerateArray().Select(e => e.GetProperty("t").GetInt32()).ToList();
+        Assert.NotEmpty(kept);
+        Assert.Equal(199, kept[^1]);
+        Assert.Equal(0, kept[0]);
+        Assert.True(kept.Count < 200);
+    }
+
+    [Fact]
+    public void FindHotspots_LogGrowthAcrossBucketEdge_CountsWhenTheBucketHasOneSample()
+    {
+        var start = AnchorEnd.AddMinutes(-20);
+        var samples = new[]
+        {
+            Sample(start.AddMinutes(3), logTotalMb: 1000, logUsedPct: 90),
+            Sample(start.AddMinutes(8), logTotalMb: 1500, logUsedPct: 90),
+        };
+
+        var (buckets, total) = HotspotPayloads.ScoreTempDbHotspotsWithTotal(
+            samples, [], start, AnchorEnd, bucketMinutes: 5, focus: "LOG", padMinutes: 1,
+            dataPressureFreePct: 50, logPressureFreePct: 50, top: 20);
+
+        Assert.Equal(1, total);
+        var b = Assert.Single(buckets);
+        Assert.Equal(500.0, b.LogGrowthMb);
     }
 }

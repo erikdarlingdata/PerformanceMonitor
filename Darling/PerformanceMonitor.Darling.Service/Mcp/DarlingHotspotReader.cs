@@ -96,9 +96,13 @@ internal static class DarlingHotspotReader
             CAST(max_size_mb AS double precision) AS max_size_mb,
             is_percent_growth,
             CAST(growth_pct AS double precision) AS growth_pct,
-            volume_mount_point,
+
+        """ + VolumeKey.Sql + """
+         AS volume_mount_point,
             CAST(volume_total_mb AS double precision) AS volume_total_mb,
-            CAST(volume_free_mb AS double precision) AS volume_free_mb
+            CAST(volume_free_mb AS double precision) AS volume_free_mb,
+            file_id,
+            is_autogrow_all_files
         FROM v_database_size_stats
         WHERE server_id = $1
         AND   database_name = 'tempdb'
@@ -307,7 +311,9 @@ internal static class DarlingHotspotReader
                 GrowthPct: reader.IsDBNull(8) ? null : reader.GetDouble(8),
                 VolumeMountPoint: reader.IsDBNull(9) ? null : reader.GetString(9),
                 VolumeTotalMb: reader.IsDBNull(10) ? null : reader.GetDouble(10),
-                VolumeFreeMb: reader.IsDBNull(11) ? null : reader.GetDouble(11)));
+                VolumeFreeMb: reader.IsDBNull(11) ? null : reader.GetDouble(11),
+                FileId: reader.IsDBNull(12) ? 0 : Convert.ToInt32(reader.GetValue(12), System.Globalization.CultureInfo.InvariantCulture),
+                IsAutogrowAllFiles: reader.IsDBNull(13) ? null : reader.GetBoolean(13)));
         }
 
         return files;
