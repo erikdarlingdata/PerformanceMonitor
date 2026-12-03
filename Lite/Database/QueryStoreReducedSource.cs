@@ -63,6 +63,22 @@ internal sealed class QueryStoreReducedSource
     private readonly IReadOnlyList<string> _derivedStraddling;
     private readonly IReadOnlyList<DateTime?> _fileLowestFirst;
     private readonly int _outsideFiles;
+    private readonly string? _file;
+
+    /* A source taken once into a file of its own (<see cref="Snapshot"/>): the statement reads that file in place of the source. */
+    private QueryStoreReducedSource(string file)
+    {
+        _file = file;
+        _windows = [];
+        _ready = true;
+        _hotOnly = true;
+        _lowestFirst = [];
+        _derived = [];
+        _rawUnmatched = [];
+        _rawStraddling = [];
+        _derivedStraddling = [];
+        _fileLowestFirst = [];
+    }
 
     private QueryStoreReducedSource(
         IReadOnlyList<Window> windows, bool ready, bool hotOnly, IReadOnlyList<DateTime?> lowestFirst,
@@ -95,7 +111,8 @@ internal sealed class QueryStoreReducedSource
     /// <see cref="KeyReads"/> the builds that read the keys of the derived files a window may cut through, and
     /// <see cref="DerivedFileReads"/> the reads of every derived file: one for each place a statement reads a source that holds
     /// derived files, and <see cref="OutsideFilesSkipped"/> the archive files a statement would have read, each counted for each
-    /// statement that reads the source, that lie wholly outside every window and so are not read.
+    /// statement that reads the source, that lie wholly outside every window and so are not read. <see cref="Snapshots"/> is the
+    /// sources taken into a file of their own (<see cref="Snapshot"/>), whose statements read that file and no archive file.
     /// </summary>
     internal sealed class ReadTally
     {
@@ -103,6 +120,7 @@ internal sealed class QueryStoreReducedSource
         internal int KeyReads;
         internal int DerivedFileReads;
         internal int OutsideFilesSkipped;
+        internal int Snapshots;
     }
 
     private static readonly AsyncLocal<ReadTally?> s_tally = new();
@@ -361,6 +379,11 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
     /// </summary>
     internal string Apply(DuckDBCommand cmd, string sql)
     {
+        if (_file is not null)
+        {
+            return sql.Replace(Marker, $"(SELECT * FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(_file)}'))", StringComparison.Ordinal);
+        }
+
         var branches = new List<string>();
         /* A parameter is added only where a branch uses it: the prepared statement refuses a value it never refers to. */
         var needsHotStraddle = _ready;
@@ -454,5 +477,63 @@ FROM read_parquet('{DuckDbInitializer.EscapeSqlPath(path)}')";
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// The rows of a source for one server, taken once into a Parquet file of their own, ordered by database (#10330). A read in
+    /// batches of databases takes it under its first hold, in that hold's read transaction, and every batch's statement reads the file
+    /// in place of the source: no later hold builds a source, lists the archive or decodes its files again, and every batch reads the
+    /// snapshot the first hold saw, so the batches return the rows one statement over every database returns. The file holds every
+    /// database's rows and is ordered by database, so the row group statistics let a batch's database predicate skip the row groups of
+    /// the other databases. <see cref="Dispose"/> deletes the file.
+    /// </summary>
+    internal sealed class Snapshot : IDisposable
+    {
+        private string? _path;
+
+        /// <summary>The source that reads the file, or null until <see cref="TakeAsync"/> has written it.</summary>
+        internal QueryStoreReducedSource? Source { get; private set; }
+
+        /// <summary>
+        /// Writes the rows <paramref name="from"/> holds for <paramref name="serverId"/>, every database's, to a file in the temp folder.
+        /// The caller holds the store's read lock, inside the transaction <paramref name="from"/> was built in.
+        /// </summary>
+        internal async Task TakeAsync(
+            DuckDBConnection connection, QueryStoreReducedSource from, ArchiveReadPlan plan, int serverId, CancellationToken cancellationToken)
+        {
+            var path = Path.Combine(Path.GetTempPath(), $"pm-lite-plan-cost-{Guid.NewGuid():N}.parquet");
+            using var cmd = connection.CreateCommand();
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+            /* Every database: the straddling keys' database marker is removed, not filled. */
+            var select = plan.Apply(from.Apply(cmd, $"SELECT * FROM {Marker} WHERE server_id = $1")).Replace("/*DB*/", "", StringComparison.Ordinal);
+            /* COPY takes no parameters, so each is written as a constant, the whole number matched so $1 is never read inside $12. */
+            var values = cmd.Parameters.Cast<DuckDBParameter>().Select(p => p.Value).ToList();
+            select = System.Text.RegularExpressions.Regex.Replace(select, @"\$(\d+)(?!\d)", m => Constant(values[int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) - 1]));
+            cmd.Parameters.Clear();
+            cmd.CommandText = $"COPY ({select} ORDER BY database_name) TO '{DuckDbInitializer.EscapeSqlPath(path)}' (FORMAT parquet)";
+            _path = path;
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            Source = new QueryStoreReducedSource(path);
+            if (s_tally.Value is { } tally) Interlocked.Increment(ref tally.Snapshots);
+        }
+
+        private static string Constant(object? value) => value switch
+        {
+            DateTime at => Literal(at),
+            int or long => Convert.ToString(value, CultureInfo.InvariantCulture)!,
+            _ => throw new NotSupportedException($"A source parameter of type {value?.GetType().Name ?? "null"} has no constant form."),
+        };
+
+        /// <summary>Deletes the file. A file the system still holds open is left for the temp folder's own cleanup.</summary>
+        public void Dispose()
+        {
+            var path = _path;
+            _path = null;
+            Source = null;
+            if (path is null) return;
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }

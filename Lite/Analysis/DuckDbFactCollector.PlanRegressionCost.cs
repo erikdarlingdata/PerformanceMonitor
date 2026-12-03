@@ -819,7 +819,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
     /// <see cref="FirstBatchRows"/> and skips each one that does not, or the smallest database alone when none fits. What is
     /// left goes in one final hold when its rows are within that
     /// tolerance of what the first hold's rate says one target reads (<see cref="RemainderFitsOneHold"/>), and otherwise in batches,
-    /// each under a hold of its own with a source of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A
+    /// each under a hold of its own, sized by <see cref="NextBatchRows"/> from the whole hold before it. A read that splits takes its
+    /// source once, under the first hold (<see cref="QueryStoreReducedSource.Snapshot"/>, #10330): the first batch and every later one
+    /// read that file, so no later hold builds a source or decodes the archive again, and every batch reads the first hold's snapshot. A
     /// hold that runs past the target logs its estimate and its actual time (<see cref="DescribeHoldPastTarget"/>).
     /// </para>
     /// </summary>
@@ -845,6 +847,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         var holds = 0;
         var holdPrice = firstBatchInListHold ? PlanRegressionHoldPrice.For(duckDb) : null;
         var overrunLines = new List<string>();
+        /* #10330: a compare's read that splits takes its source once, under its first hold, and every batch reads that. */
+        using var snapshot = new QueryStoreReducedSource.Snapshot();
 
         void Listed(List<PlanRegressionDatabase> databases)
         {
@@ -943,9 +947,21 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                         /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
                         if (pending.Count == 0 && onlyDatabases is null) batch = null;
                         var covered = batch is null ? listedRows : batchRows;
+                        var read = source;
+                        if (pending.Count > 0)
+                        {
+                            /* #10330: holds follow, so the source is taken once into a file in this hold's snapshot, and this batch and
+                               every later one read the file. The statement is priced from the end of the copy, so the price learns the
+                               statement's time alone. */
+                            await snapshot.TakeAsync(connection, source, plan, context.ServerId, context.CancellationToken);
+                            read = snapshot.Source!;
+                            heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
+                            firstHeldBefore = heldBefore;
+                        }
+
                         firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
                         firstCovered = covered;
-                        return await readOne(connection, batch, source);
+                        return await readOne(connection, batch, read);
                     },
                     context.CancellationToken));
                 first = false;
@@ -984,7 +1000,11 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                    estimate adds it to the statement's, so the estimate and the actual measure the same span, from the lock to the end of the
                    statement, as the first hold's do. */
                 var heldBefore = Stopwatch.GetElapsedTime(heldFrom);
-                rows.AddRange(reducedWindows is null
+                /* #10330: with the first hold's snapshot, a later hold builds no source and reads no archive file: its statement reads
+                   the snapshot, which never changes, so it needs no read transaction of its own. */
+                rows.AddRange(snapshot.Source is { } taken
+                    ? await readOne(connection, batch, taken)
+                    : reducedWindows is null
                     ? await readOne(connection, batch, null)
                     : await QueryStoreReducedSource.RunAsync(
                         connection, duckDb, plan, context.ServerId, reducedWindows,
