@@ -505,6 +505,11 @@ public sealed class FrozenRollupLiveTests
 
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
+            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
+               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
+               interval hourly's alone. */
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-6), s.AddHours(1), ct);
+
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam_proc_successor_floor", 900, 9, 3600, ct);
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
@@ -1436,6 +1441,11 @@ public sealed class FrozenRollupLiveTests
 
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-6), s.AddHours(-1), ct);
 
+            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
+               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
+               interval hourly's alone. */
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-6), s.AddHours(1), ct);
+
             var u = s.AddDays(6);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam6_proc_successor_floor", 900, 9, 3600, ct);
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddDays(-1), u, ct);
@@ -1528,6 +1538,11 @@ public sealed class FrozenRollupLiveTests
             }
 
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, s.AddHours(-35), s.AddHours(-34), ct);
+
+            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
+               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
+               interval hourly's alone. */
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, s.AddHours(-35), s.AddHours(1), ct);
 
             var u = s.AddDays(2);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "seam35_proc_successor_floor", 900, 9, 3600, ct);
@@ -2791,6 +2806,11 @@ public sealed class FrozenRollupLiveTests
             var u = b.AddHours(31);
             await InsertProcedureStatsAsync(connection, u.AddHours(-1), "pin4_successor_floor", 900, 9, 3600, ct);
             await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, u.AddHours(-1), u, ct);
+
+            /* The io hourly has no frozen legacy, so the walk never lowers its floor below its own first
+               bucket: the refresh stands in for the backfill that fills it, leaving the walk's count the
+               interval hourly's alone. */
+            await RefreshOneAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, b, u, ct);
 
             var summary1 = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, u, ct);
             Assert.Equal(24, summary1.BucketsRepaired);
