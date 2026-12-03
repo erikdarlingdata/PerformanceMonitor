@@ -393,7 +393,24 @@ internal static class QueryStoreDerivedFiles
                 built, swept, failed, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
 
+        /* A partial a reader set aside as unreadable whose file is gone or was built anew is no longer remembered as damaged. */
+        QueryStoreReducedSource.PruneUnreadablePartials();
         return (built, swept, failed);
+    }
+
+    /// <summary>
+    /// Applies the memory and thread limits the derived file and partial builds run under, with a spill folder under the archive, to a private
+    /// in-memory connection that reads Parquet (#10263), so a read beside the collectors does not take every core and most of the memory.
+    /// True once they are set.
+    /// </summary>
+    internal static bool ApplyBuildLimits(DuckDBConnection connection, string archivePath)
+    {
+        var spillDir = Path.Combine(archivePath, "duckdb_tmp");
+        Directory.CreateDirectory(spillDir);
+        using var pragma = connection.CreateCommand();
+        pragma.CommandText = ParquetCompaction.BuildPragma(BuildMemoryLimit, BuildThreads, spillDir.Replace("\\", "/"));
+        pragma.ExecuteNonQuery();
+        return true;
     }
 
     /* The partial's build runs at below normal priority: it is background work beside the collectors and the UI, and the first pass after an
@@ -549,8 +566,8 @@ ANTI JOIN (SELECT server_id, database_name, runtime_stats_interval_id FROM slots
 
     /// <summary>
     /// Deletes the partial at <paramref name="partialPath"/> that a reader found unreadable (#10263), so the next pass builds it again: a
-    /// pass leaves a partial whose final name exists alone. False when the file could not be deleted (a reader holds it open); the reader
-    /// that set it aside keeps leaving it out until its length or write time change.
+    /// pass leaves a partial whose final name exists alone. False when the file could not be deleted (a reader holds it open): every call
+    /// that leaves the file out tries the delete again, until it succeeds or a pass builds the partial anew.
     /// </summary>
     internal static bool TryDeletePartial(string partialPath)
     {

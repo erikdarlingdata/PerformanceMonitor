@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
@@ -46,6 +47,24 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(time.Check > TimeSpan.Zero, "the step before the first hold has no time of its own");
         Assert.True(time.Statement >= time.Check, "the step's time is not part of the statement time");
         Assert.StartsWith(" (of which the partials check before the first hold ", DuckDbFactCollector.DescribeCheck(time), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A read over no partial makes no step before its first hold: its <c>Check</c> is zero (a live read, not a hand-built value), and the
+    /// slow-read line's check clause is empty.
+    /// </summary>
+    [Fact]
+    public async Task AReadOverNoPartial_HasNoCheckTime_AndTheSlowReadLineSaysNothingOfOne()
+    {
+        var store = await ClaimEdgesStoreAsync(openIntervalTwins: ["Db1", "Db2", "Db3"], claimedIntervalTwins: []);
+        File.Delete(ThePartialOf(store));
+        QueryStoreReducedSource.ForgetKeptVerdictsForTests(store);
+
+        var (time, tally) = await ReadThePairTimeAsync(store);
+
+        Assert.Equal(0, tally.PartialsOnlyChecks);
+        Assert.Equal(TimeSpan.Zero, time.Check);
+        Assert.Equal("", DuckDbFactCollector.DescribeCheck(time));
     }
 
     /// <summary>The step's time goes into the statement time and into the check, and no other time moves; a read with no check says nothing of one.</summary>

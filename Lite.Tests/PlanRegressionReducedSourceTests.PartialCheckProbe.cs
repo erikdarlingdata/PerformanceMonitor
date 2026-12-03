@@ -48,4 +48,25 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(1, tally.CheckConnections);
         Assert.Equal(1, tally.PartialsOnlyChecks);
     }
+
+    /// <summary>
+    /// A second call over the same partials, whose bounds and verdicts the first call kept, reads nothing in its check, so it opens no
+    /// connection and pays for no DuckDB instance. The connection the first call opens takes the memory and thread limits of the derived
+    /// file builds.
+    /// </summary>
+    [Fact]
+    public async Task TheStepBeforeTheFirstHold_OpensNoConnection_WhenTheBoundsAndTheVerdictsAreKept()
+    {
+        var store = await ClaimEdgesStoreAsync(openIntervalTwins: ["Db1", "Db2", "Db3"], claimedIntervalTwins: []);
+        QueryStoreReducedSource.ForgetKeptVerdictsForTests(store);
+
+        var first = await PrepareTheCheckAsync(store, ServerId);
+        var second = await PrepareTheCheckAsync(store, ServerId);
+
+        Assert.Equal(1, first.CheckConnections);
+        Assert.Equal(first.CheckConnections, first.CheckConnectionsLimited);
+        Assert.Equal(0, second.CheckConnections);
+        Assert.Equal(0, second.PartialsOnlyChecks);
+        Assert.Equal(1, second.KeptVerdictReuses);
+    }
 }

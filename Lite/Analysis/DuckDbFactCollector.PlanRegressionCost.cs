@@ -944,8 +944,8 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         if (stamp is not null)
         {
             var checkFrom = Stopwatch.GetTimestamp();
-            await QueryStoreReducedSource.PrepareVerdictsAsync(stamp, duckDb, plan, context.ServerId, reducedWindows!, context.CancellationToken);
-            time = AddCheck(time, Stopwatch.GetElapsedTime(checkFrom));
+            var madeAStep = await QueryStoreReducedSource.PrepareVerdictsAsync(stamp, duckDb, plan, context.ServerId, reducedWindows!, context.CancellationToken);
+            if (madeAStep) time = AddCheck(time, Stopwatch.GetElapsedTime(checkFrom));
         }
 
         {
