@@ -829,6 +829,14 @@ public static class DailySummarySql
             + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}) AS held_daily";
     }
 
+    /// <summary>
+    /// #10226: the day an hourly three-way stitch's held daily cuts at, from <paramref name="dailyCut"/> (the daily tier's io cut,
+    /// <see cref="RollupCoverage.DailyStitchIoLegOf"/>) and <paramref name="hourlyCut"/> (the hour the hourly reads the io hourly from): the later of the
+    /// daily cut and the hourly cut's day. Null when the daily tier has no io cut.
+    /// </summary>
+    private static DateTime? HeldDailyCut(DateTime? dailyCut, DateTime hourlyCut) =>
+        dailyCut is DateTime daily && daily < hourlyCut.Date ? hourlyCut.Date : dailyCut;
+
     /// <summary>Whether <paramref name="view"/> is a registered rollup, so a daily whose source is that name is hierarchical from it (#8549).</summary>
     private static bool IsRollup(string view)
         => TimescaleSupport.RollupCoverageProbeTargets.Any(t => string.Equals(t.View, view, StringComparison.Ordinal));
@@ -1285,10 +1293,12 @@ public static class DailySummarySql
         }
 
         /* An hourly read that keeps the interval hourly below its cut hour counts its closed days from the interval daily below the day the daily tier
-           cuts at and from the io daily from it, so a day the grid reads from the interval hourly is counted from the daily built from it. */
+           cuts at and from the io daily from it, so a day the grid reads from the interval hourly is counted from the daily built from it. The daily tier
+           cuts below the hourly cut's day where the interval daily's ceiling is an earlier day, and the held daily does not: it cuts at the hourly cut's
+           day, so a day below it that the interval daily lacks is read from the hourly relation, the interval hourly the grid reads it from. */
         var successorDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
             ? hourlyIoLeg is { } held
-                ? HeldDailyFor(coverage, held.IoHourly, windowStartUtc, coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, windowStartUtc)?.Boundary)
+                ? HeldDailyFor(coverage, held.IoHourly, windowStartUtc, HeldDailyCut(coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, windowStartUtc)?.Boundary, held.Boundary))
                 : HeldDailyFor(coverage, successor, windowStartUtc)
             : null;
 

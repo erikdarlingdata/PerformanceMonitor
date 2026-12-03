@@ -371,6 +371,45 @@ public sealed class IoHourlySuccessorReadersTests
         Assert.DoesNotContain(TimescaleSupport.QueryStatsIoHourlyView, noIo, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void DailySummary_StitchedSuccessorHalf_WhereTheIoDailyStartsAfterTheIntervalDaily_HoldsTheIntervalDailyBelowTheIoDailysBoundary()
+    {
+        /* The io rollups start 20 days ago, after the interval rollups (30 days ago), and the window starts 40 days ago, where the legacy rollups hold rows.
+           The hourly tier reads the interval hourly below the io hourly's floor and the io hourly from it, and the daily tier has an io cut, but the io daily
+           does not reach as far back as the interval daily, so the held daily is the interval daily below the io daily's own boundary and the io daily from it. */
+        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStatsDailyView] = DaysAgo(80).Date,
+            [TimescaleSupport.QueryStatsHourlyView] = DaysAgo(80).Date,
+            [TimescaleSupport.QueryStatsIntervalDailyView] = DaysAgo(30).Date,
+            [TimescaleSupport.QueryStatsIntervalHourlyView] = DaysAgo(30).Date,
+            [TimescaleSupport.QueryStatsIoDailyView] = DaysAgo(20).Date,
+            [TimescaleSupport.QueryStatsIoHourlyView] = DaysAgo(20).Date,
+        };
+        var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [TimescaleSupport.QueryStatsIoDailyView] = Now.Date,
+            [TimescaleSupport.QueryStatsIoHourlyView] = Now.AddHours(-1),
+        };
+        var childFloors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [IoHourlySampleCounts.ChildOf(TimescaleSupport.QueryStatsIoHourlyView)!] = DaysAgo(20).Date,
+        };
+        var coverage = new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings) { IoChildFloors = childFloors };
+        var start = DaysAgo(40).Date;
+
+        Assert.True(coverage.HourlyStitchIoLegOf(TimescaleSupport.QueryStatsHourlyView, start) is not null, "the fixture needs the hourly three-way stitch");
+        Assert.True(coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, start) is not null, "the fixture needs a daily io cut");
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalDailyView, coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, start));
+        var ioBoundary = coverage.StitchFloor(TimescaleSupport.QueryStatsIoDailyView, RollupCoverage.StitchTier.Daily, start);
+        Assert.True(ioBoundary is not null, "the fixture needs the io daily's stitch boundary");
+
+        var sql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, start);
+        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{ioBoundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIntervalDailyView} WHERE bucket < {literal} ", sql, StringComparison.Ordinal);
+        Assert.Contains($"FROM collect.{TimescaleSupport.QueryStatsIoDailyView} WHERE bucket >= {literal}) AS held_daily", sql, StringComparison.Ordinal);
+    }
+
     /* ─────────────────────────── the heat map rollup ─────────────────────────── */
 
     private static readonly DateTime HeatStart = Now.AddDays(-10);
@@ -799,6 +838,22 @@ public sealed class IoHourlySuccessorReadersTests
         var without = TrendRoute(legacy, DaysAgo(40), Now, Coverage(legacy, interval, io, 80, null, 30, NoIo));
 
         Assert.NotEqual(io, route.ProbeHourlyViewOrDefault);
+        Assert.Equal(io, route.ProbeIoHourlyView);
+        Assert.Null(without.ProbeIoHourlyView);
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void Trend_Route_ProbesTheIoHourly_WhereItsFloorIsAfterTheWindowsEnd(string legacy, string interval, string io)
+    {
+        /* The window runs from 50 to 30 days ago, across the interval hourly's floor (40 days ago), so the probe names the frozen interval hourly. The io
+           hourly starts 20 days ago, after the window's end. A server first seen after the interval hourly's freeze holds rows in the io hourly only, and
+           the "has any sample" fallback asks whether the server was ever sampled, so it reads the io hourly for a window that ends before the io floor
+           too. A store without the io hourly has none to read. */
+        var route = TrendRoute(legacy, DaysAgo(50), DaysAgo(30), Coverage(legacy, interval, io, 80, 40, 20));
+        var without = TrendRoute(legacy, DaysAgo(50), DaysAgo(30), Coverage(legacy, interval, io, 80, 40, 20, NoIo));
+
+        Assert.Equal(interval, route.ProbeHourlyViewOrDefault);
         Assert.Equal(io, route.ProbeIoHourlyView);
         Assert.Null(without.ProbeIoHourlyView);
     }
