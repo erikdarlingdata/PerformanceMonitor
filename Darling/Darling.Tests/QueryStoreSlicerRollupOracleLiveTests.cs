@@ -163,6 +163,24 @@ FROM (VALUES
     (9004, CAST(@lead AS timestamp) + interval '1 hour', CAST(@lead AS timestamp) - interval '20 hours', CAST(NULL AS timestamp), CAST(13000000000 AS bigint))
 ) AS r(query_id, collected, first_execution, interval_start, cpu_us);";
 
+    /// <summary>An hour inside every window's served run that holds one query id in both databases.</summary>
+    private static readonly DateTime TwinHour = EdgeMidnight.AddDays(-2).AddHours(6);
+
+    /// <summary>#10111: query 9005 in rollA and in rollB in the hour @twin, so the hour's distinct query count takes it once where a
+    /// count of the rollup's (database, query) rows would take it twice.</summary>
+    private const string TwinRowsSql = @"
+INSERT INTO collect.query_store_interval_wide
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+     query_hash, execution_count, avg_duration_us, min_duration_us, max_duration_us, avg_cpu_time_us, min_cpu_time_us, max_cpu_time_us,
+     avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads, avg_rowcount, plan_type, is_forced_plan, compatibility_level,
+     query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT CAST(@twin AS timestamp) + interval '70 minutes', @server_id, r.database_name, 9005, 9005, 'Regular',
+       CAST(@twin AS timestamp) + interval '10 minutes', CAST(@twin AS timestamp) + interval '70 minutes',
+       '0xTWIN', 1, 2000, 10, 3000, 1000, 5, 2000,
+       100, 10, 5, 1, 'Compiled Plan', false, 160,
+       '0xTWINP', NULL, r.interval_id, CAST(@twin AS timestamp)
+FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_id);";
+
     /// <summary>One line per bucket, every value to six places, so a wrong count, bucket or total shows as a different line.</summary>
     private static List<string> Lines(List<TimeSliceBucket> buckets) => buckets
         .Select(b => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -173,6 +191,13 @@ FROM (VALUES
         NpgsqlConnection connection, string sql, DateTime start, DateTime readStart, DateTime end, string[]? databases, QueryStoreClosedDayRollup.ServedDays served, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, connection);
+        AddParameters(command, start, readStart, end, databases, served);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await ViewerDataService.ReadSlicerBucketsAsync(reader, ct);
+    }
+
+    private static void AddParameters(NpgsqlCommand command, DateTime start, DateTime readStart, DateTime end, string[]? databases, QueryStoreClosedDayRollup.ServedDays served)
+    {
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(readStart, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
@@ -180,8 +205,6 @@ FROM (VALUES
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = SlicerBuckets.MinutesFor(start, end) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(served.Start, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(served.End, DateTimeKind.Unspecified) });
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await ViewerDataService.ReadSlicerBucketsAsync(reader, ct);
     }
 
     [Fact]
@@ -192,6 +215,7 @@ FROM (VALUES
         await using var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
         Assert.Equal(4, await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, BoundRowsSql, ct,
             ("server_id", ServerId), ("edge", EdgeMidnight), ("lead", LeadStart)));
+        Assert.Equal(2, await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, TwinRowsSql, ct, ("server_id", ServerId), ("twin", TwinHour)));
         var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, QueryStoreClosedDayRollupLiveTests.KeepEverything, ct);
         Assert.True(tick.Built >= 38, $"the tick built {tick.Built} day(s), all 38 seeded days are closed");
 
@@ -207,7 +231,9 @@ FROM (VALUES
                 both),
             ("starts and ends inside a day, the other database", LeadStart, EdgeMidnight.AddHours(5), new[] { "rollB" }, none),
             ("30 days to the end of the data", DataEnd.AddDays(-30), DataEnd, null, none),
+            ("starts inside an hour and ends inside a day", LeadStart.AddMinutes(30), EdgeMidnight.AddHours(5), null, none),
         ];
+        Assert.True(windows.Count(w => SlicerBuckets.MinutesFor(w.Start, w.End) == 60) >= 3, "fewer than three windows bin at 60 minutes, so the hour-bin statement is barely compared");
 
         await using var direct = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(store.Scratch.ConnectionString) { SearchPath = "collect,public" }.ConnectionString);
         await direct.OpenAsync(ct);
@@ -241,8 +267,54 @@ FROM (VALUES
                    search path: the same points, whichever statement the Viewer picked above. */
                 var oneHour = await RunAsync(direct, ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1)), start, readStart, end, databases, served.Value, ct);
                 Assert.Equal(Lines(expected), Lines(oneHour));
+
+                /* #10111: at a 60 minute bin, the hour-bin form of the one-floor and the split statement, over the run as resolved and
+                   over a run that starts on the window's own first day at its first whole hour (the Viewer's partial first day): the
+                   same points, and the rollup is scanned once where the stacked statement scans it twice. */
+                if (SlicerBuckets.MinutesFor(start, end) != 60)
+                {
+                    continue;
+                }
+
+                var partial = await QueryStoreClosedDayRollup.ResolveServedDaysWithReasonAsync(store.Connection, null, ServerId, readStart, end, 30, ct, includePartialFirstDay: true);
+                var runs = new List<QueryStoreClosedDayRollup.ServedDays> { served.Value };
+                if (partial.Served is { } partialRun && partialRun.Start == readStart.Date && readStart > partialRun.Start)
+                {
+                    runs.Add(partialRun with { Start = readStart.Date.AddHours(Math.Ceiling(readStart.TimeOfDay.TotalHours)) });
+                }
+
+                foreach (var run in runs)
+                {
+                    var runExpected = await RunAsync(direct, RollupOneFloorSql, start, readStart, end, databases, run, ct);
+                    Assert.Equal(Lines(expected), Lines(runExpected));
+                    foreach (var (form, stacked) in new[] { ("one-floor", RollupOneFloorSql), ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1))) })
+                    {
+                        var hourBin = ViewerDataService.QueryStoreSlicerHourBinSql(stacked);
+                        Assert.True(Lines(expected).SequenceEqual(Lines(await RunAsync(direct, hourBin, start, readStart, end, databases, run, ct))),
+                            $"{stage}, {form} hour-bin statement, run from {run.Start:O}: the points differ from the one-floor statement's");
+                        Assert.Equal(2, await CountScansAsync(direct, stacked, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
+                        Assert.Equal(1, await CountScansAsync(direct, hourBin, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
+                    }
+                }
             }
         }
+    }
+
+    private static string RollupOneFloorSql => ViewerDataService.QueryStoreSlicerRollupSql;
+
+    /// <summary>The plan nodes of <paramref name="sql"/> that scan <paramref name="relation"/>, counted from EXPLAIN (FORMAT JSON) node
+    /// names, so a statement that reads a relation once where another reads it twice shows as 1 against 2. Nothing is timed.</summary>
+    private static async Task<int> CountScansAsync(
+        NpgsqlConnection connection, string sql, string relation, DateTime start, DateTime readStart, DateTime end, string[]? databases, QueryStoreClosedDayRollup.ServedDays served, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("EXPLAIN (FORMAT JSON) " + sql, connection);
+        AddParameters(command, start, readStart, end, databases, served);
+        var json = Convert.ToString(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture)!;
+        using var plan = System.Text.Json.JsonDocument.Parse(json);
+        static int Count(System.Text.Json.JsonElement node, string relation) =>
+            (node.TryGetProperty("Relation Name", out var name) && name.GetString() == relation ? 1 : 0)
+            + (node.TryGetProperty("Plans", out var children) ? children.EnumerateArray().Sum(child => Count(child, relation)) : 0);
+        return Count(plan.RootElement[0].GetProperty("Plan"), relation);
     }
 
     [Fact]
@@ -266,5 +338,66 @@ FROM (VALUES
             var oneFloor = ViewerDataService.QueryStoreSlicerRollupSql;
             Assert.EndsWith(oneFloor[oneFloor.IndexOf("FROM query_store_slicer_hourly", StringComparison.Ordinal)..], sql, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void TheSlicerRead_SendsTheHourBinForm_AtASixtyMinuteBinWithAServedRun_AndTheStackedStatementUnchangedOtherwise()
+    {
+        var span = TimeSpan.FromHours(2);
+        var oneFloor = ViewerDataService.QueryStoreSlicerRollupSql;
+        var split = ViewerDataService.QueryStoreSlicerRollupSplitSql(span);
+        Assert.Equal(ViewerDataService.QueryStoreSlicerHourBinSql(oneFloor), ViewerDataService.SlicerRollupStatementFor(60, served: true, splitBuilt: false, span));
+        Assert.Equal(ViewerDataService.QueryStoreSlicerHourBinSql(split), ViewerDataService.SlicerRollupStatementFor(60, served: true, splitBuilt: true, span));
+        foreach (var minutes in new[] { 1, 120, 180, 1440 })
+        {
+            Assert.Equal(oneFloor, ViewerDataService.SlicerRollupStatementFor(minutes, served: true, splitBuilt: false, span));
+            Assert.Equal(split, ViewerDataService.SlicerRollupStatementFor(minutes, served: true, splitBuilt: true, span));
+        }
+
+        foreach (var minutes in new[] { 1, 60, 120 })
+        {
+            Assert.Equal(ViewerDataService.QueryStoreSlicerTableSql, ViewerDataService.SlicerRollupStatementFor(minutes, served: false, splitBuilt: false, span));
+            Assert.Equal(ViewerDataService.QueryStoreSlicerTableSql, ViewerDataService.SlicerRollupStatementFor(minutes, served: false, splitBuilt: true, span));
+        }
+    }
+
+    [Fact]
+    public void TheHourBinTransform_FindsEachAnchorOnceInBothStackedStatements_AndNamesAMissingOne()
+    {
+        var table = ViewerDataService.QueryStoreSlicerTableSql;
+        Assert.Equal(1, Occurrences(table, ViewerDataService.SlicerSumsAnchor));
+        Assert.Equal(1, Occurrences(table, ViewerDataService.SlicerPartsAnchor));
+        foreach (var (form, stacked, arms) in new[]
+        {
+            ("one-floor", ViewerDataService.QueryStoreSlicerRollupSql, 2),
+            ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1)), 4),
+        })
+        {
+            /* Every interval-table arm is kept, and the rollup is read once, in hourly. */
+            var hourBin = ViewerDataService.QueryStoreSlicerHourBinSql(stacked);
+            Assert.Equal(arms, Occurrences(hourBin, "FROM query_store_interval_wide"));
+            Assert.Equal(1, Occurrences(hourBin, ViewerDataService.SlicerHourlyFromAnchor));
+
+            Assert.True(1 == Occurrences(stacked, ViewerDataService.SlicerHourlyFromAnchor), $"{form}: the rollup arm's anchor is not found once");
+            Assert.Equal(arms, Occurrences(stacked, "FROM query_store_interval_wide"));
+            var lastIntervalArm = stacked.LastIndexOf("FROM query_store_interval_wide", StringComparison.Ordinal);
+            var rollupArm = stacked.IndexOf(ViewerDataService.SlicerHourlyFromAnchor, StringComparison.Ordinal);
+            Assert.True(1 == Occurrences(stacked[lastIntervalArm..rollupArm], ViewerDataService.SlicerArmSeparatorAnchor), $"{form}: the arm separator is not found once between the last interval-table arm and the rollup arm");
+        }
+
+        var lost = Assert.Throws<InvalidOperationException>(() => ViewerDataService.QueryStoreSlicerHourBinSql(
+            ViewerDataService.QueryStoreSlicerRollupSql.Replace(ViewerDataService.SlicerHourlyFromAnchor, "FROM query_store_slicer_daily", StringComparison.Ordinal)));
+        Assert.Contains(ViewerDataService.SlicerHourlyFromAnchor, lost.Message, StringComparison.Ordinal);
+    }
+
+    private static int Occurrences(string text, string value)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0; at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 }
