@@ -91,13 +91,13 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     }
 
     /// <summary>
-    /// The review fix on #10343: a frozen store whose legacy daily is intact (the legacy hourly was never rebuilt). The copy put every
-    /// day below F in the corrected daily from the legacy daily, and the corrected daily is then rebuilt, so a refresh starts below F.
-    /// Raw's oldest row falls mid-day, so raw and the source hold that day only in part: it keeps the copied legacy row, and a refresh
-    /// from that day's midnight would replace it with a partial sum. The whole days from the next midnight to F are rebuilt from the
-    /// source, replacing the copied legacy rows with corrected values (the heal's rule: a whole day gets corrected values, a partial
-    /// day keeps the legacy copy). The legacy daily's values differ from the source's here (raw's execution counts were doubled
-    /// before the legacy rollups were refreshed), so each row says which of the two it came from.
+    /// The review fix on #10343: a frozen store whose legacy daily is intact (the legacy hourly was never rebuilt) and whose corrected
+    /// daily is rebuilt, so the refill's refresh starts below F, and the copy's heal runs after it as the Periodic pass runs it.
+    /// Raw's oldest row falls mid-day, so raw and the source hold that day only in part: it keeps the copy's legacy row, and a
+    /// refresh from that day's midnight would write a partial sum the heal then leaves alone. The whole days from the next midnight to
+    /// F are rebuilt from the source, so they hold corrected values where the legacy daily holds its own (the heal's rule: a whole
+    /// day gets corrected values, a partial day keeps the legacy copy). The legacy daily's values differ from the source's here (raw's
+    /// execution counts were doubled before the legacy rollups were refreshed), so each row says which of the two it came from.
     /// </summary>
     [Fact]
     public async Task ARebuiltCorrectedDaily_OnAFrozenStoreWithAnIntactLegacyDaily_KeepsThePartialFirstDay_AndRebuildsTheWholeDaysBelowF()
@@ -122,33 +122,27 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             Assert.True(legacyDays.ContainsKey(partialDay) && legacyDays.Count >= RawDays - 1, "the legacy daily must be intact, from the partial first day up");
             await FreezeAsync(connection, floor, now, legacyDailyEmpty: false);
 
-            Dictionary<DateTime, long> copied = new();
-            DateTime? clamp = null;
-            var slices = await RebuildTheCorrectedDailyAsync(connection, async () =>
-            {
-                clamp = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default);
-
-                /* What the copy leaves: every day below F from the legacy daily. */
-                Assert.NotEqual(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, DateTime.UtcNow, default));
-                copied = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", floor);
-            });
+            var slices = await RebuildTheCorrectedDailyAsync(connection);
 
             Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
             var wholeDays = legacyDays.Keys.Where(d => d >= firstWhole && d < floor).OrderBy(d => d).ToList();
             Assert.True(wholeDays.Count >= 10, $"the store must hold at least ten whole days from the next midnight to F; it holds {wholeDays.Count}");
-            Assert.True(copied.ContainsKey(partialDay) && wholeDays.All(copied.ContainsKey), "the copy must have put every day below F in the corrected daily");
-            Assert.All(copied, c => Assert.Equal(legacyDays[c.Key], c.Value));
 
             var after = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", floor);
             var source = await DayCountsAsync(connection, $"collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}", "bucket", "execution_count", floor);
-            Assert.Equal(copied[partialDay], after[partialDay]);
+
+            /* The partial first day is the copy's: the refill leaves it, and the heal after it copies the legacy row. A refresh from the
+               day's midnight would have written the source's partial sum, and the heal does not replace a day the corrected daily holds. */
+            Assert.True(after.TryGetValue(partialDay, out var partial), $"the partial first day {partialDay:yyyy-MM-dd} must hold the copied legacy row");
+            Assert.True(partial == legacyDays[partialDay],
+                $"the partial first day {partialDay:yyyy-MM-dd} must keep its legacy row {legacyDays[partialDay]}; the corrected daily holds {partial}, the source's partial sum is {source[partialDay]}");
 
             var notRebuilt = wholeDays.Where(d => !after.TryGetValue(d, out var v) || v != source[d]).Select(d => $"{d:yyyy-MM-dd} source {source[d]} corrected {(after.TryGetValue(d, out var v) ? v : -1)}").ToList();
-            Assert.True(notRebuilt.Count == 0, "the whole days below F must hold the source's corrected values: " + string.Join("; ", notRebuilt));
-            Assert.All(wholeDays, d => Assert.NotEqual(copied[d], after[d]));
+            Assert.True(notRebuilt.Count == 0, "the whole days below F must hold the source's corrected values, not the legacy daily's: " + string.Join("; ", notRebuilt));
+            Assert.All(wholeDays, d => Assert.NotEqual(legacyDays[d], after[d]));
 
             /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
-            Assert.Equal(firstWhole, clamp);
+            Assert.Equal(firstWhole, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
         });
     }
 
@@ -210,16 +204,11 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 
     /// <summary>The ensure sweep's rebuild of the corrected daily over a frozen store, then the refill passes and the copy's heal
     /// passes the service runs. Returns the slices the refill ran on the corrected daily.</summary>
-    private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(
-        NpgsqlConnection connection, Func<Task>? beforeRefill = null)
+    private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(NpgsqlConnection connection)
     {
         await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{CorrectedDaily} CASCADE");
         await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, default);
         Assert.Contains(CorrectedDaily, await TimescaleSupport.ReadRebuiltRollupMarkersAsync(connection, default));
-        if (beforeRefill is not null)
-        {
-            await beforeRefill();
-        }
 
         var slices = new List<(DateTime From, DateTime To)>();
         for (var pass = 1; pass <= MaxPasses; pass++)
