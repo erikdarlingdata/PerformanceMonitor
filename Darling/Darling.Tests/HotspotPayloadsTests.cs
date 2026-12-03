@@ -335,7 +335,7 @@ public sealed class HotspotPayloadsTests
 
         using (var doc = JsonDocument.Parse(findJson))
         {
-            var nextArgs = doc.RootElement.GetProperty("hotspots")[0].GetProperty("next_call").GetProperty("arguments");
+            var nextArgs = doc.RootElement.GetProperty("buckets")[0].GetProperty("next_call").GetProperty("arguments");
             Assert.True(nextArgs.TryGetProperty("bucket_minutes", out var nextBucketProp));
             Assert.True(nextBucketProp.GetInt32() >= 6, $"Expected sized bucket_minutes >= 6 for 6h window, got {nextBucketProp.GetInt32()}");
         }
@@ -391,8 +391,8 @@ public sealed class HotspotPayloadsTests
 
         var coverage = obj["coverage"]!.AsObject();
         Assert.Equal(HotspotPayloads.MaxCollapsedQuerySnapshotRows, coverage["query_snapshots_in_window"]!.GetValue<int>());
-        Assert.True(coverage["query_snapshots_capped"]!.GetValue<bool>());
-        Assert.Contains("20,000", obj["query_snapshots_capped_note"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.True(coverage["query_snapshots_truncated"]!.GetValue<bool>());
+        Assert.Contains("20,000", obj["query_snapshots_truncated_note"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

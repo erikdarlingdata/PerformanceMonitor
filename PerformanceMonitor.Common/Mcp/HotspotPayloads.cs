@@ -1482,7 +1482,7 @@ public static class HotspotPayloads
                     tempdb_snapshots = tempDbSamples.Count,
                     snapshots_with_log_holder = snapshotsWithHolder,
                     query_snapshots_in_window = effectiveQuerySnapshots.Count,
-                    query_snapshots_capped = querySnapshotsCapped,
+                    query_snapshots_truncated = querySnapshotsCapped,
                     default_trace_growth_events = defaultTraceEvents.Count,
                     nearest_database_size_stats_utc = nearestDbSizeUtc.HasValue ? FormatUtc(nearestDbSizeUtc.Value) : null,
                     nearest_database_size_stats_age_minutes = nearestDbSizeAgeMinutes,
@@ -1512,8 +1512,8 @@ public static class HotspotPayloads
 
             if (querySnapshotsCapped)
             {
-                root["query_snapshots_capped_note"] =
-                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; newer snapshots in this window were omitted. Narrow start_utc..end_utc or filter by session_id for complete attribution.";
+                root["query_snapshots_truncated_note"] =
+                    $"query_snapshots attribution hit the {MaxCollapsedQuerySnapshotRows.ToString("N0", CultureInfo.InvariantCulture)}-row cap; newer snapshots in this window were omitted. Narrow start_utc..end_utc for complete attribution.";
             }
 
             if (truncationNote != null)
@@ -1569,6 +1569,15 @@ public static class HotspotPayloads
             currentBucketMinutes = nextBucket;
             currentTimeline = BuildTimeline(currentBucketMinutes);
             obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "Timeline buckets were coarsened to fit the 32 KB response budget.");
+        }
+
+        /* Step 2b: when a multi-file tempdb emits a large database_size_context (> 16 bracket entries),
+           condense it to log + growth_will_fail files + summary BEFORE crushing attribution arrays. */
+        if (ByteCount(obj) > budgetBytes && dbSizeContext.Count > 16)
+        {
+            dbSizeCondensed = true;
+            activeDbSizeContext = BuildCondensedDbSizeContext(8);
+            obj = Assemble(reqCap, stmtCap, currentTimeline, currentBucketMinutes, trCap, holderCap, preview, activeDbSizeContext, dbSizeCondensed, true, "database_size_context was condensed to fit the 32 KB response budget.");
         }
 
         /* Step 3: trim concurrent_statements, active_requests, log_holders, then trace events. */
