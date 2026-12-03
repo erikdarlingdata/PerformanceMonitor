@@ -56,18 +56,12 @@ public static class TempDbAutoGrowsDropped
 
     /// <summary>The one definition of the read, over the named relation.</summary>
     private static string SqlOver(string relation) =>
-        "SELECT error_message
-"
-        + "FROM " + relation + "
-"
-        + "WHERE server_id = $1
-"
-        + "AND   collector_name = '" + DefaultTraceEventsCollector.Instance.Name + "'
-"
-        + "AND   collection_time > $2
-"
-        + "AND   collection_time <= $3
-"
+        "SELECT error_message\n"
+        + "FROM " + relation + "\n"
+        + "WHERE server_id = $1\n"
+        + "AND   collector_name = '" + DefaultTraceEventsCollector.Instance.Name + "'\n"
+        + "AND   collection_time > $2\n"
+        + "AND   collection_time <= $3\n"
         + "AND   error_message LIKE '%" + DefaultTraceEventsCollector.SubSecondTempDbAutoGrowsDroppedMeasurement + "=%'";
 
     /// <summary>The sum of the dropped count across the notes the <see cref="Sql"/> read returned.</summary>
