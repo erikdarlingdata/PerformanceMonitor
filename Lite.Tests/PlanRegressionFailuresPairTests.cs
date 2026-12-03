@@ -280,6 +280,20 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>
+    /// The end of a failures read's hold that ends with the pass token fired: the token fires on a pool thread, and the hold waits for it
+    /// to report cancelled and ends with the abandonment. A token's callbacks run on the thread that fires it, and the compare's wait on
+    /// the failures read, with the rest of the test after it, continue in them. Fired inside the hold they would run on the failures
+    /// read's own thread while it holds the store's lock and the compare's gate, and a wait of the test, or of the next one, would wait
+    /// on that thread for the lock and the gate it holds.
+    /// </summary>
+    private static void FireThePassTokenOutsideTheHold(System.Threading.CancellationTokenSource pass)
+    {
+        _ = Task.Run(() => pass.Cancel());
+        SpinWait.SpinUntil(() => pass.IsCancellationRequested, HangGuard);
+        pass.Token.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>
     /// A cost read that fails with a fault of its own after the pass token has fired, while the failures read beside it is abandoned
     /// by that token. The call does not return false under a fired token: it lets the failures read's abandonment through, as every
     /// other catch of the fact collector does. The cost read fails before it takes its lock, so what it ends with is its own fault.
@@ -452,11 +466,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         var costKept = false;
         collector.AfterComparePairCostKeptForTests = costKeptEvent.Set;
         collector.BeforePlanRegressionFailuresPairHoldForTests = () => costKept = costKeptEvent.Wait(HangGuard);
-        collector.InPlanRegressionFailuresPairHoldForTests = () =>
-        {
-            pass.Cancel();
-            pass.Token.ThrowIfCancellationRequested();
-        };
+        collector.InPlanRegressionFailuresPairHoldForTests = () => FireThePassTokenOutsideTheHold(pass);
 
         var (thrown, ended) = await EndOfTheCompareAsync(collector, first, second);
 
@@ -978,11 +988,7 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
         using var pass = new System.Threading.CancellationTokenSource();
         var (first, second) = WindowsUnder(pass.Token);
         var collector = new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() };
-        collector.InPlanRegressionFailuresPairHoldForTests = () =>
-        {
-            pass.Cancel();
-            pass.Token.ThrowIfCancellationRequested();
-        };
+        collector.InPlanRegressionFailuresPairHoldForTests = () => FireThePassTokenOutsideTheHold(pass);
 
         var thrown = await Record.ExceptionAsync(() => collector.CollectFactsForBothAsync(first, second, pairCostReads: true));
 
