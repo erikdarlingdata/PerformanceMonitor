@@ -274,6 +274,57 @@ public sealed class PostgresTlsChainRootTests
         Assert.Equal(lab.RootThumbprint, labRoot.Thumbprint);
     }
 
+    /// <summary>
+    /// Every handshake that probes the same configured root carries the same copy of it as its candidate issuer, so a handshake leaves no
+    /// copy behind. Both opens are accepted, both policies hold one instance, and that instance still reads its thumbprint after both
+    /// handshakes ended.
+    /// </summary>
+    [Theory]
+    [InlineData(SslMode.VerifyFull)]
+    [InlineData(SslMode.VerifyCA)]
+    public async Task TwoHandshakesWithTheSameConfiguredRoot_CarryOneCopyOfIt_AndBothAreAccepted(SslMode mode)
+    {
+        using var lab = TlsChainLab.Create();
+        var connectionString = lab.ConnectionString(mode, withRootCertificate: true);
+        var carried = new List<X509Certificate2>();
+
+        var first = await OpenCarryingRootAsync(connectionString, carried);
+        var second = await OpenCarryingRootAsync(connectionString, carried);
+
+        Assert.Equal(Accepted, first);
+        Assert.Equal(Accepted, second);
+        Assert.Equal(2, carried.Count);
+        Assert.Same(carried[0], carried[1]);
+        Assert.Equal(lab.RootThumbprint, carried[1].Thumbprint);
+    }
+
+    /// <summary>Opens one product connection and adds to <paramref name="carried"/> the one certificate the chain policy's extra store held
+    /// when the handshake began.</summary>
+    private static async Task<string> OpenCarryingRootAsync(string connectionString, List<X509Certificate2> carried)
+    {
+        try
+        {
+            await using var connection = PostgresTlsChainPolicy.CreateConnection(connectionString);
+            var inner = connection.SslClientAuthenticationOptionsCallback;
+            connection.SslClientAuthenticationOptionsCallback = options =>
+            {
+                inner?.Invoke(options);
+                carried.Add(options.CertificateChainPolicy!.ExtraStore.Single());
+            };
+
+            await connection.OpenAsync();
+            return "opened";
+        }
+        catch (PostgresException)
+        {
+            return Accepted;
+        }
+        catch (Exception)
+        {
+            return Rejected;
+        }
+    }
+
     private static async Task<string> OpenSourceAsync(NpgsqlDataSource source)
     {
         try

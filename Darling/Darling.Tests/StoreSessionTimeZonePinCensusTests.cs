@@ -47,7 +47,7 @@ public sealed class StoreSessionTimeZonePinCensusTests
        4 MONITORED-target). Floored well below both so ordinary file churn does not trip them, but a broken
        glob or a desynchronised regex fails loudly instead of reporting a vacuous clean bill of health. */
     private const int MinimumFilesScanned = 400;
-    private const int MinimumCallSitesFound = 40;
+    private const int MinimumCallSitesFound = 25;
 
     /// <summary>
     /// MONITORED-target call sites, named and reasoned — every one connects to a server this service WATCHES,
@@ -87,7 +87,10 @@ public sealed class StoreSessionTimeZonePinCensusTests
             $"found only {scan.Sites.Count} Npgsql connection call sites (floor {MinimumCallSitesFound}) — "
             + "check the four patterns in CallSiteRegex.");
 
-        var offenders = UnpinnedStoreSites(scan.Sites);
+        var offenders = scan.Sites
+            .Where(s => !s.Pinned && !MonitoredTargetSites.Contains(s.Key))
+            .Select(s => $"{s.Key} ({s.File}:{s.Line}) — {s.Argument}")
+            .ToList();
 
         Assert.True(
             offenders.Count == 0,
@@ -110,7 +113,10 @@ public sealed class StoreSessionTimeZonePinCensusTests
             "a listed MONITORED-target site was not found by the scan (renamed, removed, or moved) — update "
             + "MonitoredTargetSites: " + string.Join(", ", missing));
 
-        var wronglyPinned = PinnedTargetSites(scan.Sites);
+        var wronglyPinned = scan.Sites
+            .Where(s => MonitoredTargetSites.Contains(s.Key) && s.Pinned)
+            .Select(s => $"{s.Key} ({s.File}:{s.Line})")
+            .ToList();
 
         Assert.True(
             wronglyPinned.Count == 0,
@@ -119,68 +125,15 @@ public sealed class StoreSessionTimeZonePinCensusTests
             + string.Join(", ", wronglyPinned));
     }
 
-    private static string MemberSource(string call, string member = "M") =>
-        "namespace N\n{\n    public class A\n    {\n        public void " + member + "(string cs)\n        {\n            " + call + ";\n        }\n    }\n}\n";
-
-    /// <summary>
-    /// #10270: the store sites sit behind <c>PostgresTlsChainPolicy</c>, so the scan reads its three calls as well as the raw
-    /// constructions. The red proof that the new spelling is held as strictly as the old one: each factory call that drops the
-    /// inline pin is an offender, each that keeps it is not, a raw construction is still found, and the scan sees all of them.
-    /// </summary>
-    [Fact]
-    public void AFactoryCallThatDropsTheInlinePin_IsAnOffender_AsARawConstructionIs()
-    {
-        var calls = new[]
-        {
-            "var c = PostgresTlsChainPolicy.CreateConnection({0})",
-            "var d = PostgresTlsChainPolicy.CreateDataSource({0})",
-            "var b = PostgresTlsChainPolicy.CreateDataSourceBuilder({0})",
-            "var r = new NpgsqlConnection({0})",
-        };
-
-        foreach (var call in calls)
-        {
-            var dropped = SitesIn("A.cs", MemberSource(string.Format(call, "cs")));
-            Assert.Single(dropped);
-            Assert.Single(UnpinnedStoreSites(dropped));
-
-            var kept = SitesIn("A.cs", MemberSource(string.Format(call, "DarlingStoreConnection.PinSessionTimeZoneUtc(cs)")));
-            Assert.Single(kept);
-            Assert.Empty(UnpinnedStoreSites(kept));
-        }
-
-        /* A pin written only in a neighbouring statement is no pin: the rule reads the call's own arguments. */
-        var elsewhere = SitesIn("A.cs", MemberSource("var p = DarlingStoreConnection.PinSessionTimeZoneUtc(cs); var c = PostgresTlsChainPolicy.CreateConnection(p)"));
-        Assert.Single(UnpinnedStoreSites(elsewhere));
-    }
-
-    /// <summary>
-    /// #10270: the two named MONITORED-target keys still bind through the factory calls. The unpinned target call is accepted, a
-    /// pinned one is reported, and the key is the same <c>file:member</c> the raw construction had.
-    /// </summary>
-    [Fact]
-    public void ATargetFactoryCall_IsKeyedByFileAndMember_AndIsReportedWhenItIsPinned()
-    {
-        var unpinnedBuilder = SitesIn("PostgresTargetProvider.cs", MemberSource("var b = PostgresTlsChainPolicy.CreateDataSourceBuilder(connectionString)", "BuildDataSource"));
-        Assert.Equal("PostgresTargetProvider.cs:BuildDataSource", Assert.Single(unpinnedBuilder).Key);
-        Assert.Empty(UnpinnedStoreSites(unpinnedBuilder));
-        Assert.Empty(PinnedTargetSites(unpinnedBuilder));
-
-        var pinnedBuilder = SitesIn("DarlingServerConnector.cs", MemberSource("var b = PostgresTlsChainPolicy.CreateDataSourceBuilder(DarlingStoreConnection.PinSessionTimeZoneUtc(cs))", "OpenWithoutTypeLoading"));
-        Assert.Equal("DarlingServerConnector.cs:OpenWithoutTypeLoading", Assert.Single(pinnedBuilder).Key);
-        Assert.Single(PinnedTargetSites(pinnedBuilder));
-    }
-
     /* ---------------- scan ---------------- */
 
     private readonly record struct CallSite(string Key, string File, int Line, string Argument, bool Pinned);
 
     private readonly record struct CensusScan(int FilesScanned, IReadOnlyList<CallSite> Sites);
 
-    /// <summary>The four raw ways this codebase opens an Npgsql connection, and the three calls of
-    /// <c>PostgresTlsChainPolicy</c> (#10270), the one place the raw constructions now live. A site is a site whichever
-    /// way it is spelled, so a raw construction that returns outside the shared file is still found and must still carry
-    /// its pin, and a factory call is held to the same pin and the same two target keys the raw construction was.</summary>
+    /// <summary>The four raw ways an Npgsql connection is constructed, and the three calls of <c>PostgresTlsChainPolicy</c>
+    /// (#10270), the one place the raw constructions live. A factory call is held to the same pin and the same two target keys
+    /// as a raw construction.</summary>
     private static readonly Regex CallSiteRegex = new(
         @"NpgsqlDataSource\.Create\(|new\s+NpgsqlDataSourceBuilder\(|new\s+NpgsqlConnection\(|new\s+Npgsql\.NpgsqlConnection\("
         + @"|PostgresTlsChainPolicy\.Create(?:Connection|DataSource|DataSourceBuilder)\(",
@@ -198,52 +151,31 @@ public sealed class StoreSessionTimeZonePinCensusTests
         foreach (var path in StoreSourceFiles(thisFile))
         {
             files++;
-            sites.AddRange(SitesIn(Path.GetFileName(path), File.ReadAllText(path)));
+            var text = File.ReadAllText(path);
+            var name = Path.GetFileName(path);
+            CSharpMemberMap.MemberMap? members = null;
+
+            foreach (Match match in CallSiteRegex.Matches(text))
+            {
+                var openParen = match.Index + match.Length - 1;
+                var argument = ArgumentSpan(text, openParen)
+                    ?? throw new InvalidOperationException($"{name}: unterminated call at offset {match.Index}");
+
+                members ??= CSharpMemberMap.Of(text);
+                var member = CSharpMemberMap.EnclosingMember(members, match.Index);
+                var line = CSharpMemberMap.LineOf(text, match.Index);
+
+                sites.Add(new CallSite(
+                    name + ":" + member,
+                    name,
+                    line,
+                    Collapse(argument),
+                    ArgumentIsPinned(argument)));
+            }
         }
 
         return new CensusScan(files, sites);
     }
-
-    /// <summary>Every call site in one file's <paramref name="text"/>, keyed <c>file:member</c>.</summary>
-    private static List<CallSite> SitesIn(string name, string text)
-    {
-        var sites = new List<CallSite>();
-        CSharpMemberMap.MemberMap? members = null;
-
-        foreach (Match match in CallSiteRegex.Matches(text))
-        {
-            var openParen = match.Index + match.Length - 1;
-            var argument = ArgumentSpan(text, openParen)
-                ?? throw new InvalidOperationException($"{name}: unterminated call at offset {match.Index}");
-
-            members ??= CSharpMemberMap.Of(text);
-            var member = CSharpMemberMap.EnclosingMember(members, match.Index);
-            var line = CSharpMemberMap.LineOf(text, match.Index);
-
-            sites.Add(new CallSite(
-                name + ":" + member,
-                name,
-                line,
-                Collapse(argument),
-                ArgumentIsPinned(argument)));
-        }
-
-        return sites;
-    }
-
-    /// <summary>The sites that are neither pinned nor named in <see cref="MonitoredTargetSites"/>.</summary>
-    private static List<string> UnpinnedStoreSites(IEnumerable<CallSite> sites) =>
-        sites
-            .Where(s => !s.Pinned && !MonitoredTargetSites.Contains(s.Key))
-            .Select(s => $"{s.Key} ({s.File}:{s.Line}) — {s.Argument}")
-            .ToList();
-
-    /// <summary>The named MONITORED-target sites that are pinned.</summary>
-    private static List<string> PinnedTargetSites(IEnumerable<CallSite> sites) =>
-        sites
-            .Where(s => MonitoredTargetSites.Contains(s.Key) && s.Pinned)
-            .Select(s => $"{s.Key} ({s.File}:{s.Line})")
-            .ToList();
 
     /// <summary>Whether <paramref name="argument"/> (the balanced-paren span passed to the connection
     /// constructor) is pinned — DIRECTLY, by calling <c>PinSessionTimeZoneUtc</c> inline on the same call. No

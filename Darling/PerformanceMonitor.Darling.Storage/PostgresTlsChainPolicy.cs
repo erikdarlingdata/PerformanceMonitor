@@ -62,8 +62,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the retrieval timeout for a verifying handshake, the custom trust store, the revocation flag, the application policy and the
 /// verification flags (SslStream and Npgsql's root validation own them). Its revocation mode is copied from the options, so it
 /// carries the operator's Check Certificate Revocation.</para>
+///
+/// <para>Public in Storage and internal in the Exporter, which compiles this file by link and defines
+/// <c>PM_EXPORTER_LINKED_POLICY</c>, so the Exporter's copy is not a second public type of the same name.</para>
 /// </summary>
+#if PM_EXPORTER_LINKED_POLICY
+internal static class PostgresTlsChainPolicy
+#else
 public static class PostgresTlsChainPolicy
+#endif
 {
     /// <summary>Every policy error SslStream reports, set at once. Only a validation callback that ignores the chain accepts it.</summary>
     private const SslPolicyErrors EveryPolicyError =
@@ -172,7 +179,7 @@ public static class PostgresTlsChainPolicy
             }
 
             second = ProbeRoots(validation, options, out _);
-            return first.Count == 1 && customRootTrust ? X509CertificateLoader.LoadCertificate(first[0].RawData) : null;
+            return first.Count == 1 && customRootTrust ? RootCopy(first[0]) : null;
         }
         catch (System.Exception ex) when (ex is not System.OperationCanceledException)
         {
@@ -182,6 +189,35 @@ public static class PostgresTlsChainPolicy
         {
             DisposeLoadedFromFile(first, second);
         }
+    }
+
+    /// <summary>
+    /// One copy of each probed root, keyed by its SHA-256 thumbprint, shared by every handshake that probes that root. The copy goes in the
+    /// policy's extra store before the handshake starts, and SslStream reads it during the chain build, after <see cref="ApplyChainPolicy"/>
+    /// has returned, and no code of this class runs after the verdict, so a copy made for one handshake could not be disposed once it was
+    /// judged. SslStream disposes only the extra store certificates added after the ones it was handed, so a shared copy stays usable. A root
+    /// file that is replaced adds one entry for the new root, so the cache holds one certificate per distinct root this process has probed.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, X509Certificate2> RootCopies = new(System.StringComparer.Ordinal);
+
+    /// <summary>The shared copy of <paramref name="probed"/>, read before the probe's own instances are disposed.</summary>
+    private static X509Certificate2 RootCopy(X509Certificate2 probed)
+    {
+        var key = probed.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        if (RootCopies.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var copy = X509CertificateLoader.LoadCertificate(probed.RawData);
+        if (RootCopies.TryAdd(key, copy))
+        {
+            return copy;
+        }
+
+        /* Another handshake added the same root first: this copy was never handed out. */
+        copy.Dispose();
+        return RootCopies[key];
     }
 
     /// <summary>

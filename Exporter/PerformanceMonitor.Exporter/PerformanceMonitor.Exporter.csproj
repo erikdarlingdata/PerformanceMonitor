@@ -40,4 +40,9 @@
     <!-- The Exporter reads no other Storage type, so it compiles the one policy file by link. -->
     <Compile Include="..\..\Darling\PerformanceMonitor.Darling.Storage\PostgresTlsChainPolicy.cs" Link="PostgresTlsChainPolicy.cs" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <!-- The linked policy type is internal here and public in Storage. -->
+    <DefineConstants>$(DefineConstants);PM_EXPORTER_LINKED_POLICY</DefineConstants>
+  </PropertyGroup>
 </Project>
