@@ -169,14 +169,14 @@ public sealed class PlanRegressionTableReadSettingsLiveTests
     }
 
     /// <summary>
-    /// plan_agg (the plan_id grain with the hash, 5 keys) is one HashAggregate, no aggregate groups on the plan_id grain alone (4 keys: the level a
-    /// pick of one hash per plan_id would add), and no candidate lookup is a merge join over it.
+    /// plan_agg (the plan_id grain with the plan hash and the statement's hash, 6 keys) is one HashAggregate, no aggregate groups on less of that
+    /// grain (4 or 5 keys: the level a pick of one hash per plan_id or per statement would add), and no candidate lookup is a merge join over it.
     /// </summary>
     private static void AssertPlanAggHashed(JsonDocument plan, string which)
     {
         var aggs = PlanAggs(plan);
-        Assert.Contains(aggs, a => a.Keys == 5);
-        Assert.DoesNotContain(aggs, a => a.Keys == 4);
+        Assert.Contains(aggs, a => a.Keys == 6);
+        Assert.DoesNotContain(aggs, a => a.Keys < 6);
         Assert.All(aggs, a => Assert.True(a.Strategy == "Hashed", $"plan_agg ({a.Names}) of {which} ran as the {a.Strategy} aggregate, not a HashAggregate"));
         Assert.Empty(MergeJoinsOverPlanAgg(plan.RootElement[0].GetProperty("Plan")));
     }
@@ -276,7 +276,7 @@ VALUES (@s, 'olddb', 1, 1, NULL, 1, @t::timestamp - interval '20 days', @t::time
             ct, null, ("s", ServerA), ("f", today.AddDays(-40)));
     }
 
-    /// <summary>The Aggregate nodes at the plan_id grain (database, query, plan, replica: 4 keys) and at that grain plus the hash (5 keys).</summary>
+    /// <summary>The Aggregate nodes at the plan_id grain (database, query, plan, replica: 4 keys), at that grain plus one hash (5 keys) and plus both hashes (6 keys).</summary>
     private static List<(string Strategy, int Keys, string Names, bool SortBelow)> PlanAggs(JsonDocument plan)
     {
         var found = new List<(string, int, string, bool)>();
