@@ -61,6 +61,7 @@ public sealed class TempDbPeakReadLiveTests
         Assert.NotNull(peak);
         Assert.Equal(tA.Ticks, peak!.AsOfUtc.Ticks);
         Assert.Equal(97.0, peak.LogUsedPercent!.Value);
+        Assert.NotNull(worst);
         Assert.Equal(tB.Ticks, worst!.AsOfUtc.Ticks);
         Assert.Equal(88, worst.SessionId);
 
@@ -107,6 +108,7 @@ public sealed class TempDbPeakReadLiveTests
         var tFloor = now.AddMinutes(-20);
         await InsertAsync(connection, tFloor, TempDbLogHolderLine.MinLogUsedPercent, "ACTIVE_TRANSACTION", null, null, null, ct);
         var floor = await DarlingDataReader.GetPeakTempDbLogHolderAsync(postgres, ServerId, start, end, ct);
+        Assert.NotNull(floor);
         Assert.Equal(tFloor.Ticks, floor!.AsOfUtc.Ticks);
 
         using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetTempDbTrend(postgres, ServerName, hours_back: 1, cancellationToken: ct));
