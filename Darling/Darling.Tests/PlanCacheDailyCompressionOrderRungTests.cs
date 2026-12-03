@@ -30,6 +30,10 @@ public sealed class PlanCacheDailyCompressionOrderRungTests
     private const string View = TimescaleSupport.QueryStatsIntervalDailyView;
     private const string LegacyView = TimescaleSupport.QueryStatsDailyView;
 
+    /* #10226: the plan cache daily the builder compresses. The interval daily is frozen, so a fresh store gives it no compression, and the rung's
+       own two dailies are put into the bucket order below by hand, as a store from before V324 has them. */
+    private const string IoView = TimescaleSupport.QueryStatsIoDailyView;
+
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(m => m.Version == PlanCacheDailyCompressionOrder.Version);
@@ -74,10 +78,11 @@ WHERE ca.view_schema = 'collect'
             await TimescaleSupport.EnsureAggregateCompressionAsync(connection, null, ct);
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
 
-            /* A fresh store gets the hash order from the builder. The store under test is then put back to what a store from before V324 has: both
-               plan cache dailies compressed in the bucket order. */
-            var fresh = (string?)await ScalarAsync(connection, OrderSql(View), ct);
+            /* A fresh store gets the hash order from the builder on the live plan cache daily. The store under test is then put back to what a
+               store from before V324 has: both of the rung's plan cache dailies compressed in the bucket order. */
+            var fresh = (string?)await ScalarAsync(connection, OrderSql(IoView), ct);
             Assert.Equal("query_hash ASC, bucket DESC", fresh);
+            Assert.Equal("bucket DESC", (string?)await ScalarAsync(connection, OrderSql(TimescaleSupport.ProcedureStatsIoDailyView), ct));
             foreach (var view in new[] { View, LegacyView })
             {
                 await ExecAsync(connection,

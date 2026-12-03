@@ -172,17 +172,10 @@ public static partial class TimescaleSupport
         RollupBackfill.Targets
             .Select(t => new MaterializationHoleTarget(
                 t.View, t.Source, t.SourceTimeColumn, t.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Concat(OffGridRollupCreates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
+                HourlyAggregates.Concat(DailyAggregates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
             .ToArray();
-
-    /// <summary>#10226: the CREATE of each <see cref="OffGridAggregates"/> member that is also a <see cref="RollupViews"/> member (the io dailies), so the
-    /// two target lists find its definition like any grid rollup's.</summary>
-    private static IEnumerable<(string CreateSql, string View)> OffGridRollupCreates =>
-        OffGridAggregates
-            .Where(a => RollupViews.Any(r => string.Equals(r.View, a.View, StringComparison.Ordinal)))
-            .Select(a => (a.CreateSql, a.View));
 
     /// <summary>
     /// #3653 A6, lane LC-a4: the same per-relation descriptor as <see cref="MaterializationHoleTargets"/>, but
@@ -203,7 +196,7 @@ public static partial class TimescaleSupport
         RollupViews
             .Select(r => new MaterializationHoleTarget(
                 r.View, r.Source, r.SourceTimeColumn, r.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Concat(FrozenRollupAggregates).Concat(OffGridRollupCreates)
+                HourlyAggregates.Concat(DailyAggregates).Concat(FrozenRollupAggregates)
                     .Single(a => string.Equals(a.View, r.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
@@ -1420,15 +1413,13 @@ ORDER BY c.bucket";
     /// <c>query_store_stats_interval_hourly</c> has two (corrected and interval); a daily's own dependents chain
     /// on (<c>query_store_stats_interval_daily</c> feeds <c>query_store_stats_daygrain_daily</c>); an hourly
     /// that reads another hourly (<c>query_store_stats_corrected_hourly</c>) is excluded by its width.
-    /// #10226: the io dailies (<see cref="IoSupersededDailyRollups"/>) refresh off the grid but are live, so
-    /// each one is its io hourly's dependent the way an interval daily was its interval hourly's.
+    /// #10226: the io dailies are <see cref="DailyAggregates"/> members, so each one is its io hourly's dependent.
     /// </summary>
     public static IReadOnlyList<string> DependentDailiesOf(string view) =>
         RollupViews
             .Where(r => r.BucketWidth == DailyBucket
                 && string.Equals(r.Source, view, StringComparison.Ordinal)
-                && (DailyAggregates.Any(a => string.Equals(a.View, r.View, StringComparison.Ordinal))
-                    || IoSupersededDailyRollups.Any(p => string.Equals(p.IoDaily, r.View, StringComparison.Ordinal))))
+                && DailyAggregates.Any(a => string.Equals(a.View, r.View, StringComparison.Ordinal)))
             .Select(r => r.View)
             .ToArray();
 

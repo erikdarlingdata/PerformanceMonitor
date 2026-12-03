@@ -3174,8 +3174,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
            SupersededDailyRollups names the legacy each one replaced on this list. Compression-registered like
            any other member here now that LC has removed the deferral that used to hold them back (see
            SupersededDailyRollups). The query and procedure successor dailies are frozen with their hourlies
-           (#10226, FrozenRollupAggregates): the io dailies (OffGridAggregates) serve the daily tier from the io
-           hourlies. */
+           (#10226, FrozenRollupAggregates). The io dailies take their two places here, built from the io hourlies
+           above, so they hold the band hours and the daily-tier policy the interval dailies held. */
+        (CreateQueryStatsIoDailySql,               QueryStatsIoDailyView),
+        (CreateProcedureStatsIoDailySql,           ProcedureStatsIoDailyView),
         (CreateQueryStatsDbIntervalDailySql,       QueryStatsDbIntervalDailyView),
     };
 
@@ -3308,9 +3310,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStatsDbIntervalHourlyView = "query_stats_db_interval_hourly";
 
     /// <summary>The per-query hourly rollup that CARRIES LOGICAL READS (#5329): <see cref="QueryStatsIntervalHourlyView"/>'s
-    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them.
-    /// HOURLY ONLY, on purpose: the daily tier is not read for a Top Queries ranking, and a daily would take the
-    /// compression band to 24 of 23 (see <see cref="AggregateCompressionBandFirstHour"/>); see
+    /// text, every column, plus the three I/O sums the database-grain rollup carries. Named "io" for them. Its daily is
+    /// <see cref="QueryStatsIoDailyView"/>, which holds the frozen interval daily's band hour (#10226); see
     /// <see cref="CreateQueryStatsIoHourlySql"/>.</summary>
     public const string QueryStatsIoHourlyView = "query_stats_io_hourly";
 
@@ -3318,11 +3319,13 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string ProcedureStatsIoHourlyView = "procedure_stats_io_hourly";
 
     /// <summary>#10226: the daily built from <see cref="QueryStatsIoHourlyView"/>, <see cref="QueryStatsIntervalDailyView"/>'s columns plus the three
-    /// I/O sums. Off the grid and off the compression band (<see cref="OffGridAggregates"/>), so it takes no 24th band slot. A daily reader names it in
-    /// place of the interval daily where it reaches as far back (<see cref="RollupCoverage.IoDailyFor"/>).</summary>
+    /// I/O sums. A <see cref="DailyAggregates"/> member in the interval daily's place, so it holds that daily's compression band hour and
+    /// its <c>query_hash, bucket DESC</c> order (<see cref="AggregateCompressionOrderByFor"/>). A daily reader names it in place of the interval daily where
+    /// it reaches as far back (<see cref="RollupCoverage.IoDailyFor"/>).</summary>
     public const string QueryStatsIoDailyView = "query_stats_io_daily";
 
-    /// <summary><see cref="QueryStatsIoDailyView"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>.</summary>
+    /// <summary><see cref="QueryStatsIoDailyView"/>'s procedure_stats sibling, built from <see cref="ProcedureStatsIoHourlyView"/>, in the procedure interval
+    /// daily's place on <see cref="DailyAggregates"/> and its band hour, in the bucket order.</summary>
     public const string ProcedureStatsIoDailyView = "procedure_stats_io_daily";
 
     /// <summary>The INTERVAL-HONEST successor DAILY of <see cref="QueryStatsDailyView"/> (#3653, A6) —
@@ -9387,11 +9390,17 @@ AND   j.hypertable_name = '{relation}'";
            legacy is its frozen interval hourly (#10226), so the seam probed there is the one between them. PostgreSQL's LEAST ignores NULL arguments (returns NULL only
            when EVERY argument is NULL), so LEAST(l.mn, s.mn) already is what
            COALESCE(LEAST(l.mn, s.mn), l.mn, s.mn) computed. */
+        /* #10226: an io daily slot (the io hourly's coverage) stitches the same way, one day wide: its legacy is the frozen interval daily it
+           stands for (IoSupersededDailyRollups), so the io hourly's retention arms once the two together cover its oldest row, with every day
+           between them probed against the io hourly's own rows. */
         var columns = coverageRelations.Select((c, i) =>
         {
             var legacy = LegacyOf(c);
+            var dailyLegacy = legacy is null ? IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, c, StringComparison.Ordinal)).IntervalDaily : null;
+            var width = dailyLegacy is not null ? "INTERVAL '1 day'" : "INTERVAL '1 hour'";
+            legacy ??= dailyLegacy;
             var successorFilter = legacy is not null
-                ? MaterializationHoleSourceFilterFor(HourlyAggregates.Single(a => a.View == c).CreateSql)
+                ? MaterializationHoleSourceFilterFor((dailyLegacy is not null ? DailyAggregates : HourlyAggregates).Single(a => a.View == c).CreateSql)
                 : string.Empty;
             var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
             var subquery = legacy is not null
@@ -9399,9 +9408,9 @@ AND   j.hypertable_name = '{relation}'";
                 + $"                WHEN l.mx IS NULL THEN LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"                WHEN {LegacySuccessorHoleExistsSql(
                         relation, sourceTimeColumn, successorFilter, legacy, c,
-                        fromExpr: $"time_bucket(INTERVAL '1 hour', (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
-                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket(INTERVAL '1 hour', {RetentionArmSafetyHorizonPlaceholder})) - INTERVAL '1 hour'",
-                        bucketWidthLiteral: "INTERVAL '1 hour'")}{Environment.NewLine}"
+                        fromExpr: $"time_bucket({width}, (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
+                        toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket({width}, {RetentionArmSafetyHorizonPlaceholder})) - {width}",
+                        bucketWidthLiteral: width)}{Environment.NewLine}"
                 + $"                THEN NULL{Environment.NewLine}"
                 + $"                ELSE LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"           END{Environment.NewLine}"
@@ -11075,7 +11084,8 @@ AND   j.hypertable_name = '{relation}'";
     /// The plan cache dailies, <see cref="QueryStatsIntervalDailyView"/> and <see cref="QueryStatsDailyView"/>, take it too (#10007): the plan cache
     /// statement's <c>mid</c> arm reads one hash over them, and in the bucket order the <c>query_hash</c> bloom filter passes about one batch per server and
     /// day, each decompressing a batch of other hashes to keep one row. A store compressed before this order existed is moved to it by
-    /// <see cref="PlanCacheDailyCompressionOrder"/>.
+    /// <see cref="PlanCacheDailyCompressionOrder"/>. <see cref="QueryStatsIoDailyView"/> takes it as well (#10226): it is the plan cache daily the
+    /// fleet summary's <c>mid</c> arm names once it reaches back as far as the frozen interval daily, and it is created with this order, so no rung moves it.
     /// </summary>
     public static string AggregateCompressionOrderByFor(string view)
     {
@@ -11084,6 +11094,7 @@ AND   j.hypertable_name = '{relation}'";
             || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsIntervalDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStatsDailyView, StringComparison.Ordinal)
+            || string.Equals(view, QueryStatsIoDailyView, StringComparison.Ordinal)
             ? $"query_hash, {bucket} DESC"
             : $"{bucket} DESC";
     }
@@ -15575,17 +15586,7 @@ WITH NO DATA";
            compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
         (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
-        /* #10226: the io dailies, built from the io hourlies above them in the sweep. Off the grid and off the compression band, so they take no band
-           slot (a 24th daily target would overfill it). The daily tier's own policy: finish-to-start, daily cadence, no grid minute. */
-        (CreateQueryStatsIoDailySql, QueryStatsIoDailyView, AddQueryStatsIoDailyRefreshPolicySql),
-        (CreateProcedureStatsIoDailySql, ProcedureStatsIoDailyView, AddProcedureStatsIoDailyRefreshPolicySql),
     };
-
-    /// <summary>#10226: <see cref="QueryStatsIoDailyView"/>'s refresh policy, the daily tier's (<see cref="AddDailyRefreshPolicySql"/>).</summary>
-    public static string AddQueryStatsIoDailyRefreshPolicySql() => AddDailyRefreshPolicySql(QueryStatsIoDailyView);
-
-    /// <summary>#10226: <see cref="ProcedureStatsIoDailyView"/>'s refresh policy, the daily tier's (<see cref="AddDailyRefreshPolicySql"/>).</summary>
-    public static string AddProcedureStatsIoDailyRefreshPolicySql() => AddDailyRefreshPolicySql(ProcedureStatsIoDailyView);
 
     /// <summary>
     /// Builds the <c>DO</c> block that gives a FRESH migrate the EXACT index a store upgrading through

@@ -103,14 +103,15 @@ public sealed class TimescaleAggregateCompressionTests
         /* #5329 appended the two io hourlies, so the hourly list is 8 and the band is 8 + 7 + 7 = 22 of the 23
            hours available. */
         /* #10226 froze the query and procedure interval hourlies and their interval dailies
-           (FrozenRollupAggregates), so the band is 6 + 5 + 7 = 18. */
+           (FrozenRollupAggregates), and the two io dailies take the interval dailies' places on the daily list,
+           so the band is 6 + 7 + 7 = 20. */
         Assert.Equal(6, TimescaleSupport.HourlyAggregates.Length);
-        Assert.Equal(5, TimescaleSupport.DailyAggregates.Length);
+        Assert.Equal(7, TimescaleSupport.DailyAggregates.Length);
         Assert.Equal(7, TimescaleSupport.BaselineAggregates.Length);
         Assert.Equal(
             TimescaleSupport.HourlyAggregates.Length + TimescaleSupport.DailyAggregates.Length + TimescaleSupport.BaselineAggregates.Length,
             targets.Count);
-        Assert.Equal(18, targets.Count);
+        Assert.Equal(20, targets.Count);
 
         Assert.Equal(targets.Count, targets.Select(t => t.View).Distinct(StringComparer.Ordinal).Count());
 
@@ -691,8 +692,8 @@ public sealed class TimescaleAggregateCompressionTests
                moves without the other. */
             Assert.Contains($"{TimescaleSupport.AggregateCompressionTargets.Count}/{TimescaleSupport.AggregateCompressionTargets.Count} materializations chunked at {TimescaleSupport.MaterializationChunkInterval}", firstLog.Joined, StringComparison.Ordinal);
             /* Twenty-two since #5329 appended the two io hourlies to the twenty of LC. */
-            /* Eighteen since #10226 froze the two interval hourlies and their two interval dailies. */
-            Assert.Equal(18, TimescaleSupport.AggregateCompressionTargets.Count);
+            /* Twenty since #10226 froze the two interval hourlies and their two interval dailies, and put the two io dailies in the dailies' places. */
+            Assert.Equal(20, TimescaleSupport.AggregateCompressionTargets.Count);
             Assert.Contains($"{wideBefore} changed this start", firstLog.Joined, StringComparison.Ordinal);
 
             /* A settled store issues no set_chunk_time_interval at all: the direct call returns zero changes and

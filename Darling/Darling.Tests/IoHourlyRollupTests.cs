@@ -120,12 +120,19 @@ public sealed class IoHourlyRollupRegistrationTests
         Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(2));
         Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
 
-        /* compression: 18 targets from hour 1 (6 hourlies, 5 dailies, 7 baselines), in the source lists' order */
-        Assert.Equal(18, TimescaleSupport.AggregateCompressionTargets.Count);
+        /* compression: 20 targets from hour 1 (6 hourlies, 7 dailies, 7 baselines), in the source lists' order. The io dailies hold the two daily
+           slots the frozen interval dailies left (#10226), after the four Query Store dailies. */
+        Assert.Equal(20, TimescaleSupport.AggregateCompressionTargets.Count);
         Assert.Equal(7, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStoreStatsDailyView));
         Assert.Equal(5, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.Equal(6, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoHourlyView));
-        Assert.Equal(18, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
+        Assert.Equal(11, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.QueryStatsIoDailyView));
+        Assert.Equal(12, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.ProcedureStatsIoDailyView));
+        Assert.Equal(20, TimescaleSupport.AggregateCompressionBandHourFor(TimescaleSupport.MemoryBaselineView));
+        Assert.Equal("query_hash, bucket DESC", TimescaleSupport.AggregateCompressionOrderByFor(TimescaleSupport.QueryStatsIoDailyView));
+        Assert.Equal("bucket DESC", TimescaleSupport.AggregateCompressionOrderByFor(TimescaleSupport.ProcedureStatsIoDailyView));
+        Assert.False(TimescaleSupport.IsAggregateCompressionTarget(TimescaleSupport.QueryStatsIntervalDailyView));
+        Assert.False(TimescaleSupport.IsAggregateCompressionTarget(TimescaleSupport.ProcedureStatsIntervalDailyView));
     }
 }
 
