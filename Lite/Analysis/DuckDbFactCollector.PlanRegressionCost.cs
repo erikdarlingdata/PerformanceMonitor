@@ -658,7 +658,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
         static long Ms(TimeSpan t) => (long)t.TotalMilliseconds;
         var statement = held - holdFixedCost;
         var microsPerRow = rowsRead > 0 ? (statement > TimeSpan.Zero ? statement : held).TotalMicroseconds / rowsRead : 0;
-        var folds = estimate <= ceiling;
+        var folds = RemainderTakesOneHold(estimate, ceiling);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"Plan regression cost read for {serverName} (server {serverId}) {(folds ? "reads the rest in one hold" : "splits the rest")} after hold {hold}, decided by the measured rate: {microsPerRow:0.000} us a row over {rowsRead} rows in {Ms(held)} ms at {Ms(holdFixedCost)} ms a hold, {remainderRows} rows left estimated {Ms(estimate)} ms, {(folds ? "inside" : "past")} the writers' park tail of {Ms(ceiling)} ms");
     }
