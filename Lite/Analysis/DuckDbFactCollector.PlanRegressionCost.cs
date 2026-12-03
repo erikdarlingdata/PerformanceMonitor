@@ -943,7 +943,9 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
            does without partials (below the share floor) holds the lock for what that read holds it for. */
         if (stamp is not null)
         {
+            var checkFrom = Stopwatch.GetTimestamp();
             await QueryStoreReducedSource.PrepareVerdictsAsync(stamp, duckDb, plan, context.ServerId, reducedWindows!, context.CancellationToken);
+            time = AddCheck(time, Stopwatch.GetElapsedTime(checkFrom));
         }
 
         {
@@ -1276,7 +1278,7 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
                 AppLogger.Info("DuckDbFactCollector",
                     string.Create(System.Globalization.CultureInfo.InvariantCulture,
                         $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan, " +
-                        $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
+                        $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms{DescribeCheck(time)} for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
                         $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}"));
             }
 
@@ -1298,6 +1300,27 @@ WHERE NOT regexp_matches(lower(COALESCE(t.query_text, '')), '" + PerformanceMoni
             if (failuresRead is not null) await failuresRead.WaitAsync(first.CancellationToken);
         }
     }
+
+    /// <summary>
+    /// <paramref name="time"/> with the time of the step a compare's read makes before its first hold (#10263) added to the statement time
+    /// the slow-read line gives, and kept apart as <see cref="PlanRegressionStatementTime.Check"/>: the step takes no read lock, so it is
+    /// none of the hold's time.
+    /// </summary>
+    internal static PlanRegressionStatementTime AddCheck(PlanRegressionStatementTime time, TimeSpan check)
+    {
+        time.Check += check;
+        time.Statement += check;
+        return time;
+    }
+
+    /// <summary>
+    /// The log line's account of the step a compare's read makes before its first hold (#10263): its time is part of the statement time the
+    /// line gives, so the line says how much of that time it took. Empty when the read made no such step.
+    /// </summary>
+    internal static string DescribeCheck(PlanRegressionStatementTime time) =>
+        time.Check > TimeSpan.Zero
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" (of which the partials check before the first hold {(long)time.Check.TotalMilliseconds} ms)")
+            : "";
 
     /// <summary>
     /// The log line's account of how the first hold was priced (#9994), so a slow hold can be read without a replica: the rows the

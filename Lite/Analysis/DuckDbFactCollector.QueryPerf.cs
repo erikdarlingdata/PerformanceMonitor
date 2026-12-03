@@ -408,6 +408,14 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         public TimeSpan Wait;
         public TimeSpan Statement;
         public TimeSpan Held;
+
+        /// <summary>
+        /// #10263: the time of the step a compare's two-window read makes before its first hold, which makes the partials-only check or takes
+        /// the verdicts an earlier call kept. It is part of <see cref="Statement"/> and none of <see cref="Held"/>: it takes no read lock. Zero
+        /// on a read that makes no such step.
+        /// </summary>
+        public TimeSpan Check;
+
         public int Rows;
 
         /// <summary>#9888: the rows the statement returned beyond the cost cap, which the read did not price further.</summary>
