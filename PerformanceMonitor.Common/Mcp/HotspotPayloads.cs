@@ -73,12 +73,14 @@ public static class HotspotPayloads
     }
 
     /// <summary>
-    /// Halves a timeline by pairs (0 and 1, 2 and 3, and so on). From each pair it keeps the point with the lower <c>unallocated_mb</c>,
-    /// the timeline's headline pressure measure, so a peak never drops out because it sat on the dropped position. A tie, or a point with
-    /// no <c>unallocated_mb</c>, keeps the earlier one. The newest point is always kept, and an odd count leaves the unpaired newest as it is.
+    /// Halves a timeline by pairs (0 and 1, 2 and 3, and so on). From each pair it keeps the worse point, so a peak never drops out because it
+    /// sat on the dropped position. The worse point is the lower <c>unallocated_mb</c>, the timeline's headline pressure measure. Under a LOG
+    /// focus (<paramref name="logFocus"/>) the measure is the log instead, the higher <c>peak_log_used_percent</c> (or <c>peak_log_used_mb</c>
+    /// when a point has no percent), because data-file free space is not what that focus is about (#10373). A tie, or a point with no
+    /// value for the measure, keeps the earlier one. The newest point is always kept, and an odd count leaves the unpaired newest as it is.
     /// Kept points are real samples with their real times, never merged. One point left is the newest. Always shrinks a non-empty array.
     /// </summary>
-    private static void ThinTimelineKeepingTheWorsePoint(JsonArray timeline)
+    private static void ThinTimelineKeepingTheWorsePoint(JsonArray timeline, bool logFocus = false)
     {
         if (timeline.Count <= 1)
         {
@@ -90,8 +92,7 @@ public static class HotspotPayloads
         for (var a = 0; a + 1 < timeline.Count; a += 2)
         {
             var b = a + 1;
-            var keepLater = b == timeline.Count - 1
-                || (TimelineUnallocatedMb(timeline[b]) is { } later && TimelineUnallocatedMb(timeline[a]) is { } earlier && later < earlier);
+            var keepLater = b == timeline.Count - 1 || LaterPointIsWorse(timeline[a], timeline[b], logFocus);
             drop.Add(keepLater ? a : b);
         }
 
@@ -101,9 +102,29 @@ public static class HotspotPayloads
         }
     }
 
-    private static double? TimelineUnallocatedMb(JsonNode? point)
+    private static bool LaterPointIsWorse(JsonNode? earlierPoint, JsonNode? laterPoint, bool logFocus)
     {
-        if (point is JsonObject obj && obj["unallocated_mb"] is JsonValue v)
+        if (logFocus)
+        {
+            var earlierUsed = TimelineNumber(earlierPoint, "peak_log_used_percent");
+            var laterUsed = TimelineNumber(laterPoint, "peak_log_used_percent");
+            if (earlierUsed is null || laterUsed is null)
+            {
+                earlierUsed = TimelineNumber(earlierPoint, "peak_log_used_mb");
+                laterUsed = TimelineNumber(laterPoint, "peak_log_used_mb");
+            }
+
+            return earlierUsed is { } e && laterUsed is { } l && l > e;
+        }
+
+        return TimelineNumber(laterPoint, "unallocated_mb") is { } later
+            && TimelineNumber(earlierPoint, "unallocated_mb") is { } earlier
+            && later < earlier;
+    }
+
+    private static double? TimelineNumber(JsonNode? point, string name)
+    {
+        if (point is JsonObject obj && obj[name] is JsonValue v)
         {
             if (v.TryGetValue<double>(out var d))
             {
@@ -1045,7 +1066,7 @@ public static class HotspotPayloads
                         {
                             /* #10373: coarsen the timeline the way analyze_window does (fewer, wider points over the whole window)
                                instead of cutting its newest half off. */
-                            ThinTimelineKeepingTheWorsePoint(arr);
+                            ThinTimelineKeepingTheWorsePoint(arr, focus == "LOG");
                         }
                         else
                         {

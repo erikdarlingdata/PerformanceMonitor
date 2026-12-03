@@ -58,7 +58,7 @@ internal static class DarlingHotspotReader
     /* #10373 item 4: the retention probes ask whether retention reaches the window start instead of reading the whole history.
        A row at or before the start answers with the start itself (every caller only compares the answer with the start).
        No such row means retention begins inside or after the window, and only then is the real earliest time read, from
-       the rows after the start. NULL still means the server has no rows in that table at all.
+       the rows after the start. NULL means the server has no row in the day before the start and none after it.
        The "at or before the start" probe also stops a day before the start: the hypertable holds other servers' chunks, so with
        no row for this server at or before the start the unbounded probe visits every older chunk. Both tables sample about
        every minute, so a row within a day of the start means retention reaches it. A collection gap of over a day before the

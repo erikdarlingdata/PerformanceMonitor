@@ -805,6 +805,39 @@ public sealed class HotspotPayloadsTests
     }
 
     [Fact]
+    public void EmbeddedWindowAnalysis_OverBudget_LogFocusKeepsTheLogUsedPeakTheFreeSpaceRuleWouldDrop()
+    {
+        var timeline = new System.Text.Json.Nodes.JsonArray();
+        for (int i = 0; i < 200; i++)
+        {
+            /* Free space dips at t=100 and the log peaks at t=101. They share a pair, so the free-space rule keeps 100 and drops 101.
+               Under focus LOG the log-used peak is the measure, so 101 must survive every halving. */
+            timeline.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["t"] = i,
+                ["unallocated_mb"] = i == 100 ? 5.0 : 500.0,
+                ["peak_log_used_percent"] = i == 101 ? 99.0 : 10.0,
+            });
+        }
+
+        var embedded = new System.Text.Json.Nodes.JsonObject { ["area"] = "tempdb", ["capacity_timeline"] = timeline };
+
+        var json = HotspotPayloads.BuildFindHotspotsEnvelope(
+            "tempdb", "TestServer", AnchorEnd.AddHours(-1), AnchorEnd, AnchorEnd.AddHours(-12), bucketMinutes: 5, focus: "LOG",
+            totalTempDbSnapshots: 0, snapshotsWithLogHolder: 0, nearestDbSizeStatsUtc: null, [],
+            embeddedWindowAnalysis: embedded, budgetBytes: 3500);
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= 3500);
+        using var doc = JsonDocument.Parse(json);
+        var kept = doc.RootElement.GetProperty("window_analysis").GetProperty("capacity_timeline")
+            .EnumerateArray().Select(e => e.GetProperty("t").GetInt32()).ToList();
+        Assert.NotEmpty(kept);
+        Assert.Equal(199, kept[^1]);
+        Assert.True(kept.Count < 200);
+        Assert.Contains(101, kept);
+    }
+
+    [Fact]
     public void FindHotspots_LogGrowthAcrossBucketEdge_CountsWhenTheBucketHasOneSample()
     {
         var start = AnchorEnd.AddMinutes(-20);
