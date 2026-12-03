@@ -138,71 +138,6 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
         });
     }
 
-    [Fact]
-    public async Task Temp10343Cost()
-    {
-        await RunAsync(async connection =>
-        {
-            var now = await FillEveryRollupAsync(connection, hashes: 2000);
-            var floor = now.Date.AddDays(-FloorDaysBack);
-            await FreezeAsync(connection, floor, now);
-            var reaching = await MeasureAsync(connection);
-            await ExecuteAsync(connection, $"SELECT drop_chunks('collect.{Raw}', older_than => now() AT TIME ZONE 'UTC' - interval '{FloorDaysBack} days')");
-            var rawFloor = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
-            await ExecuteAsync(connection, "DELETE FROM collect.collector_state WHERE collector_name = '" + TimescaleSupport.QueryStoreDailyCopyOwner + "'");
-            await FreezeAsync(connection, rawFloor.Date, now);
-            var dflt = await MeasureAsync(connection);
-
-            var source = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
-            var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
-            using var backend = System.Diagnostics.Process.GetProcessById(pid);
-            var reads = new List<string>();
-            foreach (var oldRead in new[] { true, false, true, false })
-            {
-                backend.Refresh();
-                var cpu0 = backend.TotalProcessorTime;
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                for (var i = 0; i < 200; i++)
-                {
-                    if (oldRead)
-                    {
-                        Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyCopyMarkerAsync(connection, default));
-                    }
-                    else
-                    {
-                        Assert.NotNull(await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, source, default));
-                    }
-                }
-
-                clock.Stop();
-                backend.Refresh();
-                reads.Add($"{(oldRead ? "old" : "new")} {clock.Elapsed.TotalMilliseconds / 200:F2}ms/{(backend.TotalProcessorTime - cpu0).TotalMilliseconds / 200:F2}cpu");
-            }
-
-            Assert.Fail($"COST reaching: {reaching}  default: {dflt}  per-slice reads: {string.Join(" ", reads)}");
-        });
-    }
-
-    private static async Task<string> MeasureAsync(NpgsqlConnection connection)
-    {
-        var pid = (int)(await ScalarAsync(connection, "SELECT pg_backend_pid()"))!;
-        using var backend = System.Diagnostics.Process.GetProcessById(pid);
-        var parts = new List<string>();
-        for (var i = 0; i < 3; i++)
-        {
-            backend.Refresh();
-            var cpu0 = backend.TotalProcessorTime;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            await RebuildTheCorrectedDailyAsync(connection);
-            clock.Stop();
-            backend.Refresh();
-            var rows = await ScalarAsync(connection, $"SELECT count(*) FROM collect.{CorrectedDaily}");
-            parts.Add($"rows={rows} wall_ms={clock.ElapsedMilliseconds} cpu_ms={(backend.TotalProcessorTime - cpu0).TotalMilliseconds:F0}");
-        }
-
-        return string.Join(" | ", parts);
-    }
-
     /// <summary>The ensure sweep's rebuild of the corrected daily over a frozen store, then the refill passes and the copy's heal
     /// passes the service runs. Returns the slices the refill ran on the corrected daily.</summary>
     private static async Task<List<(DateTime From, DateTime To)>> RebuildTheCorrectedDailyAsync(NpgsqlConnection connection)
@@ -241,7 +176,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     /// <summary>Raw rows, then every rollup filled from them by the refill the sweep marks (the interval hourly dropped and rebuilt
     /// with the rollups on it), so the interval hourly and the corrected daily hold every day raw holds. The legacy hourly and daily
     /// stay empty, as a frozen store's do after the legacy hourly's CASCADE. Returns the hour-aligned anchor of the rows.</summary>
-    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection, int hashes = 1)
+    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection)
     {
         var now = LiveClock.AnchoredEndNotAfterNow();
         await using (var seed = new NpgsqlCommand($@"
@@ -251,15 +186,14 @@ INSERT INTO collect.{Raw}
      runtime_stats_interval_id, interval_start_time_utc, first_execution_time,
      execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us)
 SELECT
-    n, $1::timestamp - (n * INTERVAL '12 hours'), 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0x' || lpad(h::text, 6, '0'),
-    h, 9, 'Regular', 'PRIMARY',
+    n, $1::timestamp - (n * INTERVAL '12 hours'), 1, 'SQL01', 'RefillDb', 'dbo.RefillProc', '0xABCD',
+    7, 9, 'Regular', 'PRIMARY',
     100000 - n, $1::timestamp - (n * INTERVAL '12 hours'), $1::timestamp - (n * INTERVAL '12 hours'),
     10, 1000, 500, 900, 400
-FROM generate_series(1, $2) AS n CROSS JOIN generate_series(1, $3) AS h", connection) { CommandTimeout = SetupTimeoutSeconds })
+FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSeconds })
         {
             seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
             seed.Parameters.AddWithValue(RawDays * 2);
-            seed.Parameters.AddWithValue(hashes);
             await seed.ExecuteNonQueryAsync();
         }
 
