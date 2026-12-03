@@ -9440,8 +9440,8 @@ AND   j.hypertable_name = '{relation}'";
                rule's one assumption is that NOTHING is built from io -- no daily, no hierarchical view -- so no
                consumer's floor has to be waited on. The day a daily is built from either, that daily belongs
                in Coverage here (as RequireSuccessorDailyOf does for the interval pair) or this purge could
-               drop buckets the new daily has not captured. They are not in RawTierCoverage on purpose (#1661:
-               a fresh rollup must not hold the raw purge). */
+               drop buckets the new daily has not captured. They are in RawTierCoverage (#10226): the readers that
+               name them answer from them, so the raw purge waits for each to hold the window it drops. */
             (Relation: QueryStatsIoHourlyView,           DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { QueryStatsIoHourlyView }),
             (Relation: ProcedureStatsIoHourlyView,       DropAfter: HourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { ProcedureStatsIoHourlyView }),
 

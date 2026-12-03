@@ -71,6 +71,12 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
 
                 Assert.NotNull(verdict);
                 Assert.Equal("query_stats", verdict!.SourceTable);
+
+                /* The verdict carries the candidate's whole window and the relation the guard proved: a panel that reads the hourly for [start, end) reads
+                   exactly the hours the count guard covered. */
+                Assert.Equal(H1, verdict.HourStartUtc);
+                Assert.Equal(H2, verdict.HourEndUtc);
+                Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, verdict.RollupView);
                 Assert.Null(scope.Fallback);
                 await covered.RollbackAsync(ct);
             }
@@ -266,6 +272,9 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
                 var verdict = await ComposePanelRunner.ResolveHourlyEdgesVerdictAsync(connection, procedure, null, 30, ct);
                 Assert.NotNull(verdict);
                 Assert.Equal("procedure_stats", verdict!.SourceTable);
+                Assert.Equal(H1, verdict.HourStartUtc);
+                Assert.Equal(H2, verdict.HourEndUtc);
+                Assert.Equal(TimescaleSupport.ProcedureStatsIntervalHourlyView, verdict.RollupView);
                 Assert.Null(scope.Fallback);
                 await covered.RollbackAsync(ct);
             }

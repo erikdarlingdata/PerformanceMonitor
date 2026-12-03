@@ -119,6 +119,32 @@ public sealed class IoHourlySuccessorReadersLiveTests
             Assert.Equal(viaInterval.HourlyCeiling, lagging.HourlyCeiling);
         });
 
+    [Fact]
+    public Task TopQueries_WhereTheIoHourlyHoldsHoursTheIntervalHourlyDoesNot_TheHourlyArmEndsWhereTheIoHourlyEnds() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantQueriesAsync(connection, ct);
+
+            /* The io hourly holds every seeded hour and the interval hourly only the first two, and the raw rows of the hours between are purged: the hourly arm reads
+               the relation it names, so it ends at that relation's ceiling. An end bound from the legacy hourly's ceiling cuts the hours only the io hourly holds. */
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, WindowStart.AddHours(2), ct);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await PurgeRawBeforeAsync(connection, "collect.query_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var coverage = await MeasureCoverageAsync(scratch, ct);
+            var ioCeiling = coverage.CeilingOf(TimescaleSupport.QueryStatsIoHourlyView);
+            var intervalCeiling = coverage.CeilingOf(TimescaleSupport.QueryStatsIntervalHourlyView);
+            Assert.NotNull(ioCeiling);
+            Assert.NotNull(intervalCeiling);
+            Assert.True(ioCeiling.Value > intervalCeiling.Value);
+
+            var read = await ReadQueriesAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, read.Tier);
+            Assert.Contains(read.Rows, r => r.QueryHash == "0xQSURV");
+            Assert.NotNull(read.HourlyCeiling);
+            Assert.Equal(ioCeiling.Value, read.HourlyCeiling.Value);
+        });
+
     /// <summary>The oracle seed's group A holds two sql_handles under one query_hash, three executions each, in every seeded hour.</summary>
     private const long FirstHourExecutionsOfGroupA = 6;
 
@@ -199,6 +225,29 @@ public sealed class IoHourlySuccessorReadersLiveTests
             Assert.Equal(Totals(viaInterval.Rows), Totals(lagging.Rows));
             Assert.Equal(viaInterval.HourlyFirstBucket, lagging.HourlyFirstBucket);
             Assert.Equal(viaInterval.HourlyCeiling, lagging.HourlyCeiling);
+        });
+
+    [Fact]
+    public Task TopProcedures_WhereTheIoHourlyHoldsHoursTheIntervalHourlyDoesNot_TheHourlyArmEndsWhereTheIoHourlyEnds() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantProceduresAsync(connection, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, WindowStart, WindowStart.AddHours(2), ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart, WindowEnd.AddHours(1), ct);
+            await PurgeRawBeforeAsync(connection, "collect.procedure_stats", WindowStart.AddHours(IoRollupOracleSeed.Hours), ct);
+
+            var coverage = await MeasureCoverageAsync(scratch, ct);
+            var ioCeiling = coverage.CeilingOf(TimescaleSupport.ProcedureStatsIoHourlyView);
+            var intervalCeiling = coverage.CeilingOf(TimescaleSupport.ProcedureStatsIntervalHourlyView);
+            Assert.NotNull(ioCeiling);
+            Assert.NotNull(intervalCeiling);
+            Assert.True(ioCeiling.Value > intervalCeiling.Value);
+
+            var read = await ReadProceduresAsync(scratch, TopRanking.Cpu, ct);
+            Assert.Equal(RetentionTier.Hourly, read.Tier);
+            Assert.Contains(read.Rows, r => r.ObjectName == "usp_QSURV");
+            Assert.NotNull(read.HourlyCeiling);
+            Assert.Equal(ioCeiling.Value, read.HourlyCeiling.Value);
         });
 
     [Fact]

@@ -87,6 +87,39 @@ public sealed class JobCountWithinWorkerSizingTests
     }
 
     /// <summary>
+    /// #10226: the V330 rung adds the io sample-count children, each a continuous aggregate with its own policy jobs, so the worker ceiling of a 16 GB host rises by
+    /// <see cref="DarlingManagedPostgres.PolicyJobsPerContinuousAggregate"/> slots per child. A store whose conf was written before the rung keeps its fingerprint (RAM and hypertables)
+    /// and holds the older worker numbers, so the stale-content half of <see cref="DarlingManagedPostgres.ShouldAppendHardwareSizing"/> replaces the block at the next start and
+    /// the store runs with a slot for every job it now has. The live test beside this one holds the ceiling to the real job count.
+    /// </summary>
+    [Fact]
+    public void AStoreWhoseWorkerBlockPredatesTheIoChildren_IsRewrittenAtTheNextStart_WithASlotForEachNewJob()
+    {
+        var children = IoHourlySampleCounts.Pairs.Length;
+        Assert.Equal(2, children);
+
+        var quantizedRam = 16 * Gb;
+        const int hypertables = 72;
+        var current = DarlingManagedPostgres.DeriveWorkerSettings(hypertables, quantizedRam);
+        var before = DarlingManagedPostgres.DeriveWorkerSettings(hypertables, TimescaleSupport.ContinuousAggregateCount - children, quantizedRam);
+        Assert.Equal(children * DarlingManagedPostgres.PolicyJobsPerContinuousAggregate, current.MaxBackgroundWorkers - before.MaxBackgroundWorkers);
+
+        var currentBlock = DarlingManagedPostgres.BuildHardwareSizingConfAppend(quantizedRam, hypertables);
+        var olderBlock = currentBlock
+            .Replace($"timescaledb.max_background_workers = {current.MaxBackgroundWorkers}\n", $"timescaledb.max_background_workers = {before.MaxBackgroundWorkers}\n", StringComparison.Ordinal)
+            .Replace($"max_worker_processes = {current.MaxWorkerProcesses}\n", $"max_worker_processes = {before.MaxWorkerProcesses}\n", StringComparison.Ordinal);
+        Assert.NotEqual(currentBlock, olderBlock);
+
+        var fingerprint = DarlingManagedPostgres.BuildHardwareFingerprint(quantizedRam, hypertables);
+        Assert.False(DarlingManagedPostgres.ShouldAppendHardwareSizing("# conf\n" + currentBlock, true, fingerprint, currentBlock));
+        Assert.True(DarlingManagedPostgres.ShouldAppendHardwareSizing("# conf\n" + olderBlock, true, fingerprint, currentBlock));
+
+        var healed = DarlingManagedPostgres.ReplaceOrAppendHardwareSizingBlock("# conf\n" + olderBlock, currentBlock);
+        Assert.Contains($"timescaledb.max_background_workers = {current.MaxBackgroundWorkers}\n", healed, StringComparison.Ordinal);
+        Assert.DoesNotContain($"timescaledb.max_background_workers = {before.MaxBackgroundWorkers}\n", healed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A store built by the real migrations and every startup convergence step that creates jobs carries no
     /// more policy jobs than the sizing leaves room for, with one slot kept for the database's scheduler.
     /// </summary>

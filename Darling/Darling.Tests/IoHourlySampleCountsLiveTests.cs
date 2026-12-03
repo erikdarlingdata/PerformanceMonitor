@@ -106,6 +106,68 @@ SELECT count(*) FROM (
         }
     }
 
+    /// <summary>
+    /// The coverage cycle's child probe (<see cref="RollupCoverage.IoChildFloors"/>): one <c>min(bucket)</c> per child. A child created WITH NO DATA that has refreshed only its
+    /// policy window names that later first hour, and <see cref="RollupCoverage.IoChildCovers"/> keeps a window that starts before it off the io hourly (the compose raw edges stay
+    /// on the interval hourly) until the child's floor reaches the window. A caller that reads the floors of some views only (the inline set) reads no child. A child the store
+    /// cannot read (dropped between the rung and the ensure sweep) has no entry, the probe does not fail, and the other child keeps its own.
+    /// </summary>
+    [Fact]
+    public async Task TheCoverageProbe_NamesAChildsFirstHour_SkipsTheChildrenForAnInlineSetCaller_AndLeavesAnUnreadableChildWithoutAnEntry()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the V330 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PrepareStoreAsync(connection, ct);
+            await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, ct);
+            await RefreshAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct);
+
+            /* The query child holds the window's last two hours only (a store whose policy window has not reached further back); the procedure child holds all of it. */
+            var childStart = WindowStart.AddHours(2);
+            await RefreshAsync(connection, IoHourlySampleCounts.QueryStatsView, ct, childStart);
+            await RefreshAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+            var measured = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+
+            Assert.Equal(childStart, measured.IoChildFloors[IoHourlySampleCounts.QueryStatsView]);
+            Assert.Equal(WindowStart, measured.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+            Assert.NotNull(measured.FloorOf(TimescaleSupport.QueryStatsIoHourlyView));
+
+            /* A window that starts before the child's first hour is not covered; from that hour on it is. A child that reaches the io hourly's floor covers any later start. */
+            Assert.False(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, WindowStart.AddHours(1)));
+            Assert.True(measured.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart));
+            Assert.True(measured.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
+
+            /* A caller that reads the floors of some views only does not route the compose raw edges, so it reads no child. */
+            var inline = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, new[] { TimescaleSupport.QueryStatsIntervalHourlyView }, ct);
+            Assert.Empty(inline.IoChildFloors);
+            Assert.False(inline.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
+
+            /* An unreadable child has no entry, so it covers nothing, and the probe neither fails nor drops the other child's floor. */
+            await ExecuteAsync(connection, $"DROP MATERIALIZED VIEW collect.{IoHourlySampleCounts.QueryStatsView}", ct);
+            var afterDrop = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+            Assert.False(afterDrop.IoChildFloors.ContainsKey(IoHourlySampleCounts.QueryStatsView));
+            Assert.Equal(WindowStart, afterDrop.IoChildFloors[IoHourlySampleCounts.ProcedureStatsView]);
+            Assert.False(afterDrop.IoChildCovers(TimescaleSupport.QueryStatsIoHourlyView, childStart.AddHours(1)));
+            Assert.True(afterDrop.IoChildCovers(TimescaleSupport.ProcedureStatsIoHourlyView, WindowStart.AddHours(1)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, NoScheduler);
+        }
+    }
+
     [Fact]
     public async Task AStoreWithoutTimescaleDb_GetsNoIoChildren_ReadsAsTheTopRung_AndTheRunnerProbeFindsNoChild()
     {
@@ -162,10 +224,10 @@ SELECT count(*) FROM (
         Assert.True(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
     }
 
-    private static async Task RefreshAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    private static async Task RefreshAsync(NpgsqlConnection connection, string view, CancellationToken ct, DateTime? from = null)
     {
         await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
-        refresh.Parameters.AddWithValue(WindowStart);
+        refresh.Parameters.AddWithValue(from ?? WindowStart);
         refresh.Parameters.AddWithValue(WindowEnd.AddHours(1));
         await refresh.ExecuteNonQueryAsync(ct);
     }
