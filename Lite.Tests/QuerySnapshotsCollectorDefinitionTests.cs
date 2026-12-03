@@ -47,12 +47,12 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
 
     [Theory]
     [InlineData(false, 16, false, true)]   /* modern boxed */
-    [InlineData(false, 13, false, true)]   /* 2016 */
-    [InlineData(false, 11, false, true)]   /* 2012 boundary where column was added */
+    [InlineData(false, 13, false, true)]   /* 2016 boundary (matches collector floor) */
     [InlineData(false, 0, false, true)]    /* version unknown — optimistic */
-    [InlineData(false, 10, false, false)]  /* 2008 R2 boxed — lacks column */
-    [InlineData(false, 10, true, true)]    /* Managed Instance overrides version */
-    [InlineData(true, 10, false, true)]    /* Azure SQL DB always has the column */
+    [InlineData(false, 12, false, false)]  /* 2014 boxed — column added in SP1, not RTM */
+    [InlineData(false, 11, false, false)]  /* 2012 boxed — column added in SP2, not RTM */
+    [InlineData(false, 12, true, true)]    /* Managed Instance overrides version */
+    [InlineData(true, 12, false, true)]    /* Azure SQL DB always has the column */
     public void SupportsDeferredDealloc_PinsVersionGate(bool isAzureSqlDb, int major, bool isManagedInstance, bool expected)
     {
         var target = new CollectorTargetInfo
@@ -114,7 +114,7 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
             ServerName = "legacy",
             CollectionTime = DateTime.UtcNow,
             Deltas = s_deltas,
-            Target = new CollectorTargetInfo { SqlMajorVersion = 10 },
+            Target = new CollectorTargetInfo { SqlMajorVersion = 12 },
         });
         Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", legacy.Text, StringComparison.Ordinal);
     }

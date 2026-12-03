@@ -72,28 +72,44 @@ public sealed class TempDbStatsCollectorDefinitionTests
     /// <summary>
     /// #10349: the top-session query subtracts <c>user_objects_deferred_dealloc_page_count</c> (with a TRY/CATCH
     /// <c>sp_executesql</c> fallback to the non-deferred formula for older builds), combines
-    /// <c>sys.dm_db_task_space_usage</c> with <c>sys.dm_db_session_space_usage</c> per session, clamps negative
-    /// differences at zero, and keeps the <c>HAVING SUM(x.page_count) &gt; 0</c> filter so an idle server still
-    /// returns no row.
+    /// <c>sys.dm_db_task_space_usage</c> with <c>sys.dm_db_session_space_usage</c> per session, uses a
+    /// deterministic tie-break on <c>session_id</c>, and keeps the <c>HAVING SUM(x.page_count) &gt; 0</c> filter
+    /// so an idle server still returns no row.
     /// </summary>
     [Fact]
     public void Query_SubtractsDeferredDealloc_IncludesTaskSpace_AndKeepsVersionFallback()
     {
         var queryText = TempDbStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text;
 
+        var firstCatchStart = queryText.IndexOf("BEGIN CATCH", System.StringComparison.Ordinal);
+        Assert.True(firstCatchStart > 0, "expected a BEGIN CATCH fallback block for the top-session query");
+        var firstCatchEnd = queryText.IndexOf("END CATCH;", firstCatchStart, System.StringComparison.Ordinal);
+        Assert.True(firstCatchEnd > firstCatchStart, "expected an END CATCH; closing the top-session fallback block");
+
+        var tryBlock = queryText.Substring(0, firstCatchStart);
+        var catchBlock = queryText.Substring(firstCatchStart, firstCatchEnd - firstCatchStart);
+
         Assert.Contains(
             "ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count - ssu.user_objects_deferred_dealloc_page_count",
-            queryText,
+            tryBlock,
             System.StringComparison.Ordinal);
+        Assert.Contains("FROM sys.dm_db_task_space_usage AS tsu", tryBlock, System.StringComparison.Ordinal);
+        Assert.Contains("HAVING SUM(x.page_count) > 0", tryBlock, System.StringComparison.Ordinal);
+        Assert.Contains("CONVERT(decimal(18,2), h.page_count * 8 / 1024.0)", tryBlock, System.StringComparison.Ordinal);
+        Assert.Contains("ORDER BY h.page_count DESC, h.session_id ASC", tryBlock, System.StringComparison.Ordinal);
+        Assert.Contains("total_sessions = COUNT_BIG(*) OVER ()", tryBlock, System.StringComparison.Ordinal);
+
         /* Fallback branch in BEGIN CATCH for SQL Server builds that lack user_objects_deferred_dealloc_page_count. */
         Assert.Contains(
             "(ssu.user_objects_alloc_page_count - ssu.user_objects_dealloc_page_count)",
-            queryText,
+            catchBlock,
             System.StringComparison.Ordinal);
-        Assert.Contains("FROM sys.dm_db_task_space_usage AS tsu", queryText, System.StringComparison.Ordinal);
-        Assert.Contains("HAVING SUM(x.page_count) > 0", queryText, System.StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN h.page_count < 0 THEN 0.", queryText, System.StringComparison.Ordinal);
-        Assert.Contains("total_sessions = COUNT_BIG(*) OVER ()", queryText, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("user_objects_deferred_dealloc_page_count", catchBlock, System.StringComparison.Ordinal);
+        Assert.Contains("FROM sys.dm_db_task_space_usage AS tsu", catchBlock, System.StringComparison.Ordinal);
+        Assert.Contains("HAVING SUM(x.page_count) > 0", catchBlock, System.StringComparison.Ordinal);
+        Assert.Contains("CONVERT(decimal(18,2), h.page_count * 8 / 1024.0)", catchBlock, System.StringComparison.Ordinal);
+        Assert.Contains("ORDER BY h.page_count DESC, h.session_id ASC", catchBlock, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("CASE WHEN h.page_count < 0", queryText, System.StringComparison.Ordinal);
     }
 
     /// <summary>

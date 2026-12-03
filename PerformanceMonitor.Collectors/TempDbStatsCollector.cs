@@ -179,6 +179,8 @@ OPTION(RECOMPILE);
    Subtracting user_objects_deferred_dealloc_page_count accounts for dropped > 8 MB temp tables whose deallocation was
    deferred to a background task: SQL Server never folds those pages back into user_objects_dealloc_page_count, so
    without subtracting it a session that dropped a large temp table would read as permanently holding those pages.
+   SQL Server DMV limitation: sys.dm_db_task_space_usage has no deferred-dealloc column, so deferred drops inside an
+   in-flight batch remain counted in task space until the task completes and rolls into sys.dm_db_session_space_usage.
    The TRY/CATCH + sp_executesql falls back to the non-deferred formula on older SQL Server builds that lack
    user_objects_deferred_dealloc_page_count. A session is a consumer only while its held page count is above zero; an
    idle server returns no row here and the reader stores the no-row shape (session 0, 0.00 MB, 0 sessions). */
@@ -212,10 +214,10 @@ BEGIN TRY
           )
           SELECT /* PerformanceMonitorLite */ TOP (1)
               session_id = h.session_id,
-              tempdb_mb = CONVERT(decimal(18,2), CASE WHEN h.page_count < 0 THEN 0. ELSE h.page_count * 8 / 1024.0 END),
+              tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
               total_sessions = COUNT_BIG(*) OVER ()
           FROM held AS h
-          ORDER BY h.page_count DESC
+          ORDER BY h.page_count DESC, h.session_id ASC
           OPTION(RECOMPILE);';
 END TRY
 BEGIN CATCH
@@ -248,10 +250,10 @@ BEGIN CATCH
           )
           SELECT /* PerformanceMonitorLite */ TOP (1)
               session_id = h.session_id,
-              tempdb_mb = CONVERT(decimal(18,2), CASE WHEN h.page_count < 0 THEN 0. ELSE h.page_count * 8 / 1024.0 END),
+              tempdb_mb = CONVERT(decimal(18,2), h.page_count * 8 / 1024.0),
               total_sessions = COUNT_BIG(*) OVER ()
           FROM held AS h
-          ORDER BY h.page_count DESC
+          ORDER BY h.page_count DESC, h.session_id ASC
           OPTION(RECOMPILE);';
 END CATCH;
 

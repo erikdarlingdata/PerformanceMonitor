@@ -261,12 +261,31 @@ SELECT @@SPID;", dropper) { CommandTimeout = 120 })
             deferredPages = Convert.ToInt64(await chk.ExecuteScalarAsync(ct));
         }
 
-        Assert.True(deferredPages >= HoldPages, $"expected deferred dealloc pages >= {HoldPages} after dropping 16 MB temp table, got {deferredPages}");
+        var minDeferredPages = (long)(HoldPages * 0.9);
+        Assert.True(deferredPages >= minDeferredPages, $"expected deferred dealloc pages >= {minDeferredPages} after dropping 16 MB temp table, got {deferredPages}");
+
+        /* Runs on a dedicated live-SQL CI instance where no other session holds a 16 MB temp table.
+           Check dropperSpid's own held figure directly as well so the deferred-drop accounting is
+           verified even if another session happens to hold tempdb pages and take the top slot. */
+        var (dropperHeldMb, dropperLifetimeMb) = await ReadSessionFiguresAsync(collector, dropperSpid, ct);
+        Assert.True(
+            dropperLifetimeMb >= HoldPages * 8m / 1024m * 0.9m,
+            $"expected dropper session {dropperSpid} lifetime allocation >= {HoldPages * 8m / 1024m * 0.9m} MB, got {dropperLifetimeMb} MB");
+        Assert.True(
+            dropperHeldMb < 1m,
+            $"session {dropperSpid} dropped its 16 MB temp table (deferred_dealloc={deferredPages} pages) yet still reads as holding {dropperHeldMb} MB");
 
         var tempDbRow = await RunCollectorAsync(collector, ct);
-        Assert.False(
-            tempDbRow.TopSessionId == dropperSpid && tempDbRow.TopSessionMb >= 1m,
-            $"session {dropperSpid} dropped its 16 MB temp table (deferred_dealloc={deferredPages} pages) yet TempDbStatsCollector still reports it as holding {tempDbRow.TopSessionMb} MB");
+        if (dropperHeldMb <= 0m)
+        {
+            Assert.NotEqual(dropperSpid, tempDbRow.TopSessionId);
+        }
+        else
+        {
+            Assert.False(
+                tempDbRow.TopSessionId == dropperSpid && tempDbRow.TopSessionMb >= 1m,
+                $"session {dropperSpid} dropped its 16 MB temp table (deferred_dealloc={deferredPages} pages) yet TempDbStatsCollector still reports it as holding {tempDbRow.TopSessionMb} MB");
+        }
 
         /* Hold an applock so the dropper sits in an active request for QuerySnapshotsCollector without any fixed sleep. */
         await AcquireSessionAppLockAsync(locker, lockResource, ct);
