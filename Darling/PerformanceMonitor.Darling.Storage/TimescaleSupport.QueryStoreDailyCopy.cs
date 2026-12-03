@@ -220,7 +220,7 @@ LIMIT $3";
     /// pass (<see cref="QueryStoreDailyCopyBatchesPerPass"/> by default); the rest is the next pass's.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default,
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
         int maxBatches = QueryStoreDailyCopyBatchesPerPass)
     {
         ArgumentNullException.ThrowIfNull(connection);

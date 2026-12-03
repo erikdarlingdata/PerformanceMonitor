@@ -573,6 +573,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
                 }
                 catch (PostgresException)
                 {
+                    /* A role the setup never created has nothing to drop. */
                 }
             }
 

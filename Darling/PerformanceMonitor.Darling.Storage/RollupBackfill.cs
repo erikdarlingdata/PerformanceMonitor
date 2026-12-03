@@ -580,7 +580,7 @@ AND   ca.user_view_name = '{view}'";
     private static async Task RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
-        int concurrentRefreshAttempts)
+        int concurrentRefreshAttempts = ConcurrentRefreshAttempts)
     {
         for (var attempt = 1; ; attempt++)
         {
