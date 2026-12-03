@@ -2005,18 +2005,51 @@ public sealed partial class ViewerDataService
     /// whole hour at or after the read start and ends on a midnight, and the interval-table arms lie before and after it. So each bin's
     /// totals and count come from one side, and they are the stacked statement's. The parameters are the same.
     /// </summary>
-    internal static string QueryStoreSlicerHourBinSql(string rollupStatement)
+    internal static string QueryStoreSlicerHourBinSql(string rollupStatement) => SlicerHourBin(rollupStatement, SlicerHourlyDistinctSql);
+
+    /// <summary>
+    /// #10111: <see cref="QueryStoreSlicerHourBinSql"/> with no DISTINCT aggregate in <c>hourly</c>: the rollup's rows of an hour are summed
+    /// per query first, and the hour's query count is the count of those groups with a query id. Both steps can hash or run in parallel,
+    /// where a DISTINCT aggregate needs its input sorted on the hour. The answers and the parameters are the same.
+    /// </summary>
+    internal static string QueryStoreSlicerHourBinGroupedSql(string rollupStatement) => SlicerHourBin(rollupStatement, SlicerHourlyGroupedSql);
+
+    /// <summary>The rollup arm of the statement <see cref="QueryStoreSlicerHourBinSql"/> rewrites, found once in it.</summary>
+    internal const string SlicerHourlyFromAnchor = "FROM query_store_slicer_hourly";
+
+    /// <summary>The arm separator before the rollup arm: the last one ahead of <see cref="SlicerHourlyFromAnchor"/>, once between the
+    /// last interval-table arm and the rollup arm.</summary>
+    internal const string SlicerArmSeparatorAnchor = "UNION ALL";
+
+    /// <summary>The start of the sums and the counts in <see cref="QueryStoreSlicerTableSql"/>, found once in it.</summary>
+    internal const string SlicerSumsAnchor = "sums AS (";
+
+    /// <summary>The end of the sums and the counts in <see cref="QueryStoreSlicerTableSql"/>, found once in it.</summary>
+    internal const string SlicerPartsAnchor = "parts AS (";
+
+    private static string SlicerHourBin(string rollupStatement, string hourly)
     {
-        var rollupArm = rollupStatement.LastIndexOf("SELECT", rollupStatement.IndexOf("query_store_slicer_hourly", StringComparison.Ordinal), StringComparison.Ordinal);
-        var intervalArms = rollupStatement[..rollupArm].TrimEnd();
-        intervalArms = intervalArms[..intervalArms.LastIndexOf("UNION ALL", StringComparison.Ordinal)].TrimEnd();
+        var rollupFrom = SlicerAnchorAt(rollupStatement, SlicerHourlyFromAnchor, before: null);
+        var separator = SlicerAnchorAt(rollupStatement, SlicerArmSeparatorAnchor, before: rollupFrom);
         var table = QueryStoreSlicerTableSql;
-        var sumsAndCounts = table[table.IndexOf("sums AS (", StringComparison.Ordinal)..table.IndexOf("parts AS (", StringComparison.Ordinal)];
-        return intervalArms + "\n),\n" + sumsAndCounts + QueryStoreSlicerHourBinTail;
+        var sumsAndCounts = table[SlicerAnchorAt(table, SlicerSumsAnchor, before: null)..SlicerAnchorAt(table, SlicerPartsAnchor, before: null)];
+        return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + hourly + QueryStoreSlicerHourBinTail;
     }
 
-    /// <summary>The <c>hourly</c> aggregate and the stacked tail of <see cref="QueryStoreSlicerHourBinSql"/>.</summary>
-    private const string QueryStoreSlicerHourBinTail = """
+    /// <summary>Where <paramref name="anchor"/> starts in <paramref name="text"/>: its first place, or with <paramref name="before"/> its last
+    /// place ahead of that index. A text without it throws, naming it, so the read's fallback logs which anchor the statement lost.</summary>
+    private static int SlicerAnchorAt(string text, string anchor, int? before)
+    {
+        var at = before is int end
+            ? text.LastIndexOf(anchor, end, StringComparison.Ordinal)
+            : text.IndexOf(anchor, StringComparison.Ordinal);
+        return at >= 0
+            ? at
+            : throw new InvalidOperationException($"#10111: the slicer's hour-bin statement found no \"{anchor}\" in the statement it rewrites.");
+    }
+
+    /// <summary>The <c>hourly</c> aggregate of <see cref="QueryStoreSlicerHourBinSql"/>.</summary>
+    private const string SlicerHourlyDistinctSql = """
         hourly AS (
             /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so the grouping is on hour_utc and the distinct query
                count of an hour needs no (bin, query) pairs of its own. A NULL query_id is not counted, as in counts, but its work is in
@@ -2036,6 +2069,47 @@ public sealed partial class ViewerDataService
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             GROUP BY hour_utc
         ),
+
+        """;
+
+    /// <summary>The <c>hourly</c> aggregate of <see cref="QueryStoreSlicerHourBinGroupedSql"/>.</summary>
+    private const string SlicerHourlyGroupedSql = """
+        hourly AS (
+            /* #10111: the rollup's rows, read once. A 60 minute bin is the row's hour, so an hour's rows are summed per query and the hour's
+               distinct query count is the number of those groups with a query id. The NULL query_id group is not counted, as in counts,
+               but its work is in the sums. */
+            SELECT
+                hour_utc AS bucket,
+                COUNT(query_id) AS query_count,
+                SUM(cpu) AS cpu,
+                SUM(dur) AS dur,
+                SUM(reads) AS reads,
+                SUM(writes) AS writes,
+                SUM(preads) AS preads
+            FROM
+            (
+                SELECT
+                    hour_utc,
+                    query_id,
+                    SUM(cpu_wsum) AS cpu,
+                    SUM(duration_wsum) AS dur,
+                    SUM(logical_reads_wsum) AS reads,
+                    SUM(logical_writes_wsum) AS writes,
+                    SUM(physical_reads_wsum) AS preads
+                FROM query_store_slicer_hourly
+                WHERE server_id = $1
+                AND   hour_utc >= $6::timestamp
+                AND   hour_utc < $7::timestamp
+                AND   ($4::text[] IS NULL OR database_name = ANY($4))
+                GROUP BY hour_utc, query_id
+            ) AS per_query
+            GROUP BY hour_utc
+        ),
+
+        """;
+
+    /// <summary>The stacked tail of <see cref="QueryStoreSlicerHourBinSql"/> and <see cref="QueryStoreSlicerHourBinGroupedSql"/>.</summary>
+    private const string QueryStoreSlicerHourBinTail = """
         parts AS (
             SELECT bucket, CAST(NULL AS bigint) AS query_count, cpu, dur, reads, writes, preads
             FROM sums
@@ -2058,6 +2132,24 @@ public sealed partial class ViewerDataService
         GROUP BY bucket
         ORDER BY bucket
         """;
+
+    /// <summary>
+    /// The statement the slicer's interval-table read sends: <see cref="QueryStoreSlicerTableSql"/> when no run of built days is served.
+    /// With one, <see cref="QueryStoreSlicerRollupSql"/>, or <see cref="QueryStoreSlicerRollupSplitSql"/> with the upper slack from
+    /// <paramref name="longestSpan"/> when <paramref name="splitBuilt"/>. #10111: at a 60 minute bin that statement takes its hour-bin form
+    /// (<see cref="QueryStoreSlicerHourBinSql"/>). Any other bin keeps it unchanged: a wider whole-hour bin holds several of the rollup's
+    /// hours, so its rows are not one bin each.
+    /// </summary>
+    internal static string SlicerRollupStatementFor(int bucketMinutes, bool served, bool splitBuilt, TimeSpan longestSpan)
+    {
+        if (!served)
+        {
+            return QueryStoreSlicerTableSql;
+        }
+
+        var stacked = splitBuilt ? QueryStoreSlicerRollupSplitSql(longestSpan) : QueryStoreSlicerRollupSql;
+        return bucketMinutes == 60 ? QueryStoreSlicerHourBinSql(stacked) : stacked;
+    }
 
     /// <summary>Query Store slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it ($5 minutes).
     /// #8549: a window of <see cref="QueryStoreIntervalWide.SlicerWideMinWindow"/> or more reads the interval table when the grid's gate
@@ -2134,25 +2226,23 @@ public sealed partial class ViewerDataService
                 : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>());
             rollupsTried = served is not null;
             var source = QueryStoreClosedDayRollup.DescribeSourceFor(connection, plan.ReadStart, endUtc, served, servedReason, builtDays);
-            var statement = QueryStoreSlicerTableSql;
+            var splitBuilt = false;
+            var longestSpan = TimeSpan.Zero;
             if (served is not null)
             {
                 /* #10111: a served run's two interval arms take the grid's split (#9287) once the partial index the NULL-start arm reads
                    through is built, with the upper slack of the arms that have an interval start from the server's longest interval span.
                    Until the index is built the read keeps the one-floor statement. */
-                var splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
+                splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
                     connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-                statement = splitBuilt
-                    ? QueryStoreSlicerRollupSplitSql((await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
-                        connection, serverId, plan.ReadStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)).LongestSpan)
-                    : QueryStoreSlicerRollupSql;
-                /* #10111: at a 60 minute bin the rollup's hour is the bin, so its rows are read once, grouped on the hour. */
-                if (bucketMinutes == 60)
+                if (splitBuilt)
                 {
-                    statement = QueryStoreSlicerHourBinSql(statement);
+                    longestSpan = (await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                        connection, serverId, plan.ReadStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)).LongestSpan;
                 }
             }
 
+            var statement = SlicerRollupStatementFor(bucketMinutes, served is not null, splitBuilt, longestSpan);
             await using var command = new Npgsql.NpgsqlCommand(statement, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });

@@ -289,11 +289,13 @@ FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_
                     Assert.Equal(Lines(expected), Lines(runExpected));
                     foreach (var (form, stacked) in new[] { ("one-floor", RollupOneFloorSql), ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1))) })
                     {
-                        var hourBin = ViewerDataService.QueryStoreSlicerHourBinSql(stacked);
-                        Assert.True(Lines(expected).SequenceEqual(Lines(await RunAsync(direct, hourBin, start, readStart, end, databases, run, ct))),
-                            $"{stage}, {form} hour-bin statement, run from {run.Start:O}: the points differ from the one-floor statement's");
                         Assert.Equal(2, await CountScansAsync(direct, stacked, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
-                        Assert.Equal(1, await CountScansAsync(direct, hourBin, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
+                        foreach (var (shape, hourBin) in new[] { ("distinct", ViewerDataService.QueryStoreSlicerHourBinSql(stacked)), ("grouped", ViewerDataService.QueryStoreSlicerHourBinGroupedSql(stacked)) })
+                        {
+                            Assert.True(Lines(expected).SequenceEqual(Lines(await RunAsync(direct, hourBin, start, readStart, end, databases, run, ct))),
+                                $"{stage}, {form} {shape} hour-bin statement, run from {run.Start:O}: the points differ from the one-floor statement's");
+                            Assert.Equal(1, await CountScansAsync(direct, hourBin, "query_store_slicer_hourly", start, readStart, end, databases, run, ct));
+                        }
                     }
                 }
             }
@@ -338,5 +340,68 @@ FROM (VALUES ('rollA', 900005), ('rollB', 900006)) AS r(database_name, interval_
             var oneFloor = ViewerDataService.QueryStoreSlicerRollupSql;
             Assert.EndsWith(oneFloor[oneFloor.IndexOf("FROM query_store_slicer_hourly", StringComparison.Ordinal)..], sql, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void TheSlicerRead_SendsTheHourBinForm_AtASixtyMinuteBinWithAServedRun_AndTheStackedStatementUnchangedOtherwise()
+    {
+        var span = TimeSpan.FromHours(2);
+        var oneFloor = ViewerDataService.QueryStoreSlicerRollupSql;
+        var split = ViewerDataService.QueryStoreSlicerRollupSplitSql(span);
+        Assert.Equal(ViewerDataService.QueryStoreSlicerHourBinSql(oneFloor), ViewerDataService.SlicerRollupStatementFor(60, served: true, splitBuilt: false, span));
+        Assert.Equal(ViewerDataService.QueryStoreSlicerHourBinSql(split), ViewerDataService.SlicerRollupStatementFor(60, served: true, splitBuilt: true, span));
+        foreach (var minutes in new[] { 1, 120, 180, 1440 })
+        {
+            Assert.Equal(oneFloor, ViewerDataService.SlicerRollupStatementFor(minutes, served: true, splitBuilt: false, span));
+            Assert.Equal(split, ViewerDataService.SlicerRollupStatementFor(minutes, served: true, splitBuilt: true, span));
+        }
+
+        foreach (var minutes in new[] { 1, 60, 120 })
+        {
+            Assert.Equal(ViewerDataService.QueryStoreSlicerTableSql, ViewerDataService.SlicerRollupStatementFor(minutes, served: false, splitBuilt: false, span));
+            Assert.Equal(ViewerDataService.QueryStoreSlicerTableSql, ViewerDataService.SlicerRollupStatementFor(minutes, served: false, splitBuilt: true, span));
+        }
+    }
+
+    [Fact]
+    public void TheHourBinTransform_FindsEachAnchorOnceInBothStackedStatements_AndNamesAMissingOne()
+    {
+        var table = ViewerDataService.QueryStoreSlicerTableSql;
+        Assert.Equal(1, Occurrences(table, ViewerDataService.SlicerSumsAnchor));
+        Assert.Equal(1, Occurrences(table, ViewerDataService.SlicerPartsAnchor));
+        foreach (var (form, stacked, arms) in new[]
+        {
+            ("one-floor", ViewerDataService.QueryStoreSlicerRollupSql, 2),
+            ("split", ViewerDataService.QueryStoreSlicerRollupSplitSql(TimeSpan.FromHours(1)), 4),
+        })
+        {
+            foreach (var hourBin in new[] { ViewerDataService.QueryStoreSlicerHourBinSql(stacked), ViewerDataService.QueryStoreSlicerHourBinGroupedSql(stacked) })
+            {
+                /* Every interval-table arm is kept, and the rollup is read once, in hourly. */
+                Assert.Equal(arms, Occurrences(hourBin, "FROM query_store_interval_wide"));
+                Assert.Equal(1, Occurrences(hourBin, ViewerDataService.SlicerHourlyFromAnchor));
+            }
+
+            Assert.True(1 == Occurrences(stacked, ViewerDataService.SlicerHourlyFromAnchor), $"{form}: the rollup arm's anchor is not found once");
+            Assert.Equal(arms, Occurrences(stacked, "FROM query_store_interval_wide"));
+            var lastIntervalArm = stacked.LastIndexOf("FROM query_store_interval_wide", StringComparison.Ordinal);
+            var rollupArm = stacked.IndexOf(ViewerDataService.SlicerHourlyFromAnchor, StringComparison.Ordinal);
+            Assert.True(1 == Occurrences(stacked[lastIntervalArm..rollupArm], ViewerDataService.SlicerArmSeparatorAnchor), $"{form}: the arm separator is not found once between the last interval-table arm and the rollup arm");
+        }
+
+        var lost = Assert.Throws<InvalidOperationException>(() => ViewerDataService.QueryStoreSlicerHourBinSql(
+            ViewerDataService.QueryStoreSlicerRollupSql.Replace(ViewerDataService.SlicerHourlyFromAnchor, "FROM query_store_slicer_daily", StringComparison.Ordinal)));
+        Assert.Contains(ViewerDataService.SlicerHourlyFromAnchor, lost.Message, StringComparison.Ordinal);
+    }
+
+    private static int Occurrences(string text, string value)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0; at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 }
